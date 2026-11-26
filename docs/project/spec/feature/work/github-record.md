@@ -299,13 +299,15 @@ acknowledgement was lost, so confirmation retry changes no work fact.
 
 This section states, once, which input people write on GitHub reaches which
 agent. Input is a comment, a native pull-request review (its body and its inline
-diff comments) or a reply in a review thread, read as GitHub shows it. Its
-writers are its author and everyone who edited it. It reaches an agent only
-when every writer has write access to the repository and none is a bot
-account, instrukt's own Apps included. A handle is the slug of a configured
-App (`project/instrukt/spec/feature/work/github-apps`).
+diff comments) or a reply in a review thread. Its writers are its author and
+everyone who edited it. Its text is admitted when every writer has write access
+to the repository and none is a bot account, instrukt's own Apps included. Code
+checks that each time the text is used: an agent receives and acts on admitted
+text only, and a gate decision is recorded only from admitted text whose
+writers are all owners. A handle is the slug of a configured App
+(`project/instrukt/spec/feature/work/github-apps`).
 
-| Written on | How the input addresses an agent | Reaches |
+| Written on | How the admitted input addresses an agent | Reaches |
 | --- | --- | --- |
 | A todo's issue | Mentions the author App's handle | The todo's orchestrator |
 | A todo's issue | Anything else: the reviewer or project App's handle, or no handle | No agent |
@@ -323,9 +325,9 @@ no reply.
 Input that reaches the todo's orchestrator is handed over once, with its
 writers' GitHub identities: reading it again, also after a later edit, hands
 over nothing new. Delivering it to the orchestrator's session is the
-runner's (`project/instrukt/spec/domain/runner`). The orchestrator reads input
-as GitHub shows it when it acts. Lines beginning with `/instrukt` are ordinary
-comment text: no line is applied as a command.
+runner's (`project/instrukt/spec/domain/runner`). The orchestrator acts on the
+input's current text. Lines beginning with `/instrukt` are ordinary comment
+text: no line is applied as a command.
 
 The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write
@@ -334,15 +336,17 @@ access alone makes no one an owner.
 What an addressed comment says — an approval, a change request, a change of
 intent, a question or steering — is read by the orchestrator, which acts on it
 and answers on GitHub where the comment was written
-(`general/principle/intelligence-boundaries`). The orchestrator records an
-approval or change request from such a comment only when that comment was
-handed to it and every writer of the text it records is an owner. Whether an
-approval concerns the gate's current evidence is the orchestrator's judgment,
-made before it records it. An approval of evidence that has since changed, and
-a decision in text a non-owner helped write, are answered on GitHub and
-recorded as nothing. What a recorded decision retains and binds is
-`project/instrukt/spec/feature/work/approvals`'s. It stands with the words it
-was given in when its comment is later edited or deleted.
+(`general/principle/intelligence-boundaries`). Whether a comment is an approval
+or a change request, and whether an approval concerns the gate's current
+evidence, is the orchestrator's judgment, made before it records the decision;
+whether the decision's text is admitted from owners alone is code's. An
+approval of evidence that has since changed, and a decision in text a non-owner
+helped write, are answered on GitHub and recorded as nothing. What a recorded
+approval retains and binds is `project/instrukt/spec/feature/work/approvals`'s.
+A recorded change request retains its gate, the gate's evidence then, the
+source comment, its writer's GitHub identity and the words it was given in.
+A recorded approval or change request stands with the words it was given in
+when its comment is later edited or deleted.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
