@@ -149,6 +149,23 @@ this document can declare — connectors with each kind's setup, MCP servers,
 members, profiles — with its contract. `instrukt secrets set|generate --company
 <name>` write that home's secrets file.
 
+<!-- planned:project-and-company-listing -->
+### Listing
+
+`instrukt company list` lists the companies on this computer: each folder
+under `~/.instrukt/companies/` that holds a company (The home), by its key,
+with its home. It reads only this computer's companies folder, contacts no
+other computer or service and writes nothing. A folder that is not a company
+is not listed as one; validation names it. A computer with no companies lists
+none and succeeds.
+
+The listing is the platform admin's: the operator, and an agent session acting
+for the operator, list the companies from any working directory on the
+computer. A session working for one company's people is refused, naming that
+the listing is the operator's, because a company's agents reach no other
+company (`project/instrukt/spec/feature/runner/company-containers`).
+<!-- /planned:project-and-company-listing -->
+
 ### Secrets
 
 A `${NAME}` reference in a company home's settings resolves only from that
@@ -297,6 +314,18 @@ When their agent adds the company by its key
 Then the computer holds the company's home as the checkout of that repository, ready as a project like any other with no step taken by hand
 And nothing of the repository on GitHub is changed
 ```
+
+<!-- planned:project-and-company-listing -->
+### UC-CH7: See which companies are on a computer
+
+```gherkin
+Given an operator runs work for several companies on one computer
+When they ask which companies are on the computer
+Then they see each company by its key with its home
+And nothing on the computer or elsewhere has changed
+But a folder that holds no valid company settings is not listed as a company
+```
+<!-- /planned:project-and-company-listing -->
 
 ## Known caveats
 
