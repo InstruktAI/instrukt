@@ -161,9 +161,9 @@ none and succeeds.
 
 The listing is the platform admin's: the operator, and an agent session acting
 for the operator, list the companies from any working directory on the
-computer. A session working for one company's people is refused, naming that
-the listing is the operator's, because a company's agents reach no other
-company (`project/instrukt/spec/feature/runner/company-containers`).
+computer. A session bound to a company, as its recorded assignment shows, is
+refused, naming that the listing is the operator's
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 <!-- /planned:project-and-company-listing -->
 
 ### Secrets
