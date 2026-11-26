@@ -25,12 +25,22 @@ there. A todo enters it when it is created here.
 
 Reflection carries the record one way, to GitHub. A committed write is
 reflected when GitHub is reachable; failure to reflect does not undo it. The
+<!-- planned-change:github-mention-todo-agent -->
 record distinguishes reflection still pending from reflection GitHub
 confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
 are the controls people exercise there (Approvals and change requests; GitHub
 hold label and output labels), each applied to the record as that control's
 own change.
+<!-- change:github-mention-todo-agent -->
+record distinguishes reflection still pending from reflection GitHub
+confirmed; local success does not claim remote completion. Nothing read from
+GitHub replaces the record or any part of it. What instrukt takes from GitHub
+are the comments people address to its agents (Comments addressed to
+instrukt) and the hold label (GitHub hold label and output labels); a
+decision an agent records from an addressed comment, and a hold, are each
+applied to the record as their own change.
+<!-- /planned-change:github-mention-todo-agent -->
 
 GitHub is required, rather than a selectable surface: it is where the people
 working on a todo find it, discuss it and decide on it.
@@ -69,10 +79,18 @@ short prefix of the current evidence digest. Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
 
+<!-- planned-change:github-mention-todo-agent -->
 The issue's conversation belongs to the people working on the todo. It holds
 their comments, their `/instrukt` commands and instrukt's short replies to
 those commands. Reflection adds no comment that carries the record, at any
 revision. Comments posted before this contract held stay as they are.
+<!-- change:github-mention-todo-agent -->
+The issue's conversation belongs to the people working on the todo. It holds
+their comments and the agents' answers to the comments that addressed them
+(Comments addressed to instrukt). Reflection adds no comment that carries the
+record, at any revision. Comments posted before this contract held stay as
+they are.
+<!-- /planned-change:github-mention-todo-agent -->
 
 The GitHub project board and its views are the developer's cockpit. With todos
 enabled, instrukt sets them up and repairs them automatically, without an opt-in.
@@ -248,6 +266,7 @@ version of the record before writing, and nothing on GitHub makes a todo
 refuse commands. A mutation spanning several todos commits locally in one
 transaction and is reflected per item, not atomically.
 
+<!-- planned-change:github-mention-todo-agent -->
 Inbound approvals and change requests are accepted only from logins in the
 project layer’s `github.approvers` with write access to the repository. An
 approver comments on the todo's issue:
@@ -275,9 +294,64 @@ creates another notice. The decision stamp retains its source comment
 identity in the record. Its confirmation reply is retained with acceptance and
 retried separately. A source-comment marker reconciles a reply whose posting
 acknowledgement was lost, so confirmation retry changes no work fact.
+<!-- change:github-mention-todo-agent -->
+### Comments addressed to instrukt
+
+This section states, once, which input people write on GitHub reaches which
+agent. Input is a comment, a native pull-request review (its body and its inline
+diff comments) or a reply in a review thread. It reaches an agent only when its
+author has write access to the repository and is not a bot account, instrukt's
+own Apps included. A handle is the configured App's slug
+(`project/instrukt/spec/feature/work/github-apps`, App inventory and role
+selection). A todo's issue and pull request here are those of a todo that is
+active or held.
+
+| Written on | How the input addresses an agent | Reaches |
+| --- | --- | --- |
+| A todo's issue | Mentions the author App's handle | The todo's orchestrator |
+| A todo's issue | Anything else: the reviewer or project App's handle, or no handle | No agent |
+| A todo's pull request | Mentions the author App's handle | The todo's orchestrator |
+| A todo's pull request | Anything else: the reviewer or project App's handle, or no handle | No agent |
+| Any other issue or pull request, an iceboxed todo's and a structural holder's included | Anything | No agent |
+
+Input that reaches no agent changes no record. A person without write access
+whose input addresses an agent the way a row names receives one fixed reply,
+on that issue or pull request, that the agent answers project collaborators
+only. Code posts it and no model reads their input. They receive it once per
+issue or pull request, however often they write there. A bot account receives
+no reply.
+
+Input that reaches the todo's orchestrator reaches it with its author's GitHub
+identity, also when no orchestrator holds the todo's claim at that moment and
+while the todo is held, and it reaches it once: reading it again, also after
+an edit, delivers nothing new. The orchestrator reads input as GitHub shows it
+when it acts. Its delivery is recorded before any runtime input; failed
+delivery retains its cause and retries under
+`project/instrukt/spec/feature/runner/session-continuity`. Lines beginning
+with `/instrukt` are ordinary comment text: no line is applied as a command.
+
+The project's owners are the people who hold GitHub's admin role on the
+repository and the logins the project layer lists in `github.approvers`. Write
+access alone makes no one an owner.
+
+What an addressed comment says — an approval, a change request, a change of
+intent, a question or steering — is read by the orchestrator, which acts on it
+and answers on GitHub where the comment was written
+(`general/principle/intelligence-boundaries`). An approval or change request
+the orchestrator records from such a comment carries the comment and its words
+as its source and the commenter's GitHub identity as its attribution
+(`project/instrukt/spec/feature/work/approvals`), and is admitted only when that
+comment reached the orchestrator and its author is an owner. An approval binds
+the gate's current evidence. Whether the owner approved that evidence is the
+orchestrator's judgment, made before it records the approval; an approval of
+evidence that has since changed is answered on GitHub and recorded as nothing.
+A recorded approval or change request stands with the words it was given in
+when its comment is later edited or deleted.
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
 
+<!-- planned-change:github-mention-todo-agent -->
 `hold` is the one inbound control label. Adding it on the todo's issue by a
 collaborator with repository write access sets the todo's dispatch hold, with
 generated reason `held from GitHub by <login>`, GitHub actor, source and time.
@@ -287,6 +361,17 @@ the claim, artifacts, prerequisites or work already running. Structural holders
 keep their existing no-hold rule. Label actions from a login without write
 access change no work record; unlike approval commands, authorized hold changes
 need no membership in `github.approvers`.
+<!-- change:github-mention-todo-agent -->
+`hold` is the one inbound control label. Adding it on the todo's issue by a
+collaborator with repository write access sets the todo's dispatch hold, with
+generated reason `held from GitHub by <login>`, GitHub actor, source and time.
+Removing it by a collaborator with write access releases the current dispatch
+hold and attributes that release to the removing login. Neither action changes
+the claim, artifacts, prerequisites or work already running. Structural holders
+keep their existing no-hold rule. Label actions from a login without write
+access change no work record; unlike approving a gate, authorized hold changes
+need no owner (Comments addressed to instrukt).
+<!-- /planned-change:github-mention-todo-agent -->
 
 Reading the issue reads attributable label changes and applies each accepted
 change once, in source order, retaining its GitHub action identity. Applied
@@ -388,6 +473,7 @@ version is followed by the artifact's next version as usual.
 
 ### UC-GR7: A todo whose claim moves to a developer's computer is current when work starts
 
+<!-- planned-change:github-mention-todo-agent -->
 ### UC-GR8: Continue preparation after a GitHub decision
 
 ```gherkin
@@ -399,6 +485,23 @@ But when there is no live orchestrator
 Then only the record changes and the next pickup or deliberate start continues from it
 And replaying that comment creates no second decision notice
 ```
+<!-- change:github-mention-todo-agent -->
+### UC-GR8: Continue preparation after a GitHub decision
+
+```gherkin
+Given a developer has a current reviewed approval gate on a todo's GitHub issue
+When an owner mentions the todo's agent there and approves or requests changes in their own words
+Then the approval is recorded with the owner's GitHub attribution and words and bound to the current evidence
+And a change request is recorded with the same attribution and the work responds to it
+And reading that comment again records no second decision
+But when the evidence changed since what the owner approved
+Then no approval is recorded and the owner is told on the issue
+But when a collaborator who is not an owner approves
+Then no approval is recorded
+But when the owner later edits or deletes that comment
+Then the recorded decision stands with the words it was given in
+```
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### UC-GR9: Control a todo's hold from its GitHub issue
 
@@ -437,6 +540,7 @@ Then instrukt sets up the board and it stays private
 And their todos appear on it with their record status
 ```
 
+<!-- planned-change:github-mention-todo-agent -->
 ### UC-GR13: Discuss a todo on its issue
 
 ```gherkin
@@ -445,6 +549,16 @@ When the developer and collaborators discuss the todo on its issue
 Then the conversation holds their comments, their instrukt commands and the replies to those commands
 And the recorded progress adds no comment to it
 ```
+<!-- change:github-mention-todo-agent -->
+### UC-GR13: Discuss a todo on its issue
+
+```gherkin
+Given a developer's todo is reflected to GitHub while agents keep recording progress on it
+When the developer and collaborators discuss the todo on its issue
+Then the conversation holds their comments and the agents' answers to the comments that addressed them
+And the recorded progress adds no comment to it
+```
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### UC-GR14: Read a build review on the todo's pull request
 
@@ -470,6 +584,24 @@ But when the branch on GitHub has moved where the todo's branch cannot follow it
 Then the branch on GitHub is left as it is
 And the developer is told why the todo's commits are not on GitHub
 ```
+
+<!-- planned:github-mention-todo-agent -->
+### UC-GR17: Ask or steer a todo's agent by mentioning it on GitHub
+
+```gherkin
+Given a developer's todo is reflected to GitHub with its issue and its pull request
+When a collaborator with write access mentions the todo's agent in a comment on either
+Then the todo's agent receives the comment with that collaborator's GitHub identity, also while no agent is working on the todo
+And the collaborator is answered where they wrote
+But when the comment does not mention the todo's agent
+Then the todo's agent does not receive it
+But when a person without write access mentions the todo's agent
+Then no agent receives the comment and the todo's record is unchanged
+And that person is told once on that issue or pull request that the agent answers project collaborators only
+But when a bot account writes the comment
+Then no agent receives it, nothing answers it and the todo's record is unchanged
+```
+<!-- /planned:github-mention-todo-agent -->
 
 ## Known caveats
 
