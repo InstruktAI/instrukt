@@ -299,12 +299,11 @@ acknowledgement was lost, so confirmation retry changes no work fact.
 
 This section states, once, which input people write on GitHub reaches which
 agent. Input is a comment, a native pull-request review (its body and its inline
-diff comments) or a reply in a review thread. It reaches an agent only when its
-author has write access to the repository and is not a bot account, instrukt's
-own Apps included. A handle is the configured App's slug
-(`project/instrukt/spec/feature/work/github-apps`, App inventory and role
-selection). A todo's issue and pull request here are those of a todo that is
-active or held.
+diff comments) or a reply in a review thread, read as GitHub shows it. Its
+writers are its author and everyone who edited it. It reaches an agent only
+when every writer has write access to the repository and none is a bot
+account, instrukt's own Apps included. A handle is the slug of a configured
+App (`project/instrukt/spec/feature/work/github-apps`).
 
 | Written on | How the input addresses an agent | Reaches |
 | --- | --- | --- |
@@ -312,7 +311,7 @@ active or held.
 | A todo's issue | Anything else: the reviewer or project App's handle, or no handle | No agent |
 | A todo's pull request | Mentions the author App's handle | The todo's orchestrator |
 | A todo's pull request | Anything else: the reviewer or project App's handle, or no handle | No agent |
-| Any other issue or pull request, an iceboxed todo's and a structural holder's included | Anything | No agent |
+| Any other issue or pull request, a structural holder's included | Anything | No agent |
 
 Input that reaches no agent changes no record. A person without write access
 whose input addresses an agent the way a row names receives one fixed reply,
@@ -321,14 +320,12 @@ only. Code posts it and no model reads their input. They receive it once per
 issue or pull request, however often they write there. A bot account receives
 no reply.
 
-Input that reaches the todo's orchestrator reaches it with its author's GitHub
-identity, also when no orchestrator holds the todo's claim at that moment and
-while the todo is held, and it reaches it once: reading it again, also after
-an edit, delivers nothing new. The orchestrator reads input as GitHub shows it
-when it acts. Its delivery is recorded before any runtime input; failed
-delivery retains its cause and retries under
-`project/instrukt/spec/feature/runner/session-continuity`. Lines beginning
-with `/instrukt` are ordinary comment text: no line is applied as a command.
+Input that reaches the todo's orchestrator is handed over once, with its
+writers' GitHub identities: reading it again, also after a later edit, hands
+over nothing new. Delivering it to the orchestrator's session is the
+runner's (`project/instrukt/spec/domain/runner`). The orchestrator reads input
+as GitHub shows it when it acts. Lines beginning with `/instrukt` are ordinary
+comment text: no line is applied as a command.
 
 The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write
@@ -337,16 +334,15 @@ access alone makes no one an owner.
 What an addressed comment says — an approval, a change request, a change of
 intent, a question or steering — is read by the orchestrator, which acts on it
 and answers on GitHub where the comment was written
-(`general/principle/intelligence-boundaries`). An approval or change request
-the orchestrator records from such a comment carries the comment and its words
-as its source and the commenter's GitHub identity as its attribution
-(`project/instrukt/spec/feature/work/approvals`), and is admitted only when that
-comment reached the orchestrator and its author is an owner. An approval binds
-the gate's current evidence. Whether the owner approved that evidence is the
-orchestrator's judgment, made before it records the approval; an approval of
-evidence that has since changed is answered on GitHub and recorded as nothing.
-A recorded approval or change request stands with the words it was given in
-when its comment is later edited or deleted.
+(`general/principle/intelligence-boundaries`). The orchestrator records an
+approval or change request from such a comment only when that comment was
+handed to it and every writer of the text it records is an owner. Whether an
+approval concerns the gate's current evidence is the orchestrator's judgment,
+made before it records it. An approval of evidence that has since changed, and
+a decision in text a non-owner helped write, are answered on GitHub and
+recorded as nothing. What a recorded decision retains and binds is
+`project/instrukt/spec/feature/work/approvals`'s. It stands with the words it
+was given in when its comment is later edited or deleted.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
@@ -492,11 +488,11 @@ And replaying that comment creates no second decision notice
 Given a developer has a current reviewed approval gate on a todo's GitHub issue
 When an owner mentions the todo's agent there and approves or requests changes in their own words
 Then the approval is recorded with the owner's GitHub attribution and words and bound to the current evidence
-And a change request is recorded with the same attribution and the work responds to it
+And a change request is recorded with the same attribution
 And reading that comment again records no second decision
 But when the evidence changed since what the owner approved
 Then no approval is recorded and the owner is told on the issue
-But when a collaborator who is not an owner approves
+But when a collaborator who is not an owner approves, or edits the owner's comment
 Then no approval is recorded
 But when the owner later edits or deletes that comment
 Then the recorded decision stands with the words it was given in
@@ -591,7 +587,7 @@ And the developer is told why the todo's commits are not on GitHub
 ```gherkin
 Given a developer's todo is reflected to GitHub with its issue and its pull request
 When a collaborator with write access mentions the todo's agent in a comment on either
-Then the todo's agent receives the comment with that collaborator's GitHub identity, also while no agent is working on the todo
+Then the todo's agent receives the comment with that collaborator's GitHub identity
 And the collaborator is answered where they wrote
 But when the comment does not mention the todo's agent
 Then the todo's agent does not receive it

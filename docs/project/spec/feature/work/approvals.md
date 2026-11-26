@@ -19,11 +19,19 @@ Work records approval stamps and their evidence; gate requirements, escalation,
 task-authorization checks and preparation routing belong to
 `project/instrukt/spec/feature/workflow/preparation`.
 
+<!-- planned-change:github-mention-todo-agent -->
 | Approval source | Attribution retained |
 | --- | --- |
 | Human action on GitHub | The identity GitHub reports for that action and the approved evidence. |
 | Human statement in a session | The session (runtime and id), recorded by that session’s agent, and the approved evidence; no guessed GitHub identity. |
 | Peer approval | The peer session, reasoning and approved evidence, explicitly marked as peer approval. |
+<!-- change:github-mention-todo-agent -->
+| Approval source | Attribution retained |
+| --- | --- |
+| Human action on GitHub | The identity GitHub reports for that action, the words it was given in and the approved evidence. |
+| Human statement in a session | The session (runtime and id), recorded by that session’s agent, and the approved evidence; no guessed GitHub identity. |
+| Peer approval | The peer session, reasoning and approved evidence, explicitly marked as peer approval. |
+<!-- /planned-change:github-mention-todo-agent -->
 
 Approval binds the current artifact; changing it leaves the old approval stale.
 The evidence and provenance envelope belongs to
