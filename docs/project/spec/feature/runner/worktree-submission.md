@@ -69,12 +69,9 @@ Lifecycle transitions:
 - **Query:** Runner worktree reclamation reads active submissions per project
   (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 - **Retirement:** Runner worktree reclamation retires an active submission once
-  remote canonical main contains its submitted `head` and either (a) the
-  submitted worktree and local branch are mechanically removed (or already
-  absent), or (b) the worktree has moved to newer commits, switched to another
-  branch, or become detached, or the submitted branch holds commits beyond the
-  submitted `head` (retiring the merged submission while leaving the remaining
-  worktree and branch untouched).
+  remote canonical main contains its submitted `head` under the post-merge
+  cleanup and retirement rules of
+  `project/instrukt/spec/feature/runner/worktree-reclamation`.
 
 ### Event emission and neutrality
 
@@ -83,8 +80,8 @@ the submission facts to the runner's durable event log
 (`project/instrukt/spec/feature/runner/event-envelope`,
 `project/instrukt/spec/feature/runner/event-transport`). When `modules.events`
 is disabled on the project, the durable submission fact and local event log
-entry are still recorded while transport and standing-agent activation wait on
-`modules.events` enablement
+entry are still recorded while subscriptions for that project remain inert and
+produce no standing-agent activation while `modules.events` is off
 (`project/instrukt/spec/feature/runner/event-activation`).
 
 `instrukt repo submit` performs no workflow policing and no merge-readiness
@@ -109,10 +106,7 @@ Then the submission is refused and nothing is recorded or emitted
 
 - Submitting records the exact `HEAD` commit present at invocation time. Later
   commits made in the same worktree are not part of that submission until
-  submitted again (which supersedes the prior submission for that worktree).
-- When `modules.events` is disabled on a project, `instrukt repo submit` still
-  records the submission fact locally and appends the event to the local log,
-  but standing-agent delivery waits until `modules.events` is enabled.
+  submitted again.
 
 ## See Also
 

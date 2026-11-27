@@ -140,26 +140,32 @@ worktree reclamation or removal.
   for every considered project — regardless of whether `regenerable` is
   declared or admitted
   (`project/instrukt/spec/feature/configuration/layered-configuration`) — once
-  remote canonical main contains the submitted `head`:
-  - The runner mechanically removes the ad-hoc worktree only when it still has
-    the submitted branch checked out at the merged `head`, the working tree is
-    clean and unlocked, and the runner observes no session with an active turn
+  remote canonical main contains the submitted `head`, the runner acts
+  worktree-first and then evaluates the local branch:
+  - **Worktree removal:** when the submitted worktree still exists at its
+    recorded path and still has the submitted branch checked out at the merged
+    `head`, the runner mechanically removes it only if the working tree is
+    clean and unlocked and the runner observes no session with an active turn
     running in it (failing safe by leaving the worktree untouched when
-    active-turn state cannot be observed).
-  - The runner deletes the local submitted branch only when it holds no commits
-    beyond the submitted `head` and is not checked out in another worktree; a
-    branch that holds newer commits or is checked out elsewhere stays untouched.
-  - A worktree or local branch already removed manually before the runner ticks
-    counts as removed.
-  - **Submission retirement vs. owed retry:** once the worktree and local
-    branch are removed (or already absent), or once the worktree has moved to
-    newer commits, switched to another branch, or become detached (or the
-    submitted branch has moved beyond the merged `head`), the runner retires
-    the merged submission record (`project/instrukt/spec/feature/runner/worktree-submission`)
-    while leaving any moved or advanced worktree/branch untouched. A merged
-    worktree still on the submitted branch at the merged `head` that is
-    temporarily dirty, locked, active, or runtime-unobservable stays untouched
-    and owed for retry on a later invocation.
+    active-turn state cannot be observed). A worktree that is already absent
+    counts as removed; a worktree that has moved to newer commits, switched to
+    another branch, or become detached is left untouched.
+  - **Local branch deletion:** after the worktree step, the runner deletes the
+    local submitted branch only when it holds no commits beyond the submitted
+    `head` and is not checked out in any worktree. A branch already absent
+    counts as removed; a branch that holds commits beyond the submitted `head`
+    or is checked out in any worktree stays untouched.
+  - **Submission retirement vs. owed retry:** the submission stays untouched
+    and owed for retry on a later invocation while the submitted worktree still
+    has the submitted branch checked out at the merged `head` and is
+    temporarily dirty, locked, active, or runtime-unobservable (or when a
+    removal or deletion attempt fails transiently). In every other post-merge
+    state — once the worktree is removed or already absent, or once the
+    worktree has moved to newer commits, switched to another branch, or become
+    detached (including when an unadvanced local submitted branch is left
+    untouched because it is checked out in another worktree, or deleted because
+    it is checked out in no worktree) — the runner retires the merged
+    submission record (`project/instrukt/spec/feature/runner/worktree-submission`).
 <!-- /planned:ad-hoc-worktree-submission -->
 
 ### Reclaiming on request
@@ -252,12 +258,12 @@ But a waiting worktree with newer commits, a switched branch, uncommitted change
 ```gherkin
 Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
 And the worktree still has the submitted branch checked out at that merged commit, is clean and unlocked, and has no active turn running in it
-And the local submitted branch holds no commits beyond the merged commit and is not checked out elsewhere
+And the local submitted branch holds no commits beyond the merged commit and is not checked out in any remaining worktree
 When the runner reclaims on that computer
 Then the ad-hoc worktree is removed, its local branch is deleted, and the submission record is retired
 And no agent session took part in the removal
 But a submitted worktree with newer commits, a switched or detached branch, uncommitted changes, a lock, an active running turn, or unobservable runtime state is left untouched
-And a local submitted branch with commits beyond the merged commit or checked out elsewhere is not deleted
+And a local submitted branch with commits beyond the merged commit or checked out in any worktree is not deleted
 ```
 <!-- /planned:ad-hoc-worktree-submission -->
 
