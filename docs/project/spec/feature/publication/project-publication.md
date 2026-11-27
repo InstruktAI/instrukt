@@ -212,15 +212,6 @@ commits, and its index entries without a source. Retraction touches nothing anot
 those are written whole by every sync that publishes them and never removed
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
-<!-- planned:project-third-party-and-global-research -->
-When a project that previously published third-party documentation under the
-retired flat `~/.instrukt/docs/third-party/` store syncs again, its
-third-party files are written into `~/.instrukt/docs/project/<slug>/third-party/…`
-and its own prior flat files are retracted cleanly. Legacy flat third-party
-files and index entries owned by other projects remain intact until each of
-those projects next syncs.
-<!-- /planned:project-third-party-and-global-research -->
-
 ### Failure
 
 A sync that fails after it started writing leaves the project's previous
@@ -347,6 +338,7 @@ When the leftover can be removed again and publication runs
 Then the leftover is gone
 ```
 
+<!-- planned-change:project-third-party-and-global-research -->
 ### UC-PUB9: A developer who names a domain after a reserved name is told why it is refused
 
 ```gherkin
@@ -356,6 +348,17 @@ Then publication is refused and names the domain's directory
 And it says that general and project are reserved and no domain may take them
 And the previously published documentation is unchanged
 ```
+<!-- change:project-third-party-and-global-research -->
+### UC-PUB9: A developer who names a domain after a reserved name is told why it is refused
+
+```gherkin
+Given a developer's project that commits a domain named general, project, or third-party
+When publication runs for the project
+Then publication is refused and names the domain's directory
+And it says that general, project, and third-party are reserved and no domain may take them
+And the previously published documentation is unchanged
+```
+<!-- /planned-change:project-third-party-and-global-research -->
 
 <!-- planned:project-third-party-and-global-research -->
 ### UC-PUB10: Projects publish third-party documentation independently without colliding
@@ -365,10 +368,7 @@ Given a developer has two projects on one computer that each commit third-party 
 When publication runs for each project in turn
 Then both publications succeed without a duplicate-id refusal
 And the documentation index holds each project's third-party entries under its own project ownership
-And each project's third-party files are stored under its own project store without overwriting the other project's files
-When a project that previously published third-party entries in the retired flat third-party store publishes again
-Then its third-party entries move into its own project store and its old flat files are removed
-And another project's remaining flat third-party entries stay intact
+And the published corpus keeps each project's third-party documentation isolated from the other project's
 ```
 <!-- /planned:project-third-party-and-global-research -->
 
