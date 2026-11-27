@@ -40,8 +40,8 @@ confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
 are the comments people address to its agents (Comments addressed to
 instrukt) and the hold label (GitHub hold label and output labels); a
-decision or an unfreeze an agent applies from an addressed comment, and a
-hold, are each applied to the record as their own change.
+decision an agent records from an addressed comment, and a hold, are each
+applied to the record as their own change.
 <!-- /planned-change:github-mention-todo-agent -->
 
 GitHub is required, rather than a selectable surface: it is where the people
@@ -305,26 +305,31 @@ diff comments) or a reply in a review thread. Its writers are its author and
 everyone who edited it. Its text is admitted when every writer has write access
 to the repository and none is a bot account, instrukt's own Apps included. Code
 checks that each time the text is used: an agent receives and acts on admitted
-text only, and an owner's act — a gate decision or an unfreeze — is applied
-only from admitted text whose writers are all owners. A handle is the slug of a configured App
+text only, and a gate decision is recorded only from admitted text whose
+writers are all owners. A handle is the slug of a configured App
 (`project/instrukt/spec/feature/work/github-apps`).
 
-| Written on | How the admitted input addresses an agent | Reaches |
+| Written on | How the admitted input addresses an agent | Outcome |
 | --- | --- | --- |
-| A todo's issue | Mentions the author App's handle | The todo's orchestrator |
-| A todo's issue | Anything else: the reviewer or project App's handle, or no handle | No agent |
-| A todo's pull request | Mentions the author App's handle | The todo's orchestrator |
-| A todo's pull request | Anything else: the reviewer or project App's handle, or no handle | No agent |
-| Any other issue or pull request, a structural holder's included | Anything | No agent |
+| An active, unheld todo's issue or pull request | Mentions the author App's handle | Handed to the todo's orchestrator |
+| A held todo's issue or pull request | Mentions the author App's handle | No agent; the held reply |
+| An iceboxed todo's issue or pull request | Mentions the author App's handle | No agent; the icebox reply |
+| A structural holder's issue | Mentions the author App's handle | No agent; the parent-group reply |
+| A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No agent |
+| Any other issue or pull request | Anything | No agent |
 
-Input that reaches no agent changes no record. A person without write access
-whose input addresses an agent the way a row names receives one fixed reply,
-on that issue or pull request, that the agent answers project collaborators
-only. Code posts it and no model reads their input. They receive it once per
-issue or pull request, however often they write there. A bot account receives
-no reply.
+Input that reaches no agent changes no record. Code posts each fixed reply as
+the project App, and no model reads the input it answers. The held reply says
+the todo is on hold, with its recorded reason, and that removing the `hold`
+label resumes it; the icebox reply says the todo is parked in the icebox,
+outside active work; the parent-group reply says the issue is a parent group
+with no agent of its own and points to its child issues. A person without write
+access whose input mentions the author App's handle on a todo's or a structural
+holder's issue or pull request receives instead one fixed reply that the agent
+answers project collaborators only, once per issue or pull request, however
+often they write there. A bot account receives no reply.
 
-Input that reaches the todo's orchestrator is handed over once, with its
+Input handed to the todo's orchestrator is handed over once, with its
 writers' GitHub identities: reading it again, also after a later edit, hands
 over nothing new. Delivering it to the orchestrator's session is the
 runner's (`project/instrukt/spec/domain/runner`). The orchestrator acts on the
@@ -335,8 +340,8 @@ The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write
 access alone makes no one an owner.
 
-What an addressed comment says — an approval, a change request, a request to
-unfreeze, a change of intent, a question or steering — is read by the orchestrator, which acts on it
+What an addressed comment says — an approval, a change request, a change of
+intent, a question or steering — is read by the orchestrator, which acts on it
 and answers on GitHub where the comment was written
 (`general/principle/intelligence-boundaries`). Whether a comment is an approval
 or a change request, and whether an approval concerns the gate's current
@@ -349,17 +354,10 @@ A recorded change request retains its gate, the gate's evidence then, the
 source comment, its writer's GitHub identity and the words it was given in.
 A recorded approval or change request stands with the words it was given in
 when its comment is later edited or deleted.
-
-When an owner asks in an addressed comment to unfreeze an iceboxed todo, the
-orchestrator unfreezes it (`project/instrukt/spec/feature/work/todos`). Whether
-the comment asks for that is the orchestrator's judgment; whether its text is
-admitted from owners alone is code's. A request to unfreeze in text a non-owner
-helped write is answered on GitHub and changes nothing.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
 
-<!-- planned-change:github-mention-todo-agent -->
 `hold` is the one inbound control label. Adding it on the todo's issue by a
 collaborator with repository write access sets the todo's dispatch hold, with
 generated reason `held from GitHub by <login>`, GitHub actor, source and time.
@@ -369,17 +367,6 @@ the claim, artifacts, prerequisites or work already running. Structural holders
 keep their existing no-hold rule. Label actions from a login without write
 access change no work record; unlike approval commands, authorized hold changes
 need no membership in `github.approvers`.
-<!-- change:github-mention-todo-agent -->
-`hold` is the one inbound control label. Adding it on the todo's issue by a
-collaborator with repository write access sets the todo's dispatch hold, with
-generated reason `held from GitHub by <login>`, GitHub actor, source and time.
-Removing it by a collaborator with write access releases the current dispatch
-hold and attributes that release to the removing login. Neither action changes
-the claim, artifacts, prerequisites or work already running. Structural holders
-keep their existing no-hold rule. Label actions from a login without write
-access change no work record; unlike approving a gate, authorized hold changes
-need no owner (Comments addressed to instrukt).
-<!-- /planned-change:github-mention-todo-agent -->
 
 Reading the issue reads attributable label changes and applies each accepted
 change once, in source order, retaining its GitHub action identity. Applied
@@ -602,20 +589,11 @@ Then nothing is handed to any agent
 But when a person without write access mentions the todo's agent
 Then nothing is handed to any agent and the todo's record is unchanged
 And that person is told once on that issue or pull request that the agent answers project collaborators only
+But when the todo is held or parked in the icebox
+Then nothing is handed to any agent
+And a fixed reply on the issue or pull request says so, with the hold's reason for a held todo
 But when a bot account writes the comment
 Then nothing is handed to any agent, nothing answers it and the todo's record is unchanged
-```
-<!-- /planned:github-mention-todo-agent -->
-
-<!-- planned:github-mention-todo-agent -->
-### UC-GR18: Bring a parked todo back by asking its agent on GitHub
-
-```gherkin
-Given a developer's todo is parked in the icebox and its issue is on GitHub
-When an owner asks the todo's agent in a comment on the issue to unfreeze the todo and that unfreeze is applied
-Then the todo returns to active consideration
-But when a collaborator who is not an owner wrote or edited that comment
-Then the todo stays parked
 ```
 <!-- /planned:github-mention-todo-agent -->
 
