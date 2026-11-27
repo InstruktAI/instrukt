@@ -38,8 +38,8 @@ confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
 are the comments people address to its agents (Comments addressed to
 instrukt) and the hold label (GitHub hold label and output labels); a
-decision an agent records from an addressed comment, and a hold, are each
-applied to the record as their own change.
+decision or an unfreeze an agent applies from an addressed comment, and a
+hold, are each applied to the record as their own change.
 <!-- /planned-change:github-mention-todo-agent -->
 
 GitHub is required, rather than a selectable surface: it is where the people
@@ -303,8 +303,8 @@ diff comments) or a reply in a review thread. Its writers are its author and
 everyone who edited it. Its text is admitted when every writer has write access
 to the repository and none is a bot account, instrukt's own Apps included. Code
 checks that each time the text is used: an agent receives and acts on admitted
-text only, and a gate decision is recorded only from admitted text whose
-writers are all owners. A handle is the slug of a configured App
+text only, and an owner's act — a gate decision or an unfreeze — is applied
+only from admitted text whose writers are all owners. A handle is the slug of a configured App
 (`project/instrukt/spec/feature/work/github-apps`).
 
 | Written on | How the admitted input addresses an agent | Reaches |
@@ -333,8 +333,8 @@ The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write
 access alone makes no one an owner.
 
-What an addressed comment says — an approval, a change request, a change of
-intent, a question or steering — is read by the orchestrator, which acts on it
+What an addressed comment says — an approval, a change request, a request to
+unfreeze, a change of intent, a question or steering — is read by the orchestrator, which acts on it
 and answers on GitHub where the comment was written
 (`general/principle/intelligence-boundaries`). Whether a comment is an approval
 or a change request, and whether an approval concerns the gate's current
@@ -347,6 +347,12 @@ A recorded change request retains its gate, the gate's evidence then, the
 source comment, its writer's GitHub identity and the words it was given in.
 A recorded approval or change request stands with the words it was given in
 when its comment is later edited or deleted.
+
+When an owner asks in an addressed comment to unfreeze an iceboxed todo, the
+orchestrator unfreezes it (`project/instrukt/spec/feature/work/todos`). Whether
+the comment asks for that is the orchestrator's judgment; whether its text is
+admitted from owners alone is code's. A request to unfreeze in text a non-owner
+helped write is answered on GitHub and changes nothing.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
@@ -600,6 +606,19 @@ Then no agent receives the comment and the todo's record is unchanged
 And that person is told once on that issue or pull request that the agent answers project collaborators only
 But when a bot account writes the comment
 Then no agent receives it, nothing answers it and the todo's record is unchanged
+```
+<!-- /planned:github-mention-todo-agent -->
+
+<!-- planned:github-mention-todo-agent -->
+### UC-GR18: Bring a parked todo back by asking its agent on GitHub
+
+```gherkin
+Given a developer's todo is parked in the icebox and its issue is on GitHub
+When an owner mentions the todo's agent on the issue and asks it to unfreeze the todo
+Then the todo returns to active consideration
+And the owner is answered on the issue
+But when a collaborator who is not an owner asks, or edits the owner's comment
+Then the todo stays parked and the request is answered on the issue
 ```
 <!-- /planned:github-mention-todo-agent -->
 
