@@ -49,6 +49,7 @@ IDs reports each of them.
   declares. Outside any project the view holds the published positions only.
 - **Filters** (each only narrows):
 
+<!-- planned-change:project-third-party-and-global-research -->
   | Filter | Effect |
   | --- | --- |
   | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets and third-party docs drop out; an unknown domain fails non-zero, naming the valid domains |
@@ -75,6 +76,66 @@ IDs reports each of them.
   third-party section when requested, a closing line directing the caller to
   `instrukt docs get` with the ids of interest, and a note explaining the
   pending suffixes and the `--target` view.
+<!-- change:project-third-party-and-global-research -->
+  | Filter | Effect |
+  | --- | --- |
+  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets and third-party docs drop out; an unknown domain fails non-zero, naming the valid domains |
+  | `--areas <t,…>` | only these taxonomy types |
+  | `--third-party` | lists only third-party docs (never taxonomy snippets), defaulting to the caller's current project or honoring `--project <slug>` when given |
+  | `--research` | scans global research locations live on demand (explore docs, ingested repo research, and unindexed local clones); mutually exclusive with taxonomy filters |
+  | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`) |
+  | `--project <slug>` | lists only that project's snippets, or with `--third-party`, only that project's third-party docs |
+
+- **Source:** a listing that names a position opens with that position's
+  source, read from publication state, which records the publishing checkout
+  per position: the absolute path of the position's folder in the checkout it
+  was published from, the published commit, and the repository's remote URL
+  (`none` when the repository has no remote). `--domain <x>` opens with the
+  source of each named domain (`docs/domain/<x>/`, or `docs/general/` for
+  `general`); `--project <slug>`, and the project section of the default view,
+  opens with the project's source, its `docs/project/` folder in the
+  project's source checkout; `--third-party` opens with the selected project's
+  `docs/third-party/` source line. This is where the documentation is changed;
+  retrieval reads the committed published store, not this source path.
+- **Entry line:** `<id>: <description>`, followed by `(delivered by: <slugs>)`
+  for a pending snippet and `(superseded by: <slugs>)` for a live snippet with
+  pending material. Entries are ordered by taxonomy (principle, concept,
+  policy, procedure, design, spec, adr), then scope, then id.
+- **Shape:** a header naming the available filters, the entries, a closing
+  line directing the caller to `instrukt docs get` with the ids of interest,
+  and a note explaining the pending suffixes and the `--target` view. With
+  `--third-party`, the listing contains only the selected project's
+  third-party entries (opening with its `docs/third-party/` source line) and
+  closes with a one-line footer pointing to `instrukt docs index --research`.
+<!-- /planned-change:project-third-party-and-global-research -->
+
+<!-- planned:project-third-party-and-global-research -->
+### Research catalog
+
+`instrukt docs index --research` scans the home's global research directories
+live on demand with zero configuration and no generated index file:
+
+- **Locations scanned:**
+  - `~/.instrukt/explore/` — global cross-project exploration reports
+    (`general/spec/exploration-home`).
+  - `~/.instrukt/git/<host>/<owner>/<repo>/` — durable ingested repository
+    research (`index.md`, `history.md`, and repo-scoped notes).
+  - `~/.instrukt/cache/git/<host>/<owner>/<repo>` — the single fixed,
+    predictable location for external repository clones across every computer,
+    with no configuration override. Global research, exploration reports, and
+    external repository clones never live inside any local project repository.
+- **Output sections:**
+  1. **Explore docs** — topic, title or description, last-modified date, and
+     absolute path.
+  2. **Ingested repo research** — `<host>/<owner>/<repo>`, `index.md` and
+     `history.md` paths, last-modified date, and `[local clone: <path>]` when
+     present under `~/.instrukt/cache/git/` or `[no local clone]` otherwise.
+  3. **Unindexed local clones** — repositories present under
+     `~/.instrukt/cache/git/` without an `index.md` yet so existing checkouts
+     are reused rather than re-cloned.
+- **Cross-pointer:** closes with a one-line footer pointing back to
+  `instrukt docs index --third-party`.
+<!-- /planned:project-third-party-and-global-research -->
 
 ### Pending documentation source
 
@@ -87,6 +148,7 @@ IDs reports each of them.
   id of another project is read from any location; no project flag is needed.
 - An unknown id prints an error naming it and exits non-zero; known ids in the
   same call are not rendered.
+<!-- planned-change:project-third-party-and-global-research -->
 - Each rendered snippet is a header block (id, type, domain, scope,
   description, source) followed by its body. `source` is the absolute path of
   the snippet's file in the checkout it was published from (for a project
@@ -104,6 +166,35 @@ IDs reports each of them.
 - A live snippet with pending material, read without `--target`, is followed
   by a notice naming the owning slugs and how to read their view.
 - A third-party id renders its body; required-read resolution does not apply.
+<!-- change:project-third-party-and-global-research -->
+- Each rendered snippet is a header block (id, type, domain, scope,
+  description, source) followed by its body. `source` is the absolute path of
+  the snippet's file in the checkout it was published from (for a project
+  snippet, its file in its project): the file to edit to change it. The output
+  header lists the required reads that were not loaded and must have been read
+  at least once: a snippet read by its id, a bare-domain read by its domain
+  name with `instrukt docs get --domain <x>`.
+- Required reads are resolved transitively, by id. A project snippet's
+  required reads follow its own project's snippets and published snippets
+  only.
+- A snippet's required reads are listed in the order the snippet declares
+  them.
+- A withheld snippet's required reads are not named.
+- A live snippet with pending material, read without `--target`, is followed
+  by a notice naming the owning slugs and how to read their view.
+- A third-party id resolves strictly within project scope — the project the
+  caller stands in by default, or the project named by `--project <slug>` —
+  and renders its body without required-read resolution. Its header always
+  carries `scope: project`, includes `project: <slug>`, and sets `source` to
+  `<checkout>/docs/<id>.md` in the owning project's publishing checkout (never
+  `scope: global`, even for the project that owns `docs/general/`). Existing
+  legacy flat third-party entries published by sibling projects that have not
+  yet re-synced remain readable under their owning project's scope. When a
+  requested `third-party/…` id is absent in the active project (or outside any
+  project without `--project`) but published by one or more other projects,
+  `get` refuses with an unambiguous hint naming those projects and
+  `--project <slug>`.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Closure
 
@@ -296,12 +387,53 @@ And the rendered agent instructions carry the same plain-id references
 And other Markdown links and code examples remain as authored
 ```
 
+<!-- planned:project-third-party-and-global-research -->
+### UC-DR10: An agent lists a project's third-party documentation without flooding its context
+
+```gherkin
+Given a developer's computer has published doctrine and multiple projects with their own third-party documentation
+When an agent acting for the developer lists third-party documentation from inside one project
+Then it receives only that project's third-party entries and no taxonomy snippets
+And the listing opens with that project's third-party source provenance
+And the listing closes with a pointer to discover global research
+When the agent lists third-party documentation naming another project explicitly
+Then it receives only that named project's third-party entries with its source provenance
+```
+
+### UC-DR11: An agent reads a third-party document in project scope
+
+```gherkin
+Given two projects on a developer's computer each publish third-party documentation, including overlapping upstream parties
+When an agent acting for the developer reads a third-party document from inside one project
+Then it receives that project's version with project scope, the owning project's name, and the file's path in that project's checkout
+When the agent requests a third-party document that is absent in its current project but published by other projects
+Then the read is refused with an unambiguous hint naming the projects that publish it and how to select one explicitly
+When the agent reads that third-party document naming one of those projects explicitly
+Then it receives that named project's version with its project scope and checkout source path
+```
+
+### UC-DR12: An agent discovers global exploration reports, ingested repository research, and local clones before going online
+
+```gherkin
+Given a developer's home contains global exploration reports, ingested repository research (some with local clones in the fixed clone cache and some without), and an unindexed local clone in the fixed clone cache
+When an agent acting for the developer lists global research
+Then it receives the exploration reports with their topic, title or description, last-modified date, and path
+And it receives the ingested repository research with its repository identity, artifact paths, last-modified date, and whether a local clone is present
+And it receives the unindexed local clones so existing checkouts are reused rather than re-cloned
+And the listing closes with a pointer back to project third-party documentation
+```
+<!-- /planned:project-third-party-and-global-research -->
+
 ## Known caveats
 
 - UC-DR5 and UC-DR6 are retired: their goals are part of UC-DR2. Their ids are not reused.
 
 - The planned lens runs before configured values are resolved, so hidden content is never resolved.
+<!-- planned-change:project-third-party-and-global-research -->
 - `--project <slug>` lists only that project's snippets. An unknown slug lists nothing and says no such project has published.
+<!-- change:project-third-party-and-global-research -->
+- `--project <slug>` lists only that project's snippets, or only that project's third-party docs when combined with `--third-party`. An unknown slug lists nothing and says no such project has published.
+<!-- /planned-change:project-third-party-and-global-research -->
 - A missing published project file makes `get` name the project and missing
   store path and direct the caller to republish from that project; it never
   falls back to the primary worktree.
