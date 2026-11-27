@@ -35,11 +35,21 @@ everything a forced one did.
   it stands in the project's primary worktree. Invoked from a linked worktree,
   sync publishes the same canonical main. Uncommitted and unmerged changes are
   never published.
+<!-- planned-change:project-third-party-and-global-research -->
 - **Which positions.** What the committed tree holds decides what the project
   publishes: `docs/general/` when it exists, and each directory
   `docs/domain/<x>/`, published as domain `<x>`. No setting declares them.
   `docs/project/` is published under `~/.instrukt/docs/project/<slug>/…`,
   where its ids remain `project/<slug>/…`.
+<!-- change:project-third-party-and-global-research -->
+- **Which positions.** What the committed tree holds decides what the project
+  publishes: `docs/general/` when it exists, and each directory
+  `docs/domain/<x>/`, published as domain `<x>`. No setting declares them.
+  `docs/project/` is published under `~/.instrukt/docs/project/<slug>/…`,
+  where its ids remain `project/<slug>/…`, and `docs/third-party/` is
+  published under `~/.instrukt/docs/project/<slug>/third-party/…`, where its
+  ids remain `third-party/<party>/…` scoped to that project alone.
+<!-- /planned-change:project-third-party-and-global-research -->
 - **Configuration first.** Before publishing, sync brings both configuration
   layers to the current schema version before any refusal or publication
   (`project/instrukt/spec/domain/configuration`).
@@ -69,6 +79,7 @@ everything a forced one did.
 
 ### What a sync writes
 
+<!-- planned-change:project-third-party-and-global-research -->
 | Output | Where | Content |
 | --- | --- | --- |
 | `general` | `~/.instrukt/docs/general/` | the snippets of `docs/general/`, published raw, with its `index.yaml` and `schema.yaml` when present |
@@ -83,6 +94,23 @@ everything a forced one did.
 | Editor schemas and modelines | the project's primary worktree | `project/instrukt/spec/feature/publication/editor-schemas` |
 | Publication state | `~/.instrukt/state/publication/` | the project's published commit and checkout path; no record of the files a sync wrote outside the home |
 | Eval fingerprint | `~/.instrukt/state/eval-fingerprint/` | digest associated with the published commit; `project/instrukt/spec/feature/publication/eval-fingerprint` |
+<!-- change:project-third-party-and-global-research -->
+| Output | Where | Content |
+| --- | --- | --- |
+| `general` | `~/.instrukt/docs/general/` | the snippets of `docs/general/`, published raw, with its `index.yaml` and `schema.yaml` when present |
+| Domains | `~/.instrukt/docs/<x>/` | for each `docs/domain/<x>/`: its snippets, published raw, with its `index.yaml` and `schema.yaml` when present |
+| Workflow flavor | `~/.instrukt/docs/<x>/workflow/` | the owning project's `docs/domain/<x>/workflow/` definitions, actions and templates, copied with the domain and retracted by the same owner rules; not snippet index entries |
+| Claims | the ownership record under `~/.instrukt/state/publication/` | the project as owner of each position it publishes |
+| Compressed units | the home, with the position they belong to | the committed compressed units of each published position (`project/instrukt/spec/feature/publication/compressed-units`) |
+| Published entries | the global index `~/.instrukt/state/index.yaml` | one entry per published snippet, owned by the project, carrying the snippet's lineage digests (`project/instrukt/spec/feature/publication/compressed-units`) |
+| Project position and entries | `~/.instrukt/docs/project/<slug>/…` and the global index | committed `docs/project/` content, including pending companions and its position files; entries owned by that project, ids `project/<slug>/…`, resolving to published files with source checkout provenance |
+| Third-party docs and entries | `~/.instrukt/docs/project/<slug>/third-party/…` and the global index | committed `docs/third-party/` content; entries owned by that project, ids `third-party/<party>/…`, isolated per project so multiple projects may document the same upstream party without colliding |
+| Global agent files | the homes of the configured agent runtimes | only from the owner of `docs/general/` (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| Uncompressed global copies | the home, where no agent runtime loads them | only from the owner of `docs/general/` (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| Editor schemas and modelines | the project's primary worktree | `project/instrukt/spec/feature/publication/editor-schemas` |
+| Publication state | `~/.instrukt/state/publication/` | the project's published commit and checkout path; no record of the files a sync wrote outside the home |
+| Eval fingerprint | `~/.instrukt/state/eval-fingerprint/` | digest associated with the published commit; `project/instrukt/spec/feature/publication/eval-fingerprint` |
+<!-- /planned-change:project-third-party-and-global-research -->
 
 - Snippets are published raw: their `@config` directives resolve when they are
   read (`project/instrukt/spec/domain/docs`). The global agent files
@@ -132,6 +160,7 @@ the project's new entries against the entries that remain, adds them, writes
 the result to a temporary file and renames it into place. Entries and claims
 of other projects are carried over unchanged.
 
+<!-- planned-change:project-third-party-and-global-research -->
 | Refusal | Condition | Outcome |
 | --- | --- | --- |
 | Reserved name | a directory `docs/domain/general/`, `docs/domain/project/` or `docs/domain/third-party/` | sync refused, naming the directory and the rule that `general` and `project` are reserved, `third-party` keeps its special case, and no domain may take them |
@@ -143,6 +172,23 @@ records no published commit, and exits non-zero. A position becomes free to
 claim once its owner's
 sync retracts it. No name is reserved beyond `general` and `project`, besides
 `third-party`'s existing special case, and no claim is curated.
+<!-- change:project-third-party-and-global-research -->
+| Refusal | Condition | Outcome |
+| --- | --- | --- |
+| Reserved name | a directory `docs/domain/general/`, `docs/domain/project/` or `docs/domain/third-party/` | sync refused, naming the directory and the rule that `general`, `project`, and `third-party` are reserved and no domain may take them |
+| Position owned by another project | `docs/general/`, or a `docs/domain/<x>/`, already claimed on this computer by another project | sync refused, naming the position and its current owner |
+| Duplicate id | a new snippet entry's id is already held by another project's snippet entry | sync refused, naming the id and its owner |
+
+Third-party documentation ids are scoped to their owning project, so two
+projects independently publishing the same `third-party/<party>/…` id never
+collide on duplicate id.
+
+After configuration migration, a refused sync changes no publication output,
+records no published commit, and exits non-zero. A position becomes free to
+claim once its owner's
+sync retracts it. No name is reserved beyond `general`, `project`, and
+`third-party`, and no claim is curated.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### What publication renders and refuses by
 
@@ -165,6 +211,15 @@ or moved within a published position, the compressed units it no longer
 commits, and its index entries without a source. Retraction touches nothing another project owns, and no global agent file:
 those are written whole by every sync that publishes them and never removed
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+
+<!-- planned:project-third-party-and-global-research -->
+When a project that previously published third-party documentation under the
+retired flat `~/.instrukt/docs/third-party/` store syncs again, its
+third-party files are written into `~/.instrukt/docs/project/<slug>/third-party/…`
+and its own prior flat files are retracted cleanly. Legacy flat third-party
+files and index entries owned by other projects remain intact until each of
+those projects next syncs.
+<!-- /planned:project-third-party-and-global-research -->
 
 ### Failure
 
@@ -301,6 +356,21 @@ Then publication is refused and names the domain's directory
 And it says that general and project are reserved and no domain may take them
 And the previously published documentation is unchanged
 ```
+
+<!-- planned:project-third-party-and-global-research -->
+### UC-PUB10: Projects publish third-party documentation independently without colliding
+
+```gherkin
+Given a developer has two projects on one computer that each commit third-party documentation for the same upstream party and document name
+When publication runs for each project in turn
+Then both publications succeed without a duplicate-id refusal
+And the documentation index holds each project's third-party entries under its own project ownership
+And each project's third-party files are stored under its own project store without overwriting the other project's files
+When a project that previously published third-party entries in the retired flat third-party store publishes again
+Then its third-party entries move into its own project store and its old flat files are removed
+And another project's remaining flat third-party entries stay intact
+```
+<!-- /planned:project-third-party-and-global-research -->
 
 ## Known caveats
 
