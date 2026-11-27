@@ -5,6 +5,7 @@ description: Disk held by todo worktrees is reclaimed by instrukt itself — a p
 
 ## What it is
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 Worktree reclamation returns the disk a todo's worktree holds once that disk
 no longer serves work. The runner removes a project's declared regenerable
 output from an idle todo worktree and has a delivered todo's worktree
@@ -13,6 +14,17 @@ output with `instrukt repo reclaim`, which is how disk is returned while the
 todo's work is still under way. Every removal is instrukt's own mechanical
 work: no agent issues a deletion command and no agent runtime is asked to
 approve one.
+<!-- change:ad-hoc-worktree-submission -->
+Worktree reclamation returns the disk todo worktrees and submitted ad-hoc
+worktrees hold once that disk no longer serves work. The runner removes a
+project's declared regenerable output from idle todo worktrees and waiting
+submitted ad-hoc worktrees, has delivered todo worktrees released, and removes
+merged submitted ad-hoc worktrees and their branches; a session working a todo
+reclaims its own worktree's regenerable output with `instrukt repo reclaim`,
+which is how disk is returned while the todo's work is still under way. Every
+removal is instrukt's own mechanical work: no agent issues a deletion command
+and no agent runtime is asked to approve one.
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
 ## Canonical fields
 
@@ -27,12 +39,21 @@ its only source for what may be removed. A project that declares nothing has
 no regenerable output, and reclamation removes nothing from its worktrees
 short of a delivered worktree as a whole.
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 The declaration reclamation acts on is the one admitted for the project on
 that computer, from the project's own checkout. It applies alike to every
 todo worktree of the project there, whatever that worktree's branch holds. A
 declaration that reaches outside a checkout is a configuration finding at
 each point where configuration enters, and removes nothing
 (`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- change:ad-hoc-worktree-submission -->
+The declaration reclamation acts on is the one admitted for the project on
+that computer, from the project's own checkout. It applies alike to every
+todo worktree and submitted ad-hoc worktree of the project there, whatever
+that worktree's branch holds. A declaration that reaches outside a checkout is
+a configuration finding at each point where configuration enters, and removes
+nothing (`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
 In a worktree, a declared path is removed only where it is reached through
 that worktree's real directories and git ignores it there. A declared path
@@ -79,6 +100,34 @@ delivered worktree that stays is reclaimed as an idle one.
 A withdrawn todo's worktree is released by the withdrawal itself
 (`project/instrukt/spec/feature/work/todos`).
 
+<!-- planned:ad-hoc-worktree-submission -->
+### Submitted ad-hoc worktrees
+
+The runner extends mechanical reclamation to ad-hoc worktrees recorded through
+`project/instrukt/spec/feature/repository/worktree-submission` on the computer
+it runs on, for each considered project whose reclamation is admitted there.
+
+- **While waiting for integration:** while a submitted ad-hoc worktree's
+  submitted head is not yet contained in remote canonical main, if the worktree
+  is clean and no session has an active turn running in it, the runner reclaims
+  the project's declared regenerable output from it under the same
+  real-directory, git-ignored, staging-and-delete discipline applied to idle
+  todo worktrees. A waiting worktree with uncommitted changes or an active
+  running turn keeps its output.
+- **After merge into canonical main:** once remote canonical main contains the
+  submitted head commit, if the worktree's `HEAD` still equals that merged
+  commit, the working tree is clean and unlocked, and no session has an active
+  turn running in it, the runner mechanically removes the ad-hoc worktree,
+  deletes its branch, and retires the submission record.
+- **Safety preservation:** any submitted worktree whose `HEAD` has moved to
+  newer commits, that holds uncommitted changes, that is locked, or in which a
+  turn is actively running is left untouched; when active-turn state cannot be
+  observed from the runtime, the worktree is left untouched
+  (`general/principle/trust-and-guardrails`). A merged worktree whose `HEAD`
+  still matches the merged commit but is temporarily dirty, locked, or active
+  stays owed and is retried on a later invocation.
+<!-- /planned:ad-hoc-worktree-submission -->
+
 ### Reclaiming on request
 
 `instrukt repo reclaim` reclaims the regenerable output of the worktree the
@@ -104,11 +153,20 @@ assignment that would bind it.
 
 ### Mechanical work
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 Reclamation starts no agent session, sends no agent a message and emits no
 event. It keeps no record of its own: what is owed is read again on every
 runner invocation from the work record, git and the filesystem
 (`sdlc/policy/state-storage`). A removal that cannot complete changes nothing
 else and is retried on a later invocation.
+<!-- change:ad-hoc-worktree-submission -->
+Reclamation starts no agent session, sends no agent a message and emits no
+event. It keeps no reclamation record of its own: what is owed is read again on
+every runner invocation from the work record, submitted worktree records
+(`project/instrukt/spec/feature/repository/worktree-submission`), git, the
+runtime and the filesystem (`sdlc/policy/state-storage`). A removal that cannot
+complete changes nothing else and is retried on a later invocation.
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
 The runner's log names each worktree whose reclamation stays owed, with its
 cause, when that cause appears or changes. A delivered todo's remaining
@@ -142,11 +200,43 @@ But when no todo assignment binds the caller to a worktree
 Then the request is refused and names the assignment that would bind it
 ```
 
+<!-- planned:ad-hoc-worktree-submission -->
+### UC-WR3: Submitted ad-hoc worktrees release build output while waiting for integration
+
+```gherkin
+Given a developer's project declares its regenerable output
+And a clean ad-hoc worktree has been submitted for integration with no active turn running in it
+When the runner reclaims on that computer while the submitted commit awaits integration
+Then the declared output is gone from that worktree
+And the worktree remains at the same commit on the same branch, as clean as before
+And no agent session took part in the removal
+But a waiting worktree with uncommitted changes or an active running turn keeps its output
+```
+
+### UC-WR4: Merged submitted ad-hoc worktrees and branches are removed mechanically
+
+```gherkin
+Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+And the worktree is still at that merged commit, clean, unlocked, and has no active turn running in it
+When the runner reclaims on that computer
+Then the ad-hoc worktree is removed, its branch is deleted, and the submission record is retired
+And no agent session took part in the removal
+But a submitted worktree with newer commits, uncommitted changes, a lock, or an active running turn is left untouched
+```
+<!-- /planned:ad-hoc-worktree-submission -->
+
 ## Known caveats
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 - Checkouts no todo assignment records — ad hoc worktrees, clones, review
   copies, temporary homes and scratch directories — are not reclaimed; their
   creator removes them (`general/policy/shared-machine-resources`).
+<!-- change:ad-hoc-worktree-submission -->
+- Checkouts neither a todo assignment nor a worktree submission records —
+  unsubmitted ad hoc worktrees, clones, review copies, temporary homes and
+  scratch directories — are not reclaimed; their creator removes them
+  (`general/policy/shared-machine-resources`).
+<!-- /planned-change:ad-hoc-worktree-submission -->
 - Reclaimed output is rebuilt by the next build in that worktree, so work that
   returns to an idle worktree, or continues after a reclamation on request,
   pays a full build.
@@ -167,5 +257,11 @@ Then the request is refused and names the assignment that would bind it
 
 ## See Also
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
+<!-- change:ad-hoc-worktree-submission -->
+- [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/repository/worktree-submission](../repository/worktree-submission.md)
+- [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
+<!-- /planned-change:ad-hoc-worktree-submission -->
