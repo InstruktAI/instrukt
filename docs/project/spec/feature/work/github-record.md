@@ -23,9 +23,9 @@ The work record is the work tables of this computer's state database
 for the todos it holds: reads and writes of a todo use it, and a write commits
 there. A todo enters it when it is created here.
 
+<!-- planned-change:github-mention-todo-agent -->
 Reflection carries the record one way, to GitHub. A committed write is
 reflected when GitHub is reachable; failure to reflect does not undo it. The
-<!-- planned-change:github-mention-todo-agent -->
 record distinguishes reflection still pending from reflection GitHub
 confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
@@ -33,6 +33,8 @@ are the controls people exercise there (Approvals and change requests; GitHub
 hold label and output labels), each applied to the record as that control's
 own change.
 <!-- change:github-mention-todo-agent -->
+Reflection carries the record one way, to GitHub. A committed write is
+reflected when GitHub is reachable; failure to reflect does not undo it. The
 record distinguishes reflection still pending from reflection GitHub
 confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
@@ -496,14 +498,11 @@ And replaying that comment creates no second decision notice
 
 ```gherkin
 Given a developer has a current reviewed approval gate on a todo's GitHub issue
-When an owner mentions the todo's agent there and approves or requests changes in their own words
-Then the approval is recorded with the owner's GitHub attribution and words and bound to the current evidence
-And a change request is recorded with the same attribution
+When an owner approves or requests changes in a comment addressed to the todo's agent and that decision is recorded
+Then the decision carries the owner's GitHub identity, the comment and the words they wrote
 And reading that comment again records no second decision
-But when the evidence changed since what the owner approved
-Then no approval is recorded and the owner is told on the issue
-But when a collaborator who is not an owner approves, or edits the owner's comment
-Then no approval is recorded
+But when a collaborator who is not an owner wrote or edited that comment
+Then no decision is recorded from it
 But when the owner later edits or deletes that comment
 Then the recorded decision stands with the words it was given in
 ```
@@ -597,15 +596,14 @@ And the developer is told why the todo's commits are not on GitHub
 ```gherkin
 Given a developer's todo is reflected to GitHub with its issue and its pull request
 When a collaborator with write access mentions the todo's agent in a comment on either
-Then the todo's agent receives the comment with that collaborator's GitHub identity
-And the collaborator is answered where they wrote
+Then the comment is handed to the todo's agent once, with that collaborator's GitHub identity
 But when the comment does not mention the todo's agent
-Then the todo's agent does not receive it
+Then nothing is handed to any agent
 But when a person without write access mentions the todo's agent
-Then no agent receives the comment and the todo's record is unchanged
+Then nothing is handed to any agent and the todo's record is unchanged
 And that person is told once on that issue or pull request that the agent answers project collaborators only
 But when a bot account writes the comment
-Then no agent receives it, nothing answers it and the todo's record is unchanged
+Then nothing is handed to any agent, nothing answers it and the todo's record is unchanged
 ```
 <!-- /planned:github-mention-todo-agent -->
 
@@ -614,11 +612,10 @@ Then no agent receives it, nothing answers it and the todo's record is unchanged
 
 ```gherkin
 Given a developer's todo is parked in the icebox and its issue is on GitHub
-When an owner mentions the todo's agent on the issue and asks it to unfreeze the todo
+When an owner asks the todo's agent in a comment on the issue to unfreeze the todo and that unfreeze is applied
 Then the todo returns to active consideration
-And the owner is answered on the issue
-But when a collaborator who is not an owner asks, or edits the owner's comment
-Then the todo stays parked and the request is answered on the issue
+But when a collaborator who is not an owner wrote or edited that comment
+Then the todo stays parked
 ```
 <!-- /planned:github-mention-todo-agent -->
 
