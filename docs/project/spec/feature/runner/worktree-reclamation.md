@@ -30,6 +30,7 @@ and no agent runtime is asked to approve one.
 
 ### Regenerable output
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 Regenerable output is what a project declares under `regenerable` in the
 project layer of its configuration, as rebuilt from its committed sources:
 paths inside a checkout of that project
@@ -38,6 +39,17 @@ runner knows no language, build tool or directory name: the declaration is
 its only source for what may be removed. A project that declares nothing has
 no regenerable output, and reclamation removes nothing from its worktrees
 short of a delivered worktree as a whole.
+<!-- change:ad-hoc-worktree-submission -->
+Regenerable output is what a project declares under `regenerable` in the
+project layer of its configuration, as rebuilt from its committed sources:
+paths inside a checkout of that project
+(`project/instrukt/spec/feature/configuration/layered-configuration`). The
+runner knows no language, build tool or directory name: the declaration is
+its only source for what may be removed. A project that declares nothing has
+no regenerable output, and reclamation removes nothing from its worktrees
+short of a delivered todo worktree or a merged submitted ad-hoc worktree as a
+whole.
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
 <!-- planned-change:ad-hoc-worktree-submission -->
 The declaration reclamation acts on is the one admitted for the project on
@@ -104,28 +116,50 @@ A withdrawn todo's worktree is released by the withdrawal itself
 ### Submitted ad-hoc worktrees
 
 The runner extends mechanical reclamation to ad-hoc worktrees recorded through
-`project/instrukt/spec/feature/repository/worktree-submission` on the computer
-it runs on, for each considered project whose reclamation is admitted there.
+`project/instrukt/spec/feature/runner/worktree-submission` on the computer it
+runs on, for each considered project. Todo-owned worktrees remain governed
+exclusively by workflow standing and work's attempt-free and delivered-release
+contracts (`project/instrukt/spec/domain/workflow`,
+`project/instrukt/spec/feature/work/todos`) and never enter submitted ad-hoc
+worktree reclamation or removal.
 
-- **While waiting for integration:** while a submitted ad-hoc worktree's
-  submitted head is not yet contained in remote canonical main, if the worktree
-  is clean and no session has an active turn running in it, the runner reclaims
-  the project's declared regenerable output from it under the same
+- **While waiting for integration (declared regenerable output only):** for a
+  considered project whose `regenerable` declaration is admitted and non-empty
+  (`project/instrukt/spec/feature/configuration/layered-configuration`), while
+  an active submission's `head` is not yet contained in remote canonical main,
+  the runner reclaims the project's declared regenerable output from the
+  submitted worktree when the worktree still has the submitted branch checked
+  out at the submitted `head`, the working tree is clean, and the runner
+  observes no session with an active turn running in it — using the same
   real-directory, git-ignored, staging-and-delete discipline applied to idle
-  todo worktrees. A waiting worktree with uncommitted changes or an active
-  running turn keeps its output.
-- **After merge into canonical main:** once remote canonical main contains the
-  submitted head commit, if the worktree's `HEAD` still equals that merged
-  commit, the working tree is clean and unlocked, and no session has an active
-  turn running in it, the runner mechanically removes the ad-hoc worktree,
-  deletes its branch, and retires the submission record.
-- **Safety preservation:** any submitted worktree whose `HEAD` has moved to
-  newer commits, that holds uncommitted changes, that is locked, or in which a
-  turn is actively running is left untouched; when active-turn state cannot be
-  observed from the runtime, the worktree is left untouched
-  (`general/principle/trust-and-guardrails`). A merged worktree whose `HEAD`
-  still matches the merged commit but is temporarily dirty, locked, or active
-  stays owed and is retried on a later invocation.
+  todo worktrees. A waiting worktree whose branch or `HEAD` moved, that holds
+  uncommitted changes, that has an active running turn, or whose active-turn
+  state cannot be observed from the runtime keeps its output
+  (`general/principle/trust-and-guardrails`).
+- **After merge into canonical main (whole worktree, branch, and retirement):**
+  for every considered project — regardless of whether `regenerable` is
+  declared or admitted
+  (`project/instrukt/spec/feature/configuration/layered-configuration`) — once
+  remote canonical main contains the submitted `head`:
+  - The runner mechanically removes the ad-hoc worktree only when it still has
+    the submitted branch checked out at the merged `head`, the working tree is
+    clean and unlocked, and the runner observes no session with an active turn
+    running in it (failing safe by leaving the worktree untouched when
+    active-turn state cannot be observed).
+  - The runner deletes the local submitted branch only when it holds no commits
+    beyond the submitted `head` and is not checked out in another worktree; a
+    branch that holds newer commits or is checked out elsewhere stays untouched.
+  - A worktree or local branch already removed manually before the runner ticks
+    counts as removed.
+  - **Submission retirement vs. owed retry:** once the worktree and local
+    branch are removed (or already absent), or once the worktree has moved to
+    newer commits, switched to another branch, or become detached (or the
+    submitted branch has moved beyond the merged `head`), the runner retires
+    the merged submission record (`project/instrukt/spec/feature/runner/worktree-submission`)
+    while leaving any moved or advanced worktree/branch untouched. A merged
+    worktree still on the submitted branch at the merged `head` that is
+    temporarily dirty, locked, active, or runtime-unobservable stays untouched
+    and owed for retry on a later invocation.
 <!-- /planned:ad-hoc-worktree-submission -->
 
 ### Reclaiming on request
@@ -162,9 +196,9 @@ else and is retried on a later invocation.
 <!-- change:ad-hoc-worktree-submission -->
 Reclamation starts no agent session, sends no agent a message and emits no
 event. It keeps no reclamation record of its own: what is owed is read again on
-every runner invocation from the work record, submitted worktree records
-(`project/instrukt/spec/feature/repository/worktree-submission`), git, the
-runtime and the filesystem (`sdlc/policy/state-storage`). A removal that cannot
+every runner invocation from the work record, active worktree submissions
+(`project/instrukt/spec/feature/runner/worktree-submission`), git, the runtime
+and the filesystem (`sdlc/policy/state-storage`). A removal that cannot
 complete changes nothing else and is retried on a later invocation.
 <!-- /planned-change:ad-hoc-worktree-submission -->
 
@@ -205,23 +239,25 @@ Then the request is refused and names the assignment that would bind it
 
 ```gherkin
 Given a developer's project declares its regenerable output
-And a clean ad-hoc worktree has been submitted for integration with no active turn running in it
+And a clean ad-hoc worktree has been submitted for integration and remains on that branch at the submitted head with no active turn running in it
 When the runner reclaims on that computer while the submitted commit awaits integration
 Then the declared output is gone from that worktree
 And the worktree remains at the same commit on the same branch, as clean as before
 And no agent session took part in the removal
-But a waiting worktree with uncommitted changes or an active running turn keeps its output
+But a waiting worktree with newer commits, a switched branch, uncommitted changes, an active running turn, or unobservable runtime state keeps its output
 ```
 
 ### UC-WR4: Merged submitted ad-hoc worktrees and branches are removed mechanically
 
 ```gherkin
 Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
-And the worktree is still at that merged commit, clean, unlocked, and has no active turn running in it
+And the worktree still has the submitted branch checked out at that merged commit, is clean and unlocked, and has no active turn running in it
+And the local submitted branch holds no commits beyond the merged commit and is not checked out elsewhere
 When the runner reclaims on that computer
-Then the ad-hoc worktree is removed, its branch is deleted, and the submission record is retired
+Then the ad-hoc worktree is removed, its local branch is deleted, and the submission record is retired
 And no agent session took part in the removal
-But a submitted worktree with newer commits, uncommitted changes, a lock, or an active running turn is left untouched
+But a submitted worktree with newer commits, a switched or detached branch, uncommitted changes, a lock, an active running turn, or unobservable runtime state is left untouched
+And a local submitted branch with commits beyond the merged commit or checked out elsewhere is not deleted
 ```
 <!-- /planned:ad-hoc-worktree-submission -->
 
@@ -262,6 +298,6 @@ But a submitted worktree with newer commits, uncommitted changes, a lock, or an 
 - [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
 <!-- change:ad-hoc-worktree-submission -->
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
-- [project/instrukt/spec/feature/repository/worktree-submission](../repository/worktree-submission.md)
+- [project/instrukt/spec/feature/runner/worktree-submission](worktree-submission.md)
 - [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
 <!-- /planned-change:ad-hoc-worktree-submission -->
