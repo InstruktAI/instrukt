@@ -86,7 +86,6 @@ Gates (all required):
 
 5. **Research complete (when applicable)**
    - Third-party tools, libraries, or integrations have been researched.
-   - Research findings are indexed as third-party docs (global or project).
    - Sources are authoritative and documented in the findings.
    - If no third-party dependencies exist, this gate is automatically satisfied.
    - Triggered when the change introduces or modifies third-party tooling/integrations.
