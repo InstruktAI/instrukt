@@ -21,8 +21,7 @@ use super::_source::Committed;
 use super::PublicationError;
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::docs::{
-    self, CompanyReference, Corpus, Directive, Lens, Position, PositionIndex, RefTarget, Reference,
-    View,
+    self, CompanyReference, Corpus, Directive, Lens, Position, RefTarget, Reference, View,
 };
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
@@ -692,16 +691,13 @@ fn position_rest(path: &str) -> Option<&str> {
 pub(super) struct RepositorySources {
     /// Each source, in traversal order, once.
     pub sources: Vec<Source>,
-    /// Each domain snippet the view holds, visible through the lens, by
-    /// its path: its unit is orphaned only when the snippet no longer
-    /// exists, and current or stale otherwise.
-    pub domain_snippets: BTreeMap<String, Option<Source>>,
+    /// Every visible source by path, including those outside compression
+    /// scope: matching-digest content checks also apply to their units.
+    pub by_path: BTreeMap<String, Source>,
 }
 
-/// The sources of the repository in `view`, read through `lens`: the
-/// closure of `docs/general/index.yaml`'s `expanded` and `agents` ids, of
-/// `docs/project/index.yaml`'s `expanded` ids, and of a company index's
-/// `expanded` documents, restricted to delivered sources the view holds.
+/// The sources selected by each position's compression scope in `view`,
+/// read through `lens`, or the company adapter's expanded documents.
 pub(super) fn repository_sources(
     view: &Committed,
     lens: Lens<'_>,
@@ -719,8 +715,11 @@ pub(super) fn repository_sources(
             }
         }
         return Ok(RepositorySources {
+            by_path: sources
+                .iter()
+                .map(|source| (source.path.clone(), source.clone()))
+                .collect(),
             sources,
-            domain_snippets: BTreeMap::new(),
         });
     }
     let project = match root {
@@ -729,126 +728,47 @@ pub(super) fn repository_sources(
     };
     let corpus = Corpus::from_sources(project.clone(), None, view.doc_sources());
     let (held, _reserved) = super::_tree::held_positions(view);
-    let mut walk = Walk {
-        view,
-        corpus: &corpus,
-        lens,
-        project: project.as_ref(),
-        held: held.into_iter().collect(),
-        seen: BTreeSet::new(),
-        domains: BTreeSet::new(),
-        sources: Vec::new(),
-    };
-    if let Some(PositionIndex::General(general)) =
-        super::_sync::committed_index(view, &Position::General)?
-    {
-        walk.expand(&general.expanded)?;
-        for ids in general.agents.values() {
-            walk.expand(ids)?;
+    let positions = held
+        .iter()
+        .map(Position::of_domain)
+        .chain(std::iter::once(Position::Project));
+    let mut selected = Vec::new();
+    for position in positions {
+        if let Some(index) = super::_sync::committed_index(view, &position)? {
+            selected.extend(
+                index
+                    .compression()
+                    .in_scope_ids(&position, &index, &corpus, lens),
+            );
         }
     }
-    if project.is_some()
-        && let Some(index) = super::_sync::committed_index(view, &Position::Project)?
-    {
-        walk.expand(index.expanded())?;
-    }
-    let mut domain_snippets = BTreeMap::new();
-    for snippet in corpus.snippets() {
-        let path = snippet.path().display().to_string();
-        if !path.starts_with("docs/domain/") {
-            continue;
-        }
-        let source = match snippet.view(lens) {
-            View::Visible { version, body } => Some(Source::snippet(
+    let by_path: BTreeMap<String, Source> = corpus
+        .snippets()
+        .iter()
+        .filter_map(|snippet| {
+            let View::Visible { version, body } = snippet.view(lens) else {
+                return None;
+            };
+            let path = snippet.path().display().to_string();
+            let source = Source::snippet(
                 snippet.id(),
                 &path,
                 version.body(),
                 &body,
                 lens,
                 project.as_ref(),
-            )),
-            View::Withheld { .. } | View::Retired => None,
-        };
-        domain_snippets.insert(path, source);
-    }
-    Ok(RepositorySources {
-        sources: walk.sources,
-        domain_snippets,
-    })
-}
-
-/// The closure walk of [`repository_sources`].
-struct Walk<'a> {
-    view: &'a Committed,
-    corpus: &'a Corpus,
-    lens: Lens<'a>,
-    project: Option<&'a ProjectSlug>,
-    held: BTreeSet<DomainName>,
-    seen: BTreeSet<SnippetId>,
-    domains: BTreeSet<DomainName>,
-    sources: Vec<Source>,
-}
-
-impl Walk<'_> {
-    fn expand(&mut self, ids: &[SnippetId]) -> Result<(), PublicationError> {
-        for id in ids {
-            self.follow(id)?;
-        }
-        Ok(())
-    }
-
-    /// `id` after its required reads, once, when the view holds it and the
-    /// lens shows it; a bare-domain read as that domain's `expanded` set.
-    fn follow(&mut self, id: &SnippetId) -> Result<(), PublicationError> {
-        if !self.seen.insert(id.clone()) || !self.holds(id) {
-            return Ok(());
-        }
-        let Some(snippet) = self.corpus.snippet(id) else {
-            return Ok(());
-        };
-        let View::Visible { version, body } = snippet.view(self.lens) else {
-            return Ok(());
-        };
-        for read in docs::lens_required_reads(version.body(), self.lens, self.project) {
-            match read.target {
-                Some(RefTarget::Snippet(nested)) => self.follow(&nested)?,
-                Some(RefTarget::Domain(domain)) => {
-                    if self.held.contains(&domain)
-                        && self.domains.insert(domain.clone())
-                        && let Some(index) =
-                            super::_sync::committed_index(self.view, &Position::of_domain(&domain))?
-                    {
-                        self.expand(index.expanded())?;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let path = snippet.path().display().to_string();
-        self.sources.push(Source::snippet(
-            id,
-            &path,
-            version.body(),
-            &body,
-            self.lens,
-            self.project,
-        ));
-        Ok(())
-    }
-
-    /// Whether the view holds `id`'s position, as the committed rendering
-    /// decides it.
-    fn holds(&self, id: &SnippetId) -> bool {
-        match id.domain() {
-            Some(domain) => self.held.contains(&domain),
-            None => self.project.is_some_and(|project| {
-                id.as_str()
-                    .strip_prefix("project/")
-                    .and_then(|rest| rest.split_once('/'))
-                    .is_some_and(|(slug, _)| slug == project.as_str())
-            }),
-        }
-    }
+            );
+            Some((path, source))
+        })
+        .collect();
+    let sources = selected
+        .iter()
+        .filter_map(|id| {
+            let path = corpus.snippet(id)?.path().display().to_string();
+            by_path.get(&path).cloned()
+        })
+        .collect();
+    Ok(RepositorySources { sources, by_path })
 }
 
 /// What the inspection of a repository's units names
@@ -861,11 +781,8 @@ pub struct UnitsReport {
     pub stale: Vec<UnitWork>,
     /// Each source without a unit, in traversal order.
     pub missing: Vec<UnitWork>,
-    /// Each orphaned unit, by path: one whose source no longer exists, or
-    /// whose `general`, project or company source no entrypoint index of
-    /// the repository inlines. A domain snippet's unit is orphaned only
-    /// when the snippet no longer exists, since another repository's
-    /// always-on selection may inline it.
+    /// Each finding-free unit whose source is absent or outside its
+    /// position's compression scope, by path.
     pub orphaned: Vec<String>,
     /// Each finding the inspection can establish from the checkout, once.
     pub findings: Vec<UnitFinding>,
@@ -912,10 +829,7 @@ impl UnitsReport {
 /// The inspection of the units of the repository in `view`, its sources
 /// read through `lens`. Reads the view alone and writes nothing.
 pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, PublicationError> {
-    let RepositorySources {
-        sources,
-        domain_snippets,
-    } = repository_sources(view, lens)?;
+    let RepositorySources { sources, by_path } = repository_sources(view, lens)?;
     let units = RepositoryUnits::of(view);
     let mut report = UnitsReport::default();
     let mut findings: BTreeSet<UnitFinding> = BTreeSet::new();
@@ -943,16 +857,39 @@ pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, P
             continue;
         }
         let source_path = format!("docs/{}", &file[PLACE.len() + 1..]);
-        match domain_snippets.get(&source_path) {
-            Some(Some(source)) => note(units.decide(source), source, &mut report),
-            Some(None) => {}
-            None => report.orphaned.push(file),
+        let found = match (units.read(&source_path), by_path.get(&source_path)) {
+            (Some(read), Some(source)) => match decide(Some(read), source) {
+                Decision::Prose(Fallback::Findings(found)) => found,
+                _ => Vec::new(),
+            },
+            (Some(Err(finding)), None) => vec![finding],
+            _ => Vec::new(),
+        };
+        if found.is_empty() {
+            report.orphaned.push(file);
+        } else {
+            findings.extend(found);
         }
     }
     report.orphaned.sort();
     findings.extend(units.link_findings());
     findings.extend(reserved_folders(view));
     report.findings = findings.into_iter().collect();
+    let unaffected = |unit: &str| {
+        let source = unit
+            .strip_prefix(&format!("{PLACE}/"))
+            .map(|rel| format!("docs/{rel}"));
+        !report.findings.iter().any(|finding| {
+            let at = Path::new(&finding.path);
+            Path::new(unit).starts_with(at)
+                || source
+                    .as_ref()
+                    .is_some_and(|source| Path::new(source).starts_with(at))
+        })
+    };
+    report.stale.retain(|work| unaffected(&work.unit));
+    report.missing.retain(|work| unaffected(&work.unit));
+    report.orphaned.retain(|path| unaffected(path));
     Ok(report)
 }
 
@@ -1083,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn a_domain_snippets_unit_is_orphaned_only_once_the_snippet_is_gone() {
+    fn a_domain_unit_without_a_selecting_index_is_orphaned() {
         let text = policy("Gamma", "Do gamma.");
         let compressed = unit(&source_digest(&prose(&text)), "- do gamma\n");
         let view = tree(
@@ -1096,8 +1033,36 @@ mod tests {
         );
         assert_eq!(
             inspected(&view).orphaned,
-            ["docs/_compressed/domain/sdlc/policy/gone.md"]
+            [
+                "docs/_compressed/domain/sdlc/policy/gamma.md",
+                "docs/_compressed/domain/sdlc/policy/gone.md"
+            ]
         );
+    }
+
+    #[test]
+    fn a_matching_out_of_scope_unit_retains_its_content_findings() {
+        let text = policy("Alpha", "Do alpha.");
+        let compressed = unit(
+            &source_digest(&prose(&text)),
+            "<!-- @exec: do-something -->\n",
+        );
+        let view = tree(
+            &[],
+            &[
+                ("docs/general/policy/alpha.md", &text),
+                ("docs/_compressed/general/policy/alpha.md", &compressed),
+            ],
+        );
+        let report = inspected(&view);
+        assert!(matches!(
+            report.findings.as_slice(),
+            [UnitFinding {
+                kind: UnitFindingKind::ForbiddenDirective { .. },
+                ..
+            }]
+        ));
+        assert!(report.orphaned.is_empty());
     }
 
     #[test]
