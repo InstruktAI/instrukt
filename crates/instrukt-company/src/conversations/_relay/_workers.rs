@@ -112,6 +112,38 @@ pub(super) struct DispatchArgs<'a> {
     pub(super) message: String,
 }
 
+fn log_recovery_error<E: std::fmt::Display>(
+    c: &Conversation,
+    operation: &'static str,
+    result: Result<(), E>,
+) {
+    if let Err(error) = result {
+        tracing::warn!(target: LOG_TARGET, event = "conversation_recovery_state_failed", company = %c.company, connector = %c.connector, key = %c.semantic_key, operation, %error);
+    }
+}
+
+fn record_binding_failure(state: &RunnerState, c: &Conversation, cause: &str, now: Timestamp) {
+    log_recovery_error(
+        c,
+        "record_binding_failure",
+        set_failure(state, c, Some(cause)),
+    );
+    match open_messages(state, c) {
+        Ok(waiting) => {
+            let keys = waiting
+                .into_iter()
+                .map(|message| (message.conversation, message.message))
+                .collect::<Vec<_>>();
+            log_recovery_error(
+                c,
+                "mark_waiting_unavailable",
+                unavailable(state, c, &keys, now),
+            );
+        }
+        Err(error) => log_recovery_error(c, "read_waiting_messages", Err(error)),
+    }
+}
+
 impl RelayWorkers {
     pub(in crate::conversations) fn new(
         connectors: Arc<dyn Connectors>,
@@ -529,8 +561,8 @@ impl RelayWorkers {
                     other => other.to_string(),
                 };
                 tracing::warn!(target: LOG_TARGET, event = "conversation_dispatch_worker_error", company = %c.company, connector = %c.connector, key = %c.semantic_key, %cause);
-                let _ = set_message_failure(&state, &c, &conversation, &message, Some(&cause));
-                let _ = unavailable(&state, &c, &[(conversation, message)], connectors.now());
+                log_recovery_error(&c, "record_message_failure", set_message_failure(&state, &c, &conversation, &message, Some(&cause)));
+                log_recovery_error(&c, "mark_message_unavailable", unavailable(&state, &c, &[(conversation, message)], connectors.now()));
             }
             outcome
         });
@@ -606,14 +638,7 @@ impl RelayWorkers {
             if let Err(ref error) = outcome {
                 let cause = error.to_string();
                 tracing::warn!(target: LOG_TARGET, event = "conversation_succeed_failed", company = %c.company, connector = %c.connector, key = %c.semantic_key, %cause);
-                let _ = set_failure(&state, &c, Some(&cause));
-                if let Ok(waiting) = open_messages(&state, &c) {
-                    let keys = waiting
-                        .into_iter()
-                        .map(|message| (message.conversation, message.message))
-                        .collect::<Vec<_>>();
-                    let _ = unavailable(&state, &c, &keys, connectors.now());
-                }
+                record_binding_failure(&state, &c, &cause, connectors.now());
             }
             outcome
         });
@@ -684,14 +709,7 @@ impl RelayWorkers {
             if let Err(ref error) = outcome {
                 let cause = error.to_string();
                 tracing::warn!(target: LOG_TARGET, event = "conversation_rollover_failed", company = %c.company, connector = %c.connector, key = %c.semantic_key, %cause);
-                let _ = set_failure(&state, &c, Some(&cause));
-                if let Ok(waiting) = open_messages(&state, &c) {
-                    let keys = waiting
-                        .into_iter()
-                        .map(|message| (message.conversation, message.message))
-                        .collect::<Vec<_>>();
-                    let _ = unavailable(&state, &c, &keys, connectors.now());
-                }
+                record_binding_failure(&state, &c, &cause, connectors.now());
             }
             outcome
         });
