@@ -171,9 +171,8 @@ worktree reclamation or removal.
     when a remote-tracking ref exists on `origin` for the submitted branch, the
     runner checks `origin`'s live tip for that branch and deletes the remote
     branch on `origin` (lease-safely against that verified tip) only where
-    `origin`'s branch holds no commits beyond the submitted `head` — reusing
-    the origin-tip and lease-safe deletion discipline of delivered-todo cleanup
-    (`project/instrukt/spec/feature/work/todos`). If the branch was never
+    `origin`'s branch holds no commits beyond the submitted `head`. If the
+    branch was never
     pushed to `origin` (no remote-tracking ref) or is already absent on
     `origin` (pruning any stale remote-tracking ref), remote cleanup counts as
     satisfied; if `origin`'s branch holds commits beyond the submitted `head`,
