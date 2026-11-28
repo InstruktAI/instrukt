@@ -33,8 +33,10 @@ const TOKEN_LIFETIME_SECONDS: i64 = 300;
 /// How long before its expiry a token is replaced.
 const RENEW_BEFORE_SECONDS: i64 = 60;
 
-fn refused(cause: &str) -> RuntimeError {
-    RuntimeError::Refused(format!("T3 readiness: {cause}"))
+fn refused(cause: &'static str) -> RuntimeError {
+    RuntimeError::Unavailable {
+        cause: instrukt_runtime::NativeCause::Refused { cause },
+    }
 }
 
 #[derive(Deserialize)]
@@ -209,7 +211,7 @@ fn command_output(outcome: Result<Finished, ProcessError>) -> Result<String, Com
 
 fn command_within(
     args: &[&str],
-    operation: &str,
+    operation: &'static str,
     timeout: Duration,
 ) -> Result<String, RuntimeError> {
     match command_output(Invocation::program("t3", args).run(timeout)) {
@@ -220,12 +222,17 @@ fn command_within(
                 operation,
                 category = failure.as_str()
             );
-            Err(refused(&format!("{operation} [{}]", failure.as_str())))
+            Err(RuntimeError::Unavailable {
+                cause: instrukt_runtime::NativeCause::CommandFailed {
+                    operation,
+                    category: failure.as_str(),
+                },
+            })
         }
     }
 }
 
-fn command(args: &[&str], operation: &str) -> Result<String, RuntimeError> {
+fn command(args: &[&str], operation: &'static str) -> Result<String, RuntimeError> {
     command_within(args, operation, TIMEOUT)
 }
 
