@@ -160,13 +160,18 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
     workspace).
   - At most one retained removal stands per `(scope, slug)`. When `rm` removes a
     recreated workspace while a retained wrapper already exists for that
-    `(scope, slug)`, `rm` stages the new wrapper in a sibling temporary
+    `(scope, slug)`, `rm` first validates that existing wrapper's confinement
+    and `removal.yaml`, refusing fail-closed — preserving both the live
+    workspace and the existing wrapper intact on disk and naming the defect —
+    whenever `removal.yaml` is missing, unreadable, malformed, carries an
+    unsupported schema version, or mismatches `(scope, slug)`. When the existing
+    wrapper is valid, `rm` stages the new wrapper in a sibling temporary
     directory under `.removed/`, moves the existing wrapper aside to a sibling
     rollback slot before renaming the new wrapper into place, and deletes the
-    displaced wrapper only after the new wrapper commits (avoiding non-empty
-    rename failure and rolling back intact on error). When displacing an
-    unexpired retained copy, `rm` explicitly reports the displacement to the
-    caller alongside the new recovery path and window.
+    displaced wrapper (without following internal symlinks) only after the new
+    wrapper commits (avoiding non-empty rename failure and rolling back intact
+    on error), explicitly reporting the displacement to the caller alongside the
+    new recovery path and window.
   - For `rm` and expiry purge, confinement validates the envelope path up
     through the workspace / `content/` directory itself so no symlink is
     traversed outside `~/.instrukt/workspaces/`, while expiry purge removes

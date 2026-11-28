@@ -63,7 +63,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
 | repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
 | specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
-| workspace | Durable non-contract living workspaces under `~/.instrukt/workspaces/`, explicit non-mixing scope routing, atomic per-folder `.meta.yaml`, symlink confinement and reversible seven-day soft removal | `project/instrukt/spec/domain/workspace` |
+| workspace | Durable non-contract living workspaces under `~/.instrukt/workspaces/`, explicit non-mixing scope routing, atomic per-folder `.meta.yaml`, symlink confinement and reversible soft removal | `project/instrukt/spec/domain/workspace` |
 | blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
 | work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
