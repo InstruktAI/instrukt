@@ -103,11 +103,12 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     For a body selected for skill publication, establish its self-contained
     reference boundary before adding prerequisites or citations
     (`general/policy/referencing-doc-snippets`). Read the selected source
-    documents and their transitive prerequisites within that body. Retain its
-    complete specialised instructions when correcting an outside dependency.
-    Assess the authored body as well as the rendered selection: importing an
-    outside document, or merely removing its link, does not establish the
-    body's own complete instructions.
+    documents and their transitive prerequisites within that declared body.
+    Retain its complete specialised instructions when correcting an outside
+    dependency.
+    Assess the complete authored body, including each declared layer, as well
+    as the rendered selection: importing an outside document, or merely
+    removing its link, does not establish the body's own complete instructions.
 6.  Run `instrukt docs schema <folder>` for the target folder and author the
     sections it names for the snippet's type, starting from its skeleton.
 7.  Organize content inside those valid sections. Use subordinate headings such as `###` when they improve readability; do not flatten useful structure just to avoid internal headings.
