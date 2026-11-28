@@ -768,11 +768,14 @@ and plain upload framing, never routed through `instrukt-outside`
   `project/instrukt/spec/feature/runner/module-installation`.
 
 <!-- planned:project-third-party-and-global-research -->
-Home backup snapshot collection includes the confined `~/.instrukt/workspaces/`
-tree (`project/instrukt/spec/domain/workspace`) and excludes regenerable
-`~/.instrukt/cache/git/`, while live-home `instrukt backup restore` acquires
-`state/workspace.lock` among its fixed home locks before swapping destination
-directories.
+Home backup consumes workspace's published storage root as opaque files,
+including retained removals, under its existing snapshot contract
+(`project/instrukt/spec/feature/runner/home-backup`). It interprets no workspace
+metadata and runs no expiry. Snapshot collection and archive streaming use
+runner's existing confinement and failure handling without holding the
+workspace mutation lock across collection, streaming or remote I/O. Live-home
+restore adds workspace's mutation lock to its fixed exclusion set before
+destination swaps (`project/instrukt/spec/domain/workspace`).
 <!-- /planned:project-third-party-and-global-research -->
 
 

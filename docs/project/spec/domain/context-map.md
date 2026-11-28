@@ -63,7 +63,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
 | repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
 | specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
-| workspace | Durable non-contract living workspaces under `~/.instrukt/workspaces/`, explicit non-mixing scope routing, atomic per-folder `.meta.yaml`, symlink confinement and reversible soft removal | `project/instrukt/spec/domain/workspace` |
+| workspace | Living-workspace envelopes, scoped discovery and recoverable lifecycle | `project/instrukt/spec/domain/workspace` |
 | blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
 | work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
@@ -256,7 +256,7 @@ Living workspaces add these crossings; their contract is
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
-| workspace → runner | Customer / Supplier | Durable `~/.instrukt/workspaces/` tree snapshotted by home backup, and `state/workspace.lock` acquired among live-home restore's fixed home locks (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
+| workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
 <!-- /planned:project-third-party-and-global-research -->
 
 Workflow and runner coordinate integration without making the workflow engine
