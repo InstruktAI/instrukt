@@ -271,9 +271,15 @@ And a declaration without a recognized classification is invalid
 
 ## Known caveats
 
+<!-- planned-change:fleet-cross-version-interop -->
 - A person home is vocabulary only; its resolution fails visibly. A company origin names the company home of that name. Project-owner metadata stays unresolved and supplies no owner registry.
 - Reference vocabulary does not install the subsystems it names. Signal emitters and correlation are outside this port.
 - Cross-version compatibility is between compatible instrukt codecs; no fleet negotiation or pre-release legacy-wire compatibility is claimed.
+<!-- change:fleet-cross-version-interop -->
+- A person home is vocabulary only; its resolution fails visibly. A company origin names the company home of that name. Project-owner metadata stays unresolved and supplies no owner registry.
+- Reference vocabulary does not install the subsystems it names. Signal emitters and correlation are outside this port.
+- Cross-version compatibility is between compatible instrukt codecs; fleet capability advertisement, capability-gated retirement, and breaking-protocol boundaries belong to `project/instrukt/spec/feature/runner/computer-fleet-compatibility`. No pre-release legacy-wire compatibility is claimed.
+<!-- /planned-change:fleet-cross-version-interop -->
 
 ## See Also
 
