@@ -100,6 +100,22 @@ not fabricate a rollback of the source fact. An uncertain append response can
 produce two stream entries with the same occurrence ID; consumer duplicate
 protection absorbs the repeat while retained.
 
+<!-- planned:ad-hoc-worktree-submission -->
+`runner.worktree_submitted` is local-scoped (`runner.*`), transported over
+local Redis (or cluster fallback only when local Redis is unconfigured). Its
+handover separates durable submission storage from the event log: `instrukt
+repo submit` first commits the submission row to `state/worktree-submissions.db`
+and releases `state/worktree-submissions.lock`, and then appends the
+`runner.worktree_submitted` row to `state/instrukt.db`'s `events` table under
+`state/writer.lock` without ever nesting the two locks. From that append
+onward, retryable Redis publication with the same occurrence ID follows this
+contract unchanged; when `modules.events` is disabled, the local event row is
+still appended and consumer activation remains inert. If the event-log append
+fails after the submission row commits, the command fails visibly so the
+caller can re-run `instrukt repo submit`, which replaces `submission_id` and
+re-emits cleanly.
+<!-- /planned:ad-hoc-worktree-submission -->
+
 The local event log also materializes received envelopes with their coordinates
 idempotently, preserving opaque data and nullable/typed origin. Locally produced
 pending publications are distinguished from received records: observing an event

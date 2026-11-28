@@ -48,6 +48,21 @@ notices to the session that asked, and `caller_identity` names that session
 when the review is asked for
 (`project/instrukt/spec/feature/runner/requested-review`).
 
+<!-- planned:ad-hoc-worktree-submission -->
+`worktree_activity` takes a project's registered primary checkout, a
+canonicalized linked worktree path, and an optional hint session reference
+(such as the session recorded on an ad-hoc worktree submission), and returns
+a typed runtime-neutral observation: `Idle` (no non-archived session of the
+project has an active turn, pending input/approval request, or pending
+background task in that worktree), `Active` (identifying the active session
+and reason), or an observation error (fail-closed: the caller treats the
+worktree as unobservable and leaves its build output and worktree untouched).
+Generic runner reclamation calls only this typed primitive and never inspects
+untyped `native_details` or runtime-internal databases. Its released consumer
+is submitted ad-hoc worktree reclamation
+(`project/instrukt/spec/feature/runner/worktree-reclamation`).
+<!-- /planned:ad-hoc-worktree-submission -->
+
 `execution_root` takes an execution root and a mode, check or ensure. It
 returns whether the selected runtime holds a live project rooted exactly at
 that root, creating one in ensure mode, together with the runtime's own door
@@ -185,6 +200,19 @@ Requested review also uses `caller_identity` when available, to record the
 session that asks (without refusing a caller that resolves to none), and native
 input delivery (`send`), to return each verdict recorded for the head to that
 session (`project/instrukt/spec/feature/runner/requested-review`).
+
+<!-- planned:ad-hoc-worktree-submission -->
+Submitted ad-hoc worktree reclamation uses `worktree_activity` to determine
+whether any session has an active turn in a submitted worktree before removing
+declared regenerable output or removing a merged worktree
+(`project/instrukt/spec/feature/runner/worktree-reclamation`). Runtimes that do
+not realize `worktree_activity` return an observation error so reclamation
+fails closed and leaves the worktree and its output untouched; no configuration
+setting or module switch is refused on that account. `instrukt repo submit`
+also uses `caller_identity` when available to record the submitting session
+without refusing a terminal caller that resolves to none
+(`project/instrukt/spec/feature/runner/worktree-submission`).
+<!-- /planned:ad-hoc-worktree-submission -->
 
 
 Receiving and publishing external facts need no agent runtime. A computer that
@@ -620,6 +648,45 @@ Agent-invoked settling instructions are governed by
 `project/instrukt/spec/feature/configuration/layered-configuration`. The published CLI omits
 subagent threads from project listing; this surface reports only the threads the runtime
 exposes.
+
+<!-- planned:ad-hoc-worktree-submission -->
+For T3, `worktree_activity(checkout, worktree, hint_session)` realizes active-turn
+observation entirely inside the T3 adapter over the documented `t3` CLI — never
+reading T3's internal SQLite database and never exposing untyped `native_details`
+to generic runner code — using a two-step lookup with canonicalized worktree path
+comparison:
+
+1. **Optional hint fast-path:** When `hint_session` is `Some(session)` on runtime
+   `t3`, call `t3 thread show --json --messages 0 -- <id>`. An absent (`Gone`) or
+   `archived: true` thread is not active (not an observation error) and is marked
+   checked; any CLI, transport, or malformed-JSON error fails closed by returning
+   an observation error. If the shown non-archived thread's `worktreePath` matches
+   `worktree` (canonicalized), return `Active` immediately when its `status` maps
+   to `running` or `needs-input`, `pendingRequestCount > 0`, or
+   `pendingBackgroundTasks` is present and non-empty; return an observation error
+   (fail-closed) when its `status` is unrecognised (`unknown`) or
+   `pendingBackgroundTasks` is present and not a JSON array. When `hint_session`
+   is `None` (terminal submission), already absent/archived, idle/ended, or
+   attached to another worktree, proceed to Step 2 so another active thread in
+   `worktree` is never missed.
+2. **Project-wide list and targeted show:** Call `t3 thread list --project
+   <checkout> --json` (which omits `worktreePath` and archived threads; any CLI or
+   parse error fails closed). Skip any thread already checked in Step 1. Select
+   every listed thread whose listed `status` is missing, unrecognised (`unknown`),
+   or maps to `running` or `needs-input`, whose `pendingRequestCount` is present
+   and non-zero or malformed, or whose `pendingBackgroundTasks` is present and
+   non-empty or malformed (covering T3's representation of live delegated
+   subagents via parent `status: "waiting"` and non-empty
+   `pendingBackgroundTasks`). For each selected candidate, call `t3 thread show
+   --json --messages 0 -- <id>` (failing closed on CLI/parse error; treating
+   `Gone` or `archived: true` as not active) and evaluate its `worktreePath` and
+   active/unknown state by the exact rule in Step 1. Return `Active` on the first
+   non-archived candidate attached to `worktree` that is active, an observation
+   error if any candidate attached to `worktree` reports `unknown` or malformed
+   state, and `Idle` only when every candidate has been verified not active in
+   `worktree`. Releases that omit `pendingBackgroundTasks` from `list` or `show`
+   report none.
+<!-- /planned:ad-hoc-worktree-submission -->
 
 ### One worktree per todo team
 

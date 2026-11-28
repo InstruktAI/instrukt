@@ -117,6 +117,18 @@ one. The grant reaches the command; which session may reclaim at a given
 moment is decided by the worktree's own writer admission, which binds every
 caller alike (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 
+<!-- planned:ad-hoc-worktree-submission -->
+`instrukt repo submit` likewise belongs to the Repository family: it is
+`code-commit`, addressing the caller's current worktree (just as `instrukt
+repo commit` does), so `own` reaches it in a workspace the caller's assignment
+records and roleless ad-hoc sessions (with or without a runtime session ID)
+are admitted subject to the command's own workspace invariants. The grant
+reaches the command; whether the current directory is an eligible non-todo
+linked worktree on a non-canonical branch with a clean tree is decided by
+`project/instrukt/spec/feature/runner/worktree-submission`, which binds every
+caller alike.
+<!-- /planned:ad-hoc-worktree-submission -->
+
 `instrukt review start` asks for a requested review
 (`project/instrukt/spec/feature/runner/requested-review`) and is
 `assignment-write`, addressing the project the caller stands in: it records an

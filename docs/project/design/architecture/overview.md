@@ -116,6 +116,23 @@ also exposes a reusable SQLite online-backup and consistency-verification
 primitive shared by runner's home backup and single-company export
 (`project/instrukt/spec/feature/company/company-containers`).
 
+<!-- planned:ad-hoc-worktree-submission -->
+Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
+mechanical worktree-and-branch release primitives — porcelain worktree listing
+and attribute checks (non-primary index-0 check, lock state, branch and `HEAD`
+inspection, cleanliness check), move-aside / recheck / remove / restore-on-failure
+worktree release, atomic compare-and-swap local branch deletion (`git update-ref
+-d refs/heads/<branch> <tip>`), and live-tip ancestry verification with
+`--force-with-lease=refs/heads/<branch>:<tip>` `origin` branch deletion and
+stale tracking-ref pruning — consumed by both `instrukt-todos` (delivered todo
+release) and `instrukt-runner` (merged ad-hoc submission release) without
+reversing `instrukt-todos` → `instrukt-runner` → `instrukt-core`. Runner
+declares a read-only `TodoWorkspaceOwnership` interface (`owns_worktree`,
+`owns_branch`) implemented by `instrukt-todos` and wired by `instrukt-cli` when
+`todos` is enabled so `instrukt repo submit` and ad-hoc reclamation exclude
+todo-owned worktrees and branches without importing `instrukt-todos`.
+<!-- /planned:ad-hoc-worktree-submission -->
+
 The shared GitHub boundary uses configured project/author/reviewer Apps and
 issues installation credentials from protected key references under
 `project/instrukt/spec/feature/work/github-apps`. CLI wiring supplies its
@@ -180,6 +197,23 @@ write-isolation unit, taken only by that command
 (`project/instrukt/spec/feature/runner/requested-review`, Requested review
 records). Nothing re-creates the store: it is the only record of each
 requested reviewer's assignment and must be preserved.
+
+<!-- planned:ad-hoc-worktree-submission -->
+Ad-hoc worktree submission and reclamation add two writer-isolated SQLite
+stores (each WAL mode, `synchronous = FULL`, covered by home backup's dynamic
+`state/*.db` discovery) and three fixed state locks (registered in home
+backup's fixed live-home restore lock set), all kept outside
+`state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`,
+`project/instrukt/spec/domain/runner`):
+
+| Path | Holds | Re-created from |
+| --- | --- | --- |
+| `state/worktree-submissions.db` | active and unpruned ad-hoc worktree submissions keyed by `(project, worktree)` with fresh `submission_id`, `branch`, `head`, nullable `session`, and `submitted_at`; written exclusively by interactive `instrukt repo submit`, read lock-free by background reclamation | nothing automatically (authoritative for submitted worktrees; re-running `instrukt repo submit` in a surviving worktree re-records it) |
+| `state/worktree-submissions.lock` | write-isolation lock of `state/worktree-submissions.db`, taken only by interactive `instrukt repo submit` and never nested with `state/writer.lock`, `state/worktree-retirements.lock`, or `state/ad-hoc-release.lock` | taken again by the next submission |
+| `state/worktree-retirements.db` | retired ad-hoc submissions keyed by `(project, worktree, submission_id)` with `retired_at`; written exclusively by background runner reclamation so background retirement never contends on interactive `instrukt repo submit` | nothing: losing it causes the next reclamation pass to re-evaluate unpruned rows in `worktree-submissions.db` safely (absent worktrees and branches retire again idempotently) |
+| `state/worktree-retirements.lock` | write-isolation lock of `state/worktree-retirements.db`, taken only by background runner reclamation | taken again by the next retirement |
+| `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command | taken again by the next ad-hoc release |
+<!-- /planned:ad-hoc-worktree-submission -->
 
 Home backup adds two bounded single-writer state files under `state/`, kept
 outside `state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`),
@@ -461,6 +495,25 @@ reclaims its own worktree with `instrukt repo reclaim`; no agent issues a
 deletion command for either
 (`project/instrukt/spec/feature/runner/worktree-reclamation`). Ad hoc work
 uses its own reviewed one-off worktree; main is integrator-only.
+
+<!-- planned:ad-hoc-worktree-submission -->
+An ad-hoc linked worktree is handed off with `instrukt repo submit`, which
+records the submission in `state/worktree-submissions.db` (outside
+`state/writer.lock`) and appends `runner.worktree_submitted` to wake the
+project's standing integrator
+(`project/instrukt/spec/feature/runner/worktree-submission`). For every
+considered project (`todos` or `events` switched on, including `events`-only
+projects), the runner's reclamation pass reads active submissions lock-free:
+while waiting for merge it stages and deletes admitted declared regenerable
+output when the worktree is still on the submitted branch at the submitted
+`head`, clean, and observed idle through the runtime adapter's
+`worktree_activity` primitive; once remote canonical main contains the
+submitted `head`, deferred reclamation (under non-blocking
+`state/ad-hoc-release.lock`, using shared `instrukt-core::git` primitives)
+releases the worktree, local branch, and `origin` remote branch in strict
+order and retires settled submissions in `state/worktree-retirements.db`
+(`project/instrukt/spec/feature/runner/worktree-reclamation`).
+<!-- /planned:ad-hoc-worktree-submission -->
 Before dispatch each tick, the runner fetches canonical remote main and
 fast-forwards a clean canonical checkout when it lags. Post-merge publication
 and blueprint maintenance run on each computer; dirty or diverged checkouts

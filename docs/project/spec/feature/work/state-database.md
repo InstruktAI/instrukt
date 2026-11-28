@@ -50,6 +50,19 @@ meaning and the writes of the conversation tables.
   (`project/instrukt/spec/feature/runner/requested-review`, Requested review
   records).
 
+<!-- planned:ad-hoc-worktree-submission -->
+- **Ad-hoc worktree submissions and retirements stay outside it as well:**
+  active ad-hoc worktree submissions live in `state/worktree-submissions.db`
+  under `state/worktree-submissions.lock` (written only by interactive
+  `instrukt repo submit`), retired ad-hoc submissions live in
+  `state/worktree-retirements.db` under `state/worktree-retirements.lock`
+  (written only by background runner reclamation), and merged ad-hoc release
+  serializes on non-blocking `state/ad-hoc-release.lock`; none of them shares
+  `state/instrukt.db` or `state/writer.lock`
+  (`project/instrukt/spec/domain/runner`,
+  `project/instrukt/spec/feature/runner/worktree-submission`).
+<!-- /planned:ad-hoc-worktree-submission -->
+
 
 
 - **Runner background worker failures, wake-loop state, and Redis reachability stay outside it:**

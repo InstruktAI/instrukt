@@ -207,6 +207,23 @@ owed a review and which review requests exist is the runner's decision,
 whether a candidate's content is covered and what follows an uncovered commit
 is workflow's, and how a head is reviewed is its review procedure's.
 
+<!-- planned:ad-hoc-worktree-submission -->
+Work also answers whether a project's local work record claims a linked
+worktree path or a local branch name for any live or unreleased todo
+(`active`, `iceboxed`, `delivered`, or `removed` with an open
+`withdrawal_intents` row; structural holders own neither), through the
+runner-declared `TodoWorkspaceOwnership` interface implemented by
+`instrukt-todos` and wired by the CLI when `todos` is enabled. Worktree
+matching compares canonicalized paths against `session_bindings.worktree`
+(falling back to lexical comparison when a recorded path no longer exists);
+branch matching checks `todos.branch` and `session_bindings.branch`. Both
+queries read the local state database lock-free without migrating an older
+database on disk and without calling GitHub, keeping todo workspaces and
+branches strictly disjoint from ad-hoc worktree submission and reclamation
+(`project/instrukt/spec/feature/runner/worktree-submission`,
+`project/instrukt/spec/feature/runner/worktree-reclamation`).
+<!-- /planned:ad-hoc-worktree-submission -->
+
 ## Canonical fields
 
 ### Assignment and GitHub admission
@@ -463,3 +480,24 @@ owning design snippet or decision record is declared.
   a project with no local record has no such sessions. The runner keeps those
   threads (`project/instrukt/spec/feature/runner/thread-retention`). Work owns
   which outcomes are terminal; the runner owns what it keeps.
+
+<!-- planned:ad-hoc-worktree-submission -->
+- **Work → runner (ad-hoc worktree submission and reclamation)** —
+  customer-supplier. Work answers, through a runner-declared ownership-query
+  interface implemented by `instrukt-todos` and wired by the CLI when the
+  todos module is enabled, two read-only local questions: (1) whether a
+  canonicalized worktree path is recorded on a todo's `session_bindings` for
+  any live or unreleased todo of that project (`active`, `iceboxed`,
+  `delivered`, or `removed` with an open `withdrawal_intents` row; structural
+  holders own no workspace), and (2) whether a local branch name is attributed
+  by any such todo (in `todos.branch` or `session_bindings.branch`). Both reads
+  use the local state database without taking `state/writer.lock`, without
+  migrating an older database on disk, and without calling GitHub; a project
+  with no local work database owns no worktree or branch. The runner consumes
+  these answers to refuse todo worktrees in `instrukt repo submit`
+  (`project/instrukt/spec/feature/runner/worktree-submission`) and to keep
+  todo-owned worktrees and branches out of ad-hoc reclamation
+  (`project/instrukt/spec/feature/runner/worktree-reclamation`). Work owns
+  which todos hold workspace or branch ownership; the runner owns submission
+  admission and ad-hoc reclamation.
+<!-- /planned:ad-hoc-worktree-submission -->

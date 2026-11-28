@@ -188,6 +188,14 @@ for is the recording's (`project/instrukt/spec/domain/company`).
 it reclaims the regenerable output of a todo's worktree and belongs to runner
 (`project/instrukt/spec/domain/runner`).
 
+<!-- planned:ad-hoc-worktree-submission -->
+`instrukt repo submit` likewise shares the `repo` namespace and is not this
+context's: it records a submitted ad-hoc linked worktree for integration and
+post-merge reclamation and emits `runner.worktree_submitted`, belonging to
+runner (`project/instrukt/spec/domain/runner`,
+`project/instrukt/spec/feature/runner/worktree-submission`).
+<!-- /planned:ad-hoc-worktree-submission -->
+
 ## Canonical fields
 
 ### Aggregates
