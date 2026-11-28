@@ -742,6 +742,15 @@ and plain upload framing, never routed through `instrukt-outside`
   convergence and withdrawal follow
   `project/instrukt/spec/feature/runner/module-installation`.
 
+<!-- planned:project-third-party-and-global-research -->
+With living workspaces (`project/instrukt/spec/domain/workspace`), home backup
+snapshot collection replaces retired `git/` and `explore/` with confined
+`workspaces/` (including `.removed/` during its 7-day retention window) and
+excludes ephemeral `cache/git/`, while live-home `instrukt backup restore`
+includes `state/workspace.lock` in its fixed home locks acquired non-blocking
+before swapping destination directories.
+<!-- /planned:project-third-party-and-global-research -->
+
 
 ### Runner background state
 
@@ -1099,6 +1108,17 @@ runner's S3-compatible storage adapter forms an anti-corruption layer over
 provider-neutral S3 APIs, and runner supplies publication's `instrukt status`
 with the local-only, lock-free `HomeBackupStanding` query behind an interface
 core declares and the CLI wires (`project/instrukt/spec/domain/context-map`).
+
+<!-- planned:project-third-party-and-global-research -->
+For living workspaces in home backup, workspace supplies the durable
+`~/.instrukt/workspaces/` tree (including retained soft-removed workspaces
+under `.removed/` during their seven-day recovery window) snapshotted by
+`instrukt backup run` in place of retired `git/` and `explore/`, and
+`state/workspace.lock`, which live-home `instrukt backup restore` acquires
+among its fixed home locks before swapping workspace files
+(`project/instrukt/spec/domain/workspace`,
+`project/instrukt/spec/feature/runner/home-backup`).
+<!-- /planned:project-third-party-and-global-research -->
 
 ## Known caveats
 

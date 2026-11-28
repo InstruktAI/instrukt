@@ -62,12 +62,19 @@ through their description.
 `general` is a position with the same model; it is addressed like a domain
 wherever a domain name is accepted.
 
+<!-- planned-change:project-third-party-and-global-research -->
 **Reserved name**
 : `general` and `project`. No domain may carry either; a folder
 `docs/domain/general/` or `docs/domain/project/` is refused, naming the rule.
 `third-party` keeps its existing special case: it is not a domain, its
 published tree `~/.instrukt/docs/third-party/` is unchanged, and no domain may
 be called `third-party` either.
+<!-- change:project-third-party-and-global-research -->
+**Reserved name**
+: `general`, `project` and `third-party`. No domain may carry any of them; a
+folder `docs/domain/general/`, `docs/domain/project/` or
+`docs/domain/third-party/` is refused, naming the rule.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 **Position index**
 : A position's `index.yaml`: which of its snippets are rendered in full
@@ -119,9 +126,17 @@ in-process when the snippet is read, with the value placed where the directive
 stood. The snippet format has no directive that runs a command or includes
 another file.
 
+<!-- planned-change:project-third-party-and-global-research -->
 **Third-party doc**
 : Curated external documentation under `docs/third-party/`, indexed apart from
 taxonomy snippets, never a required read.
+<!-- change:project-third-party-and-global-research -->
+**Third-party doc**
+: Strictly project-level curated external documentation under
+`docs/third-party/`, published per project to
+`~/.instrukt/docs/project/<slug>/third-party/…`, indexed apart from taxonomy
+snippets as unique per `(source_project, id)`, and never a required read.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 **Pending snippet**
 : A snippet carrying `delivered_by`: intended state not yet delivered.
@@ -231,6 +246,28 @@ every position, and docs' walks skip it as they skip every folder whose
 name begins with an underscore, so a unit is never a snippet, never an
 index or schema file, and never a finding of validation.
 
+<!-- planned:project-third-party-and-global-research -->
+Project-scoped third-party retrieval refines `instrukt docs index` and
+`instrukt docs get` (`project/instrukt/spec/feature/docs/progressive-retrieval`):
+
+- `instrukt docs index --third-party [--project <slug>]` lists only third-party
+  docs of the resolved project (the caller's project by default, or `<slug>`
+  when `--project` is supplied). `--third-party` is mutually exclusive with
+  `--domain`, `--areas` and `--target`. Outside a project repository without
+  `--project`, it refuses non-zero naming projects that have published
+  third-party docs.
+- `instrukt docs get <id…> [--project <slug>]` accepts `--project <slug>` only
+  for `third-party/…` ids and rejects it when combined with `--closure`,
+  `--domain`, non-third-party ids or an unknown project slug. When a requested
+  `third-party/…` id is absent in the resolved project (or invoked outside a
+  project without `--project`) while published by other projects, `get` refuses
+  with an unambiguous hint naming those projects and `--project <slug>`.
+- `@config` interpolation on `docs get` stays bound to the caller's cwd project
+  layer regardless of `--project`; `docs get --project` therefore stays outside
+  `authorization::named_project`, which redirects project-layer config
+  inspection.
+<!-- /planned:project-third-party-and-global-research -->
+
 ## Canonical fields
 
 ### Aggregates
@@ -292,11 +329,30 @@ index or schema file, and never a finding of validation.
 
 #### Third-party doc (aggregate)
 
+<!-- planned-change:project-third-party-and-global-research -->
 - **Root:** Third-party doc.
 - **Invariants:** authors only `description`; its `## Sources` are web URLs or
   identifiers of a documentation service; never a required read.
 - **Identifier:** derived from its path below the third-party root.
 - **Lifecycle:** authored and curated in a repository; published with it.
+<!-- change:project-third-party-and-global-research -->
+- **Root:** Third-party doc.
+- **Invariants:**
+  - Strictly project-level: always published and presented with
+    `scope: project` and `project: <slug>` (no `owns_general` global-scope
+    exception).
+  - Authors only `description`; its `## Sources` are web URLs or identifiers of
+    a documentation service; never a required read.
+  - `source:` header provenance derives from `<checkout>/docs/<id>.md` using
+    `entry.id` (never `entry.path`), while body reads resolve `entry.path` under
+    the home through leaf-inclusive confinement so retrieval domain code carries
+    zero schema-version or flat-path fallback logic.
+- **Identifier:** `(source_project, third-party/<party>/<doc>)`, derived from
+  the owning project's slug and the file's path below `docs/third-party/`.
+- **Lifecycle:** authored and curated in a project repository; published
+  whole-tree under `~/.instrukt/docs/project/<slug>/third-party/…` beside
+  `docs/project/` by `instrukt sync`.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Published subscription declarations
 
