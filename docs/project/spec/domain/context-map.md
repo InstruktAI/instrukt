@@ -238,6 +238,19 @@ Publication is **Conformist** to Claude's plugin, skill and plugin catalog
 formats, for the company plugin it renders into a company's repository
 (`project/instrukt/spec/domain/publication`).
 
+<!-- planned:unify-company-docs-to-taxonomy -->
+### Company-base release source
+
+The docs-to-publication source contract also carries the ordinary source
+values used by the company-base release interface. Publication supplies its
+authored base inventory to distribution's release build, which compiles it
+into the binary. This is a build-data relationship, not a runtime service or
+module dependency (`project/instrukt/spec/domain/publication`,
+`project/instrukt/spec/domain/distribution`). Runtime composition remains a
+publication-consumer responsibility under
+`project/instrukt/design/architecture/overview`.
+<!-- /planned:unify-company-docs-to-taxonomy -->
+
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.

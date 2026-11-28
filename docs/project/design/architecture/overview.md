@@ -13,8 +13,14 @@ have a narrow standalone loopback webhook receiver on the designated ingress.
 Commands, independent event readers and the conversation-link stream reader
 work against files, git, GitHub, scoped
 Redis and the chosen runtime. Later work is triggered by git hooks, the OS
-scheduler or retained events. Doctrine
-comes from adopted docs repositories, not from instrukt.
+scheduler or retained events.
+<!-- planned-change:unify-company-docs-to-taxonomy -->
+Doctrine comes from adopted docs repositories, not from instrukt.
+<!-- change:unify-company-docs-to-taxonomy -->
+Doctrine comes from adopted docs repositories. Publication also supplies the
+narrow company-base release source defined by
+`project/instrukt/spec/domain/publication`.
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 The modules and their bounded contexts are listed in
 `project/instrukt/spec/domain/context-map`; each context's model is its
@@ -384,6 +390,25 @@ with their sources in each repository, so every view a rendering reads — the
 commit sync publishes, the staged index of the `pre-commit` section, the
 working tree of `instrukt docs render` — decides currency from the same
 committed bytes on every computer.
+
+<!-- planned:unify-company-docs-to-taxonomy -->
+### Company source and release boundary
+
+Configuration supplies the committed company identity. Docs supplies the
+ordinary project/domain source model and typed index; publication supplies
+the company-base release value. Its consumers take company-owned project
+sources from the selected repository view. Runtime company composition and
+generation belong to the publication consumer's company-output contracts;
+the source interface supplies data, not a second renderer. The release value
+is not another home's publication and adds no cross-repository filesystem read.
+
+Distribution builds the binary with publication's authored source data and
+packages it through the existing release path. The binary exposes that data
+through publication's source interface; no runtime distribution service or
+new crate dependency participates. Repository adoption requests publication's
+agent material through the same consumer operation it uses for the company
+skeleton (`project/instrukt/spec/domain/repository`).
+<!-- /planned:unify-company-docs-to-taxonomy -->
 
 ### Read
 

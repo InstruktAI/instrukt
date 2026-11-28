@@ -269,6 +269,16 @@ index or schema file, and never a finding of validation.
 - **Lifecycle:** authored with the position; absent for a domain that chooses
   no rendering, which is a notice.
 
+<!-- planned:unify-company-docs-to-taxonomy -->
+The domain-index model also admits an optional `skill` boolean, whose typed
+default is `true`. General and project indexes admit no such key. Parsing,
+structural validation and the generated domain-index editor schema consume
+the same docs-owned field contract; a non-boolean value is an index finding.
+This field carries publication's selection input, not a docs decision to
+export, remove or compose a skill. Those decisions belong to
+`project/instrukt/spec/domain/publication`.
+<!-- /planned:unify-company-docs-to-taxonomy -->
+
 #### Position schema (aggregate)
 
 - **Root:** the `schema.yaml` at a position's root.
@@ -281,6 +291,18 @@ index or schema file, and never a finding of validation.
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; once present in a project, the
   project's own and never rewritten by instrukt.
+
+<!-- planned:unify-company-docs-to-taxonomy -->
+### Ordinary company source values
+
+Company project knowledge and the company-base domain use the ordinary
+source values: repository-relative files, path-derived snippet identities,
+typed position indexes, position schemas and current-contract views. A
+publication consumer supplies those files to the ordinary corpus reader;
+company identity adds no alternate identity, index or frontmatter model to
+that source interface. The release's read-only base inventory is supplied by
+`project/instrukt/spec/domain/publication`.
+<!-- /planned:unify-company-docs-to-taxonomy -->
 
 ### Published subscription declarations
 
