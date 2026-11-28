@@ -3830,9 +3830,11 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
         .into_iter()
         .find(|session| *session != first)
         .unwrap();
+    // Startup used its captured request while the company layer was unreadable.
+    // The explicit reply command reads the current connector declaration.
+    std::fs::write(&company_document, &parseable).unwrap();
     c.finish_turn(&retained, 0, "Ada reviews it.");
     wait("the retained answer", || answers(&c) == 2);
-    std::fs::write(&company_document, &parseable).unwrap();
     next_wake(&c, "replaced");
     // While the runner runs, the company's document is broken by hand and its
     // bot token's secret blanked.
@@ -3842,8 +3844,8 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     text.push_str("bogus: 1\n");
     std::fs::write(&document, text).unwrap();
     let secrets = company_dir.join("secrets.env");
-    let blanked: String = std::fs::read_to_string(&secrets)
-        .unwrap()
+    let admitted_secrets = std::fs::read_to_string(&secrets).unwrap();
+    let blanked: String = admitted_secrets
         .lines()
         .map(|line| {
             if line.starts_with("SLACK_BOT_TOKEN=") {
@@ -3887,11 +3889,15 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
             .profiles[&profile]
             .instance
     );
+    // The retained generation chose the profile before the files were repaired.
+    // Explicit CLI replies require the current company layer to be loadable.
+    std::fs::write(&document, &parseable).unwrap();
+    std::fs::write(&secrets, &admitted_secrets).unwrap();
     c.finish_turn(&second, 0, "They are ready.");
     wait("the second answer", || answers(&c) == 3);
     // The machine layer is broken by hand as well: every command stops on
-    // it, status among them, while the runner keeps its generation through
-    // its next wake and the member is answered.
+    // it, status among them, while the runner accepts the next question through
+    // its retained generation. Repair the layer before invoking the reply command.
     let machine = c.env.instrukt_home().join("instrukt.yaml");
     let admitted = std::fs::read_to_string(&machine).unwrap();
     std::fs::write(&machine, format!("{admitted}modules: [\n")).unwrap();
@@ -3909,6 +3915,7 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
         .into_iter()
         .find(|session| ![&first, &retained, &second].contains(&session))
         .unwrap();
+    std::fs::write(&machine, &admitted).unwrap();
     c.finish_turn(&third, 0, "Friday the 20th.");
     wait("the third answer", || answers(&c) == 4);
 }
