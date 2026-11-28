@@ -5657,9 +5657,8 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
 
     const STANDARD_ERROR_PREFIX: &str = "Sorry, I ran into a problem while handling your request.";
 
-    // Part A: Bounded retry exhaustion (initial + 3 retries = 4 attempts) posts
-    // the standard error reply with zero internal diagnostics, retains operator
-    // status, and stops retrying.
+    // Bounded retry exhaustion publishes a sanitized error and retains its cause
+    // for the operator.
     let (mut c, clock) = status_company("2026-11-20T10:00:00Z".parse().unwrap());
     c.runtime.flag("separate-completion", true);
     projected(&c);
@@ -5669,7 +5668,7 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     let session = started(&c, &[]);
     wait_for_binding(&c.env, &session);
 
-    // Initial attempt fails -> failed_turns = 1, retry_at = +2m.
+    // An initial failed turn schedules its retry.
     c.fail_turn(&session);
     wait("attempt 1 failed and scheduled retry", || {
         let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
@@ -5684,7 +5683,7 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     });
     assert_eq!(c.slack.posts_beginning(STANDARD_ERROR_PREFIX), 0);
 
-    // Retry 1 (attempt 2): advance clock past 2m backoff, re-dispatches and fails -> failed_turns = 2, retry_at = +4m.
+    // Advance the controlled clock past the next retry boundary.
     set_clock(
         &clock,
         interval_clock(&clock) + jiff::SignedDuration::from_mins(3),
@@ -5706,7 +5705,6 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     });
     assert_eq!(c.slack.posts_beginning(STANDARD_ERROR_PREFIX), 0);
 
-    // Retry 2 (attempt 3): advance clock past 4m backoff, re-dispatches and fails -> failed_turns = 3, retry_at = +8m.
     set_clock(
         &clock,
         interval_clock(&clock) + jiff::SignedDuration::from_mins(5),
@@ -5728,8 +5726,7 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     });
     assert_eq!(c.slack.posts_beginning(STANDARD_ERROR_PREFIX), 0);
 
-    // Retry 3 (attempt 4): advance clock past 8m backoff, re-dispatches and fails ->
-    // retry budget (FAILED_RETRY_MAX_ATTEMPTS = 3) exhausted -> queues & posts STANDARD_ERROR_REPLY.
+    // Exhausting FAILED_RETRY_MAX_ATTEMPTS publishes STANDARD_ERROR_REPLY.
     set_clock(
         &clock,
         interval_clock(&clock) + jiff::SignedDuration::from_mins(10),

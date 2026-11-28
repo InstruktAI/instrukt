@@ -1,6 +1,5 @@
-//! Write-isolated explicit reply outbox (`state/company-replies.db`) serialized
-//! exclusively under `state/company-replies.lock` so `instrukt company reply`
-//! never waits on `state/writer.lock`.
+//! Explicit reply outbox with its own writer lock, keeping caller waits
+//! separate from the background runner's shared state writer.
 use std::time::Duration;
 
 use instrukt_core::config::{Configuration, SessionScope, connector_declaration};
@@ -18,7 +17,7 @@ use super::_relay::split;
 use super::_speaker::{SpeakerError, conversation_binding, resolve_active_turn_within};
 use super::{ConversationError, LOG_TARGET};
 
-/// Lock acquisition timeout for `state/company-replies.lock`.
+/// Timeout for acquiring the outbox writer lock.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum wait budget for live turn correlation during `instrukt company reply`.
@@ -93,7 +92,7 @@ impl ReplyOrigin {
     }
 }
 
-/// Summary of an explicit reply queued into `state/company-replies.db`.
+/// Summary of an explicit reply queued into the outbox.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedReply {
     pub company: String,
@@ -104,7 +103,7 @@ pub struct QueuedReply {
 }
 
 /// Queue an explicit reply from an active company conversation session into the
-/// write-isolated `state/company-replies.db` outbox, verbatim and split to the
+/// write-isolated outbox, verbatim and split to the
 /// connector kind's declared message character limit.
 pub fn queue_explicit_reply(
     home: &Home,
@@ -276,9 +275,9 @@ fn resolve_reply_origin(
     }
 }
 
-/// Opportunistically delete up to [`PRUNE_BATCH`] outbox rows older than 7 days
-/// that are confirmed posted in `state/instrukt.db`. Transient read errors on
-/// `state/instrukt.db` are logged and skipped without failing the reply write.
+/// Opportunistically prune up to [`PRUNE_BATCH`] rows older than [`PRUNE_AGE`]
+/// whose posting is confirmed by the conversation store. A transient read error
+/// is logged and skips pruning without failing the reply write.
 fn prune_posted_replies(home: &Home, db: &mut StoreDb, now: Timestamp) {
     let cutoff = format!("{:.9}", now - PRUNE_AGE);
     let candidates: Vec<(String, i64, String, String, String)> = match db.conn().prepare(
@@ -397,7 +396,7 @@ fn read_all_outbox_rows(conn: &Connection) -> Result<Vec<OutboxRow>, Conversatio
     .map_err(|err| ConversationError::Refused(format!("cannot read company replies outbox: {err}")))
 }
 
-/// Whether `state/company-replies.db` holds any explicit reply row that has not
+/// Whether the explicit reply outbox holds a row that has not
 /// yet been ingested into `conversation_answers`. Surfaces read errors instead
 /// of swallowing them so the relay records outages visibly.
 pub fn has_uningested_replies(home: &Home) -> Result<bool, ConversationError> {
@@ -456,7 +455,7 @@ pub fn has_uningested_replies(home: &Home) -> Result<bool, ConversationError> {
     Ok(false)
 }
 
-/// Ingest any un-ingested rows from `state/company-replies.db` into
+/// Ingest any un-ingested outbox rows into
 /// `state/instrukt.db`'s `conversation_answers` table (carrying `source_message`
 /// when linked to an addressed turn). Returns the number of newly ingested rows.
 pub fn ingest_explicit_replies(
