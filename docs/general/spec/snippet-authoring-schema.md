@@ -356,17 +356,6 @@ do not accumulate by default.
 <!-- /planned:compressed-unit-scope-config -->
 - `visibility`: public, internal. Default: `internal`.
 
-<!-- planned:compressed-unit-scope-config -->
-`compression` has four ordered levels, defaulting to `baseline` when omitted:
-
-| Level | Sources selected within the owning position |
-| --- | --- |
-| `off` | None. |
-| `baseline` | Each `expanded` id, plus `general`'s `agents` ids, with transitive required reads within this position. |
-| `listed` | The baseline plus each delivered `listed` id. |
-| `everything` | Every delivered snippet. |
-<!-- /planned:compressed-unit-scope-config -->
-
 ## Known caveats
 
 - Validation accepts only the H2 sections the effective schema names; subordinate headings inside a valid section are free.
