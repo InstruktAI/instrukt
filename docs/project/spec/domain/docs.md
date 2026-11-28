@@ -205,6 +205,7 @@ recorded by publication.
   cases from feature specs and their heading levels (specs); whether a todo
   slug names an existing todo (work, when the `todos` module is on); deciding
   when publication runs (repository).
+<!-- planned-change:compressed-unit-scope-config -->
 - **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
   `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
   [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
@@ -213,6 +214,24 @@ recorded by publication.
   `general/spec/snippet-authoring-schema`, the position index model and the
   listing-line shape, which publication relies on to derive index entries and
   render agent files.
+<!-- change:compressed-unit-scope-config -->
+- **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
+  `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
+  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
+  <id…> [--closure] [--target <slug>]`; `instrukt docs get --domain <x>`
+  (which presents publication's legend once before the first section when
+  holding compressed baseline units, resolves read-time `@config` directives on
+  held bodies while propagating unresolved refusals to a non-zero exit, and
+  surfaces returned non-fatal home unit findings as `# WARNING:` header lines
+  without failing the read); `instrukt docs schema <folder>`; the snippet model
+  as stated in `general/spec/snippet-authoring-schema`, the position index
+  model and the listing-line shape, which publication relies on to derive index
+  entries and render agent files; and compressed-unit body rendering through
+  docs' read pipeline across read-time, publication-time, committed, and offline
+  `@config` evaluation modes (the offline mode evaluating against an empty
+  environment so host `${VAR}` references fail closed and refusing every
+  `runtime.*` path while accumulating all `@config` refusals).
+<!-- /planned-change:compressed-unit-scope-config -->
 <!-- planned-change:compressed-unit-scope-config -->
 - **Allowed dependencies** — publication (reads the home it writes and the
   published commit it records, and asks whether a repository's
@@ -404,14 +423,15 @@ digests and compares with a unit's
 (`project/instrukt/spec/domain/publication`).
 <!-- change:compressed-unit-scope-config -->
 For compressed units, docs supplies publication a source's current-contract
-body, its `@config` directives, its reference forms, and `render_unit_body`
-through docs' read pipeline (`Values::read`, `Values::publish`,
-`Values::committed`, and `Values::offline` with empty environment);
-publication supplies docs its published compression-scope vocabulary for
-position-index parsing and validation, and its home-side domain-read unit
-resolution contract (returning held unit bodies, legend when holding units,
-and non-fatal home unit findings surfaced by `instrukt docs get --domain <x>`
-as `# WARNING:` header lines without failing the read)
+body, its `@config` directives, its reference forms, and compressed-unit body
+rendering through docs' read pipeline (read-time, publication-time, committed,
+and offline `@config` evaluation modes, the offline mode using an empty
+environment and refusing every `runtime.*` path while accumulating all
+`@config` refusals); publication supplies docs its published compression-scope
+vocabulary for position-index parsing and validation, and its home-side
+domain-read compressed-unit resolution contract (held unit body or prose
+fallback, legend indicator and text, and structured non-fatal home unit
+findings) for `instrukt docs get --domain <x>`
 (`project/instrukt/spec/domain/publication`).
 <!-- /planned-change:compressed-unit-scope-config -->
 

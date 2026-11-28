@@ -150,12 +150,16 @@ be absent outside that runtime and does not change runtime selection.
   `patch` addressing the agents file with `--agents`;
   the migration operation every entry path invokes before refusal or skip; the
   configuration schema type the editor schema of `instrukt.yaml` is generated
-  from (`project/instrukt/spec/feature/publication/editor-schemas`); offline
-  defaults-only configuration construction from checkout project-layer bytes
-  (global layer absent, empty environment, in-memory schema upcycle only, no
-  machine-local layer, host `${VAR}`, or runtime session), consumed by
-  publication's offline runtime entrypoint budget check; the runtime selection
-  and adapter caller-identity lookup used by commit composition.
+  from (`project/instrukt/spec/feature/publication/editor-schemas`); a
+  read-only offline defaults-only project-layer configuration view constructed
+  from checkout project-layer bytes (global layer absent, in-memory forward
+  schema upcycle only, no machine-local layer, home handle, secrets, or
+  admitted runner state; an absent project layer yields shipped defaults alone,
+  while an unreadable document, non-mapping, company settings document,
+  unknown or newer `schema_version`, or project-layer schema finding is
+  refused), consumed by publication's offline runtime entrypoint budget check;
+  the runtime selection and adapter caller-identity lookup used by commit
+  composition.
 <!-- /planned-change:compressed-unit-scope-config -->
 - **Allowed dependencies** — the company context's connector declarations, as
   published data; configuration depends on no other context's behavior.
@@ -332,15 +336,16 @@ This context emits no events.
 <!-- change:compressed-unit-scope-config -->
 - **Publication** — customer / supplier: configuration supplies the project
   slug, runtime choice, the configuration schema type the editor schema of
-  `instrukt.yaml` is generated from, and offline defaults-only configuration
-  construction from checkout project-layer bytes (`global = None`, in-memory
-  schema upcycle only, evaluated against an empty environment so host `${VAR}`
-  lookups and caller-session `runtime.session_id` fail closed; `docs`'s offline
-  read-pipeline mode refuses every `runtime.*` path) for publication's offline
-  runtime entrypoint budget check (`instrukt docs budget`). Publication also
-  invokes configuration’s migration operation; it is a callable contract, not a
-  configuration key. What a project publishes follows from its `docs/general/`
-  and `docs/domain/<x>/` positions, never from a configuration key.
+  `instrukt.yaml` is generated from, and a read-only offline defaults-only
+  project-layer configuration view constructed from checkout project-layer
+  bytes (global layer absent, in-memory forward schema upcycle only, no
+  machine-local layer, home handle, or admitted runner state, failing closed on
+  unreadable, company-settings, or invalid/newer-schema documents) for
+  publication's offline runtime entrypoint budget check (`instrukt docs
+  budget`). Publication also invokes configuration’s migration operation; it is
+  a callable contract, not a configuration key. What a project publishes
+  follows from its `docs/general/` and `docs/domain/<x>/` positions, never from
+  a configuration key.
 <!-- /planned-change:compressed-unit-scope-config -->
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.

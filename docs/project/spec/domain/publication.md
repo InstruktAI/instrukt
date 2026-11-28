@@ -63,9 +63,10 @@ text, calls a model or judges whether a unit means what its source means.
 Every entrypoint rendering — the global agent files, a repository's root
 `AGENTS.md` and a company plugin's skill — and every domain read (`instrukt
 docs get --domain <x>`) applies publication's per-position compression scope
-and per-source unit substitution rules: holding each in-scope source as its
-current, structurally admissible compressed unit and falling back to prose one
-source at a time wherever the unit is stale, missing, or disabled by scope
+and per-source unit substitution rules: holding each in-scope source it holds
+in full (its baseline) as its current, structurally admissible compressed unit
+and falling back to prose one source at a time wherever the unit is stale,
+missing, or disabled by scope
 (`project/instrukt/spec/feature/publication/compressed-units`). Publication owns
 the compression-scope vocabulary and position-local selection semantics, reads
 units, decides their currency and structural admissibility, renders with them,
@@ -303,23 +304,24 @@ means what its source means.
    after the company passage, and in `instrukt docs get --domain <x>` right
    before the domain's first section when publication's domain-read unit
    contract holds at least one unit. A rendering that holds none carries none.
-   Publication owns the legend text; `docs`'s `Selection` rendering carries no
-   legend of its own.
+   Publication owns the legend text; docs' section rendering carries no legend
+   of its own.
 <!-- /planned-change:compressed-unit-scope-config -->
 
 <!-- planned:compressed-unit-scope-config -->
 **Runtime entrypoint budget check**
 :  The separate read-only offline CLI check (`instrukt docs budget [--json]`)
    that renders every runtime with a declared vendor instruction-file size cap
-   (constant beside its destination in `publication`, including Antigravity's
-   24,000-byte cap) from a repository checkout's `docs/general/` and
-   `docs/domain/<x>/` positions alone, through publication's unified
-   global-file rendering and framing pipeline with a deterministic canonical
-   uncompressed-copy pointer line (`~/.instrukt/rendered/<cli>.uncompressed.md`)
-   when holding units and offline defaults-only configuration (`global = None`,
-   empty environment), and fails non-zero on any finding or cap overrun without
-   causing `docs units`, `docs validate`, or `docs render` to fail on a cap
-   overrun.
+   (`project/instrukt/spec/feature/publication/agent-entrypoints`) from a
+   repository checkout's `docs/general/` and `docs/domain/<x>/` positions
+   alone, through publication's unified global-file rendering and framing
+   pipeline with a deterministic canonical uncompressed-copy pointer line
+   (`~/.instrukt/rendered/<cli>.uncompressed.md`) when holding units, using
+   configuration's offline defaults-only project-layer view and docs' offline
+   read-pipeline mode, accumulating every finding and measuring every valid
+   capped runtime entrypoint, and failing non-zero on any finding or cap
+   overrun without causing `docs units`, `docs validate`, or `docs render` to
+   fail on a cap overrun.
 <!-- /planned:compressed-unit-scope-config -->
 
 **Uncompressed copy**
@@ -466,53 +468,62 @@ Compressed units extend each part of that boundary:
   delivered prose's digest and each unit's state; the structural rules a unit
   entering a rendering is held to, and their findings; enforcing position scope
   precedence (`off` -> prose, no legend) and owning-position in-scope
-  membership (never rendering an orphaned unit) across every checkout and home
-  reader; holding a unit in place of its source, the per-source fallback,
-  framing, and the legend across every entrypoint rendering and the domain-read
-  unit resolution contract consumed by `docs`; vendor-derived runtime size cap
-  constants beside runtime destinations; the offline runtime entrypoint budget
-  check (`instrukt docs budget [--json]`) through one unified global-file
-  rendering and framing pipeline shared with `sync`; the inspection of a
-  repository's units; publishing units with their positions and retracting
-  them; the lineage facts in the global index; the units digest of the eval
-  fingerprint (recording no active always-on unit when `general` sets `off` or
-  a source is out of its owning position's scope); the uncompressed copies of
-  the global agent files.
+  membership (never rendering an orphaned unit) across checkout, in-flight
+  sync, and published-home readers; holding a unit in place of its source, the
+  per-source fallback, framing, and the legend across every entrypoint
+  rendering and the domain-read unit resolution contract consumed by `docs`;
+  vendor-derived runtime instruction-file size caps
+  (`project/instrukt/spec/feature/publication/agent-entrypoints`); the offline
+  runtime entrypoint budget check (`instrukt docs budget [--json]`) through one
+  unified global-file rendering and framing pipeline shared with `sync`; the
+  inspection of a repository's units; publishing units with their positions and
+  retracting them; the lineage facts in the global index; the units digest of
+  the eval fingerprint (recording no active always-on unit when `general` sets
+  `off` or a source is out of its owning position's scope); the uncompressed
+  copies of the global agent files.
 - **Does not own** — hosting or validating the `compression` key on position
   `index.yaml` files, the current-contract lens, the `@config` grammar, the
-  reference forms, the read pipeline, or `instrukt docs get --domain <x>`
-  orchestration (docs); offline defaults-only project-layer configuration
-  construction (configuration); a unit's text, its notation and whether it
-  keeps its source's rules (the agent that writes it, under the general
-  doctrine's notation and procedure); when units are written and committed (the
-  repository's maintainers and the post-merge automation they compose from
-  their shared workflows, `project/instrukt/policy/shared-workflows`).
-- **Published contracts** — `CompressionScope` published language (consumed by
-  docs for position-index parsing, validation, and editor schemas);
-  `docs/_compressed/` and a unit's frontmatter, `source_sha256` and `model`;
-  the home-side domain-read compressed-unit resolution contract consumed by
-  `docs` (`instrukt docs get --domain <x>`), returning each baseline source's
-  held unit body (passed through `docs`'s read pipeline), publication's legend
-  when holding units, and non-fatal home unit findings; `instrukt docs units
-  [--json] [--target <slug>]`, which reads the checkout it runs in, with that
-  todo's pending documentation applied when a slug is given (applying the
-  active lens to `baseline`, `listed`, and `everything` selection), and writes
-  nothing, exiting 0 when there is nothing to compress, 3 when it names only
-  stale, missing or orphaned units, and 1 when it names a finding; `instrukt
-  docs budget [--json]`, read-only, repository-local, untraced (`docs-read`),
-  reading the checkout working tree alone with offline defaults-only
-  configuration and writing nothing, exiting 0 when every checked capped
-  runtime entrypoint fits within its cap (or none apply) and no finding is
-  reported, and 1 on any finding or cap overrun; the lineage facts of the
-  global index; the prose and units digests beside each recorded fingerprint;
-  the uncompressed copies under the home's `rendered/`.
+  reference forms, the read pipeline (including its offline `@config`
+  evaluation mode), or `instrukt docs get --domain <x>` orchestration and
+  terminal presentation (docs); offline defaults-only project-layer
+  configuration construction (configuration); a unit's text, its notation and
+  whether it keeps its source's rules (the agent that writes it, under the
+  general doctrine's notation and procedure); when units are written and
+  committed (the repository's maintainers and the post-merge automation they
+  compose from their shared workflows, `project/instrukt/policy/shared-workflows`).
+- **Published contracts** — the published compression-scope vocabulary
+  (consumed by docs for position-index parsing and validation, and reflected
+  into the position-index editor schemas publication generates from docs'
+  position-index types); `docs/_compressed/` and a unit's frontmatter,
+  `source_sha256` and `model`; the home-side domain-read compressed-unit
+  resolution contract consumed by `docs` (`instrukt docs get --domain <x>`),
+  returning each baseline source's held unit body or prose fallback, whether a
+  unit was held together with publication's legend when holding units, and
+  structured non-fatal home unit findings; `instrukt docs units [--json]
+  [--target <slug>]`, which reads the checkout it runs in, with that todo's
+  pending documentation applied when a slug is given (applying the active lens
+  to `baseline`, `listed`, and `everything` selection), and writes nothing,
+  exiting 0 when there is nothing to compress, 3 when it names only stale,
+  missing or orphaned units, and 1 when it names a finding; `instrukt docs
+  budget [--json]`, read-only, repository-local, untraced (`docs-read`),
+  reading the checkout working tree alone with configuration's offline
+  defaults-only project-layer view and docs' offline read-pipeline mode and
+  writing nothing, accumulating every finding and measuring every valid capped
+  runtime entrypoint, exiting 0 when every checked capped runtime entrypoint
+  fits within its cap (or none apply) and no finding is reported, and 1 on any
+  finding or cap overrun; the lineage facts of the global index; the prose and
+  units digests beside each recorded fingerprint; the uncompressed copies under
+  the home's `rendered/`.
 - **Allowed dependencies** — docs, as customer, also for a source's
   current-contract body, its `@config` directives, its reference forms, and
-  `render_unit_body` (`Values::read`, `Values::publish`, `Values::committed`,
-  and `Values::offline` with empty environment); configuration, as customer,
-  for offline defaults-only configuration construction from checkout
-  project-layer bytes (`global = None`, empty environment, in-memory schema
-  upcycle only) consumed by `instrukt docs budget`.
+  compressed-unit body rendering through docs' read pipeline across read-time,
+  publication-time, committed, and offline `@config` evaluation modes (the
+  offline mode using an empty environment, refusing every `runtime.*` path, and
+  accumulating all `@config` refusals); configuration, as customer, for
+  read-only offline defaults-only project-layer configuration construction from
+  checkout project-layer bytes (global layer absent, in-memory forward schema
+  upcycle only, no machine-local layer, home handle, or admitted runner state)
+  consumed by `instrukt docs budget`.
 <!-- /planned-change:compressed-unit-scope-config -->
 
 ## Canonical fields
@@ -590,10 +601,12 @@ Compressed units extend each part of that boundary:
   - When `docs/general/index.yaml` sets `compression: off`, every global file
     holds every source in prose with no legend. Otherwise, a file holds a unit
     only while the source is an in-scope source of its owning position
-    (enforced from each owning position's `index.yaml` in the committed tree or
-    published home so an orphaned unit or unit of an `off` position is never
-    rendered), the unit is current, and it has no finding; otherwise it holds
-    that source's prose, and the sync reports any finding.
+    (evaluated from the in-flight committed `index.yaml` and corpus for
+    positions owned by the syncing project, and from each foreign owning
+    position's symlink-confined published home `index.yaml`, where confinement,
+    read, or parse failures refuse rather than defaulting to absent), the unit
+    is current, and it has no finding; otherwise it holds that source's prose,
+    and the sync reports every finding.
 <!-- /planned-change:compressed-unit-scope-config -->
   - A file that holds a unit names, before its first section, where its
     uncompressed copy stands and how to read a named snippet in full.
@@ -701,10 +714,12 @@ Compressed units extend each part of that boundary:
   - Only a current, in-scope unit with no finding stands in for its source, and
     only when the rendered documentation position does not set `compression:
     off` and the source belongs to its owning position's compression scope
-    (checked in both checkout views and home readers from each position's
-    published `index.yaml`, since `sync` publishes committed units as raw bytes
-    and does not reject orphans); an orphaned unit is never rendered. The
-    findings and what each reader does with them are listed below.
+    (enforced from each owning position's `index.yaml` in checkout views,
+    in-flight committed state for owned positions during `sync`, and
+    symlink-confined published home `index.yaml` for foreign and home reads,
+    where confinement, read, or parse failures error explicitly rather than
+    defaulting to absent); an orphaned unit is never rendered. The findings and
+    what each reader does with them are listed below.
 <!-- /planned-change:compressed-unit-scope-config -->
   - No index entry, required read or reference of a company's knowledge
     names a path under the place for units: such a name is a finding, as a
@@ -732,9 +747,10 @@ alone, before anything is resolved; the first three (`unreadable`, `link`,
 (in-scope or out-of-scope — a file carrying a unit finding is reported solely
 as a finding and does not stand in `current`, `stale`, `missing`, or
 `orphaned`), and the next three (`forbidden directive`, `configured values`,
-`references`) apply to a current in-scope unit (including in-scope `listed`
-and `everything` units) compared with its source's delivered prose. A
-rendering-rule finding is established by one rendering:
+`references`) apply to every unit whose source exists in the repository view
+and whose declared source digest equals its source's delivered prose (in-scope
+or out-of-scope, including `listed` and `everything` units). A rendering-rule
+finding is established by one rendering:
 <!-- /planned-change:compressed-unit-scope-config -->
 
 | Finding | Kind | When |
@@ -763,10 +779,10 @@ What each reader does with a finding:
 | `instrukt docs units` | reports every finding it can establish across the checkout's `docs/_compressed/` tree (and reserved folders in positions) and exits 1; a file with a unit finding is reported as a finding rather than in `current`, `stale`, `missing`, or `orphaned` |
 | the committed `AGENTS.md`, a project's or a company's, and the company plugin | when a project's `docs/project/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise a finding on a unit of an in-scope source the rendering holds in full is a finding of the rendering, handled as a finding of that source: the file is left as it is and the check fails |
 | the sync of the project that publishes the unit's position | a content finding on a unit of a position it publishes refuses the sync with its findings, and the previous publication stays (`project/instrukt/spec/feature/publication/docs-repositories`) |
-| a global agent file, rendered by the sync of the `docs/general/` owner | when `docs/general/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise, for every source in its owning position's compression scope, a rendering-rule finding on any unit, and an unreadable or link finding on a unit read from the home, never fails the sync: the file holds that source's prose in the unit's place and the sync reports the finding (`project/instrukt/spec/feature/publication/project-publication`, `project/instrukt/spec/feature/publication/agent-entrypoints`); a unit that is absent is missing, not a finding, and an out-of-scope (orphaned) file is not read |
-| `instrukt docs get --domain <x>` (through publication's domain-read unit contract) | when the rendered domain sets `compression: off` or a source is outside its owning position's compression scope, holds prose with no unit read and no finding; otherwise an unreadable, link, or content finding on a unit read from the home holds that source in its published prose and returns the finding for `docs` to surface as a `# WARNING:` header line without failing the read, matching global agent files |
-| `instrukt docs budget` | fail-fast on any unit finding (content or rendering-rule) on an evaluated global-file unit, any symlink on checkout `instrukt.yaml`, `docs/general/index.yaml`, `docs/domain/<x>/index.yaml`, evaluated snippets, or evaluated `docs/_compressed/` paths, any reserved `_compressed` folder in evaluated positions, any unsupported directive (`@exec`, `@include`) in evaluated sources, and any `runtime.*` or unresolvable `@config` path under offline defaults-only configuration (`global = None`, empty environment); reports every finding and exits 1 without falling back to prose. Stale and missing units are non-findings and render in prose for size measurement. When `docs/general/index.yaml` sets `compression: off`, global files hold no units and no units are evaluated |
-| the eval fingerprint | from the home's published bytes alone: when `docs/general/index.yaml` sets `compression: off`, or an always-on source is outside its owning position's compression scope, records no active unit regardless of files on disk; otherwise a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
+| a global agent file, rendered by the sync of the `docs/general/` owner | when `docs/general/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise, for every source in its owning position's compression scope (evaluated from in-flight committed state for owned positions and symlink-confined published home `index.yaml` for foreign positions, where confinement, read, or parse errors fail the sync), a rendering-rule finding on any unit (reporting every kept reference on that unit), and an unreadable or link finding on a unit read from the home, never fails the sync: the file holds that source's prose in the unit's place and the sync reports every finding (`project/instrukt/spec/feature/publication/project-publication`, `project/instrukt/spec/feature/publication/agent-entrypoints`); a unit that is absent is missing, not a finding, and an out-of-scope (orphaned) file is not read |
+| `instrukt docs get --domain <x>` (through publication's domain-read unit contract) | when the rendered domain sets `compression: off` or a source is outside its owning position's compression scope, holds prose with no unit read and no finding (an unreadable, symlinked, or invalid published `index.yaml` for the rendered or owning position fails the read explicitly rather than defaulting to absent); otherwise an `unreadable` or `link` finding on a unit read from the home holds that source in its published prose and returns the structured finding for `docs` to surface without failing the read, matching global agent files (`forbidden directive`, `configured values`, and `references` are refused by `sync` before publication; if present on an altered home unit, the unit is never held and falls back to published prose with the structured finding returned; `rendering rule` does not apply to domain reads; missing or stale units hold published prose with no finding) |
+| `instrukt docs budget` | fails closed without prose fallback and accumulates every finding across all evaluated positions, snippets, units, and capped runtimes: any symlink (tracked or git-ignored) at, above, or inside checkout `instrukt.yaml`, `docs/`, `docs/general/`, `docs/domain/`, each `docs/domain/<x>/`, position `index.yaml` files, evaluated snippets, or evaluated `docs/_compressed/` paths (a symlink at `docs/` or `docs/general/` fails rather than treating `docs/general/` as absent); absent `docs/general/index.yaml` when `docs/general/` exists (absent `docs/domain/<x>/index.yaml` omits that domain from global files, matching `sync`); unparseable or invalid `docs/general/index.yaml` or `docs/domain/<x>/index.yaml`; missing, pending, or external/cross-position required reads in `docs/general/` (never degraded to reference stubs); unreadable, company-settings, unknown/newer-schema, or invalid `instrukt.yaml` (absent `instrukt.yaml` uses shipped defaults alone while still indexing `docs/general/` and `docs/domain/<x>/`); reserved `_compressed` folders in evaluated positions; unsupported directives (`@exec`, `@include`) in evaluated sources; every `runtime.*` or unresolvable `@config` path under docs' offline read-pipeline mode; and every unit finding (content and every kept-reference rendering-rule finding) on evaluated global-file units. Measures every capped runtime whose rendering has zero findings (emitting no misleading prose-fallback measurement for a runtime with findings) and exits 1 when any finding or cap overrun is reported. Stale and missing units are non-findings and render in prose for size measurement. When `docs/general/index.yaml` sets `compression: off`, global files hold no units and no `_compressed/` units are evaluated |
+| the eval fingerprint | from the home's published bytes alone (with symlink-confined reads of `~/.instrukt/docs/<pos>/index.yaml` that fail explicitly on confinement, read, or parse error): when `docs/general/index.yaml` sets `compression: off`, or an always-on source is outside its owning position's compression scope, records no active unit regardless of files on disk; otherwise a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
 <!-- /planned-change:compressed-unit-scope-config -->
 
 ### Domain events emitted
@@ -861,15 +877,20 @@ underscore.
 <!-- change:compressed-unit-scope-config -->
 For compressed units, the docs relationship runs both ways: docs supplies
 publication a source's current-contract body, its `@config` directives, its
-reference forms, and `render_unit_body` (`Values::read`, `Values::publish`,
-`Values::committed`, and `Values::offline`); publication supplies docs its
-published `CompressionScope` vocabulary (Published language) for position-index
-parsing, validation, and editor schemas, and its home-side domain-read
-compressed-unit resolution contract (held unit bodies, legend, and non-fatal
-home unit findings) for `instrukt docs get --domain <x>`. For `instrukt docs
-budget`, configuration also supplies publication offline defaults-only
-configuration construction from checkout project-layer bytes (`global = None`,
-empty environment, in-memory schema upcycle only). Publication keeps units in
+reference forms, and compressed-unit body rendering through docs' read pipeline
+(read-time, publication-time, committed, and offline `@config` evaluation
+modes, the offline mode using an empty environment, refusing every `runtime.*`
+path, and accumulating all `@config` refusals); publication supplies docs its
+published compression-scope vocabulary (Published language) for position-index
+parsing and validation (also reflected into the position-index editor schemas
+publication generates from docs' position-index types), and its home-side
+domain-read compressed-unit resolution contract (held unit body or prose
+fallback, legend indicator and text, and structured non-fatal home unit
+findings) for `instrukt docs get --domain <x>`. For `instrukt docs budget`,
+configuration also supplies publication a read-only offline defaults-only
+project-layer configuration view constructed from checkout project-layer bytes
+(global layer absent, in-memory forward schema upcycle only, no machine-local
+layer, home handle, or admitted runner state). Publication keeps units in
 `docs/_compressed/`, which docs' walks skip as they skip every folder whose
 name begins with an underscore.
 <!-- /planned-change:compressed-unit-scope-config -->
