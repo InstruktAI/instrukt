@@ -223,7 +223,7 @@ pub struct InstallArgs {
     /// Compare desired and actual infrastructure without changing packages, services or data.
     #[arg(long)]
     check: bool,
-    /// Limit convergence to an enabled module's dependencies. Full demand still protects shared resources.
+    /// Limit convergence to an enabled module's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
     #[arg(long, value_parser = ["todos", "events", "history", "blueprint", "conversations"])]
     module: Option<String>,
     /// Render per-resource results and findings as JSON.
@@ -333,12 +333,6 @@ where
 /// `modules.events` are off: in the caller's effective configuration and
 /// in every published project's.
 fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
-    if instrukt_runner::links::status(&ctx.home)?
-        .iter()
-        .any(|link| link.active)
-    {
-        return Ok(());
-    }
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
     if command == "run" && instrukt_runner::history::enabled(&ctx.home)? {
         return Ok(());
