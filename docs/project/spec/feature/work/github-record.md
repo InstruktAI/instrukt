@@ -88,10 +88,10 @@ those commands. Reflection adds no comment that carries the record, at any
 revision. Comments posted before this contract held stay as they are.
 <!-- change:github-mention-todo-agent -->
 The issue's conversation belongs to the people working on the todo. It holds
-their comments and the agents' answers to the comments that addressed them
-(Comments addressed to instrukt). Reflection adds no comment that carries the
-record, at any revision. Comments posted before this contract held stay as
-they are.
+their comments, the orchestrator's answers to comments that addressed it, and
+code's fixed replies where no agent is woken (Comments addressed to instrukt).
+Reflection adds no comment that carries the record, at any revision. Comments
+posted before this contract held stay as they are.
 <!-- /planned-change:github-mention-todo-agent -->
 
 The GitHub project board and its views are the developer's cockpit. With todos
@@ -237,6 +237,7 @@ project's todo commands refuse with the same reason and the runner picks up
 nothing for it. `instrukt status` reports whether the repository's code is on
 GitHub, so the instrukt skill says so before switching todos on.
 
+<!-- planned-change:github-mention-todo-agent -->
 **Credentials and actors.** The GitHub boundary issues installation tokens for
 configured Apps under `project/instrukt/spec/feature/work/github-apps`. App keys
 resolve from the one owner-only machine-local `~/.instrukt/secrets.env` on
@@ -246,6 +247,18 @@ their role's App. Process environment and `gh auth token` supply no alternate
 credential source. With unavailable credentials, reflection remains visibly
 pending and the local record continues. Identity/issuance failures retain
 their secret-safe cause and never select a human fallback.
+<!-- change:github-mention-todo-agent -->
+**Credentials and actors.** The GitHub boundary issues installation tokens for
+configured Apps under `project/instrukt/spec/feature/work/github-apps`. App keys
+resolve from the one owner-only machine-local `~/.instrukt/secrets.env` on
+interactive paths and ticks alike; tokens remain in memory. Issues, bugs, board
+updates and code's fixed replies use the project bot; role-driven pull requests,
+reviews and an orchestrator's answers on a todo's issue or pull request use
+their role's App. Process environment and `gh auth token` supply no alternate
+credential source. With unavailable credentials, reflection remains visibly
+pending and the local record continues. Identity/issuance failures retain
+their secret-safe cause and never select a human fallback.
+<!-- /planned-change:github-mention-todo-agent -->
 
 A per-computer reflection lock `~/.instrukt/state/reflection.lock` serializes
 reflection; no separate writer process runs. The runner's reflection pass is
@@ -295,35 +308,48 @@ acknowledgement was lost, so confirmation retry changes no work fact.
 <!-- change:github-mention-todo-agent -->
 ### Comments addressed to instrukt
 
-This section states, once, which input people write on GitHub reaches which
-agent. Input is a comment, a native pull-request review (its body and its inline
-diff comments) or a reply in a review thread. Its writers are its author and
+This section states which input people write on a todo's or a structural
+holder's reflected issue or pull request reaches the todo's orchestrator, and
+what code answers when none is woken. Issues and pull requests that do not
+belong to a todo or a structural holder in this computer's record are outside
+todo-record reading (Reading GitHub); this spec decides nothing about them.
+Input is a comment, a native pull-request review (its body and its inline diff
+comments) or a reply in a review thread. Its writers are its author and
 everyone who edited it. Its text is admitted when every writer has write access
 to the repository and none is a bot account, instrukt's own Apps included. Code
-checks that each time the text is used: an agent receives and acts on admitted
-text only, and a gate decision is recorded only from admitted text whose
-writers are all owners. A handle is the slug of a configured App
+checks that each time the text is used: the todo's orchestrator receives and
+acts on admitted text only, and code admits a gate decision for a todo only
+from source input that belongs to that todo's reflected issue or pull request,
+reached that todo's orchestrator (addressed the author App), and is admitted
+text whose writers are all owners. A handle is the slug of a configured App
 (`project/instrukt/spec/feature/work/github-apps`).
 
 | Written on | How the admitted input addresses an agent | Outcome |
 | --- | --- | --- |
-| An active, unheld todo's issue or pull request | Mentions the author App's handle | Handed to the todo's orchestrator |
-| A held todo's issue or pull request | Mentions the author App's handle | No agent; the held reply |
-| An iceboxed todo's issue or pull request | Mentions the author App's handle | No agent; the icebox reply |
-| A structural holder's issue | Mentions the author App's handle | No agent; the parent-group reply |
-| A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No agent |
-| Any other issue or pull request | Anything | No agent |
+| An active, unheld todo's issue or pull request in its orchestrator's hands (live orchestrator, bound and waiting at a human approval gate, or eligible for automatic pickup and neither waiting to start nor finalized for merge) | Mentions the author App's handle | Handed to the todo's orchestrator |
+| A held todo's issue or pull request | Mentions the author App's handle | No todo agent; the held reply |
+| An iceboxed todo's issue or pull request | Mentions the author App's handle | No todo agent; the icebox reply |
+| An active, unheld todo's issue blocked on unsatisfied prerequisites | Mentions the author App's handle | No todo agent; the waiting-on-prerequisites reply |
+| An active, unheld todo's issue not started yet because pickup is withheld by `runner.autostart` | Mentions the author App's handle | No todo agent; the not-started-yet reply |
+| An active, unheld todo's issue or pull request finalized and awaiting integration | Mentions the author App's handle | No todo agent; the finalized reply |
+| A structural holder's issue | Mentions the author App's handle | No todo agent; the parent-group reply |
+| A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
 
-Input that reaches no agent changes no record. Code posts each fixed reply as
-the project App, and no model reads the input it answers. The held reply says
-the todo is on hold, with its recorded reason, and that removing the `hold`
-label resumes it; the icebox reply says the todo is parked in the icebox,
-outside active work; the parent-group reply says the issue is a parent group
-with no agent of its own and points to its child issues. A person without write
-access whose input mentions the author App's handle on a todo's or a structural
-holder's issue or pull request receives instead one fixed reply that the agent
-answers project collaborators only, once per issue or pull request, however
-often they write there. A bot account receives no reply.
+Input that reaches no todo agent changes no todo record. Code posts each fixed
+reply as the project App, derived strictly from that todo's own local record,
+and no model reads the input it answers. The held reply says the todo is on
+hold, with its recorded reason, and that removing the `hold` label resumes it;
+the icebox reply says the todo is parked in the icebox, outside active work;
+the waiting-on-prerequisites reply says the todo has not started yet and names
+the prerequisites it waits on; the not-started-yet reply says the task (or
+todo) has not started yet; the finalized reply says the todo's agent is no
+longer active because work is finalized and waiting to merge; the parent-group
+reply says the issue is a parent group with no agent of its own and points to
+its child issues. A person without write access whose input mentions the author
+App's handle on a todo's or a structural holder's issue or pull request
+receives instead one fixed reply that the agent answers project collaborators
+only, once per issue or pull request, however often they write there. A bot
+account receives no reply.
 
 Input handed to the todo's orchestrator is handed over once, with its
 writers' GitHub identities: reading it again, also after a later edit, hands
@@ -338,18 +364,24 @@ access alone makes no one an owner.
 
 What an addressed comment says — an approval, a change request, a change of
 intent, a question or steering — is read by the orchestrator, which acts on it
-and answers on GitHub where the comment was written
+and answers on GitHub where the comment was written as the author App
 (`general/principle/intelligence-boundaries`). Whether a comment is an approval
 or a change request, and whether an approval concerns the gate's current
 evidence, is the orchestrator's judgment, made before it records the decision;
-whether the decision's text is admitted from owners alone is code's. An
-approval of evidence that has since changed, and a decision in text a non-owner
-helped write, are answered on GitHub and recorded as nothing. What a recorded
-approval retains and binds is `project/instrukt/spec/feature/work/approvals`'s.
-A recorded change request retains its gate, the gate's evidence then, the
-source comment, its writer's GitHub identity and the words it was given in.
-A recorded approval or change request stands with the words it was given in
-when its comment is later edited or deleted.
+whether the source input belongs to that todo's reflected issue or pull
+request, reached that todo's orchestrator (addressed the author App), and is
+admitted text whose writers are all owners is code's. An approval of evidence
+that has since changed, and a decision whose source input fails code's
+admission (including text a non-owner helped write, input from another issue or
+pull request, or input that did not reach this todo's orchestrator), are
+recorded as nothing; a stale or non-owner decision is answered on GitHub. What
+a recorded approval retains and binds, and the refusal of session-attributed
+human approval while handling a GitHub mention, are
+`project/instrukt/spec/feature/work/approvals`'s. A recorded change request
+retains its gate, the gate's evidence then, the source comment, its writer's
+GitHub identity and the words it was given in. A recorded approval or change
+request stands with the words it was given in when its comment is later edited
+or deleted.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
@@ -478,14 +510,14 @@ Then the decision records GitHub attribution and current evidence
 And replaying the comment creates no second decision or notice
 ```
 <!-- change:github-mention-todo-agent -->
-### UC-GR8: Continue preparation after a GitHub decision
+### UC-GR8: Record a GitHub approval decision
 
 ```gherkin
 Given a developer has a current reviewed approval gate on a todo's GitHub issue
 When an owner approves or requests changes in a comment addressed to the todo's agent and that decision is recorded
-Then the decision carries the owner's GitHub identity, the comment and the words they wrote
+Then the decision carries the owner's GitHub identity, the source comment and the words they wrote
 And reading that comment again records no second decision
-But when a collaborator who is not an owner wrote or edited that comment
+But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request or did not reach that todo's agent
 Then no decision is recorded from it
 But when the owner later edits or deletes that comment
 Then the recorded decision stands with the words it was given in
@@ -544,7 +576,7 @@ And the recorded progress adds no comment to it
 ```gherkin
 Given a developer's todo is reflected to GitHub while agents keep recording progress on it
 When the developer and collaborators discuss the todo on its issue
-Then the conversation holds their comments and the agents' answers to the comments that addressed them
+Then the conversation holds their comments, the orchestrator's answers to comments that addressed it, and code's fixed replies where no agent is woken
 And the recorded progress adds no comment to it
 ```
 <!-- /planned-change:github-mention-todo-agent -->
@@ -579,18 +611,18 @@ And the developer is told why the todo's commits are not on GitHub
 
 ```gherkin
 Given a developer's todo is reflected to GitHub with its issue and its pull request
-When a collaborator with write access mentions the todo's agent in a comment on either
+When a collaborator with write access mentions the todo's agent in a comment on either while the todo is active, unheld and in its orchestrator's hands
 Then the comment is handed to the todo's agent once, with that collaborator's GitHub identity
 But when the comment does not mention the todo's agent
-Then nothing is handed to any agent
+Then nothing is handed to any todo agent
 But when a person without write access mentions the todo's agent
-Then nothing is handed to any agent and the todo's record is unchanged
+Then nothing is handed to any todo agent and the todo's record is unchanged
 And that person is told once on that issue or pull request that the agent answers project collaborators only
-But when the todo is held or parked in the icebox
-Then nothing is handed to any agent
-And a fixed reply on the issue or pull request says so, with the hold's reason for a held todo
+But when the todo is held, parked in the icebox, blocked on unsatisfied prerequisites, withheld from start, finalized awaiting integration, or a structural holder
+Then nothing is handed to any todo agent
+And a fixed reply posted by code as the project App states that status from the todo's local record
 But when a bot account writes the comment
-Then nothing is handed to any agent, nothing answers it and the todo's record is unchanged
+Then nothing is handed to any todo agent, nothing answers it and the todo's record is unchanged
 ```
 <!-- /planned:github-mention-todo-agent -->
 

@@ -26,9 +26,16 @@ are specified in
 <!-- change:github-mention-todo-agent -->
 | Approval source | Attribution retained |
 | --- | --- |
-| Human action on GitHub | The identity GitHub reports for that action, the words it was given in and the approved evidence. |
+| Human action on GitHub | The identity GitHub reports for that action, the source comment, the words it was given in and the approved evidence. |
 | Human statement in a session | The session (runtime and id), recorded by that session’s agent, and the approved evidence; no guessed GitHub identity. |
 | Peer approval | The peer session, reasoning and approved evidence, explicitly marked as peer approval. |
+
+A session turn handling an external GitHub mention cannot satisfy a human gate
+approval as a `Human statement in a session`: code refuses a session-attributed
+human approval during such a turn, so any human approval recorded while handling
+a GitHub mention enters only as a `Human action on GitHub` admitted under
+`project/instrukt/spec/feature/work/github-record`. Turns opened by a local
+human statement in a session keep the session-statement path unchanged.
 <!-- /planned-change:github-mention-todo-agent -->
 
 Approval binds the current artifact; changing it leaves the old approval stale.
@@ -75,6 +82,7 @@ reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
 
 ## Use cases
 
+<!-- planned-change:github-mention-todo-agent -->
 ### UC-AP1: Authorize a reviewed outcome
 
 ```gherkin
@@ -84,6 +92,19 @@ reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
   Then the record attributes that approval to its observed source
   And binds the approval to the evidence they approved
 ```
+<!-- change:github-mention-todo-agent -->
+### UC-AP1: Authorize a reviewed outcome
+
+```gherkin
+  Given a developer's todo is waiting at a human approval moment
+  And the required review is complete
+  When the developer approves the current outcome
+  Then the record attributes that approval to its observed source
+  And binds the approval to the evidence they approved
+  But when a session turn is handling an external GitHub mention
+  Then a session-attributed human approval is refused
+```
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### UC-AP2: Inspect the evidence of an intent check
 
