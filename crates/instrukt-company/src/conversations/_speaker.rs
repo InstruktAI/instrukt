@@ -28,7 +28,7 @@ pub enum SpeakerError {
     /// Transient durable state read error.
     #[error("conversation state could not be read: {0}")]
     Store(String),
-    /// Session belongs to a retired generation in `runtime_generations` (`generation > 0`).
+    /// Runner reports this session belongs to a retired company generation.
     #[error("session belongs to a retired generation of company `{company}`")]
     RetiredGeneration { company: String },
     /// Session is not actively running (`InputReady`, `EndedFailed`, `Gone`, or not present).
@@ -114,9 +114,7 @@ pub fn conversation_assignment(
     }))
 }
 
-/// Active conversation binding for a session currently recorded on
-/// `connected_conversations` or pending Turn 1 acceptance in `runtime_bindings`
-/// (retired generations are excluded).
+/// A company's accepted conversation binding.
 #[derive(Debug, Clone)]
 pub struct ConversationBinding {
     pub company: ProjectSlug,
@@ -187,18 +185,13 @@ pub(super) struct ActiveTurnMatch {
     pub input_id: InputId,
 }
 
-/// Fail-closed 3-outcome active-turn speaker resolution:
-/// - Outcome 1 (`Ok(Some)`): active `connected_conversations` session in
-///   `Running`/`NeedsInput` whose `active_turn.input_id` matches an in-flight
-///   (`state IN ('pending','failed','sent') AND superseded_at IS NULL`) row's
-///   `dispatch_command_id`.
-/// - Outcome 2 (`Err(SpeakerError)`): pre-acceptance `runtime_bindings`
-///   (`Unbound`), retired `runtime_generations` (`RetiredGeneration`), store or
-///   live observation failure, non-active state, missing `active_turn`/`input_id`,
-///   `OpeningInput::Unavailable`, or unrecognized `input_id` whose opening text
-///   carries a company member envelope (`MismatchedTurn`).
-/// - Outcome 3 (`Ok(None)`): non-company session, or confirmed `Running`/`NeedsInput`
-///   non-company (direct-operator) turn on an active company session.
+/// Resolve the member of a live addressed turn. Retained input matches include
+/// answered messages while the same runtime turn remains active. An uncertain
+/// send can also match its exact opening under a different native input identity.
+///
+/// Unaccepted bindings, retired generations and unverifiable company turns fail
+/// closed. Non-company sessions and verified direct operator turns have no
+/// member speaker.
 pub(super) fn resolve_active_turn_within(
     home: &Home,
     session: &SessionRef,
