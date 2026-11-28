@@ -5769,12 +5769,11 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
         retry_at.is_none(),
         "no further retries after terminal exhaustion"
     );
-    // Operator status retains the failure.
-    assert!(
-        c.conversations()
-            .conversations
-            .iter()
-            .any(|row| row.conversation == "D26" && !row.failures.is_empty()),
-        "operator status must retain terminal failure"
-    );
+    let status = c.conversations();
+    let row = status
+        .conversations
+        .iter()
+        .find(|row| row.conversation == "D26")
+        .unwrap();
+    insta::assert_snapshot!(row.failures.join("\n"), @"failed-turn retries exhausted without a reply");
 }
