@@ -9,7 +9,6 @@ roles:
   diagnoser: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
   knowledge-author: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
   project-analyst: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  third-party-researcher: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
   config-assessor: {github_app: author, class: focused, can: [read, configure, worker, record], order: [claude, codex, antigravity], tier: strong}
   todo-orchestrator: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
   intaker: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
