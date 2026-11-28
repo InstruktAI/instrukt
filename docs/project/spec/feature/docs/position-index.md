@@ -49,6 +49,7 @@ agent files through its `description` line, never through `general`'s index.
 An index is the only one in its position. Depth comes from required reads — a
 listed overview's closure — never from nested indexes.
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 ### The company index
 
 A company home's `docs/index.yaml` is no position's index. What makes a
@@ -60,6 +61,18 @@ stated here. `instrukt docs validate` asks publication whether a
 neither reads nor reports one that is. Any other `docs/index.yaml`, in a
 project among them, sits at no position's root and is the finding below,
 reported from its path.
+<!-- change:unify-company-docs-to-taxonomy -->
+### Company knowledge
+
+A company home's knowledge uses the ordinary project-position index. Its
+entries are snippet ids and it obeys the same findings as every project
+index. `docs/index.yaml` sits at no position's root in every repository,
+company homes included. There is no separate company index schema.
+
+The project index carries no `skill` toggle. Whether a company publishes a
+skill follows its committed company identity, as publication decides
+(`project/instrukt/spec/feature/publication/company-plugin`).
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 ### Findings
 
@@ -111,6 +124,7 @@ Then they are told the domain has no index and is reachable only by listing its 
 And the run does not fail on that alone
 ```
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 ### UC-PI3: An operator validating a company's repository is told nothing about its index
 
 ```gherkin
@@ -121,6 +135,9 @@ Given a developer's project that holds an index at that same place
 When they validate the project's documentation
 Then that index is reported as sitting at no position's root
 ```
+<!-- change:unify-company-docs-to-taxonomy -->
+### UC-PI3:
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 ## Known caveats
 

@@ -43,12 +43,22 @@ everything a forced one did.
 - **Configuration first.** Before publishing, sync brings both configuration
   layers to the current schema version before any refusal or publication
   (`project/instrukt/spec/domain/configuration`).
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 - **A company's repository publishes no knowledge.** In a company's
   repository (`project/instrukt/spec/feature/publication/agent-entrypoints`,
   What makes a repository a company home), the company's index and documents
   are no position, and a sync publishes no position from it: it writes
   nothing under `~/.instrukt/docs/` and no entry into the global index, and
   records the checkout and its published commit as it does for every project.
+<!-- change:unify-company-docs-to-taxonomy -->
+- **Company repositories.** A company home's committed `docs/project/`
+  is published by the same project-position flow, under
+  `~/.instrukt/docs/project/<slug>/…`, with ids `project/<slug>/…`, owned
+  entries, validation and retraction as for every adopted repository.
+  Company identity does not suppress publication. The company's container
+  owns tenant isolation (`project/instrukt/spec/feature/company/company-containers`);
+  missing snippet identity or a withheld publication is no isolation boundary.
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 ### Convergence
 
