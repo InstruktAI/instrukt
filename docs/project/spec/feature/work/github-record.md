@@ -326,12 +326,13 @@ decides the outcome directly from the todo's record. For an active, unheld
 todo, whether it is in its orchestrator's hands or in a non-waking state comes
 from the owning contexts over local state alone (no model, no outside lookup):
 `project/instrukt/spec/domain/workflow` supplies prerequisite readiness, human
-approval-gate wait, approved task execution (`Lane::TaskRun`), dispatch
-eligibility and finalized-awaiting-integration standing;
-`project/instrukt/spec/domain/runner`
-(`project/instrukt/spec/feature/runner/work-dispatch`,
-`project/instrukt/spec/feature/runner/task-timing`) supplies `runner.autostart`
-withholding, live-orchestrator status and session delivery.
+approval-gate wait, approved scheduled task execution without a todo
+orchestrator, dispatch eligibility and finalized-awaiting-integration standing;
+`project/instrukt/spec/domain/runner` supplies `runner.autostart` withholding
+(`project/instrukt/spec/feature/runner/work-dispatch`) and live-orchestrator
+status and session delivery
+(`project/instrukt/spec/feature/runner/session-continuity`,
+`project/instrukt/spec/feature/runner/procedure-event-delivery`).
 
 | Written on | How the admitted input addresses an agent | Outcome |
 | --- | --- | --- |
@@ -340,7 +341,7 @@ withholding, live-orchestrator status and session delivery.
 | An iceboxed todo's issue or pull request (`work` record) | Mentions the author App's handle | No todo agent; the icebox reply |
 | An active, unheld todo's issue or pull request that `workflow` reports blocked on unsatisfied prerequisites | Mentions the author App's handle | No todo agent; the waiting-on-prerequisites reply |
 | An active, unheld todo's issue or pull request that `runner` reports withheld from pickup by `runner.autostart` | Mentions the author App's handle | No todo agent; the not-started-yet reply |
-| An active, unheld task's issue that `workflow` reports approved in scheduled task execution (`Lane::TaskRun`, no orchestrator) | Mentions the author App's handle | No todo agent; the scheduled-task reply |
+| An active, unheld task's issue that `workflow` reports in approved scheduled task execution with no active todo orchestrator | Mentions the author App's handle | No todo agent; the scheduled-task reply |
 | An active, unheld todo's issue or pull request that `workflow` reports finalized and awaiting integration | Mentions the author App's handle | No todo agent; the finalized reply |
 | A structural holder's issue (`work` record) | Mentions the author App's handle | No todo agent; the parent-group reply |
 | A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
@@ -381,22 +382,20 @@ and answers on GitHub where the comment was written as the author App
 (`general/principle/intelligence-boundaries`). Whether a comment is an approval
 or a change request, and whether an approval concerns the gate's current
 evidence, is the orchestrator's judgment, made before it records the decision.
-Code admits a `Human action on GitHub` gate decision for a todo only when the
-cited source input belongs to that todo's reflected issue or pull request,
-reached that todo's orchestrator (addressed the author App), is admitted text
-whose writers are all owners, and was delivered for the calling orchestrator's
-current turn with no non-owner input present in that turn. A decision failing
-that check — including text a non-owner helped write, input from another issue
-or pull request, input that did not reach this todo's orchestrator, an earlier
-turn's owner comment cited during a non-owner's turn, or a turn that also
-carries non-owner input — and an approval of evidence that has since changed
-are recorded as nothing; a stale or non-owner decision is answered on GitHub.
-Admission of `Human statement in a session` and what a recorded approval
-retains and binds belong to `project/instrukt/spec/feature/work/approvals`. A
-recorded change request retains its gate, the gate's evidence then, the source
-comment, its writer's GitHub identity and the words it was given in. A recorded
-approval or change request stands with the words it was given in when its
-comment is later edited or deleted.
+Code admits a `Human action on GitHub` gate decision for a todo only for an
+owner-only addressed comment on that todo's reflected issue or pull request
+(its writers are all non-bot owners with write access and it addressed the
+author App), and prevents non-owner input from causing a gate decision to be
+recorded — including by citing an earlier owner comment (with turn and delivery
+provenance from `project/instrukt/spec/domain/runner`). A decision failing that
+check or approving evidence that has since changed is recorded as nothing; a
+stale or non-owner decision is answered on GitHub. Admission of `Human
+statement in a session` and what a recorded approval retains and binds belong
+to `project/instrukt/spec/feature/work/approvals`. A recorded change request
+retains its gate, the gate's evidence then, the source comment, its writer's
+GitHub identity and the words it was given in. A recorded approval or change
+request stands with the words it was given in when its comment is later edited
+or deleted.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### GitHub hold label and output labels
@@ -532,7 +531,7 @@ Given a developer has a current reviewed approval gate on a todo's GitHub issue
 When an owner approves or requests changes in a comment addressed to the todo's agent and that decision is recorded
 Then the decision binds the gate's current evidence and carries the owner's GitHub identity, the source comment and the words they wrote
 And reading that comment again records no second decision
-But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request, did not reach that todo's agent, or was not delivered for the current turn free of non-owner input
+But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request or did not reach that todo's agent, or non-owner input triggers the decision
 Then no decision is recorded from it
 But when the owner later edits or deletes that comment
 Then the recorded decision stands with the words it was given in
