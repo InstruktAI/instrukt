@@ -74,8 +74,8 @@ Each workspace folder holds:
     (`<host>/<owner>/<repo>`);
   - `revisions` — revision counter initialized to `1` on creation and
     incremented on every `update`;
-  - `promoted` — optional breadcrumb list of canonical snippet or third-party
-    IDs already extracted from this workspace;
+  - `promoted` — optional breadcrumb list of canonical snippet IDs already
+    extracted from this workspace;
   - `created_at` and `updated_at` — RFC 3339 timestamps.
 - **`index.md`** — the single conventional living prose entry point and file
   map, created with a minimal starter template by `init` only when absent and
@@ -96,7 +96,7 @@ invalid rather than silently dropped or guessed from prose.
 | `instrukt workspace update <slug> [--title <title>] [--summary <summary>] [--status active\|archived] [--tag <tag>...] [--untag <tag>...] [--repo <repo>...] [--unrepo <repo>...] [--promoted <id>...] [--global \| --project <slug>]` | Atomically updates `.meta.yaml`, increments `revisions`, and refreshes `updated_at` without touching prose files; refuses non-zero if the workspace does not exist or has invalid metadata. |
 | `instrukt workspace show <slug> [--global \| --project <slug>]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, and directory file listing without modifying any file; refuses non-zero if missing. |
 | `instrukt workspace list [--status active\|archived\|all] [--tag <tag>] [--repo <repo>] [--global \| --project <slug>] [--json]` | Read-only listing over the single selected scope (defaulting to `active` status), headed by the live tag cloud with counts across that scope; supports filtering by status, tag, and repository reference. |
-| `instrukt workspace rm <slug> [--global \| --project <slug>]` | Soft-removes the named workspace from the selected scope, hiding it from `list` and `show` while retaining its folder and files intact for a fixed seven-day recovery window (`general/principle/trust-and-guardrails`), and reports the recovery command and window; refuses non-zero if missing. Subsequent workspace commands purge retained removals past the seven-day window; recovery after expiry is not promised. |
+| `instrukt workspace rm <slug> [--global \| --project <slug>]` | Soft-removes the named workspace from the selected scope, hiding it from `list` and `show` while retaining its folder and files intact for a fixed seven-day recovery window (`general/principle/trust-and-guardrails`), and reports the recovery command and window; refuses non-zero if missing. Subsequent mutating workspace commands purge retained removals past the seven-day window; recovery after expiry is not promised. |
 | `instrukt workspace restore <slug> [--global \| --project <slug>]` | Restores a retained soft-removed workspace to its original scope and slug within the seven-day recovery window; refuses non-zero if no retained removal matches or if a live workspace with `<slug>` already exists in that scope. |
 
 Every subcommand validates `<slug>` and `<project-slug>` against path-safe
