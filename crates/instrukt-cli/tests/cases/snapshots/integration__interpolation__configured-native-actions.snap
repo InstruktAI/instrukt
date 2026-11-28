@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/interpolation.rs
-assertion_line: 80
+assertion_line: 79
 expression: rendered
 ---
 # instrukt docs get: acme/procedure/delegate
@@ -23,6 +23,14 @@ Delegate the supplied native assignment with shared isolation.
 
 ```
 Continue the recorded native child.
+```
+
+```
+Prepare the supplied isolated workspace.
+```
+
+```
+Open the supplied exact candidate.
 ```
 
 ## Preconditions
