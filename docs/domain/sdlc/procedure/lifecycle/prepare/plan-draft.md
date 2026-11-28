@@ -48,8 +48,9 @@ one todo is the scope-and-size gate's decision
    `input`, including a change with a seeded `implementation-plan`; the seed
    is a technical hypothesis rather than an alternate intent authority.
    A feature PRD has current independent review and the configured human or
-   peer approval before this phase. The position-based intent check binds the
-   current `input`, not a derived requirements or plan artifact.
+   peer approval before this phase. Preparation-entry comparison against a
+   human originating conversation applies to `input`, not to a derived
+   requirements or plan artifact (`sdlc/policy/todo-creation-discipline`).
 
 2. `architecture` is either reviewer-approved or explicitly skipped.
 3. Slug is active (not icebox, not delivered).
@@ -64,7 +65,7 @@ Apply these configured action values to the identified assignment and session.
 
 Use `instrukt <command> -h` for individual commands.
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 ### 1. Read and ground
 
@@ -136,8 +137,9 @@ dispatch-reason header or token selects behavior.
 - **Kickback** — read `todo-orchestrator`'s recorded reason in `input`
   first. It names why the build could not execute the plan and how far back
   re-derivation reaches: a localized replan or the feature-spec scenarios it
-  binds. Re-ground against that reason as well as code. A new input version
-  requires a current position-based intent check.
+  binds. Re-ground against that reason as well as code. A materially revised
+  human-lineage `input` version receives one fresh read-only comparison at
+  preparation entry (`sdlc/policy/todo-creation-discipline`).
 - **Revision answering findings** — read `plan-review-findings` alongside
   the existing plan. Apply the validation, disposition and evidence rules of
   `sdlc/procedure/lifecycle/fix-review-findings`, preserving unaffected tasks
@@ -286,8 +288,8 @@ Before drafting the tasks in a project that opts into tests, reserve every
 feature-spec scenario the plan will bind so concurrent work does not bind
 the same scenario. Read the
 current scenario inventory on main and in `<slug>/work` for each feature spec the plan touches — the
-live scenarios via `instrukt docs get <id>`, and any pending claims via
-`instrukt docs index --target <slug>` and `instrukt docs get <id> --target <slug>`.
+live scenarios by reading each spec, and any pending claims via
+`instrukt docs index --target <slug>` and each spec's `--target <slug>` view.
 
 Run `instrukt specs coverage` to inspect the inventory and existing bindings.
 For every proposed binding, run
@@ -341,8 +343,8 @@ worktree predating a recently landed bootstrap or substrate extension:
   (`docs/project/spec/verification-substrate.md` and
   `docs/project/spec/verification-substrate.*.md`, including working-tree edits
   or companions in `<slug>/work`, per `general/procedure/doc-snippet-authoring`).
-  When matched, read `{slug}`'s candidate view via
-  `instrukt docs get project/<project>/spec/verification-substrate --target {slug}`;
+  When matched, read `{slug}`'s candidate view of
+  `project/<project>/spec/verification-substrate` (with `--target {slug}`);
   when `{slug}` retires Layer 1 via an empty sibling companion (rendered with an
   empty body) or removes it, treat Layer 1 as absent for `{slug}`, report that
   absence explicitly in the plan, and assess surfaces against the generic
@@ -366,8 +368,8 @@ worktree predating a recently landed bootstrap or substrate extension:
   commit in `log`, and release the attempt with `--role-complete` before
   returning without a plan. The orchestrator retries once publication catches
   up. Once publication is
-  current for that path, read the delivered fill via
-  `instrukt docs get project/<project>/spec/verification-substrate` (without
+  current for that path, read the delivered fill
+  `project/<project>/spec/verification-substrate` (without
   `--target`); only when unlisted on current published canonical docs and absent
   from `{slug}`, report the missing fill in the plan and assess surfaces against
   the generic archetype matrix:

@@ -20,11 +20,13 @@
 //! | [`FleetRecord`] | `fleet-attention` "Attention episodes", "Raised conditions" | work | runner executions, dispatch and raise |
 //! | [`HeadVerdicts`] | `requested-review` "Kinds of ask", "Admission", "Requested review records" | work (`instrukt_todos::work::review`) | `instrukt review start` |
 //! | [`WorkflowAssignments`] | `workflow` "Published contracts", `work-dispatch` "Todo pickup" | workflow (`instrukt_todos::workflow`) | runner dispatch |
+//! | [`EvaluationAnswers`] | `runner` "Fleet query and membership", `eval-report` "Computers in a report" | work (`instrukt_todos::eval`) | runner evaluation responder and tick |
 //!
 //! The CLI wires them into [`RunnerWiring`] (`crates/instrukt-cli/src/
 //! wiring.rs`); the runner checks `modules.todos` per project before using
 //! them, except [`OpenWorkSessions`], which thread retention asks for every
-//! registered project whatever its switches. The event-log
+//! registered project whatever its switches, and [`EvaluationAnswers`],
+//! which answers wherever a cluster connection is configured. The event-log
 //! append work's finalize-ready stamp uses is the other direction: the
 //! runner implements [`crate::events::EventLog`] and the CLI hands it to
 //! work.
@@ -899,11 +901,22 @@ impl std::fmt::Debug for WorkPorts {
     }
 }
 
+/// Work's answer to another computer's evaluation request
+/// (`project/instrukt/spec/feature/work/eval-report`, "Computers in a
+/// report"): the request payload in, the answer out, both opaque to the
+/// runner, which returns the answer unread. What this computer cannot read
+/// becomes a limitation in the answer; only an answer that cannot be encoded
+/// fails, and its request is left unanswered.
+pub trait EvaluationAnswers: Send + Sync {
+    fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
-/// contract"). A `None` slot means the implementation is not available in
-/// this build, and the runner dispatches no todos.
+/// contract"). A `None` work slot means the implementation is not available
+/// in this build, and the runner dispatches no todos; a `None` evaluation
+/// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,
@@ -916,6 +929,9 @@ pub struct RunnerWiring {
     pub standings: Option<Arc<dyn WorktreeStandings>>,
     /// The company the runner hosts: its conversations. `None` hosts none.
     pub company: Option<Arc<dyn CompanyPorts>>,
+    /// Work's answers to other computers' evaluation requests, apart from
+    /// `work` because answering does not depend on todos pickup.
+    pub evaluation: Option<Arc<dyn EvaluationAnswers>>,
 }
 
 /// Why a company port could not do what was asked, as the company words it.
@@ -1055,6 +1071,7 @@ impl std::fmt::Debug for RunnerWiring {
             .field("review", &self.review.is_some())
             .field("workflow", &self.workflow.is_some())
             .field("company", &self.company.is_some())
+            .field("evaluation", &self.evaluation.is_some())
             .finish()
     }
 }
@@ -1068,6 +1085,19 @@ pub struct ReviewIdentities {
     pub reviewer: instrukt_core::github::Bot,
 }
 
+/// The active integration candidate whose coverage the runner asks work to
+/// derive.
+pub struct CandidateQuery<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub candidate: &'a instrukt_core::ids::CommitSha,
+    /// The eligible pull requests whose head the candidate is.
+    pub pulls: &'a [u64],
+    /// Whether the selected runtime holds each session an uncovered commit
+    /// names.
+    pub presence: &'a dyn crate::review::SessionPresence,
+}
+
 /// What deriving a candidate's coverage found, as the runner acts on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CandidateFinding {
@@ -1076,8 +1106,10 @@ pub enum CandidateFinding {
     Settled,
     /// Every commit is covered; the derived approval is recorded.
     Covered,
-    /// A commit is not covered: the candidate owes a review.
-    Owed,
+    /// A commit is not covered: the candidate is held, with workflow's
+    /// decision on whose decisions it waits for and whether it owes its own
+    /// review.
+    Held(crate::review::HeldCandidate),
     /// The repository cannot answer; derived again next tick.
     CannotAnswer(String),
 }
@@ -1127,7 +1159,9 @@ pub struct HeadVerdict {
 
 /// Work's answers a requested review is admitted on
 /// (`project/instrukt/spec/feature/runner/requested-review`, Kinds of ask,
-/// Coordinates, Requested review records). Read-only: no lock is taken.
+/// Coordinates, Requested review records). Reads are read-only and unlocked
+/// once the review evidence store is at its current schema (taking a one-time
+/// upgrade lock on first read of an older store on a writable home).
 pub trait HeadVerdicts: Send + Sync {
     /// `head`'s verdict standing on this computer and its pinned base.
     fn head_verdict(
@@ -1135,6 +1169,14 @@ pub trait HeadVerdicts: Send + Sync {
         project: &ProjectRef,
         head: &instrukt_core::ids::CommitSha,
     ) -> Result<HeadVerdict, String>;
+    /// The commit of `project` whose standing verdict has a version whose
+    /// report has the SHA-256 digest of `report`, when one stands on this
+    /// computer.
+    fn commit_with_report(
+        &self,
+        project: &ProjectRef,
+        report: &str,
+    ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
     /// The moment before which review evidence history retires at `now`.
     fn history_cutoff(&self, now: Timestamp) -> Timestamp;
 }
@@ -1170,17 +1212,14 @@ pub trait AutomaticReview: Send + Sync {
         project: &instrukt_core::ids::ProjectSlug,
         commit: &instrukt_core::ids::CommitSha,
     ) -> Result<bool, String>;
-    /// Derives whether the active integration `candidate` is covered and
-    /// records, publishes or withdraws its derived approval accordingly.
-    /// `pulls` are the eligible pull requests whose head it is. `now` is the
-    /// pass's moment; `clock` is read again when publication's credential is
-    /// issued, since coverage may first have spent seconds.
+    /// Derives whether the active integration candidate `query` names is
+    /// covered and records, publishes or withdraws its derived approval
+    /// accordingly. `now` is the pass's moment; `clock` is read again when
+    /// publication's credential is issued, since coverage may first have
+    /// spent seconds.
     fn candidate(
         &self,
-        project: &ProjectRef,
-        repository: &str,
-        candidate: &instrukt_core::ids::CommitSha,
-        pulls: &[u64],
+        query: &CandidateQuery<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CandidateFinding, String>;

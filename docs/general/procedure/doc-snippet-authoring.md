@@ -1,14 +1,6 @@
 ---
-activation_trigger: >-
-  Use as soon as you consider creating, changing or retiring a taxonomy snippet
-  under `docs/general/`, `docs/domain/<name>/` or `docs/project/`, companions
-  included, or company home knowledge (a company repository's documents under
-  `docs/` and the file that selects them). Ordinary README or website prose never activates it. Changes to
-  directive text for agents elsewhere still require an update to the owning
-  snippet and independent review of the commit under
-  `general/policy/documentation-discipline`.
-description: Establish whether documentation work is ready and authorized, then author
-  snippets according to the taxonomy, schema, and policies.
+activation_trigger: 'First considering creating/changing/retiring a snippet under `docs/general/`, `docs/domain/<name>/`, `docs/project/` (incl. companions), or company home (`docs/` + index); not README/website prose.'
+description: 'Check readiness/authority, then author or retire snippets and company docs.'
 visibility: public
 ---
 
@@ -269,7 +261,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     Handling too large to stay a step in the entry procedure becomes a
     sub-procedure: a procedure in the group folder the entry procedure heads,
     carrying none of the root frontmatter. The entry procedure's route instructs
-    its agent to load the sub-procedure with `instrukt docs get <id>` when that
+    its agent to read the sub-procedure by ID when that
     route is taken, and never lists it in Required reads, which are inlined into
     every activation. Shared handling that other procedures use as well, such as
     the event-handling instructions, stays a Required read. One agent then holds
