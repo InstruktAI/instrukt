@@ -433,7 +433,7 @@ flowchart LR
   D -- exit 3 or 1 --> E["author writes lossless units, removes orphans; independent side-by-side fidelity review until clean"]
   E --> F["instrukt docs units, then instrukt docs render"]
   F --> G["commit lossless units and AGENTS.md to main"]
-  G --> H["sync publishes units; entrypoints and domain reads hold in-scope sources compressed"]
+  G --> H["sync publishes units; entrypoints and domain reads hold in-scope baseline sources compressed"]
   G --> BGT
   BGT -- exit 0 --> Z["within declared runtime caps"]
   BGT -- exit 1 --> R["red check: trim index.yaml selection or prose; never squeeze units"]
@@ -443,14 +443,16 @@ instrukt is the mechanical half of this loop and the repository's automation
 the intelligent half. instrukt decides each position's in-scope sources from
 its `index.yaml` `compression` scope, decides each unit's state and structural
 admissibility from the checkout alone, renders entrypoints and domain reads
-through one unified unit-substitution contract with per-source prose fallback,
-and tells the automation, with a distinct no-op outcome, exactly which units to
-write. Budget enforcement runs strictly after lossless units are committed, via
-the separate read-only offline `instrukt docs budget` command — sharing the
-same global-file rendering and framing pipeline over the checkout tree with
-offline defaults-only configuration (`global = None`, empty environment) — so
-runtime-cap overruns mark the pipeline red without blocking lossless unit
-publication or incentivizing lossy squeezing. instrukt never starts the
+through one unified unit-substitution contract with per-source prose fallback
+for each source held in full, and tells the automation, with a distinct no-op
+outcome, exactly which units to write. Budget enforcement runs strictly after
+lossless units are committed, via the separate read-only offline `instrukt docs
+budget` command — sharing the same global-file rendering and framing pipeline
+over the checkout tree with configuration's offline defaults-only project-layer
+view and docs' offline read-pipeline mode, accumulating every finding and
+measuring every valid capped runtime entrypoint — so runtime-cap overruns mark
+the pipeline red without blocking lossless unit publication or incentivizing
+lossy squeezing. instrukt never starts the
 automation, calls a model or holds a model credential; the automation is
 composed from the repository's shared workflows
 (`project/instrukt/policy/shared-workflows`), and an authoring agent may renew
@@ -467,12 +469,11 @@ decides currency from the same committed bytes on every computer.
 of the project the caller stands in, and `--domain <x>` narrows it to one
 domain; `instrukt docs get <id>` reads a snippet in authoritative full prose
 naming its required reads, `--closure` adds them transitively in full prose,
-each once, and `--domain <x>` renders that domain's `index.yaml`, holding each
-`expanded` baseline source through publication's compressed-unit resolution
-contract (emitting publication's legend once before the first unit, resolving
-session `@config` directives on held bodies, falling back to published prose
-with a `# WARNING:` header on non-fatal home unit findings, and returning full
-prose with no legend when the domain's `compression` scope is `off`). Every
+each once, and `--domain <x>` renders that domain's `index.yaml`, applying
+publication's per-position compression scope and per-source unit substitution
+rules to its baseline while resolving read-time `@config` directives on held
+bodies (`project/instrukt/spec/feature/docs/progressive-retrieval`,
+`project/instrukt/spec/feature/publication/compressed-units`). Every
 reference is a snippet id (or a bare domain name in a required read) that the
 CLI resolves; `get` resolves `@config` directives in-process at read time for
 configured values. Agent operations render native instructions from the
