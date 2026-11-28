@@ -30,7 +30,7 @@ is a POSIX shell script published with every release. It installs the binary
 built for the computer it runs on without requiring a Rust toolchain or a local
 git checkout, refuses a download that does not match the release's checksums or
 cannot run, and writes only the binary. It is the one way `instrukt` is
-installed, by a person, by automated self-update, and by the instrukt skill
+installed, by a person and by the instrukt skill
 (`project/instrukt/spec/feature/distribution/agent-skill`).
 <!-- /planned-change:edge-release-channel -->
 
@@ -57,9 +57,7 @@ GitHub release of that tag (`.github/workflows/release.yml`). Its assets:
   release channel: every release is the latest when it is published.
 <!-- change:edge-release-channel -->
 `InstruktAI/instrukt` publishes verified release asset sets to GitHub Releases
-across two channels — `stable` (default) and `edge`. There is no third
-`nightly` channel: nightly is the cadence of `stable` releases, not a separate
-channel.
+across two channels — `stable` (default) and `edge`.
 
 Every release — `stable` or rolling `edge` — publishes a complete asset set for
 all three supported targets (`aarch64-apple-darwin`,
@@ -143,13 +141,15 @@ targets. Nothing is downloaded or written.
    directory.
 2. The archive's digest must equal its line in `SHA256SUMS`; a missing line or
    a different digest refuses the install.
-3. Unpack the archive in the temporary directory; it must hold exactly the
-   expected folder with an `instrukt` file and `README.md`, with no links.
-4. Run the unpacked binary to verify it executes on this computer and matches
-   the target `stable` release version or rolling `edge` build identity. A
-   binary that cannot run on this computer (a C library it does not have, for
-   example) or reports a mismatched version or build identity refuses the
-   install.
+3. Inspect the archive before unpacking and unpack it in the temporary
+   directory; it must hold only the expected folder with an `instrukt` file
+   and `README.md`, with no links.
+4. Run the unpacked binary to verify it executes on this computer; for a
+   `stable` or pinned release, it must report that release's version, and
+   for a rolling `edge` build, the verified build identity must match the
+   downloaded rolling `edge` build. A binary that cannot run on this
+   computer (a C library it does not have, for example) or fails the
+   version or build-identity check refuses the install.
 <!-- /planned-change:edge-release-channel -->
 
 Every refusal names the step and the asset, exits non-zero, removes the
@@ -263,14 +263,15 @@ And nothing is downloaded or written
 ### UC-RI5: A developer installs and updates from the rolling edge channel
 
 ```gherkin
-Given a developer on a supported computer
+Given a developer on a supported computer without a Rust toolchain or local git checkout
 And a rolling edge build is published for their computer
 When they run instrukt's release installer selecting the edge channel
 Then the current rolling edge build for their computer is downloaded and verified against its checksums and runnable check
-And `instrukt` is atomically installed in their user bin directory without requiring a Rust toolchain or local git checkout
+And `instrukt` is installed in their user bin directory and matches that rolling edge build
 When they run the installer for the edge channel again while the same edge build is current
 Then they are told they already have that build and nothing changes
-When a newer green main revision refreshes the rolling edge build and they run the installer for the edge channel again
+Given a newer rolling edge build is published for their computer
+When they run the installer for the edge channel again
 Then the newer rolling edge build replaces the installed binary
 ```
 
