@@ -1,6 +1,6 @@
 //! Unfinished work, working status, and unavailable notice intervals.
 use instrukt_core::home::Home;
-use instrukt_core::ids::ProjectSlug;
+use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use super::_relay::Accepted;
 use super::_store::{Conversation, Stage};
-use super::_turn_status::read_turn_status;
+use super::_turn_status::{TurnStatusIdentity, read_turn_status};
 use super::ConversationError;
 
 /// When a message's no-work interval opened, as the status and the notice
@@ -73,6 +73,7 @@ fn read_unfinished(
         String,
         Option<String>,
         Option<String>,
+        Option<String>,
     );
     let relay: Option<Option<String>> = conn
         .query_row(
@@ -85,11 +86,14 @@ fn read_unfinished(
     let mut q = conn
         .prepare(
             "SELECT m.conversation,m.message,m.sender,m.unavailable_since,m.admitted_at,m.state,m.dispatch_command_id,
-                    (SELECT c.conversation FROM connected_conversations c
-                     WHERE c.company=m.company AND c.connector=m.connector
-                       AND (c.conversation=m.conversation OR (c.session_scope='company' AND c.conversation=''))
-                     ORDER BY c.session_scope='conversation' DESC LIMIT 1)
+                    c.conversation,c.session
              FROM conversation_messages m
+             LEFT JOIN connected_conversations c ON c.company=m.company AND c.connector=m.connector
+               AND c.conversation=(
+                   SELECT bound.conversation FROM connected_conversations bound
+                   WHERE bound.company=m.company AND bound.connector=m.connector
+                     AND (bound.conversation=m.conversation OR (bound.session_scope='company' AND bound.conversation=''))
+                   ORDER BY bound.session_scope='conversation' DESC LIMIT 1)
              WHERE m.company=?1 AND m.connector=?2 AND m.send_unknown_at IS NULL
                AND ((m.state=?3 AND m.sender_name IS NOT NULL)
                     OR m.state IN (?4,?5)
@@ -124,6 +128,7 @@ fn read_unfinished(
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )
@@ -150,14 +155,21 @@ fn read_unfinished(
                 stage,
                 dispatch_command_id,
                 binding_conversation,
+                binding_session,
             )| {
+                let session = binding_session
+                    .as_deref()
+                    .map(SessionRef::parse)
+                    .transpose()
+                    .map_err(|error| state::invalid(path, error.to_string()))?;
                 let since = effective_since(at(own)?, at(admitted)?, relay);
                 let status = if since.is_some() {
                     instrukt_connector::Status::Unavailable
-                } else if let (Some(home), Some(input_id), Some(binding_conv)) = (
+                } else if let (Some(home), Some(input_id), Some(binding_conv), Some(session)) = (
                     home.filter(|_| stage == Stage::Sent.as_str()),
                     dispatch_command_id.as_deref(),
                     binding_conversation.as_deref(),
+                    session.as_ref(),
                 ) {
                     match read_turn_status(
                         home,
@@ -166,7 +178,7 @@ fn read_unfinished(
                         binding_conv,
                         &conversation,
                         &message,
-                        input_id,
+                        TurnStatusIdentity { session, input_id },
                     ) {
                         Some(curated) => instrukt_connector::Status::Update(curated),
                         None => instrukt_connector::Status::Working,
