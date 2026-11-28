@@ -51,12 +51,15 @@ meaning and the writes of the conversation tables.
   records).
 
 
-- **Runner background worker failures and Redis reachability stay outside it:**
+
+- **Runner background worker failures, wake-loop state, and Redis reachability stay outside it:**
   per-worker failure files live under `state/runner-workers/` (beside
-  `state/computer-fleet.json`) and per-Redis reachability lives in
-  `state/redis-reachability.db` under `state/redis-reachability.lock`, each
-  isolated from `state/writer.lock` (`project/instrukt/spec/domain/runner`,
-  Runner background state).
+  `state/computer-fleet.json`), wake-loop state files live in
+  `state/runner-skipped-wake.json` and `state/runner-admission.json`, and
+  per-Redis reachability lives in `state/redis-reachability.db` under
+  `state/redis-reachability.lock`, each isolated from `state/writer.lock`
+  (`project/instrukt/spec/domain/runner`, Runner background state).
+
 
 
 
@@ -284,6 +287,21 @@ disk. Every work, runner and conversation row in the remaining tables is kept.
 
 Version 42 adds `review_asks` (Runner tables), the runner's record of each ask
 to a held integration candidate's authoring session. It starts empty.
+
+
+Version 43 retires `runner_skipped_wake` and `runner_admission` once their rows
+have left the state database (`project/instrukt/spec/domain/runner`, Runner
+background state). Each table is dropped immediately when it holds no row; while
+either holds a row, it stays in place until the runner moves its row into
+`state/runner-skipped-wake.json` or `state/runner-admission.json` and drops both
+tables. Recorded skipped-wake and admission state are therefore preserved across
+upgrades, and read-only inspection of an older database keeps them visible
+without modifying the database on disk. Every work, runner, and conversation row
+in the remaining tables is kept.
+
+Version 44 adds `agent_execution_capacity` (Agent capacity), initially empty.
+Snapshot-derived and manual restrictions remain in their existing tables.
+
 
 
 ### Work tables
@@ -703,6 +721,13 @@ Old open announcements get no final replay. The former recovery cursor is inert.
 version 41 once moved to `state/runner-workers/` and
 `state/redis-reachability.db` outside `state/writer.lock`
 (`project/instrukt/spec/domain/runner`, Runner background state).
+
+
+**Wake-loop skipped wake and admission** — retired from this database in version
+43 once moved to `state/runner-skipped-wake.json` and
+`state/runner-admission.json` outside `state/writer.lock`
+(`project/instrukt/spec/domain/runner`, Runner background state).
+
 
 
 A `review-presence:<project>` row names the sessions the runtime could not say
@@ -1254,6 +1279,12 @@ Migration moves the prior todo preference column and its fast/med/slow values
 to tier light/standard/strong. Absence of capacity marks means available;
 expired marks lapse at the command clock. These are internal storage details;
 agents use `instrukt agents availability|status`, never direct database queries.
+
+`agent_execution_capacity` retains the newest native execution outcome per
+runtime, provider instance and model: run identity, event time, optional
+restriction expiry and reason. A success retains its time with no restriction,
+so an older failure cannot restore it. These observations remain independent
+of the snapshot-derived `agent_quota` and manual `agent_availability` tables.
 
 ## Use cases
 

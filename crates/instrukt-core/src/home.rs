@@ -181,7 +181,7 @@ impl Home {
     }
 
     /// `~/.instrukt/docs/` — the published tree: `general/` and one
-    /// directory per published domain, beside `project/<slug>/` and third-party docs.
+    /// directory per published domain, beside `project/<slug>/`.
     pub fn docs_dir(&self) -> PathBuf {
         self.root.join("docs")
     }
@@ -195,12 +195,6 @@ impl Home {
     /// The committed project position in the published store.
     pub fn project_docs_dir(&self, project: &ProjectSlug) -> PathBuf {
         self.docs_dir().join("project").join(project.as_str())
-    }
-
-    /// `~/.instrukt/docs/third-party/` — published third-party docs, at
-    /// their path below a project's `docs/third-party/`.
-    pub fn third_party_dir(&self) -> PathBuf {
-        self.docs_dir().join("third-party")
     }
 
     /// `~/.instrukt/state/index.yaml` — the global index.
@@ -319,6 +313,22 @@ impl Home {
     /// (`project/instrukt/spec/domain/runner`, Fleet query and membership).
     pub fn computer_fleet_file(&self) -> PathBuf {
         self.state_dir().join("computer-fleet.json")
+    }
+
+    /// Atomic state file holding the run loop's last skipped wake until the
+    /// next unblocked wake removes it, isolated from the state database's
+    /// writer lock (`project/instrukt/spec/domain/runner`, Runner background
+    /// state).
+    pub fn runner_skipped_wake_file(&self) -> PathBuf {
+        self.state_dir().join("runner-skipped-wake.json")
+    }
+
+    /// Atomic state file holding what the running runner last did with the
+    /// configuration it admitted (`replaced` or `kept`), isolated from the
+    /// state database's writer lock (`project/instrukt/spec/domain/runner`,
+    /// Runner background state).
+    pub fn runner_admission_file(&self) -> PathBuf {
+        self.state_dir().join("runner-admission.json")
     }
 
     /// Dedicated SQLite database storing per-Redis last observed reachability
@@ -476,7 +486,6 @@ mod tests {
             home.company_secrets_file(&project),
             home.domain_dir(&domain),
             home.index_file(),
-            home.third_party_dir(),
             home.publication_state_dir(),
             home.publication_outputs_dir(),
             home.claims_dir(),
@@ -490,6 +499,8 @@ mod tests {
             home.runner_lock_file(),
             home.runner_workers_dir(),
             home.computer_fleet_file(),
+            home.runner_skipped_wake_file(),
+            home.runner_admission_file(),
             home.redis_reachability_db_file(),
             home.redis_reachability_lock_file(),
             home.requested_review_db_file(),

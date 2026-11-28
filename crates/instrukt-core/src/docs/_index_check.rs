@@ -425,7 +425,6 @@ mod tests {
             "docs/index.yaml",
             "docs/general/policy/index.yaml",
             "docs/domain/sdlc/spec/index.yaml",
-            "docs/domain/third-party/index.yaml",
             "docs/third-party/index.yaml",
         ] {
             assert_eq!(position_of(rel), None, "{rel}");
