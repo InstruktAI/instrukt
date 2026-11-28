@@ -19,10 +19,17 @@ report covers. The report uses recorded evidence rather than a separate eval
 log. There is only something to evaluate where
 work passes through the record.
 
+<!-- planned-change:project-third-party-and-global-research -->
 `--since <date>` selects the history range. `--out <path>` selects the HTML
 destination, defaulting to the current project’s
 `.instrukt/scratchpad/eval/index.html`. With no recorded work, the report says
 so.
+<!-- change:project-third-party-and-global-research -->
+`--since <date>` selects the history range. `--out <path>` selects the HTML
+destination, defaulting to the current project’s
+`.instrukt/eval/index.html`. With no recorded work, the report says
+so.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 One report covers every project known to the publication state of each
 contributing computer, grouped by project, with the current project first. A

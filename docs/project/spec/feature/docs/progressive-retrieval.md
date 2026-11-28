@@ -77,16 +77,15 @@ IDs reports each of them.
   `instrukt docs get` with the ids of interest, and a note explaining the
   pending suffixes and the `--target` view.
 <!-- change:project-third-party-and-global-research -->
-- **Filters and modes** (taxonomy filters only narrow; `--third-party` and `--research` select dedicated catalog views):
+- **Filters and modes** (taxonomy filters only narrow; `--third-party` selects the project-scoped third-party catalog):
 
   | Flag | Effect |
   | --- | --- |
-  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets drop out; an unknown domain fails non-zero, naming the valid domains; mutually exclusive with `--third-party` and `--research` |
-  | `--areas <t,…>` | only these taxonomy types; mutually exclusive with `--third-party` and `--research` |
-  | `--third-party` | lists only third-party docs (never taxonomy snippets), defaulting to the caller's current project or honoring `--project <slug>` when given; mutually exclusive with `--domain`, `--areas`, `--target`, and `--research`. Outside any project without `--project <slug>`, refuses non-zero, directing the caller to `--project <slug>` and naming any projects that have published third-party docs |
-  | `--research` | scans global research locations live on demand (explore docs, ingested repo research, and unindexed local clones); mutually exclusive with `--domain`, `--areas`, `--third-party`, `--target`, and `--project` |
-  | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`); mutually exclusive with `--third-party` and `--research` |
-  | `--project <slug>` | lists only that project's snippets, or with `--third-party`, only that project's third-party docs; mutually exclusive with `--research` |
+  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets drop out; an unknown domain fails non-zero, naming the valid domains; mutually exclusive with `--third-party` |
+  | `--areas <t,…>` | only these taxonomy types; mutually exclusive with `--third-party` |
+  | `--third-party` | lists only third-party docs (never taxonomy snippets), defaulting to the caller's current project or honoring `--project <slug>` when given; mutually exclusive with `--domain`, `--areas`, and `--target`. Outside any project without `--project <slug>`, refuses non-zero, directing the caller to `--project <slug>` and naming any projects that have published third-party docs |
+  | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`); mutually exclusive with `--third-party` |
+  | `--project <slug>` | lists only that project's snippets, or with `--third-party`, only that project's third-party docs |
 
 - **Source:** a listing that names a position opens with that position's
   source, read from publication state, which records the publishing checkout
@@ -108,36 +107,8 @@ IDs reports each of them.
   and a note explaining the pending suffixes and the `--target` view. With
   `--third-party`, the listing contains only the selected project's
   third-party entries (opening with its `docs/third-party/` source line) and
-  closes with a one-line footer pointing to `instrukt docs index --research`.
+  closes with the `instrukt docs get` direction.
 <!-- /planned-change:project-third-party-and-global-research -->
-
-<!-- planned:project-third-party-and-global-research -->
-### Research catalog
-
-`instrukt docs index --research` scans the home's global research directories
-live on demand with zero configuration and no generated index file. Placement,
-non-configurability, and authoring rules for those directories belong to
-`general/spec/exploration-home`, `general/procedure/git-repo-ingestion`, and
-`project/instrukt/design/architecture/overview`; retrieval reads them only.
-
-- **Locations scanned:**
-  - `~/.instrukt/explore/` — global exploration reports
-    (`general/spec/exploration-home`).
-  - `~/.instrukt/git/<host>/<owner>/<repo>/` — ingested repository research
-    (`index.md`, `history.md`, and repo-scoped notes).
-  - `~/.instrukt/cache/git/<host>/<owner>/<repo>` — external repository clones
-    (`project/instrukt/design/architecture/overview`).
-- **Output sections:**
-  1. **Explore docs** — topic, title or description, last-modified date, and
-     absolute path.
-  2. **Ingested repo research** — `<host>/<owner>/<repo>`, `index.md` and
-     `history.md` paths, last-modified date, and `[local clone: <path>]` when
-     present under `~/.instrukt/cache/git/` or `[no local clone]` otherwise.
-  3. **Unindexed local clones** — repositories present under
-     `~/.instrukt/cache/git/` without an `index.md` yet.
-- **Cross-pointer:** closes with a one-line footer pointing back to
-  `instrukt docs index --third-party`.
-<!-- /planned:project-third-party-and-global-research -->
 
 ### Pending documentation source
 
@@ -420,9 +391,10 @@ Given a developer's computer has published doctrine and multiple projects with t
 When an agent acting for the developer lists third-party documentation from inside one project
 Then it receives only that project's third-party entries and no taxonomy snippets
 And the listing opens with that project's third-party source provenance
-And the listing closes with a pointer to discover global research
 When the agent lists third-party documentation naming another project explicitly
 Then it receives only that named project's third-party entries with its source provenance
+When the agent lists third-party documentation from outside any project without naming a project
+Then the listing is refused and names the projects that have published third-party documentation and how to select one explicitly
 ```
 
 ### UC-DR11: An agent reads a third-party document in project scope
@@ -435,17 +407,6 @@ When the agent requests a third-party document that is absent in its current pro
 Then the read is refused with an unambiguous hint naming the projects that publish it and how to select one explicitly
 When the agent reads that third-party document naming one of those projects explicitly
 Then it receives that named project's version with its project scope and checkout source path
-```
-
-### UC-DR12: An agent discovers global exploration reports, ingested repository research, and local clones before going online
-
-```gherkin
-Given a developer's home contains global exploration reports, ingested repository research (some with local clones in the fixed clone cache and some without), and an unindexed local clone in the fixed clone cache
-When an agent acting for the developer lists global research
-Then it receives the exploration reports with their topic, title or description, last-modified date, and path
-And it receives the ingested repository research with its repository identity, artifact paths, last-modified date, and whether a local clone is present
-And it receives the unindexed local clones
-And the listing closes with a pointer back to project third-party documentation
 ```
 <!-- /planned:project-third-party-and-global-research -->
 
