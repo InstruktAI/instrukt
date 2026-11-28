@@ -3,8 +3,7 @@
 //! runtime session (`project/instrukt/spec/feature/docs/snippet-validation`,
 //! Directives).
 //!
-//! - An `@exec` or `@include` directive in a snippet, a companion or a
-//!   third-party doc is a finding.
+//! - An `@exec` or `@include` directive in a snippet or companion is a finding.
 //! - Any `@config` directive is a finding in what the committed root
 //!   `AGENTS.md` holds in full: the snippets `docs/project/index.yaml`
 //!   expands, with their closure, as rendering reads them. A committed
@@ -51,10 +50,6 @@ pub(super) fn check(
             unsupported_in(version.path(), version.body(), out);
         }
     }
-    for doc in corpus.third_party() {
-        unsupported_in(doc.path(), doc.body(), out);
-    }
-
     let cx = RenderContext {
         home: corpus.home(),
         values,

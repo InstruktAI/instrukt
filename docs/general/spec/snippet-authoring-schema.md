@@ -149,7 +149,6 @@ Frontmatter (optional, authored):
 - `date` — `adr` snippets ONLY (required). ISO-8601 date the decision was recorded.
 - `number` — `adr` snippets ONLY (required). Integer matching the filename prefix (e.g., `0007` for `0007-provenance-via-mirror-id.md`).
 
-Third-party docs under `docs/third-party/` or `~/.instrukt/docs/third-party/` are indexed separately from taxonomy snippets. They author only `description`; their `id` and `scope` are derived from their path below the third-party root, and they no longer carry `type`.
 
 ### Event subscription declarations
 
@@ -216,7 +215,6 @@ this spec does not restate them. Across every type:
   `instrukt docs get <id>` names a snippet's required reads, and `--closure`
   renders them with it.
 - Additional structure inside valid sections is allowed. Use subordinate headings such as `###` when they improve clarity; validation constrains the H2 section names, not the internal organization within them.
-- `## Sources` — third-party docs may include web links or a documentation index service's snippet IDs when authoritative references are available.
 - `## See Also` — optional soft references by id, using the same link form for
   same-repository snippets, never rendered into a closure. A code reference stays a repository-relative path.
 - `<!-- @config: <path> -->` — replaced by the configured value at `<path>` when the snippet is read, resolved in-process through configuration. In the global agent files it is resolved at publication against the publishing project's effective configuration, where a `runtime.*` path is a finding. A committed `AGENTS.md` admits none: a `@config` in anything such a file renders in full is a finding, and a snippet carrying one is listed instead. The format has no directive that runs a command or includes another file: `@exec` and `@include` are validation findings, never run or expanded. Text several snippets need is a snippet of its own, named as a required read.
@@ -310,9 +308,8 @@ do not accumulate by default.
 
 - `type`: principle, concept, policy, procedure, design, spec, adr.
 - `scope`: global, project.
-- Domain names: any name except `general` and `project`, which are reserved,
-  and `third-party`, which keeps its existing special case; a domain claiming
-  one is refused, naming the rule.
+- Domain names: any name except `general` and `project`, which are reserved;
+  a domain claiming one is refused, naming the rule.
 - `agents` keys in `docs/general/index.yaml`: open provider names, in the
   syntax validation enforces, independent of configured providers or
   established native loaders.
