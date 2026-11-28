@@ -55,7 +55,7 @@ that renders them. Neither an ambient published home, a mutable source checkout
 nor references select another version or add a third layer.
 
 The company-base index and instructions are the authored source contract of
-`project/instrukt/spec/feature/configuration/company-homes`. Publication reads
+`project/instrukt/spec/feature/publication/company-plugin`. Publication reads
 that index rather than embedding its document list or copying its instructions
 into each company. The base's standalone domain `skill` setting controls only
 its independent skill, not its mandatory inclusion in company output. A company
