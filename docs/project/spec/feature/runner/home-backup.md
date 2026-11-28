@@ -76,6 +76,13 @@ Excluded unconditionally from every snapshot:
   (`.git/`, tracked repository files, and `projects/` checkouts), installed
   tool binaries and virtual environments, and disposable runtime state outside
   the home.
+
+**Path confinement:** Snapshot collection confines every collected file and
+SQLite store to real paths inside its owning root (the instrukt home for
+machine state and research, and each company's own folder under
+`companies/<name>/` for company files). Escaping or unresolvable symlinks are
+never dereferenced and are refused fail-closed; symlinks are never archived as
+symlink entries (`sdlc/policy/security-awareness`).
 <!-- change:project-third-party-and-global-research -->
 | Category | Included |
 | --- | --- |
@@ -102,14 +109,14 @@ Excluded unconditionally from every snapshot:
   (`.git/`, tracked repository files, and `projects/` checkouts), installed
   tool binaries and virtual environments, and disposable runtime state outside
   the home.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 **Path confinement:** Snapshot collection confines every collected file and
 SQLite store to real paths inside its owning root (the instrukt home for
-machine state and research, and each company's own folder under
+machine state and living workspaces, and each company's own folder under
 `companies/<name>/` for company files). Escaping or unresolvable symlinks are
 never dereferenced and are refused fail-closed; symlinks are never archived as
 symlink entries (`sdlc/policy/security-awareness`).
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Consistency, encryption and scale
 

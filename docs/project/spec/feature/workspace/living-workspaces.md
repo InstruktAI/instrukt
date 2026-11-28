@@ -1,5 +1,5 @@
 ---
-description: Living non-contract workspaces under `~/.instrukt/workspaces/{global,project/<slug>}/<name>/` managed through `instrukt workspace init|update|show|list|rm` with CLI-owned per-folder `.meta.yaml` envelopes, explicit non-mixing scopes, and native prose editing.
+description: Living non-contract workspaces under `~/.instrukt/workspaces/{global,project/<slug>}/<name>/` managed through `instrukt workspace init|update|show|list|rm|restore` with CLI-owned per-folder `.meta.yaml` envelopes, explicit non-mixing scopes, reversible soft removal, and native prose editing.
 delivered_by: [project-third-party-and-global-research]
 ---
 
@@ -43,8 +43,8 @@ never change when a workspace is archived.
 
 ### Explicit scope flags
 
-Every `instrukt workspace` subcommand (`init`, `update`, `show`, `list`, `rm`)
-obeys identical, non-mixing scope resolution:
+Every `instrukt workspace` subcommand (`init`, `update`, `show`, `list`, `rm`,
+`restore`) obeys identical, non-mixing scope resolution:
 
 - **No scope flag (inside a project repository):** targets only the invoking
   repository's project scope (`project/<current-project>/`).
@@ -92,11 +92,12 @@ invalid rather than silently dropped or guessed from prose.
 
 | Command | Contract |
 | --- | --- |
-| `instrukt workspace init <slug> --title <title> --summary <summary> [--tag <tag>...] [--repo <repo>...] [--global \| --project <slug>]` | Idempotent join-or-create: when absent, creates the workspace folder, writes `.meta.yaml` atomically, and creates starter `index.md` if absent; when already present, preserves existing metadata and files and prints its path, metadata, and file listing. |
+| `instrukt workspace init <slug> [--title <title>] [--summary <summary>] [--tag <tag>...] [--repo <repo>...] [--global \| --project <slug>]` | Idempotent join-or-create: when absent, requires `--title` and `--summary` (refusing non-zero naming both if omitted), creates the workspace folder, writes `.meta.yaml` atomically, and creates starter `index.md` if absent; when already present, `--title` and `--summary` are optional and ignored, existing metadata and files are preserved unchanged, and its path, metadata, and file listing are printed. |
 | `instrukt workspace update <slug> [--title <title>] [--summary <summary>] [--status active\|archived] [--tag <tag>...] [--untag <tag>...] [--repo <repo>...] [--unrepo <repo>...] [--promoted <id>...] [--global \| --project <slug>]` | Atomically updates `.meta.yaml`, increments `revisions`, and refreshes `updated_at` without touching prose files; refuses non-zero if the workspace does not exist or has invalid metadata. |
-| `instrukt workspace show <slug> [--global \| --project <slug>] [--json]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, and directory file listing without modifying any file; refuses non-zero if missing. |
+| `instrukt workspace show <slug> [--global \| --project <slug>]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, and directory file listing without modifying any file; refuses non-zero if missing. |
 | `instrukt workspace list [--status active\|archived\|all] [--tag <tag>] [--repo <repo>] [--global \| --project <slug>] [--json]` | Read-only listing over the single selected scope (defaulting to `active` status), headed by the live tag cloud with counts across that scope; supports filtering by status, tag, and repository reference. |
-| `instrukt workspace rm <slug> [--global \| --project <slug>]` | Explicitly removes the named workspace folder in the selected scope; refuses non-zero if missing. |
+| `instrukt workspace rm <slug> [--global \| --project <slug>]` | Soft-removes the named workspace from the selected scope, hiding it from `list` and `show` while retaining its folder and files intact for a fixed seven-day recovery window (`general/principle/trust-and-guardrails`), and reports the recovery command and window; refuses non-zero if missing. Subsequent workspace commands purge retained removals past the seven-day window; recovery after expiry is not promised. |
+| `instrukt workspace restore <slug> [--global \| --project <slug>]` | Restores a retained soft-removed workspace to its original scope and slug within the seven-day recovery window; refuses non-zero if no retained removal matches or if a live workspace with `<slug>` already exists in that scope. |
 
 Every subcommand validates `<slug>` and `<project-slug>` against path-safe
 slug grammar and confines all filesystem reads and writes strictly inside the
@@ -111,9 +112,11 @@ Given a developer's home has no workspace with a chosen slug in the selected sco
 When an agent acting for the developer initializes that workspace with a title and summary
 Then the workspace is created in that scope with its structured metadata and starter entry file
 And its absolute path is reported
-When another agent acting for the developer initializes the same workspace slug in that scope again
+When another agent acting for the developer initializes the same workspace slug in that scope again without supplying a new title or summary
 Then the existing metadata and authored files are preserved unchanged
 And the existing workspace's path, metadata, and file listing are returned
+But when an agent initializes a missing workspace without a title or summary
+Then the command is refused and names the missing metadata fields
 ```
 
 ### UC-WS2: An agent updates workspace metadata, archives without moving paths, and records extracted breadcrumbs
@@ -143,14 +146,19 @@ But when the agent combines global and project scope flags or invokes a workspac
 Then the command is refused and names the explicit scope options
 ```
 
-### UC-WS4: An agent explicitly removes an unwanted workspace
+### UC-WS4: An agent soft-removes a workspace and restores it within the recovery window
 
 ```gherkin
 Given a developer's home holds workspaces in global and project scopes
 When an agent acting for the developer removes a named workspace in one scope
-Then only that workspace folder is removed while sibling workspaces and workspaces in other scopes remain intact
-But when the agent removes a workspace that does not exist in the selected scope
-Then the command is refused
+Then only that workspace is soft-removed and hidden from listings and inspection while sibling workspaces and workspaces in other scopes remain intact
+And the command reports the recovery path and recovery window
+When the agent restores that workspace within the recovery window
+Then the workspace and its files return intact at its original scope and slug
+But when a live workspace already occupies that slug in the selected scope or no matching retained removal exists
+Then restoration is refused
+And when the agent removes a workspace that does not exist in the selected scope
+Then removal is refused
 ```
 
 ## Known caveats
