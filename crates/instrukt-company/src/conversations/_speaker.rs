@@ -31,7 +31,7 @@ pub enum SpeakerError {
     /// Runner reports this session belongs to a retired company generation.
     #[error("session belongs to a retired generation of company `{company}`")]
     RetiredGeneration { company: String },
-    /// Session is not actively running (`InputReady`, `EndedFailed`, `Gone`, or not present).
+    /// The runtime lifecycle reports no active session for speaker admission.
     #[error("the runtime has no turn of this session in progress")]
     NotRunning {
         presence: Presence,

@@ -368,7 +368,7 @@ pub(super) fn stale_acknowledgement(c: &Conversation, message: &str) {
 pub const FAILED_RETRY_DELAY: SignedDuration = SignedDuration::from_mins(2);
 /// Maximum backoff delay between failed-turn retries.
 pub const FAILED_RETRY_LIMIT: SignedDuration = SignedDuration::from_mins(15);
-/// Maximum number of retries after the initial attempt (4 total attempts: initial + 3 retries).
+/// Maximum retries after the initial failed addressed turn.
 pub const FAILED_RETRY_MAX_ATTEMPTS: u32 = 3;
 
 const SEND_RECONCILE_BOUND: SignedDuration = SignedDuration::from_mins(5);

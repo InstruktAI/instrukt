@@ -747,7 +747,7 @@ pub(crate) fn get_thread_projection(
         }
     }
 
-    // One-shot CLI path: reserve <=1s for synchronous revoke, clamp issue+RPC to remaining budget.
+    // Reserve REVOKE_TIMEOUT for cleanup, clamped with issue/RPC to the caller budget.
     let deadline = Instant::now() + timeout;
     let revoke_reserve = REVOKE_TIMEOUT.min(timeout / 3);
     let rpc_budget = timeout

@@ -593,7 +593,7 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
             [],
         )
         .unwrap();
-        // Later message from U1 already at FAILED_RETRY_MAX_ATTEMPTS = 3 retries (4th attempt failing now).
+        // The later message has exhausted FAILED_RETRY_MAX_ATTEMPTS before this failure.
         tx.execute(
             "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admission_position,state,text,is_direct,dispatch_command_id,failed_turns)
              VALUES ('acme','slack','C1','m-exhausted','U1','Ada',2000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',2,'sent','second',1,'cmd-exhaust',?1)",

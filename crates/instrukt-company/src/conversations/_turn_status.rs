@@ -1,5 +1,5 @@
-//! Single-writer curated active-turn status files (`state/company-turn-status/<digest>.json`).
-//! Only `instrukt company status` writes these files (atomically, `0600`, zero locks);
+//! Single-writer curated active-turn status files.
+//! Only `instrukt company status` writes these atomically with owner-only permissions;
 //! the connector host reads them lock-free and never unlinks or mutates them.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,7 +18,7 @@ use super::_replies_db::validate_target_conversation;
 use super::_speaker::{conversation_binding, resolve_active_turn_within};
 use super::{ConversationError, LOG_TARGET};
 
-/// Current schema version for `state/company-turn-status/<digest>.json`.
+/// Current schema version for a persisted curated status record.
 pub const TURN_STATUS_SCHEMA_VERSION: u32 = 1;
 
 /// Maximum UTF-8 byte length of a curated status line.
@@ -27,7 +27,7 @@ pub const MAX_STATUS_BYTES: usize = 256;
 /// Maximum wait budget for live active-turn verification during `instrukt company status`.
 const STATUS_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Validated non-empty, single-line, `<= 256` UTF-8 byte progress status text.
+/// Validated non-empty, single-line progress text bounded by [`MAX_STATUS_BYTES`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusText(String);
 
@@ -90,8 +90,8 @@ pub struct TurnStatusSummary {
     pub text: String,
 }
 
-/// Deterministic lowercase hex SHA-256 file path for a binding:
-/// `state/company-turn-status/<sha256(company\0connector\0binding_conversation)>.json`.
+/// A binding path beneath [`Home::company_turn_status_dir`], using an
+/// unambiguous digest of company, connector and binding conversation.
 pub(crate) fn turn_status_path(
     home: &Home,
     company: &str,
@@ -286,7 +286,7 @@ mod tests {
         assert!(StatusText::parse("line1\rline2").is_err());
         assert!(StatusText::parse("bad\x07bell").is_err());
         assert!(StatusText::parse(&"a".repeat(MAX_STATUS_BYTES + 1)).is_err());
-        // Multi-byte UTF-8 counts bytes, not chars (86 * 3 = 258 > 256).
+        // Multi-byte text reaches the byte bound before the character count does.
         assert!(StatusText::parse(&"€".repeat(86)).is_err());
         assert_eq!(
             StatusText::parse(&"€".repeat(85)).unwrap().as_str().len(),
