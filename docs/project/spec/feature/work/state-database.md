@@ -104,10 +104,18 @@ meaning and the writes of the conversation tables.
   local transaction that records what reflection learned; a tick whose wait
   runs out reflects nothing that run, and the next tick tries again. Commands
   that write the record take only the writer lock, mark reflection pending and
+<!-- planned-change:ad-hoc-worktree-submission -->
   return without touching GitHub or the reflection lock. Lock order is always
   reflection → writer. Current-schema local readers take neither lock. Readers
   of an older database enter the same migration path under the writer lock
   before consuming it, except status inspection and documentation reads.
+<!-- change:ad-hoc-worktree-submission -->
+  return without touching GitHub or the reflection lock. Lock order is always
+  reflection → writer. Current-schema local readers take neither lock. Readers
+  of an older database enter the same migration path under the writer lock
+  before consuming it, except status inspection, documentation reads, and the
+  todo-workspace ownership lookup (`project/instrukt/spec/domain/work`).
+<!-- /planned-change:ad-hoc-worktree-submission -->
 - A withdrawal holds the per-computer withdrawal lock
   `~/.instrukt/state/withdrawal.lock` from before it records its intent
   (`withdrawal_intents`) until it has committed or abandoned it, or returned
@@ -183,12 +191,22 @@ adapter; an actor as JSON text, one of
   newer one as a finding while still reporting independently readable sections.
   Neither `instrukt status` nor `instrukt events status` takes the writer lock
   or changes the database, WAL or shared-memory files.
+<!-- planned-change:ad-hoc-worktree-submission -->
 - Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
   and `docs schema`, with their caller's admission, the todo-existence lookup
   and a `--target` lookup — read an older database the same way, through a
   migrated in-memory image: they take no writer lock and leave the database
   and its sidecars as found. The todo-existence lookup reads that way for
   every caller.
+<!-- change:ad-hoc-worktree-submission -->
+- Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
+  and `docs schema`, with their caller's admission, the todo-existence lookup
+  and a `--target` lookup — and the todo-workspace ownership lookup
+  (`project/instrukt/spec/domain/work`) read an older database the same way,
+  through a migrated in-memory image: they take no writer lock and leave the
+  database and its sidecars as found. Both the todo-existence lookup and the
+  todo-workspace ownership lookup read that way for every caller.
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
 
 - A process that has opened the database through SQLite, such as the runner,

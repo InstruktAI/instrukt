@@ -118,7 +118,7 @@ there, never by reading through delivered work.
 - **Runner → workflow (knowledge proposals):** runner routes `runner.proposal_approved` to a company home's standing `integrator`, naming the exact approved head to compose.
 
 <!-- planned:ad-hoc-worktree-submission -->
-- **Runner → workflow (ad-hoc worktree submission):** runner routes `runner.worktree_submitted` to a project's standing `integrator`, naming the project, branch, exact submitted head, worktree path, optional submitting session, and submission identity so the integrator can assess and compose the head under `project/instrukt/spec/feature/workflow/integration-gate`.
+- **Runner → workflow (ad-hoc worktree submission):** runner routes `runner.worktree_submitted` to an ordinary project's standing `integrator` (never a company home's, which uses `runner.proposal_approved` under `project/instrukt/spec/domain/company`), naming the project, branch, exact submitted head, worktree path, optional submitting session, and submission identity so the integrator can assess and compose the head under `project/instrukt/spec/feature/workflow/integration-gate`.
 <!-- /planned:ad-hoc-worktree-submission -->
 - **Publication → workflow (review coverage):** publication supplies its one operation rendering a tree's agent material, from which coverage reproduces a rendering commit.
 

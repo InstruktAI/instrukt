@@ -176,8 +176,8 @@ are `project/instrukt/spec/feature/runner/worktree-submission` and
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| work → runner | Customer / Supplier | Read-only, lock-free local todo-workspace ownership query (`owns_worktree` by canonicalized path and `owns_branch` by name across `active`, `iceboxed`, `delivered`, and open-withdrawal `removed` todos), declared by runner, implemented by `instrukt-todos`, and wired by the CLI when `todos` is enabled |
-| runner → workflow | Published language | `runner.worktree_submitted` wakes a project's standing `integrator` with the submitted branch, exact head, worktree path, optional submitting session, and submission identity |
+| work → runner | Customer / Supplier | Read-only, lock-free local todo-workspace ownership query (`owns_worktree` and `owns_branch` under `project/instrukt/spec/domain/work`), declared by runner, implemented by `instrukt-todos`, and wired unconditionally by the CLI |
+| runner → workflow | Published language | `runner.worktree_submitted` wakes an ordinary project's standing `integrator` with the submitted branch, exact head, worktree path, optional submitting session, and submission identity (company homes keep `runner.proposal_approved` under `project/instrukt/spec/domain/company`) |
 <!-- /planned:ad-hoc-worktree-submission -->
 
 Adding a company adds these crossings; its contract is
