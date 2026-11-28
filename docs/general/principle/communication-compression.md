@@ -23,6 +23,12 @@ The economy case for compression is also real — fewer tokens, less context con
 
 Compression is also fragile. The receiver must reliably reconstruct the intended meaning from a smaller packet. When shared context between agents is tight, this works. Humans — by virtue of not sitting in the agent's working context — are never the tight-context reader, which is why compressed traffic that humans must parse fails them twice: less information, harder to reconstruct.
 
+<!-- planned:compressed-unit-scope-config -->
+A size target rewards omission even when the omitted condition changes the
+rule. Keeping runtime budgets separate from fidelity lets a cap overrun expose
+an oversized selection without making a lossy unit appear acceptable.
+<!-- /planned:compressed-unit-scope-config -->
+
 ## Implications
 
 - **Default is prose, not shorthand.** Agents talking to agents in observable channels default to readable prose. Compression is opt-in for the exchange, not opt-out.
@@ -31,7 +37,19 @@ Compression is also fragile. The receiver must reliably reconstruct the intended
 - **Compression yields to observability and clarity.** If a compressed exchange starts producing correction loops, or a human asks "what's happening here?", expand the register immediately and stay expanded.
 - **Brevity is not emptiness.** Acknowledgment-only output, echo, and pure narration spend context without moving the work, regardless of register. Cut the noise, but write the substance in prose the human can follow.
 
+<!-- planned-change:compressed-unit-scope-config -->
 A compressed unit is no exchange and needs no opt-in. It is the dense counterpart of one prose source, held in that source's place by the instruction files every agent starts with, so that every runtime receives the whole selection within its instruction-size limit. It spends no observability the human did not agree to spend: the source stays prose and stays the authority, each unit stands under its source's name, its notation is fixed and explained once in every file that holds one (`general/spec/agent-shorthand`), and the full prose of every source is one read away, with an uncompressed copy of each global file kept for people.
+<!-- change:compressed-unit-scope-config -->
+A compressed unit is no exchange and needs no opt-in. It is the dense
+counterpart of one prose source, held in that source's place in instruction
+files and local domain-baseline reads when enabled by its position's scope.
+The source stays prose and stays the authority, each unit stands under its
+source's name, its notation is fixed and explained once in every rendering
+that holds one (`general/spec/agent-shorthand`), and the full prose stays one
+read away, with an uncompressed copy of each global file kept for people.
+Compression preserves behavioral fidelity without a byte target; runtime
+budget enforcement is separate (`general/procedure/compressed-unit-authoring`).
+<!-- /planned-change:compressed-unit-scope-config -->
 
 ## Tensions
 

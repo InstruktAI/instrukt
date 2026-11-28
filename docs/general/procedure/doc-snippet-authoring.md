@@ -304,6 +304,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     integration onto the default branch (`general/policy/commits`,
     `general/policy/documentation-discipline`).
 
+<!-- planned-change:compressed-unit-scope-config -->
 **Compressed units of the sources you change.** A source an entrypoint
 rendering holds in full may have a compressed unit under `docs/_compressed/`
 (`general/spec/snippet-authoring-schema`). Changing the source leaves that
@@ -316,6 +317,19 @@ a source removes or moves its unit with it, and one that takes a `general`,
 project or company source out of every entrypoint selection of its
 repository removes its unit; a domain snippet's unit stays while the snippet
 exists. `instrukt docs units` names every unit left orphaned.
+<!-- change:compressed-unit-scope-config -->
+**Compressed units of the sources you change.** A source selected by its
+position's compression scope may have a unit under the placement contract in
+`general/spec/snippet-authoring-schema`. Changing the source leaves its unit
+stale, so rendering holds that source in prose until renewal. Renewal in the
+same change is optional and follows
+`general/procedure/compressed-unit-authoring`; otherwise the repository's
+post-merge automation renews it. A deletion or move removes or moves the unit
+with its source. A scope or selection change removes a unit whose source is no
+longer in scope, domain sources included. The legacy company adapter uses its
+expanded documents and their required reads rather than a position setting.
+`instrukt docs units` names leftover orphaned units.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 ## Outputs
 

@@ -40,11 +40,19 @@ visibility: 'public'
   instruction does the same for the procedure its declaration names. A listed
   snippet's line leads to `instrukt docs get <id>`, which keeps the explicit
   follow-up flow.
+<!-- planned-change:compressed-unit-scope-config -->
 - **A compressed section holds its source's rules, not its prose.** Where
   the legend of your instruction file says a section is compressed, apply its
   rules as written; when applying one turns on a case it does not name, on
   its exact wording or on its reasons, read the source in full with
   `instrukt docs get <id>` first.
+<!-- change:compressed-unit-scope-config -->
+- **A compressed section holds its source's rules, not its prose.** In an
+  instruction file or domain read carrying the notation legend, apply each
+  compressed section's rules as written. When a case, exact wording or reason
+  remains open, read its named source in full with `instrukt docs get <id>`
+  first; direct and closure reads remain authoritative prose.
+<!-- /planned-change:compressed-unit-scope-config -->
 - **External documentation on demand.** Use available documentation lookup
   tools such as Context7, or authoritative upstream documentation, to ground
   external behavior when needed.
