@@ -28,7 +28,7 @@ pub(crate) fn approvals(
             };
             let target =
                 SessionRef::parse(&claim).map_err(|e| SessionsError::Refused(e.to_string()))?;
-            if adapter.read_state(&target)?.state == SessionState::Gone {
+            if adapter.read_state(&target)?.state() == SessionState::Gone {
                 return finish_approval(&state, &todo, seq, "no-live-claim", None)
                     .map_err(Into::into);
             }

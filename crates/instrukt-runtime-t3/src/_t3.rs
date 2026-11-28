@@ -490,7 +490,7 @@ impl RuntimeAdapter for T3 {
             session: thread.session.clone(),
             checkout: checkout.to_path_buf(),
             idle: matches!(
-                thread.state,
+                thread.state(),
                 SessionState::InputReady | SessionState::EndedFailed
             ),
         })
@@ -666,8 +666,7 @@ impl RuntimeAdapter for T3 {
                 project_id: None,
                 title: None,
                 semantic_key: None,
-                state: SessionState::Gone,
-                presence: Presence::Absent,
+                lifecycle: instrukt_runtime::ThreadLifecycle::Absent,
                 branch: None,
                 worktree: None,
                 provider: None,
@@ -677,7 +676,6 @@ impl RuntimeAdapter for T3 {
                 settled_at: None,
                 native_status: "gone".into(),
                 run_id: None,
-                active_turn: None,
                 recent_turns: Vec::new(),
                 activity: None,
                 native_details: serde_json::Value::Null,
@@ -717,7 +715,7 @@ impl RuntimeAdapter for T3 {
 }
 
 pub(crate) fn verify_request(request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError> {
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(failure("start recovery", "thread is not present for work"));
     }
     verify_placement(request, thread)
@@ -733,7 +731,7 @@ fn placement_preparing(request: &RuntimeStart, thread: &Thread) -> bool {
             .worktree
             .as_ref()
             .is_some_and(|worktree| thread.branch.as_deref() == Some(&worktree.branch))
-        && thread.presence == Presence::Present
+        && thread.presence() == Presence::Present
         && ThreadStatus::parse(&thread.native_status) == Some(ThreadStatus::Preparing)
         && thread.worktree.is_none()
 }
@@ -876,8 +874,7 @@ impl NativeThread {
             project_id: self.project_id,
             semantic_key: None,
             title: Some(self.title),
-            state,
-            presence,
+            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)?,
             branch: self.branch,
             worktree: self.worktree_path.filter(|p| !p.as_os_str().is_empty()),
             provider: self.provider_instance_id,
@@ -887,7 +884,6 @@ impl NativeThread {
             settled_at: self.settled_at,
             native_status: self.status,
             run_id: self.active_run_id.or(self.latest_run_id),
-            active_turn: None,
             recent_turns: Vec::new(),
             activity,
             native_details: serde_json::Value::Object(self.details),

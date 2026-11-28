@@ -416,7 +416,7 @@ impl<'c> Sessions<'c> {
         input.preferences = order.to_vec();
         let adapter = self.adapter()?;
         let observed = adapter.read_state(session)?;
-        if observed.presence != Presence::Present
+        if observed.presence() != Presence::Present
             || keyed::idle_misplaced(
                 adapter.as_ref(),
                 &input.checkout,
@@ -509,7 +509,7 @@ impl<'c> Sessions<'c> {
             .transpose()?;
         let mut listed = Vec::new();
         for thread in self.adapter()?.list(&checkout)? {
-            if thread.state == SessionState::Gone {
+            if thread.state() == SessionState::Gone {
                 continue;
             }
             let last_activity = thread.activity.as_ref().map(|a| a.at);
@@ -520,10 +520,10 @@ impl<'c> Sessions<'c> {
             {
                 continue;
             }
-            let state = if thread.settled && thread.state == SessionState::InputReady {
+            let state = if thread.settled && thread.state() == SessionState::InputReady {
                 "settled".into()
             } else {
-                thread.state.as_str().into()
+                thread.state().as_str().into()
             };
             let semantic_key = crate::state::RunnerState::new(self.home)
                 .read(|conn, path| {
@@ -564,7 +564,7 @@ impl<'c> Sessions<'c> {
 
     pub fn alive(&self, session: &SessionRef) -> Result<Observation, SessionsError> {
         Ok(match self.adapter()?.read_state(session) {
-            Ok(thread) => Observation::State(thread.state),
+            Ok(thread) => Observation::State(thread.state()),
             Err(RuntimeError::ThreadNotFound { .. }) => Observation::State(SessionState::Gone),
             Err(e) => Observation::Unobservable(e.to_string()),
         })

@@ -11,8 +11,8 @@ pub use instrukt_runtime::{
     ObservedTurn, OpeningInput, Presence, Profiles, ProviderFacts, ProviderSnapshot,
     RUNTIME_COMMAND_TIMEOUT, Readiness, ReportedModel, ResolvedLaunchModes, RuntimeAdapter,
     RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence,
-    SessionState, Thread, TurnState, UsageWindow, WorktreeRequest, diagnose, reference,
-    thread_title,
+    SessionState, Thread, ThreadLifecycle, TurnState, UsageWindow, WorktreeRequest, diagnose,
+    reference, thread_title,
 };
 
 /// Reconstruct the preceding driver's label from its retained role and phase placement.

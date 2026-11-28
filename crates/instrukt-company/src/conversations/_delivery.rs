@@ -681,7 +681,7 @@ pub(super) fn send(
     // The bound thread must run in the company home's own runtime project
     // before anything is attempted: a misplaced one is sent nothing.
     let thread = adapter.read_state(session)?;
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(SessionsError::Gone(session.clone()).into());
     }
     adapter.verify_thread_project(

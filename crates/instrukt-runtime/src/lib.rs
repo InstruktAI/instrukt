@@ -2,6 +2,7 @@
 mod _adapter;
 mod _diagnostics;
 mod _error;
+mod _lifecycle;
 mod _registry;
 mod _types;
 pub mod cold_text;
@@ -9,6 +10,7 @@ pub mod cold_text;
 pub use _adapter::{Archive, Readiness, RuntimeAdapter};
 pub use _diagnostics::{NativeCause, NativeDiagnostic, diagnose, reference};
 pub use _error::{DispatchError, ExecutionRootCause, RuntimeError};
+pub use _lifecycle::ThreadLifecycle;
 pub use _registry::{RuntimeFactory, RuntimeRegistry};
 pub use _types::{
     ActiveTurn, ArchiveOutcome, AssignmentEvidence, Capability, Conversation, DeliveryRealization,

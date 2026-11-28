@@ -347,7 +347,7 @@ fn start_with_work(
             .as_ref()
             .ok_or_else(|| SessionsError::Refused("accepted binding missing native ID".into()))?;
         let thread = adapter.read_state(session)?;
-        if thread.presence != Presence::Present {
+        if thread.presence() != Presence::Present {
             return Err(SessionsError::Gone(session.clone()));
         }
         let input = recorded.request.as_ref().unwrap_or(assignment.request);
@@ -365,7 +365,7 @@ fn start_with_work(
         && !session.id.as_str().starts_with("instrukt:unstarted:")
     {
         let thread = adapter.read_state(session)?;
-        if thread.presence == Presence::Present {
+        if thread.presence() == Presence::Present {
             capture_legacy(adapter, guard, input, &recorded, &thread)?;
             adapter.verify_placement(input, &thread)?;
             if adapter
@@ -398,7 +398,7 @@ fn start_with_work(
         // than its checkout's own, is succeeded: launching the retained
         // request again would only replay its project. A misplaced thread
         // that is not idle keeps the start pending until it is.
-        let succeed = if thread.presence == Presence::Present {
+        let succeed = if thread.presence() == Presence::Present {
             match adapter.verify_thread_project(&input.checkout, &thread, Some(&input.key)) {
                 Ok(()) => false,
                 Err(crate::runtime::RuntimeError::ThreadMisplaced { idle: true, .. }) => {
@@ -678,7 +678,7 @@ pub fn succeed(
         let source = assignment.original_request.unwrap_or(assignment.request);
         // An idle thread in another project retires like a terminal one; a
         // present thread in its own project is adopted.
-        if thread.presence == Presence::Present
+        if thread.presence() == Presence::Present
             && !idle_misplaced(adapter, &source.checkout, &thread, Some(key))?
         {
             recover_binding(
@@ -777,12 +777,12 @@ fn rollover_present_idle_claimed(
         return Err(SessionsError::ChangedRequest(key.into()));
     }
     let thread = adapter.read_state(session)?;
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(SessionsError::Gone(session.clone()));
     }
-    let is_idle = thread.active_turn.is_none()
+    let is_idle = thread.active_turn().is_none()
         && matches!(
-            thread.state,
+            thread.state(),
             crate::sessions::SessionState::InputReady | crate::sessions::SessionState::EndedFailed
         );
     if !is_idle {
@@ -906,7 +906,7 @@ fn succeed_claimed(
     let thread = adapter.read_state(session)?;
     let created = if session.id.as_str().starts_with("instrukt:unstarted:") {
         false
-    } else if recorded.accepted || thread.presence == Presence::Archived {
+    } else if recorded.accepted || thread.presence() == Presence::Archived {
         true
     } else if let Some(request) = recorded
         .request
@@ -924,13 +924,13 @@ fn succeed_claimed(
         .as_ref()
         .or(replacement_request)
         .map(|request| request.checkout.clone());
-    let misplaced = thread.presence == Presence::Present
+    let misplaced = thread.presence() == Presence::Present
         && created
         && match &checkout {
             Some(checkout) => idle_misplaced(adapter, checkout, &thread, Some(key))?,
             None => false,
         };
-    if (thread.presence == Presence::Present && !misplaced) || !created {
+    if (thread.presence() == Presence::Present && !misplaced) || !created {
         return start_with_work(
             adapter,
             &RuntimeAssignment {
@@ -1452,7 +1452,7 @@ pub(crate) fn confirm_succession(
     key: &str,
 ) -> Result<(), SessionsError> {
     let thread = adapter.read_state(stopped)?;
-    if thread.presence == Presence::Present
+    if thread.presence() == Presence::Present
         && !idle_misplaced(adapter, checkout, &thread, Some(key))?
     {
         return Err(SessionsError::Refused(format!(
@@ -1524,7 +1524,7 @@ pub fn followup(
     let recorded = record(&guard.state, &guard.runtime, &assignment.request.key)?;
     let session = recorded.bound.as_ref().unwrap_or(assignment.session);
     let thread = adapter.read_state(session)?;
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(SessionsError::Gone(session.clone()));
     }
     if assignment
@@ -1902,9 +1902,11 @@ mod tests {
                     native_status: String::new(),
                     run_id: None,
                     activity: None,
-                    presence,
-                    state,
-                    active_turn,
+                    lifecycle: crate::runtime::ThreadLifecycle::from_observation(
+                        state,
+                        presence,
+                        active_turn,
+                    )?,
                     recent_turns: Vec::new(),
                     native_details: serde_json::Value::Null,
                 })

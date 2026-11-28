@@ -465,8 +465,11 @@ fn decode_envelope_thread(
         project_id: env.thread.project_id.clone(),
         title: env.thread.title.clone(),
         semantic_key: None,
-        state,
-        presence,
+        lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+            state,
+            presence,
+            active_turn,
+        )?,
         branch: env.thread.branch.clone(),
         worktree: env
             .thread
@@ -480,7 +483,6 @@ fn decode_envelope_thread(
         settled_at: env.thread.settled_at.clone(),
         native_status: native_status_str,
         run_id,
-        active_turn,
         recent_turns,
         activity,
         native_details: Value::Object(env.thread.details.clone()),
@@ -497,8 +499,8 @@ pub(crate) fn decode_send_evidence(
 ) -> Result<SendEvidence, RuntimeError> {
     let env = decode_envelope(raw)?;
     let thread = decode_envelope_thread(&env, session)?;
-    if thread.presence != Presence::Present {
-        return Ok(SendEvidence::Presence(thread.presence));
+    if thread.presence() != Presence::Present {
+        return Ok(SendEvidence::Presence(thread.presence()));
     }
     let accepted = match command_id {
         Some(id) => env.messages.iter().any(|m| m.role == "user" && m.id == id),
@@ -519,7 +521,7 @@ pub(crate) fn decode_send_evidence(
     if no_unended_run
         && no_pending
         && matches!(
-            thread.state,
+            thread.state(),
             SessionState::InputReady | SessionState::EndedFailed
         )
     {
@@ -560,7 +562,7 @@ pub(crate) fn decode_input_observation(
 ) -> Result<InputObservation, RuntimeError> {
     let env = decode_envelope(raw)?;
     let thread = decode_envelope_thread(&env, session)?;
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(RuntimeError::ThreadNotFound {
             thread_id: session.id.to_string(),
         });
@@ -700,11 +702,11 @@ mod tests {
     #[test]
     fn decodes_active_turn_and_recent_turns_from_projection() {
         let thread = decode_thread(base_projection(), &session()).unwrap();
-        assert_eq!(thread.presence, Presence::Present);
-        assert_eq!(thread.state, SessionState::Running);
+        assert_eq!(thread.presence(), Presence::Present);
+        assert_eq!(thread.state(), SessionState::Running);
         assert_eq!(thread.provider.as_deref(), Some("codex"));
         assert_eq!(thread.model.as_deref(), Some("gpt-5"));
-        let active = thread.active_turn.expect("active turn");
+        let active = thread.active_turn().expect("active turn");
         assert_eq!(active.run_id.as_str(), "run-2");
         assert_eq!(active.input_id.as_ref().map(InputId::as_str), Some("cmd-2"));
         assert_eq!(
@@ -737,8 +739,8 @@ mod tests {
             }
         ]);
         let thread = decode_thread(proj, &session()).unwrap();
-        assert_eq!(thread.state, SessionState::Running);
-        assert_eq!(thread.active_turn, None);
+        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.active_turn(), None);
         assert_eq!(thread.recent_turns.len(), 1);
         assert_eq!(thread.recent_turns[0].state, TurnState::Queued);
     }
@@ -749,7 +751,7 @@ mod tests {
         proj["messages"][1]["text"] = json!("   \n\t  ");
         let thread = decode_thread(proj, &session()).unwrap();
         assert_eq!(
-            thread.active_turn.unwrap().opening_input,
+            thread.active_turn().unwrap().opening_input,
             OpeningInput::Unavailable
         );
     }

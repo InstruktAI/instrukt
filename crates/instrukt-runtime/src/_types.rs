@@ -255,9 +255,8 @@ pub struct Thread {
     pub project_id: Option<String>,
     pub title: Option<String>,
     pub semantic_key: Option<String>,
-    pub state: SessionState,
-    #[serde(default)]
-    pub presence: Presence,
+    #[serde(flatten)]
+    pub lifecycle: crate::ThreadLifecycle,
     pub branch: Option<String>,
     pub worktree: Option<PathBuf>,
     pub provider: Option<String>,
@@ -267,12 +266,24 @@ pub struct Thread {
     pub settled_at: Option<String>,
     pub native_status: String,
     pub run_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_turn: Option<ActiveTurn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_turns: Vec<ObservedTurn>,
     pub activity: Option<NativeActivity>,
     pub native_details: serde_json::Value,
+}
+
+impl Thread {
+    pub fn state(&self) -> SessionState {
+        self.lifecycle.state()
+    }
+
+    pub fn presence(&self) -> Presence {
+        self.lifecycle.presence()
+    }
+
+    pub fn active_turn(&self) -> Option<&ActiveTurn> {
+        self.lifecycle.active_turn()
+    }
 }
 
 /// A thread the runtime lists for a project and reports finished, as thread retention reads it.
@@ -461,6 +472,32 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn thread_wire_refuses_an_active_turn_on_an_idle_session() {
+        let wire = serde_json::json!({
+            "session": "test:thread-1", "state": "input-ready", "presence": "present",
+            "interrupted": false, "settled": false, "native_status": "idle", "native_details": null,
+            "active_turn": {"run_id": "run-1", "input_id": "input-1",
+                "started_at": "2026-11-28T10:00:00Z", "opening_input": {"kind": "unavailable"}}
+        });
+        assert!(serde_json::from_value::<Thread>(wire).is_err());
+    }
+
+    #[test]
+    fn active_thread_wire_keeps_its_flat_lifecycle_fields() {
+        let wire = serde_json::json!({
+            "session": "test:thread-1", "state": "running", "presence": "present",
+            "interrupted": false, "settled": false, "native_status": "running", "native_details": null,
+            "active_turn": {"run_id": "run-1", "input_id": "input-1",
+                "started_at": "2026-11-28T10:00:00Z", "opening_input": {"kind": "unavailable"}}
+        });
+        let thread: Thread = serde_json::from_value(wire.clone()).unwrap();
+        let encoded = serde_json::to_value(thread).unwrap();
+        assert_eq!(encoded["state"], wire["state"]);
+        assert_eq!(encoded["presence"], wire["presence"]);
+        assert_eq!(encoded["active_turn"], wire["active_turn"]);
     }
 
     #[test]
