@@ -58,7 +58,7 @@ The default is **skip unless justified**, not "produce when applicable."
   The permitted reference boundary governs this citation rule
   (`general/policy/referencing-doc-snippets`); an author's duty to keep a
   skill body complete is not discharged by an outside citation or by bundling
-  another body's material.
+  material outside its declared authored body.
 - **Section echo.** A required section that restates another section of the
   same snippet. Enforcement names who detects a violation and where — the gate,
   the review lane, the check — and never re-lists the Rules as "X is a

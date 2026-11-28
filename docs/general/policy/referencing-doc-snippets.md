@@ -45,9 +45,16 @@ visibility: 'public'
   work.
 - Skill publication adds this boundary to the local reference-direction rules.
   A body excluded from skill publication keeps its local reference contract.
+- A company skill's authored body is the explicitly declared composition of
+  its shared company base and company-owned project knowledge. Its owning
+  publication contract fixes these two source layers; references do not add
+  layers. Selected documents and their transitive prerequisites stay within
+  that declared composition and are carried in the company skill. This
+  company-only composition does not widen an ordinary domain skill beyond
+  its own domain.
 - Skill publication carries its authored body's own specialised knowledge.
-  Importing or bundling another body's documents and prerequisite closure does
-  not satisfy that boundary.
+  Importing or bundling documents and prerequisite closures from outside that
+  declared authored body does not satisfy the boundary.
 - Removing or leaving an unresolved reference does not supply the knowledge
   that reference delegates.
 

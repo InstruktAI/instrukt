@@ -589,10 +589,10 @@ delivery touches it.
 **Skill-body boundary check.** When the diff changes a body selected for skill
 publication, its selection, or its export/reference-handling contract, apply
 the self-contained reference boundary in
-`general/policy/referencing-doc-snippets`. Inspect the source body's selected
-documents and their transitive prerequisites as well as the intended skill
-content. Confirm that documentation references remain within the body's own
-skill and judge whether its instructions provide the specialised knowledge
+`general/policy/referencing-doc-snippets`. Inspect the complete declared authored
+body, its selected documents and their transitive prerequisites, as well as the
+intended skill content. Confirm that documentation references remain within the
+body's own skill and judge whether its instructions provide the specialised knowledge
 needed to execute the work. An outside reference or prerequisite, or a
 rendering that conceals a missing instruction, is
 **Important**. Report the affected body and closure evidence. For a body
