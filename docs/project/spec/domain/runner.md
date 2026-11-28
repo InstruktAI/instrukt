@@ -226,6 +226,7 @@ Native agent-operation prose is supplied by configuration and rendered through `
   `runner.upstream_changed`,
   `runner.ci_completed`, `runner.dependency_failing`, `runner.main_failing` and
   `workflow.finalized`.
+<!-- planned-change:project-third-party-and-global-research -->
 - **Allowed dependencies:** blueprint supplies its release-owned tool lifecycle to module installation; configuration supplies effective machine and
   project settings and company homes; publication supplies project checkout paths; docs supplies subscribed procedures; work
   supplies records and session identity, and the state database's file,
@@ -233,6 +234,17 @@ Native agent-operation prose is supplied by configuration and rendered through `
   conversation hosting and conversation assignments; the runtime and
   GitHub supply execution and external observations. These
   relationships are specified in the context map position below.
+<!-- change:project-third-party-and-global-research -->
+- **Allowed dependencies:** blueprint supplies its release-owned tool lifecycle to module installation; configuration supplies effective machine and
+  project settings and company homes; publication supplies project checkout paths; docs supplies subscribed procedures; workspace supplies the durable
+  `~/.instrukt/workspaces/` tree and `state/workspace.lock` for home backup and
+  guarded live-home restore; work
+  supplies records and session identity, and the state database's file,
+  writer lock and migrations; workflow supplies assignments; company supplies
+  conversation hosting and conversation assignments; the runtime and
+  GitHub supply execution and external observations. These
+  relationships are specified in the context map position below.
+<!-- /planned-change:project-third-party-and-global-research -->
 - **Implementation roots:** `instrukt-runner` realizes this context, shared by
   `todos`, `events` and `history`, and depends on `instrukt-core` and `instrukt-blueprint`. `instrukt-todos`
   depends on `instrukt-runner`; `instrukt-cli` wires these crates together.
@@ -279,6 +291,7 @@ whether a todo has reached a terminal outcome, owned by work, or the window's
 admitted value and its validation, owned by configuration
 (`project/instrukt/spec/feature/runner/thread-retention`).
 
+<!-- planned-change:project-third-party-and-global-research -->
 The runner also owns encrypted home backup and guarded restore for a computer's
 instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
 from runner's single-company container export and import
@@ -286,6 +299,16 @@ from runner's single-company container export and import
 global `backup` configuration schema, entry validation, or company-home
 settings resolution and forward conversion (configuration), or `instrukt status`
 rendering (publication).
+<!-- change:project-third-party-and-global-research -->
+The runner also owns encrypted home backup and guarded restore for a computer's
+instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
+from runner's single-company container export and import
+(`project/instrukt/spec/feature/company/company-containers`). It does not own
+global `backup` configuration schema, entry validation, or company-home
+settings resolution and forward conversion (configuration), workspace lifecycle
+or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
+`instrukt status` rendering (publication).
+<!-- /planned-change:project-third-party-and-global-research -->
 
 The runner also owns carrying a company's knowledge proposals to review and
 integration, and what of them reaches the operator, in a company home
@@ -743,12 +766,11 @@ and plain upload framing, never routed through `instrukt-outside`
   `project/instrukt/spec/feature/runner/module-installation`.
 
 <!-- planned:project-third-party-and-global-research -->
-With living workspaces (`project/instrukt/spec/domain/workspace`), home backup
-snapshot collection replaces retired `git/` and `explore/` with confined
-`workspaces/` (including `.removed/` during its 7-day retention window) and
-excludes ephemeral `cache/git/`, while live-home `instrukt backup restore`
-includes `state/workspace.lock` in its fixed home locks acquired non-blocking
-before swapping destination directories.
+Home backup snapshot collection includes the confined `~/.instrukt/workspaces/`
+tree (`project/instrukt/spec/domain/workspace`) and excludes regenerable
+`~/.instrukt/cache/git/`, while live-home `instrukt backup restore` acquires
+`state/workspace.lock` among its fixed home locks before swapping destination
+directories.
 <!-- /planned:project-third-party-and-global-research -->
 
 
@@ -1110,14 +1132,10 @@ with the local-only, lock-free `HomeBackupStanding` query behind an interface
 core declares and the CLI wires (`project/instrukt/spec/domain/context-map`).
 
 <!-- planned:project-third-party-and-global-research -->
-For living workspaces in home backup, workspace supplies the durable
-`~/.instrukt/workspaces/` tree (including retained soft-removed workspaces
-under `.removed/` during their seven-day recovery window) snapshotted by
-`instrukt backup run` in place of retired `git/` and `explore/`, and
-`state/workspace.lock`, which live-home `instrukt backup restore` acquires
-among its fixed home locks before swapping workspace files
-(`project/instrukt/spec/domain/workspace`,
-`project/instrukt/spec/feature/runner/home-backup`).
+For home backup of living workspaces, workspace supplies the durable
+`~/.instrukt/workspaces/` tree and `state/workspace.lock`
+(`project/instrukt/spec/domain/context-map`,
+`project/instrukt/spec/domain/workspace`).
 <!-- /planned:project-third-party-and-global-research -->
 
 ## Known caveats

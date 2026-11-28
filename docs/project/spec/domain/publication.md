@@ -97,9 +97,8 @@ text, calls a model or judges whether a unit means what its source means.
    committed main to `~/.instrukt/docs/general/` or `~/.instrukt/docs/<x>/`.
    The project position is published to `~/.instrukt/docs/project/<slug>/…`,
    with the project's `docs/third-party/` staged whole-tree beside it under
-   `~/.instrukt/docs/project/<slug>/third-party/…` (replacing the retired flat
-   `~/.instrukt/docs/third-party/` tree). All are read from that committed
-   publication.
+   `~/.instrukt/docs/project/<slug>/third-party/…`. All are read from that
+   committed publication.
 
 **Domain**
 :  A published `docs/domain/<x>/` position: a body of knowledge one project is
@@ -410,22 +409,21 @@ Compressed units extend each part of that boundary:
   which unit checks compare with the unit's.
 
 <!-- planned:project-third-party-and-global-research -->
-Per-project third-party publication updates this boundary:
+Per-project third-party publication extends this boundary:
 
 - **Owns** — staging a non-company project's `docs/project/` (with its
   compressed units) and `docs/third-party/` together as one directory tree into
-  `~/.instrukt/docs/project/<slug>/` inside a single `Transaction` replacement
-  (replacing file-by-file writes into `~/.instrukt/docs/third-party/` and
-  retiring `Home::third_party_dir()`); removing `~/.instrukt/docs/project/<slug>/`
-  and its project claim only when neither `docs/project/` nor
-  `docs/third-party/` exists; executing the owned-data `GlobalIndex` v3 → v4
-  forward migration under `locks/docs.lock` during `instrukt sync`; and keeping
-  read-only `GlobalIndex` loaders (`Ctx::inspection()`) strictly lock-free and
-  side-effect-free against unmigrated v3 homes.
+  `~/.instrukt/docs/project/<slug>/` in a single atomic directory replacement;
+  removing `~/.instrukt/docs/project/<slug>/` and its project claim only when
+  neither `docs/project/` nor `docs/third-party/` exists; executing the
+  owned-data global-index v3 → v4 forward migration under the docs lock during
+  `instrukt sync`; and keeping read-only index loaders strictly lock-free and
+  side-effect-free against unmigrated version 3 homes.
 - **Published contracts** — `~/.instrukt/docs/project/<slug>/third-party/…` as
-  the published location of each project's third-party docs; `~/.instrukt/state/index.yaml`
-  at schema version 4 with per-project `(source_project, id)` third-party
-  uniqueness and `path: project/<source_project>/third-party/…`.
+  the published location of each project's third-party docs;
+  `~/.instrukt/state/index.yaml` at schema version 4 with per-project
+  `(source_project, id)` third-party uniqueness and published paths of the form
+  `project/<source_project>/<id>.md`.
 <!-- /planned:project-third-party-and-global-research -->
 
 ## Canonical fields
@@ -483,33 +481,36 @@ Per-project third-party publication updates this boundary:
     carries the unit's two facts exactly when its owner's sync published a
     unit for its snippet. These are raw facts of the published bytes: no
     rendering's finding, configured runtime or later read changes them.
-  - The index is at schema version 4. Every loader validates
-    `ThirdPartyEntry.path` shape against the index's schema version:
-    `project/<source_project>/<id>.md` on version 4, and flat `<id>.md` on
-    version 3 (and earlier). Loaders bring version 2 forward to version 3 in
-    memory as before without writing disk. On read-only inspection paths
-    (`Ctx::inspection()`), loaders take no lock, write nothing to disk, and
-    retain unmigrated version 3 sibling flat paths in memory so retrieval reads
-    `entry.path` directly with zero flat-path fallback or schema-version
-    branching in retrieval domain code.
-  - On the write path, the first non-company `instrukt sync` running under
-    `locks/docs.lock` against an index below version 4 (or carrying flat
-    `third-party/…` entries) executes an owned-data v3 → v4 forward migration
-    inside its `Transaction`: for every sibling project (`source_project !=
-    invoking_project`) entry with flat `path: third-party/<rest>`, sync verifies
-    leaf-inclusive symlink confinement (`fsx::confined`) on both source
+  - The index is at schema version 4. Every loader validates each third-party
+    entry's published path against the loaded index's schema version:
+    `project/<source_project>/<id>.md` on version 4 (strictly enforced by every
+    loader and writer, where `<id>` carries the canonical
+    `third-party/<party>/<rest>` prefix), and flat `<id>.md` on version 3 and
+    earlier. Loaders bring version 2 forward in memory without writing disk and
+    preserve the loaded schema version in memory so unmigrated version 3 sibling
+    flat paths remain readable on read-only inspection paths with zero locks,
+    zero disk writes, and zero flat-path fallback or schema-version branching in
+    retrieval.
+  - On the write path, the first non-company `instrukt sync` running under the
+    docs lock against an on-disk index below schema version 4 executes an
+    owned-data v3 → v4 forward migration atomically inside its publication
+    transaction: for every sibling project (`source_project` different from the
+    invoking project) third-party entry carrying a flat `third-party/<rest>`
+    path, sync verifies leaf-inclusive symlink confinement on both source
     (`docs/third-party/<rest>`) and destination
-    (`docs/project/<source_project>/third-party/<rest>`), copies bytes via the
-    transaction, updates `entry.path` to
-    `project/<source_project>/third-party/<rest>`, and removes the migrated flat
-    file. Missing or symlink-blocked flat files are never followed: sync logs a
-    warning, emits `SyncFinding::ThirdPartyMigrationSkipped` naming the entry
-    and owner, leaves any non-owned symlink untouched, and keeps migrating all
-    other sibling entries. The invoking project's old flat third-party files are
-    removed while its new ones stage whole-tree under
-    `docs/project/<slug>/third-party/`. Sync prunes empty directories up to
-    `~/.instrukt/docs/third-party/` and persists `schema_version: 4` atomically;
-    on failure, `Transaction` rollback leaves the v3 home intact.
+    (`docs/project/<source_project>/third-party/<rest>`), copies the file into
+    the per-project tree, rewrites the entry's published path to
+    `project/<source_project>/<id>.md`, and removes the migrated flat file. Any
+    sibling entry whose flat file is missing or blocked by a symlink is never
+    followed and never written into a version 4 index: sync leaves any non-owned
+    symlink untouched, drops that unmigratable entry from the persisted version
+    4 index, logs a warning, and emits a skipped-migration sync finding naming
+    the entry, owner, and reason so the owning project's next sync republishes
+    it cleanly. The invoking project's earlier flat third-party files are
+    removed as its new tree stages under `docs/project/<slug>/third-party/`.
+    Sync prunes empty directories up to `~/.instrukt/docs/third-party/` and
+    persists `schema_version: 4` atomically; any failure rolls back the entire
+    transaction and leaves the version 3 home intact.
 - **Identifier:** one per home.
 - **Lifecycle:** created by the first sync on a computer; patched by every
   sync that publishes; re-created from the projects if the home is deleted.
@@ -537,10 +538,10 @@ Per-project third-party publication updates this boundary:
 <!-- planned:project-third-party-and-global-research -->
 Whole-tree project staging invariant: a non-company project stages its
 `docs/project/` (with `_compressed/`) and its `docs/third-party/` (under
-`third-party/`) together into one staging directory and commits one
-`Transaction` directory replacement at `~/.instrukt/docs/project/<slug>/`
-whenever either folder exists, recording its project claim beside it. Only when
-neither `docs/project/` nor `docs/third-party/` exists does sync remove
+`third-party/`) together into one staging directory and commits one atomic
+directory replacement at `~/.instrukt/docs/project/<slug>/` whenever either
+folder exists, recording its project claim beside it. Only when neither
+`docs/project/` nor `docs/third-party/` exists does sync remove
 `~/.instrukt/docs/project/<slug>/` and its project claim.
 <!-- /planned:project-third-party-and-global-research -->
 

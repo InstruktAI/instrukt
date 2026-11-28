@@ -256,7 +256,7 @@ Living workspaces add these crossings; their contract is
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
-| workspace → runner | Customer / Supplier | Durable `~/.instrukt/workspaces/` tree (including `.removed/` during its seven-day retention window) snapshotted by home backup, and `state/workspace.lock` acquired among live-home restore's fixed home locks (`project/instrukt/spec/feature/runner/home-backup`) |
+| workspace → runner | Customer / Supplier | Durable `~/.instrukt/workspaces/` tree snapshotted by home backup, and `state/workspace.lock` acquired among live-home restore's fixed home locks (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
 <!-- /planned:project-third-party-and-global-research -->
 
 Workflow and runner coordinate integration without making the workflow engine

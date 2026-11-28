@@ -357,9 +357,9 @@ This context emits no events.
 
 <!-- planned:project-third-party-and-global-research -->
 - **Workspace** — customer / supplier: configuration supplies the invoking
-  repository's project slug (`config::project_slug`) for implicit default
-  project scope resolution, and owns `workspace-read`/`workspace-write`
-  capability admission and company-assigned session refusal
+  repository's declared project slug for implicit default project scope
+  resolution, and owns `workspace-read`/`workspace-write` capability admission
+  and company-assigned session refusal
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 <!-- /planned:project-third-party-and-global-research -->
 
