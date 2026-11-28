@@ -60,8 +60,8 @@ pub use _status::{
 };
 pub use _store::{COMPANY_SCOPE_CONVERSATION, company_key, key, outstanding};
 pub use _turn_status::{
-    MAX_STATUS_BYTES, StatusText, TURN_STATUS_SCHEMA_VERSION, TurnStatusFile, TurnStatusSummary,
-    read_turn_status, set_turn_status,
+    MAX_STATUS_BYTES, StatusText, TURN_STATUS_SCHEMA_VERSION, TurnStatusFile, TurnStatusIdentity,
+    TurnStatusSummary, read_turn_status, set_turn_status,
 };
 pub use _turns::{STANDARD_ERROR_REPLY, UNOBSERVED_SENT_GRACE};
 

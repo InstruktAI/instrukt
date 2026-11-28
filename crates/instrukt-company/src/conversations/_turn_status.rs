@@ -70,6 +70,7 @@ impl StatusText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnStatusFile {
     pub schema_version: u32,
+    pub session: SessionRef,
     pub company: String,
     pub connector: String,
     pub conversation: String,
@@ -166,6 +167,7 @@ pub fn set_turn_status(
     refuse_symlink(&path)?;
     let record = TurnStatusFile {
         schema_version: TURN_STATUS_SCHEMA_VERSION,
+        session: caller.clone(),
         company: binding.company.to_string(),
         connector: binding.connector.clone(),
         conversation: active.conversation.clone(),
@@ -195,6 +197,12 @@ pub fn set_turn_status(
     })
 }
 
+/// The active session/input pair a curated status must match.
+pub struct TurnStatusIdentity<'a> {
+    pub session: &'a SessionRef,
+    pub input_id: &'a str,
+}
+
 /// Lock-free read of the curated turn status for a currently active addressed
 /// turn. Returns `None` on missing, malformed, symlinked, or mismatched files
 /// without ever unlinking or mutating the file.
@@ -205,7 +213,7 @@ pub fn read_turn_status(
     binding_conversation: &str,
     expected_conversation: &str,
     expected_turn_message: &str,
-    expected_turn_input_id: &str,
+    expected_turn: TurnStatusIdentity<'_>,
 ) -> Option<String> {
     let dir = home.company_turn_status_dir();
     if let Err(error) = refuse_symlink(&dir) {
@@ -241,11 +249,12 @@ pub fn read_turn_status(
         );
         return None;
     }
-    if parsed.company != company
+    if parsed.session != *expected_turn.session
+        || parsed.company != company
         || parsed.connector != connector
         || parsed.conversation != expected_conversation
         || parsed.turn_message != expected_turn_message
-        || parsed.turn_input_id != expected_turn_input_id
+        || parsed.turn_input_id != expected_turn.input_id
     {
         return None;
     }
@@ -311,26 +320,33 @@ mod tests {
     fn read_turn_status_returns_matching_text_and_ignores_malformed_or_stale_files_without_unlinking()
      {
         let (_dir, home) = test_home();
+        let session: SessionRef = "t3:status-session".parse().unwrap();
+        let read = |session: &SessionRef, input_id: &str| {
+            read_turn_status(
+                &home,
+                "acme",
+                "slack",
+                "C1",
+                "C1",
+                "m1",
+                TurnStatusIdentity { session, input_id },
+            )
+        };
         let path = turn_status_path(&home, "acme", "slack", "C1");
         instrukt_core::fsx::create_dir_all(path.parent().unwrap()).unwrap();
 
         // Missing file returns None.
-        assert_eq!(
-            read_turn_status(&home, "acme", "slack", "C1", "C1", "m1", "cmd-1"),
-            None
-        );
+        assert_eq!(read(&session, "cmd-1"), None);
 
         // Malformed JSON returns None and leaves file in place.
         instrukt_core::fsx::write(&path, b"{not json").unwrap();
-        assert_eq!(
-            read_turn_status(&home, "acme", "slack", "C1", "C1", "m1", "cmd-1"),
-            None
-        );
+        assert_eq!(read(&session, "cmd-1"), None);
         assert!(path.exists());
 
         // Valid matching file returns text; stale input_id returns None without unlinking.
         let file = TurnStatusFile {
             schema_version: TURN_STATUS_SCHEMA_VERSION,
+            session: session.clone(),
             company: "acme".into(),
             connector: "slack".into(),
             conversation: "C1".into(),
@@ -341,13 +357,12 @@ mod tests {
         };
         instrukt_core::fsx::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
         assert_eq!(
-            read_turn_status(&home, "acme", "slack", "C1", "C1", "m1", "cmd-1").as_deref(),
+            read(&session, "cmd-1").as_deref(),
             Some("Looking up order status...")
         );
-        assert_eq!(
-            read_turn_status(&home, "acme", "slack", "C1", "C1", "m1", "cmd-2"),
-            None
-        );
+        assert_eq!(read(&session, "cmd-2"), None);
+        let stale_session: SessionRef = "t3:earlier-session".parse().unwrap();
+        assert!(read(&stale_session, "cmd-1").is_none());
         assert!(path.exists());
     }
 }
