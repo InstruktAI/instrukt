@@ -43,6 +43,13 @@ pub enum NativeCause {
         checkout: PathBuf,
         idle: bool,
     },
+    Refused {
+        cause: &'static str,
+    },
+    CommandFailed {
+        operation: &'static str,
+        category: &'static str,
+    },
     Unrecognized,
 }
 
@@ -97,6 +104,11 @@ impl fmt::Display for NativeCause {
                     "; it rolls over once idle or archived"
                 }
             ),
+            Self::Refused { cause } => write!(f, "native operation unavailable ({cause})"),
+            Self::CommandFailed {
+                operation,
+                category,
+            } => write!(f, "native {operation} failed ({category})"),
             Self::Unrecognized => {
                 f.write_str("native operation rejected (unrecognized diagnostic)")
             }
@@ -133,6 +145,8 @@ pub fn diagnose(
     native: Option<NativeCause>,
 ) -> NativeDiagnostic {
     let cause = native.unwrap_or_else(|| match error {
+        RuntimeError::Unavailable { cause } => cause.clone(),
+        RuntimeError::Observation(_) => NativeCause::IncompatibleResponse,
         RuntimeError::ThreadNotFound { .. } => NativeCause::TargetGone,
         RuntimeError::Process(ProcessError::Timeout { timeout, .. }) => NativeCause::Timeout {
             seconds: timeout.as_secs(),

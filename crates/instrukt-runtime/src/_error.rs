@@ -84,6 +84,9 @@ pub enum RuntimeError {
         checkout: PathBuf,
         idle: bool,
     },
+    /// Safe, adapter-owned failure evidence, without opaque native payloads.
+    #[error("{cause}")]
+    Unavailable { cause: crate::NativeCause },
     #[error("runtime observation failed: {0}")]
     Observation(String),
     #[error("{0}")]
