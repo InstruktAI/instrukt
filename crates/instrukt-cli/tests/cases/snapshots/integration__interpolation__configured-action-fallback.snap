@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/interpolation.rs
-assertion_line: 84
+assertion_line: 85
 expression: "common::mask_published_commits(&String::from_utf8_lossy(&fallback.get_output().stdout).replace(env.path(\"\").to_str().unwrap().trim_end_matches('/'),\n\"[TMP]\"))"
 ---
 # instrukt docs get: acme/procedure/delegate
@@ -23,14 +23,6 @@ Use the explicitly configured instrukt fallback for the missing native capabilit
 
 ```
 Use native child/task messaging or continuation for the supplied child id. Within an outstanding attempt, relay the bounded follow-up under that role/attempt. For a newly reserved attempt, bind that attempt to the child id through instrukt first, then send its rendered brief to the child's thread (t3_thread_send, keeping the thread's context); the child works the round under the new role/attempt. Continue an idle or finished child through the same native continuation.
-```
-
-```
-Use the permitted workspace fallback.
-```
-
-```
-Use the permitted PR fallback.
 ```
 
 ## Preconditions

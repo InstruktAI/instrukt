@@ -622,7 +622,6 @@ But a state declaration without its subject field is refused with a finding
 Given a developer chose T3 and customized its agent-action values globally
 When an agent retrieves a procedure using those instructions
 Then its dispatch, child follow-up, peer message, conversation read, status inspection, listing and steering instructions come from that entry
-And its workspace preparation and exact-candidate pull request instructions come from that entry
 And instrukt executes none of that prose
 But a cloned project cannot replace the machine's agent-action values
 ```
