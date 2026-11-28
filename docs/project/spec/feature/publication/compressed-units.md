@@ -6,11 +6,19 @@ description: Compressed units — every repository that owns inline documentatio
 
 ## What it is
 
+<!-- planned-change:compressed-unit-scope-config -->
 A compressed unit is a source's dense counterpart, written by an agent and
 committed in the repository that holds the source. An entrypoint rendering
 holds a source's unit in place of its prose while the unit is current, so an
 agent receives every rule of the selection in less space, and the full prose
 of each rule stays one read away.
+<!-- change:compressed-unit-scope-config -->
+A compressed unit is a source's dense counterpart, written by an agent and
+committed in the repository that holds the source. An entrypoint or
+domain-baseline rendering holds a source's unit in place of its prose while
+the unit is current and enabled by scope, and the full prose of each rule
+stays one read away.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 A unit belongs to one source and is current only while that source is
 unchanged. A change to one source makes that source's unit alone stale; the
@@ -114,16 +122,20 @@ on every computer and for every runtime that renders it.
 <!-- change:compressed-unit-scope-config -->
 A repository's in-scope sources are the union of each documentation position's
 sources selected by its compression scope (and, in a company repository, its
-`expanded` company documents with their required reads). The four unit states
-partition those sources and every file under `docs/_compressed/` without
-overlap:
+`expanded` company documents with their required reads). Every in-scope source
+and every file under `docs/_compressed/` without a structural finding falls
+into exactly one of four mutually exclusive unit states; any unit or path
+carrying a structural finding (unreadable frontmatter, a symbolic link, a
+reserved `_compressed` folder, or a content finding on a matching-digest unit)
+is reported as a finding instead of standing in `current`, `stale`, or
+`missing` (Structural rules, below):
 
 | State | When |
 | --- | --- |
-| current | an in-scope source has a unit whose source digest equals the digest of its source's delivered prose and has no finding |
-| stale | an in-scope source has a unit whose source digest differs from the digest of its source's delivered prose |
+| current | an in-scope source has a structurally admissible unit whose source digest equals the digest of its source's delivered prose |
+| stale | an in-scope source has a readable unit (with no link finding) whose source digest differs from the digest of its source's delivered prose |
 | missing | an in-scope source has no unit |
-| orphaned | a unit exists whose source no longer exists or is not an in-scope source of this repository |
+| orphaned | a file under `docs/_compressed/` belongs to a source that no longer exists or is not an in-scope source of this repository |
 
 Unit state depends on the repository's content and its positions' `index.yaml`
 compression scopes alone, independent of `instrukt.yaml`, any published home,
@@ -203,16 +215,21 @@ agent files against each runtime's declared vendor instruction-file size cap
   `docs/domain/<x>/` position in the checkout, with runtime-specific framing,
   the notation legend when holding units, and a deterministic canonical
   uncompressed-copy pointer line when holding units.
-- **Configured values and unit findings.** Resolves `@config` directives
+- **Configured values and structural findings.** Resolves `@config` directives
   against the repository's committed configuration defaults alone (no
   machine-local layer or runtime session) and reports any `runtime.*` or
-  unresolvable `@config` path as a finding, failing non-zero. A unit with a
-  structural finding falls back to its source's prose for size measurement and
-  is reported, matching global agent file rendering.
+  unresolvable `@config` path as a finding, failing non-zero. Any structural
+  finding on a checkout unit (unreadable frontmatter, symbolic link, reserved
+  folder, forbidden directive, configured-value mismatch, extra reference, or
+  rendering-rule violation) is reported and fails the check non-zero without
+  falling back to prose. Stale and missing units are non-findings and are
+  rendered in prose for size measurement under Rendering with units.
 - **Outcome.** Reports each checked runtime entrypoint's measured byte size and
-  declared cap. Exits zero when every checked entrypoint fits within its cap or
-  none apply; exits non-zero naming every over-budget runtime entrypoint, its
-  measured byte size, and its declared cap when any exceeds its cap.
+  declared cap. Exits zero when every checked entrypoint fits within its cap
+  (or none apply) and no finding is reported; exits non-zero when any finding
+  is reported or any checked entrypoint exceeds its cap, naming every finding
+  and every over-budget runtime entrypoint with its measured byte size and
+  declared cap.
 - **Independence.** `instrukt docs units` and `instrukt docs render` never fail
   on a runtime budget overrun.
 <!-- /planned:compressed-unit-scope-config -->
@@ -315,19 +332,17 @@ Then it is told there is nothing to compress
 ```
 
 <!-- planned:compressed-unit-scope-config -->
-### UC-CU4: A maintainer controls per-position compression scope across domains and other positions
+### UC-CU4: A maintainer controls per-position compression scope in offline unit inspection
 
 ```gherkin
 Given a fresh clone of a maintainer's repository holding always-on doctrine and a domain position, with no workspace configuration, home, or network
 And both positions select baseline compression in their own indexes
 When an agent acting for the maintainer inspects which sources need compressing
 Then it is told every missing or stale source in the domain's baseline alongside the always-on baseline, and any structural finding on a domain unit
-When all baseline sources have current units and the domain is published and read on demand
-Then each domain baseline source is held as its compressed unit under its name with the notation's legend once, and a stale or missing source falls back to prose alone
 When the maintainer broadens a position's compression scope to include listed sources, and then to every delivered source in that position
 Then inspection expands to name the newly in-scope sources as needing compression
 When the maintainer turns compression off for a position
-Then inspection names no missing source for that position, reports any leftover unit of that position as orphaned, and rendering that position holds its sources in prose with no legend
+Then inspection names no missing source for that position and reports any leftover unit of that position as orphaned
 ```
 
 ### UC-CU5: A maintainer checks rendered runtime entrypoints against declared size caps independently of compression
@@ -339,8 +354,24 @@ Then the check reports each checked runtime entrypoint's measured size against i
 When the always-on selection grows so that a capped runtime entrypoint exceeds its declared size cap even with current units in place
 Then unit inspection and entrypoint rendering still succeed
 And the runtime entrypoint budget check writes nothing and fails, naming the over-budget runtime entrypoint, its measured byte size, and its declared cap
+When a checkout unit carries a structural finding
+Then the runtime entrypoint budget check writes nothing, reports the finding, and fails
 When the budget check runs in a repository that renders no capped runtime entrypoint
 Then it writes nothing and succeeds
+```
+
+### UC-CU6: A developer's agents receive published domain baselines compressed with per-source fallback and opt-out
+
+```gherkin
+Given a developer's computer publishes a domain whose compression scope includes its baseline
+And all but one of the domain's baseline sources have current compressed units while one baseline source's unit is stale or missing
+When an agent acting for the developer reads that domain on demand
+Then each baseline source with a current unit is held as its compressed unit under its name
+And the notation's legend appears once before the first unit
+And the source whose unit is stale or missing is held in prose alone
+When the maintainer turns compression off for that domain and republishes it
+And the agent reads that domain on demand again
+Then every baseline source is held in prose and no legend appears
 ```
 <!-- /planned:compressed-unit-scope-config -->
 
