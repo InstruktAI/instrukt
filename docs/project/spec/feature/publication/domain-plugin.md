@@ -16,8 +16,8 @@ rendered as a skill unless its own index turns skill publication off.
 One unified skill publication routine renders every skill-enabled
 documentation body in a repository — a company home's project position
 (`docs/project/index.yaml`) or a domain position (`docs/domain/<x>/index.yaml`)
-— through the same
-delivered-only document reading, uniform generic `@config` interpolation,
+— through the same delivered-only document reading, uniform generic
+`@config` interpolation,
 structured-slots-only reference resolution, root skill layout
 (`skills/<name>/`), and root plugin catalog (`.claude-plugin/marketplace.json`)
 versioning (`project/instrukt/spec/feature/publication/company-plugin`).
@@ -54,9 +54,8 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
   passage, and its description is the `description` from the domain's
   `index.yaml`.
 - **Delivered standalone knowledge.** A domain skill carries its selected
-  delivered documents and their transitive prerequisites, together with the
-  admitted global factual reference inputs, within the installed package under
-  the reference-boundary contract of
+  delivered own documents and their transitive own prerequisites within the
+  installed skill, under the reference-boundary contract of
   `project/instrukt/spec/feature/docs/snippet-validation`, stripping frontmatter
   (`project/instrukt/spec/feature/docs/progressive-retrieval`) and filtering
   pending snippets, companion files, and planned blocks through the
@@ -89,28 +88,6 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
   as well as Claude's skill format (See Also), so clients of either install it
   from the repository by its folder.
 
-### Global factual reference inputs
-
-The unified routine physically carries referenced global third-party factual
-documents and their necessary reference-file closure within each skill that
-uses them. It preserves their source identities and content-version provenance
-in the package and assigns each file a distinct internal reference location.
-The docs source-consumption contract supplies authoritative global
-classification, immutable repository/revision/file identities, exact bytes and
-provenance (`project/instrukt/spec/feature/docs/progressive-retrieval`;
-`general/spec/third-party-docs`). The publication routine consumes that source
-contract without defining classification, source storage or closure retrieval. Neither a computer's currently published home nor a project-local
-file with the same reference identity determines the input.
-
-The complete versioned source-file set is an explicit repeatable input to
-rendering, checking and validation. Missing or mismatched source versions fail
-through the docs-owned verdict before any output changes
-(`project/instrukt/spec/feature/docs/snippet-validation`). The package carries
-that admitted reference-file closure without importing general doctrine,
-other domains or project-local third-party material through it. Factual-source
-citations retain their Sources/See Also convention; they need no Required read
-conversion. Local reference storage and its publication layout are unchanged.
-
 ### Structured references, required reads, and baseline note
 
 The unified routine consumes the docs-owned standalone reference-boundary
@@ -124,9 +101,8 @@ skills. With a finding, publication reports it and writes or removes nothing.
   resolves 1-to-1 to `references/<path>.md` (relative to the skill root). No
   emitted reference points to an unwritten `references/` file.
 - **Structured slots only.** Only structured reference slots (`SKILL.md`'s
-  listed and triggered index, `## Required reads`, `## See Also`, and
-  documentary reference entries admitted under bundled factual files'
-  `## Sources`) are parsed and rewritten. Free prose is never scanned or rewritten for snippet
+  listed and triggered index, `## Required reads`, and `## See Also`) are
+  parsed and rewritten. Free prose is never scanned or rewritten for snippet
   IDs, links, or commands (`general/principle/intelligence-boundaries`).
 - **`## Required reads` in `SKILL.md` vs. `references/`.** In contrast to
   `project/instrukt/spec/feature/docs/progressive-retrieval`, which strips
@@ -142,9 +118,9 @@ skills. With a finding, publication reports it and writes or removes nothing.
   own-domain reads rewritten to `SKILL.md`.
 - **One baseline note in `SKILL.md`.** The note states that inlined documents
   are already loaded and that carried snippet IDs resolve to their internal
-  skill locations, including the bundled global factual reference identities.
-  Domain IDs use `<x>/<path>`; company IDs use the standard project identity. Documents held as compressed units keep their carried
-  prose locations under the company compressed-unit contract
+  skill locations. Domain IDs use `<x>/<path>`; company IDs use the standard
+  project identity. Documents held as compressed units keep their carried prose
+  locations under the company compressed-unit contract
   (`project/instrukt/spec/feature/publication/company-plugin`).
 
 ### Uniform `@config` interpolation
@@ -163,10 +139,9 @@ skills. With a finding, publication reports it and writes or removes nothing.
   `project/instrukt/spec/feature/docs/snippet-validation` and consumed by the
   hidden plumbing command's validation mode for both company and domain skills.
 - **Deterministic inputs.** Rendering depends on the repository checkout,
-  existing catalog/version state, the identified versioned global factual
-  source-file set, and the instrukt release. The same inputs produce identical
-  bytes, including carried reference provenance. Local-home contents do not
-  select source files or content versions.
+  existing catalog/version state and the instrukt release. The same inputs
+  produce identical bytes. No external documentation source or local-home
+  content is an input to the skill.
 
 ### Version, plugin catalog, coexistence, and symlink confinement
 
@@ -220,13 +195,11 @@ and `general/policy/commits`.
 ```gherkin
 Given an operator keeps a domain's operating knowledge in a repository with a hand-written skill
 And the domain's index selects some documents in full and lists others, and the domain holds a triggered procedure with a trigger cue
-And a listed document requires inlined and other domain knowledge, cites a carried domain document in prose, and references a global factual document that in turn references another global factual document
-And those global factual sources have identified content versions supplied for publication
+And a listed document requires an inlined domain document and another domain document with its own domain prerequisite, and also cites a carried domain document in its prose
 When the operator has the repository's skills rendered
-Then the repository holds the domain's complete prose skill at its root with the selected full documents in the main file and the other selected knowledge and necessary global factual reference files carried within the skill
+Then the repository holds the domain's complete prose skill at its root with the selected full documents in the main file and the other selected documents and their transitive own prerequisites as reference files
 And the main file names each listed document by its reference path, names the triggered procedure with its trigger cue, and states once how to resolve inlined documents and carried snippet identities
-And the selected knowledge and bundled factual documents resolve their structured document references within the skill, while inline prose is unchanged
-And the bundled factual files retain traceable source identities and content versions
+And the listed document's required reads point to the main file for the inlined document and to internal reference files for its other prerequisites, while its inline prose is unchanged
 And the plugin catalog lists the domain's skill at the repository's root and the hand-written skill is untouched
 ```
 

@@ -84,55 +84,40 @@ skill publication. It applies to domain positions enabled by
 position selected unconditionally by publication
 (`project/instrukt/spec/feature/publication/company-plugin`).
 
-A skill-enabled body supplies a complete standalone installed package: its
-selected delivered documents and transitive required reads are carried within
-it, together with referenced global third-party factual documents and their
-necessary reference-file closure. The authoritative global source
-classification and committed reference inputs are supplied through the docs source-consumption contract
-(`project/instrukt/spec/feature/docs/progressive-retrieval`;
-`general/spec/third-party-docs`). That material is a reusable input, not a
-taxonomy domain. General doctrine and its closure, other domains,
-and project-local third-party material are excluded, including dependencies
-reached indirectly through a bundled reference file. A reference to excluded
-material is a finding even when it resolves in the repository or on the
-rendering computer. An unresolved, pending-only or otherwise uncarried
-prerequisite is a finding; so is a structured documentation reference to an
-uncarried own-body document. Each finding names its source document and
+A skill-enabled body supplies a complete standalone installed skill: its
+selected delivered own documents and transitive own required reads are carried
+within it. Every document reference resolves to material in that skill. An
+outside document, including general doctrine, another domain or third-party
+documentation, is not an import or bundling input. A reference outside the
+skill is a finding even when it resolves elsewhere in the repository or on the
+rendering computer. An unresolved, pending-only or otherwise uncarried own
+prerequisite is also a finding. Each finding names its source document and
 reference.
 
-This check reads the selected delivered source documents, their transitive
-prerequisites, and the admitted global factual reference-file closure before
-publication strips or transforms reference sections. It checks the index
-selection, Required reads and See Also entries, and documentary references in
-reference files' Sources entries admitted by the existing convention. Global
-factual references retain their Sources/See Also convention and are not converted into Required reads. The
-same boundary applies in expanded, listed, triggered and bundled reference
-files and at every depth of their closure. Omitting a necessary file, deleting
-its reference during rendering, or retaining its external name cannot produce
-a successful verdict. Authoritative web-source citations remain evidence;
-they supply no missing packaged instructions.
+The check reads the selected delivered source documents and their transitive
+own prerequisites before publication strips or transforms reference sections.
+It checks the index selection, Required reads and See Also entries. An outside
+or missing prerequisite in expanded, listed or triggered knowledge, or at any
+depth in their closure, produces the same refusal. Omitting a prerequisite,
+deleting its reference during rendering or retaining its external name cannot
+produce a successful verdict. The installed skill carries the specialised
+knowledge needed to execute its instructions, without another documentation
+body or platform baseline.
 
 `instrukt docs validate` supplies this pre-merge verdict for both company and
 domain positions. Skill render, check and validation modes consume that same
 docs-owned verdict, with no separate permissive reference policy in publication.
-The check uses the source repository and identified, versioned global factual
-source files supplied to publication
-(`project/instrukt/spec/feature/publication/domain-plugin`). It consumes the
-source owner's admitted global classification,
-immutable source revision/file identities, exact bytes and provenance through
-the docs source-consumption contract; it defines no replacement source policy.
-A missing, mismatched or unidentifiable input is a finding,
-with no fallback to an arbitrary local-home copy or a project-local document
-sharing its id. Publication consumes those source inputs and owns packaged
-provenance, file locations and path handling (`project/instrukt/spec/domain/publication`).
+The check uses the selected body's delivered sources in the repository and
+never resolves missing skill knowledge from the local published home or an
+external reference source. Publication owns skill file locations and path
+handling (`project/instrukt/spec/domain/publication`).
 
 For every carried document, configured-value directives are checked against
 configuration's shipped generic skill values
 (`project/instrukt/spec/feature/configuration/interpolation`). A missing key is
 a finding naming its document and key, shared by render, check and pre-merge
 validation. Opted-out local domains retain their local/general dependencies
-and read-time configuration contract. Local third-party storage and its
-publication layout are outside this change.
+and read-time configuration contract.
 
 Only the declared structured reference slots are checked. Prose completeness,
 meaning and any assumption of outside awareness remain author and independent
@@ -210,7 +195,7 @@ Then the run reports success
 Given a developer has written and changed snippets in their project
 When they validate the project's documentation
 Then every snippet that breaks the snippet contract is reported with its file and what is wrong
-And a skill-enabled package's excluded or missing documentation prerequisite is reported even when reached transitively through selected knowledge or a bundled factual reference file
+And a skill's outside or missing documentation prerequisite is reported even when reached transitively through selected own knowledge
 And local-only bodies retain their local dependency rules
 And a snippet without a description is reported rather than left out
 And the run reports failure while any finding remains
