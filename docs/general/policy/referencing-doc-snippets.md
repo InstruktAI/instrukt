@@ -34,8 +34,6 @@ visibility: 'public'
 - A placeholder pattern that names the reader's own project — `project/<slug>/…`
   where `<slug>` is the reader's project — is a pattern, not a reference, and may
   appear in any snippet.
-- In local documentation, third-party sources appear under **See also** only
-  (soft references), never in Required reads.
 
 ### Skill bodies
 
@@ -47,10 +45,9 @@ visibility: 'public'
   work.
 - Skill publication adds this boundary to the local reference-direction rules.
   A body excluded from skill publication keeps its local reference contract.
-- Third-party reference material stays in project/development context, outside
-  published business and domain skills. Skill publication admits no direct or
-  transitive inclusion of that material, `general` doctrine or another domain's
-  knowledge through import, bundling or prerequisite closure.
+- Skill publication carries its authored body's own specialised knowledge.
+  Importing or bundling another body's documents and prerequisite closure does
+  not satisfy that boundary.
 - Removing or leaving an unresolved reference does not supply the knowledge
   that reference delegates.
 
@@ -105,7 +102,6 @@ visibility: 'public'
   prerequisite can bring its own transitive prerequisites and local assumptions;
   keeping the prerequisite boundary within the authored body makes package
   completeness inspectable before export.
-- Soft references prevent third-party docs from being auto-included in agent context.
 - A rule stated in two snippets is two rules to a reader: each wording is read
   as possibly distinct, and the copies drift until they contradict. The gist
   keeps the emphasis a repetition was reaching for; the id keeps one owner.
