@@ -28,8 +28,14 @@ pub const MAX_STATUS_BYTES: usize = 256;
 const STATUS_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Validated non-empty, single-line, `<= 256` UTF-8 byte progress status text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusText(String);
+
+impl<'de> Deserialize<'de> for StatusText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
 
 impl StatusText {
     pub fn parse(raw: &str) -> Result<Self, ConversationError> {
@@ -282,6 +288,11 @@ mod tests {
                 .as_str(),
             "Checking invoices..."
         );
+    }
+
+    #[test]
+    fn status_text_wire_refuses_an_empty_status() {
+        assert!(serde_json::from_str::<StatusText>("\"\"").is_err());
     }
 
     #[test]
