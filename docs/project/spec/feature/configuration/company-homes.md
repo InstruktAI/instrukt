@@ -35,7 +35,6 @@ repository's name, `company-<name>`, while the folder keeps the company's name
 
 ### The home
 
-<!-- planned-change:unify-company-docs-to-taxonomy -->
 | Part | Where | Contract |
 | --- | --- | --- |
 | Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
@@ -44,16 +43,6 @@ repository's name, `company-<name>`, while the folder keeps the company's name
 | Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
 | Company knowledge | The company's documents in the home's `docs/` folder, and the index `docs/index.yaml` that selects from them | Optional. What every agent working for the company starts with, rendered into the home's committed `AGENTS.md` and, on request, into the company's skill, which also holds a document's `visibility` to its rules. It references only the company's own documents (`project/instrukt/spec/feature/publication/agent-entrypoints`, `project/instrukt/spec/feature/publication/company-plugin`), and it is never published to the computer's documentation (`project/instrukt/spec/feature/publication/project-publication`). |
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
-<!-- change:unify-company-docs-to-taxonomy -->
-| Part | Where | Contract |
-| --- | --- | --- |
-| Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
-| Settings document | `company.yaml` in the home folder | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`. |
-| Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton (Generation): the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`, The company identity), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
-| Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
-| Company knowledge | The project position of the company repository | The skeleton supplies the company-owned starter knowledge below. Shared company instructions come from the release's authored company base (`project/instrukt/spec/feature/publication/company-plugin`). Snippet identity and authoring follow `project/instrukt/spec/domain/docs`; rendering and publication follow `project/instrukt/spec/domain/publication`. |
-| Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
-<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 - A folder under `companies/` without a valid settings document is not a
   company: nothing is served or run for it, and validation names the folder
@@ -120,19 +109,10 @@ repository's name, `company-<name>`, while the folder keeps the company's name
   layer's is (`project/instrukt/spec/feature/configuration/layered-configuration`,
   Automatic review enablement;
   `project/instrukt/spec/feature/runner/pull-request-review`).
-<!-- planned-change:unify-company-docs-to-taxonomy -->
 - **The company's knowledge stays the company's.** Publishing the home
   publishes none of the company's documents to the computer's documentation,
   so no agent working elsewhere on the computer reads them
   (`project/instrukt/spec/feature/publication/project-publication`).
-<!-- change:unify-company-docs-to-taxonomy -->
-- **The company's knowledge has a project position.** The skeleton's
-  knowledge follows the same project-documentation contract as an adopted
-  repository (`project/instrukt/spec/domain/docs`). Publication of that
-  position is `project/instrukt/spec/feature/publication/project-publication`'s
-  decision; the company's container supplies its isolation
-  (`project/instrukt/spec/feature/company/company-containers`).
-<!-- /planned-change:unify-company-docs-to-taxonomy -->
 - **From anywhere.** The operator, and an agent session acting for the
   operator whose role grants adding a company, add one with the same result
   from any working directory on the computer, a company's home included; the
@@ -149,24 +129,18 @@ repository's name, `company-<name>`, while the folder keeps the company's name
   prerequisite; no repository and no home is created.
 
 <!-- planned:unify-company-docs-to-taxonomy -->
-### Starter knowledge
+### Ordinary company source preparation
 
-The generated skeleton carries company-owned knowledge in `docs/project/`,
-with the ordinary project index and optional position schema. It supplies
-`concept/company.md`, the company's baseline overview, selected in full by
-that index. The company owns and evolves its knowledge through this position.
+The company-owned overview prepared for an ordinary project source follows
+`project/instrukt/spec/domain/docs`. Its baseline selection belongs to that
+project source; shared reading, routing and knowledge-maintenance
+instructions come from the authored base defined in
+`project/instrukt/spec/feature/publication/company-plugin`.
 
-The skeleton seeds no independently maintained copy of shared reading,
-routing, maintenance or authoring-format instructions. Those are supplied by
-the instrukt-owned company base, whose source and loading contract is
-`project/instrukt/spec/feature/publication/company-plugin`. Configuration
-supplies committed company identity and repository adoption requests
-publication's rendered agent material; neither owns a second documentation
-selection or renderer.
-
-The home's settings, credentials, secrets and ignored local state stay
-outside its knowledge documents, under What stays out of the repository.
-
+Preparing those sources changes no generation decision, serving home or
+current knowledge format. Generation activates the ordinary company source
+through publication's company-output consumer contract; it uses the same
+shared base and seeds no independently maintained copy of its instructions.
 <!-- /planned:unify-company-docs-to-taxonomy -->
 
 ### What stays out of the repository
@@ -348,13 +322,9 @@ And nothing of the repository on GitHub is changed
 
 ## Known caveats
 
-<!-- planned-change:unify-company-docs-to-taxonomy -->
 - A company home publishes no documentation of its own. An agent working
   there starts with the global agent files, the home's rendered `AGENTS.md`
   and the assignment it is given.
-<!-- change:unify-company-docs-to-taxonomy -->
-
-<!-- /planned-change:unify-company-docs-to-taxonomy -->
 - instrukt reads a company home as it stands. A company's repository is
   created, and its home checked out, when the company is added (Generation);
   from then on the home is kept current as every adopted project's checkout
