@@ -1597,6 +1597,58 @@ fn a_standing_agent_resting_by_its_procedure_stays_settled_and_wakes_in_place() 
     assert_eq!(r.delivered_to("later"), r.delivered_to("initial"));
 }
 
+// spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA2
+#[test]
+fn a_standing_conversation_keeps_its_workspace_and_authority_when_an_event_resumes_it() {
+    let r = Responsibility::new("");
+    r.append("initial");
+    r.tick();
+    let workspace = r.computer.env.path("native-workspace");
+    r.computer.project.git([
+        "worktree",
+        "add",
+        "-b",
+        "integration-work",
+        workspace.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let workspace = workspace.canonicalize().unwrap();
+    let session = r.delivered_to("initial");
+    let project = r.runtime.project_id("s1");
+    // Model the native same-thread handoff result, preserving project identity.
+    r.runtime
+        .change("s1", "worktreePath", workspace.to_str().unwrap().into());
+    r.runtime.change("s1", "branch", "integration-work".into());
+    r.runtime.finish(
+        "s1",
+        "completed",
+        "Workspace prepared; awaiting the next event.",
+    );
+    r.runtime.change("s1", "settled", true.into());
+    let before = r.runtime.message_count("s1");
+    r.append("after-placement");
+    r.tick();
+    assert_eq!(r.delivered_to("after-placement"), session);
+    assert_eq!(r.runtime.threads().len(), 1);
+    assert_eq!(r.runtime.message_count("s1"), before + 1);
+    assert_eq!(r.runtime.worktree("s1"), workspace);
+    assert_eq!(r.runtime.project_id("s1"), project);
+    let assignment = instrukt_runner::assignments::resolve(
+        &instrukt_core::home::Home::at_user_home(r.computer.env.home().into()),
+        &session,
+        instrukt_todos::work::recorded_assignment,
+        instrukt_company::conversations::conversation_assignment,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(assignment.role.as_str(), "responder");
+    assert_eq!(assignment.project.unwrap().as_str(), "fork");
+    assert_eq!(
+        assignment.workspace.unwrap().canonicalize().unwrap(),
+        r.computer.project.path().canonicalize().unwrap()
+    );
+}
+
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA14
 #[test]
 fn an_external_facts_absent_project_fails_on_the_reacting_computer_and_nothing_substitutes() {
