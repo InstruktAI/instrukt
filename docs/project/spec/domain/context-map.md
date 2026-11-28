@@ -107,6 +107,15 @@ not permission for an upstream module to depend on its consumer.
 | publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
 | configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
 
+<!-- planned:edge-release-channel -->
+Two-channel release distribution adds one crossing from the CLI composition root
+(`project/instrukt/spec/domain/distribution`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| CLI binary (`instrukt-cli`) → distribution | Published language | `instrukt --version`, reporting `instrukt <version>` on `stable` and ordinary builds and `instrukt <version>+edge.<sha12>` on `edge` builds, consumed by `install.sh` to verify the unpacked binary against the release-anchored build identity and detect idempotent re-installs |
+<!-- /planned:edge-release-channel -->
+
 Automatic review adds these crossings; their composition is the review gate in
 `project/instrukt/design/architecture/overview`.
 
