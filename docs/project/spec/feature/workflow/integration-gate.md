@@ -23,6 +23,17 @@ The finalized candidate is the workspace commit identified by the exact-SHA
 approval, verification disposition and `--finalize-ready` stamp defined in
 `project/instrukt/spec/feature/workflow/delivery-cycle`.
 
+<!-- planned:ad-hoc-worktree-submission -->
+Submitted ad-hoc worktree heads (`runner.worktree_submitted`,
+`project/instrukt/spec/feature/runner/worktree-submission`) also enter the
+standing integrator's candidate composition alongside finalized todo commits
+and approved company knowledge proposals, naming the exact submitted commit
+and branch. They remain subject to the same review-coverage, CI, and
+canonical-branch admission rules below: submitting a worktree wakes the
+integrator and grants no bypass of independent review coverage or required
+checks.
+<!-- /planned:ad-hoc-worktree-submission -->
+
 The active candidate is the fetched `origin/integrate` head while it is not
 already contained in remote canonical main. An absent integrate ref or a head
 already contained in remote main means no candidate is pending. A failed or
