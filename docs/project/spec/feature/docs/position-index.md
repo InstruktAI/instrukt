@@ -22,19 +22,11 @@ states what an index may say and what validation reports about it.
 
 ### Keys per position
 
-<!-- planned-change:domain-skill-publication -->
 | Position | Allowed keys |
 | --- | --- |
 | `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
 | `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed` |
 | `docs/project/index.yaml` | `expanded`, `listed` |
-<!-- change:domain-skill-publication -->
-| Position | Allowed keys |
-| --- | --- |
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `skill` |
-| `docs/project/index.yaml` | `expanded`, `listed` |
-<!-- /planned-change:domain-skill-publication -->
 
 - **`expanded`** — snippet ids rendered in full, each with its closure: its
   transitive required reads, each once.
@@ -60,11 +52,14 @@ listed overview's closure — never from nested indexes.
 <!-- planned:domain-skill-publication -->
 ### Domain skill selection
 
-A domain index's optional `skill` boolean defaults to `true`. It selects
-whether the domain is published as a skill under
-`project/instrukt/spec/feature/publication/domain-plugin`; `false` leaves the
-domain available for local retrieval alone. A non-boolean value is an index
-finding naming the key and value.
+The single domain-only `skill` boolean, its default `true`, structural
+validation and derived editor schema are supplied by the ordinary docs model
+(`project/instrukt/spec/domain/docs`). Publication consumes that same typed
+value: `true` selects domain skill export, while `false` disables that standalone
+export and selects cleanup under
+`project/instrukt/spec/feature/publication/domain-plugin`. Structural field
+availability alone exports or removes no skill; there is no second field,
+schema or structural validator in publication.
 
 An enabled domain is subject to the standalone package reference-boundary contract
 of `project/instrukt/spec/feature/docs/snippet-validation`. Opting out leaves

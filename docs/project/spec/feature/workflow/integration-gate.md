@@ -193,6 +193,7 @@ evidence. Local verification outcomes apply to the commit tested.
 
 ### A company home's candidate
 
+<!-- planned-change:domain-skill-publication -->
 Every candidate of a company home carries the repository's agent material,
 the home's rendered `AGENTS.md`
 (`project/instrukt/spec/feature/publication/agent-entrypoints`) and the
@@ -208,6 +209,27 @@ differs from what its knowledge renders, holds no admission: it stays
 unpromoted and its failure stays with the integrator under the remediation
 routes above. For a company home without CI, `instrukt docs render --plugin
 --check` passing on the exact candidate is the local admission evidence.
+<!-- change:domain-skill-publication -->
+A company candidate's source model, entrypoint rendering and reproduction use
+the same activated company model supplied by publication
+(`project/instrukt/spec/feature/publication/domain-plugin`). Source foundation
+availability by itself changes no live candidate-reproduction path.
+
+Every company candidate carries the root `AGENTS.md` rendered from its ordinary
+company sources and the release base. The integrator renders and checks that
+entrypoint before candidate verification. Skills and catalog publication remain
+the reviewed CI writer's responsibility under `general/policy/commits`; the
+integrator neither renders nor requires a new skill rendering in its candidate.
+The local `instrukt docs render --plugin` path is absent.
+
+A refused or non-reproducible entrypoint leaves the candidate unpromoted under
+the existing remediation routes. For a company home without CI,
+`instrukt docs render --check` on the exact candidate supplies the local
+rendering evidence. Existing exact-head independent review and candidate gates
+remain in force. Proposal admission is still the company context's answer
+(`project/instrukt/spec/domain/company`), including its explicit root rendered
+entrypoint case; changing company source format adds no proposal authority.
+<!-- /planned-change:domain-skill-publication -->
 
 The commit that carries the rendering is covered by reproduction (Review
 coverage of a candidate) and owes no review of its own, as a mechanical change
