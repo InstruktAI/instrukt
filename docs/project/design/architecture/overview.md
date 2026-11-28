@@ -251,6 +251,7 @@ configured value it could not resolve, `docs schema` with findings, a
 after its output, exit status 1; its line points at what that output holds
 in the mode it was asked for, text or JSON.
 
+<!-- planned-change:fleet-cross-version-interop -->
 A command whose job is to report findings keeps its report as its output
 and adds no line: its exit status says there are findings. `config
 validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
@@ -263,6 +264,26 @@ report says once every part was read, and 1 when a part could not be read
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
 exits 1 when the todo cannot be claimed or its factual ledger cannot be
 rendered, and its output says why.
+<!-- change:fleet-cross-version-interop -->
+A command whose job is to report findings keeps its report as its output
+and adds no line: its exit status says there are findings. `config
+validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
+`docs plugin --validate`, `docs units`, `install --check`, `specs
+coverage --check` and `fleet check-removal` exit 1 with findings (for `fleet
+check-removal`, whenever removal is unsafe, including an unconfigured,
+unusable, unreachable or refusing cluster store); `docs units` exits 3 when it
+names only stale, missing or orphaned compressed units, and 0 when there is
+nothing to compress; `status` exits 0 whatever its
+report says once every part was read, and 1 when a part could not be read
+(`project/instrukt/spec/feature/publication/instrukt-status`); `fleet members`
+exits 0 once the membership record is read (including per-member degraded or
+unidentified entries) and fails with one `instrukt:` stderr line and exit
+status 1 when the cluster store cannot be used or read
+(`project/instrukt/spec/domain/runner`); `specs reserve`
+exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
+exits 1 when the todo cannot be claimed or its factual ledger cannot be
+rendered, and its output says why.
+<!-- /planned-change:fleet-cross-version-interop -->
 Nothing on the terminal is a program's debug rendering of a value: durations
 are whole seconds, kinds and verdicts their plain names. Usage errors keep
 the command-line parser's own text and exit status 2.
