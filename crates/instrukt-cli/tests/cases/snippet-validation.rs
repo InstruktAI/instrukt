@@ -66,7 +66,7 @@ fn project(env: &TestEnv) -> Repo {
 
 /// A documentation tree that keeps the whole contract: a domain and the
 /// project, required reads of every valid form (an id, a bare domain), a
-/// domain index, a baseline, a third-party doc and every pending carrier.
+/// domain index, a baseline and every pending carrier.
 /// Every delivered snippet is named by an index or a required read, so the
 /// run carries no notice.
 fn valid_tree(repo: &Repo) {
@@ -150,12 +150,6 @@ fn valid_tree(repo: &Repo) {
     .write(
         "docs/project/baseline.md",
         "@docs/project/design/shape.md\n",
-    )
-    .write(
-        "docs/third-party/tool/usage.md",
-        "---\ndescription: How to use the tool.\n---\n\n# Tool usage\n\n## Sources\n\n\
-             - https://tool.example/docs\n- [Guide](https://tool.example/guide)\n- /tool/docs\n\
-             - <https://tool.example/reference>\n",
     )
     .write(
         "docs/project/adr/0049-choice.md",
@@ -352,11 +346,6 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         )
         // Workflow flavor
         .write("docs/domain/acme/workflow/workflow.yaml", "roles: not-a-list\n")
-        // Third-party
-        .write(
-            "docs/third-party/tool/broken.md",
-            "---\nvisibility: public\ntype: spec\ntrue: unexpected\n---\n\n# Broken\n\n## Sources\n\n- somewhere on the web\n",
-        )
         // Directives
         .write(
             "docs/domain/acme/concept/runs.md",

@@ -114,7 +114,7 @@ identifier!(
     DomainName,
     "domain",
     is_domain,
-    "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit, and not a reserved name (`project`, `third-party`)"
+    "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit, and not a reserved name (`project`)"
 );
 
 identifier!(
@@ -127,15 +127,6 @@ identifier!(
     "snippet id",
     is_snippet_id,
     "`<domain>/<taxonomy>/<rest>` or `project/<slug>/<taxonomy>/<rest>`"
-);
-
-identifier!(
-    /// A third-party doc's identity: its path below `docs/third-party/`,
-    /// without `.md`.
-    ThirdPartyId,
-    "third-party doc id",
-    is_path_id,
-    "`/`-separated segments of letters, digits, `.`, `_` and `-`, no empty or `..` segment"
 );
 
 identifier!(
@@ -348,10 +339,8 @@ fn is_slug(value: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Names the identity grammar and the home's published tree reserve; no
-/// published domain carries one. `project` opens a project snippet's id;
-/// `third-party` is a directory of the published tree.
-const RESERVED_DOMAINS: [&str; 2] = ["project", "third-party"];
+/// Names reserved by the snippet identity grammar.
+const RESERVED_DOMAINS: [&str; 1] = ["project"];
 
 fn is_domain(value: &str) -> bool {
     is_slug(value) && !RESERVED_DOMAINS.contains(&value)
@@ -497,7 +486,7 @@ mod tests {
     fn domains_refuse_reserved_names() {
         assert!(DomainName::parse("general").is_ok());
         assert!(DomainName::parse("snippets").is_ok());
-        for bad in ["project", "third-party", "Sdlc"] {
+        for bad in ["project", "Sdlc"] {
             assert!(DomainName::parse(bad).is_err(), "{bad} should be refused");
         }
     }
@@ -509,12 +498,6 @@ mod tests {
         for bad in ["", " lead", "trail ", "two\nlines"] {
             assert!(RoleName::parse(bad).is_err(), "{bad:?} should be refused");
         }
-    }
-
-    #[test]
-    fn third_party_ids_are_path_shaped() {
-        assert!(ThirdPartyId::parse("rust/tokio").is_ok());
-        assert!(ThirdPartyId::parse("a//b").is_err());
     }
 
     #[test]

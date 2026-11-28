@@ -22,7 +22,6 @@ listed:
   - general/policy/commits
   - general/policy/documentation-discipline
   - general/spec/snippet-authoring-schema
-  - general/spec/third-party-docs
   - general/concept/failure-modes
   - general/concept/application-placement
   - general/policy/grounding

@@ -263,6 +263,8 @@ pub(crate) fn install_fixture() {
         shipped_yaml: "\
 runtimes:
   t3:
+    prepare_workspace: fixture prepare_workspace
+    open_pull_request: fixture open_pull_request
     dispatch: fixture dispatch
     message_child: fixture message_child
     message_peer: fixture message_peer
@@ -287,7 +289,15 @@ runtimes:
 /// Agent actions as `(name, contract)`: the contract is the one line the
 /// configuration schema prints for the action; its execution wording lives
 /// only in configuration data.
-pub(crate) const ACTIONS: [(&str, &str); 14] = [
+pub(crate) const ACTIONS: [(&str, &str); 16] = [
+    (
+        "prepare_workspace",
+        "Prepare or reuse this conversation's isolated runtime-recognized checkout for the supplied project, branch, base and continuing task; confirm repository, branch and head.",
+    ),
+    (
+        "open_pull_request",
+        "Open or reuse a pull request from the prepared workspace and confirm its repository, source branch, exact head and target against the supplied candidate.",
+    ),
     (
         "dispatch",
         "Delegate this agent's worker with shared isolation in the parent's recorded workspace.",

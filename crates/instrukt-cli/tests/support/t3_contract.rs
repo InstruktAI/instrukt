@@ -355,7 +355,7 @@ pub fn observe(id: &str) -> Result<Value> {
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let state = adapter.read_state(&session)?;
     ensure!(
-        state.state == SessionState::Running,
+        state.state() == SessionState::Running,
         "preparing must be operational running"
     );
     let now = "2026-11-10T12:00:00Z".parse()?;
@@ -382,7 +382,7 @@ pub fn observe(id: &str) -> Result<Value> {
     ensure!(
         adapter
             .read_state(&SessionRef::parse("t3:contract-missing")?)?
-            .state
+            .state()
             == SessionState::Gone,
         "unknown thread meaning"
     );
@@ -1222,7 +1222,7 @@ pub fn real(root: &Path) -> Result<()> {
     ensure!(
         adapter
             .read_state(&SessionRef::parse("t3:contract-missing")?)?
-            .state
+            .state()
             == SessionState::Gone,
         "unknown thread meaning"
     );

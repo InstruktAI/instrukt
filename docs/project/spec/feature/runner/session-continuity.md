@@ -384,6 +384,15 @@ workspace preparation. Observe placement on later passes before accepting usable
 worktree delivery, preserving base ancestry verification and never resending the
 opening brief just because placement is preparing.
 
+A standing conversation may prepare its own isolated checkout through
+`runtime.prepare_workspace` while retaining its native session and project.
+Its responsibility remains bound to that session and home; subsequent event
+delivery reuses it and its native workspace. The assignment's home checkout
+identifies project authority, not a replacement for native working placement.
+After resumption the agent verifies its actual workspace before continuing.
+Replacing a closed or misplaced standing thread remains the existing succession
+operation; it is distinct from moving the same open conversation.
+
 Every placement runs in the checkout's own project. Whenever instrukt adopts,
 wakes or succeeds an instrukt-owned thread, and before every input it delivers
 to one — event, approval, recovery, verdict-notice, author-ask and

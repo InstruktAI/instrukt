@@ -367,8 +367,8 @@ installed tools or from a caller inside a runtime's session.
 `runtimes` is a map keyed by runtime name. Each entry holds the named nonempty
 agent-action instruction values below. `runner.runtime` selects that entry;
 `runtime.<name>` resolves its value at read time. Names and inputs are
-runtime-neutral. The entry supplies either its native instruction or an instrukt
-route for a capability with no native counterpart. The consuming doc, action,
+runtime-neutral. The entry supplies its native instruction or a concrete
+fallback supported and permitted by that runtime. The consuming doc, action,
 template or skill references only `@config: runtime.<name>`; it embeds neither
 native tool calls nor fallback commands. Instrukt executes none of this prose.
 No command/agent verb kind or agent-action exit-status router exists.
@@ -377,6 +377,8 @@ No command/agent verb kind or agent-action exit-status router exists.
 
 | Value under `runtimes.<runtime>` | What its instruction conveys |
 | --- | --- |
+| `prepare_workspace` | Prepare or reuse the current conversation's isolated workspace for the supplied project, non-canonical branch, base revision and continuing task. Preserve existing work, report the runtime-recognized repository/checkout, branch and head, and confirm them after a transition or resume. Current-conversation preparation and separately addressed startup are distinct operations. |
+| `open_pull_request` | Open or reuse a PR from the prepared workspace for the supplied repository, source branch, exact head, target branch, title and body. Confirm the resulting PR identity and repository/head/base against those inputs. This supplies no review approval, CI verdict or promotion authority. |
 | `dispatch` | Delegate this agent's worker using the supplied brief, role, attempt, semantic key, display title and preferences with shared isolation in the parent's recorded workspace. Return native child identity and matching workspace/branch/head evidence; retain native parent linkage. |
 | `message_child` | Send a bounded follow-up, findings, review continuation or recovery to this parent's identified child within its outstanding attempt, or the brief of a newly reserved attempt already bound to that child, using the native continuation behavior when idle. |
 | `message_peer` | Send the supplied substantive text to an addressed peer/coordinator conversation, preserving the target and source attribution. |
@@ -393,7 +395,7 @@ No command/agent verb kind or agent-action exit-status router exists.
 | `dispatch_remote` | Assign a local brief and report destination to an explicitly addressed connected environment, under its project and permissions; follow native completion evidence and retain partial results. |
 
 Each entry supplies the complete set, including a clear unsupported/prerequisite
-instruction where neither a native counterpart nor an implemented instrukt route
+instruction where neither a native counterpart nor a supported fallback
 exists. An unsupported instruction grants no capability. Unknown names, empty
 values and project-layer entries are findings. A missing selected entry or value
 fails `@config` lookup visibly. Native-capability availability and unattended
@@ -413,6 +415,7 @@ agent-facing consumers retrieve the value through its alias.
 <!-- planned-change:thin-live-runtime-boundary -->
 | Value | T3 entry instruction |
 | --- | --- |
+| `prepare_workspace`, `open_pull_request` | The exact native operations, transition prerequisites and result checks are owned by `crates/instrukt-core/src/config/shipped/t3.yaml`. They preserve current-thread placement and bind PR creation to its actual checkout. |
 | `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-orchestrator`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
 | `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped entry, `crates/instrukt-core/src/config/shipped/t3.yaml`. |
 | `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
