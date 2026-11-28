@@ -123,19 +123,17 @@ on every computer and for every runtime that renders it.
 A repository's in-scope sources are the union of each documentation position's
 sources selected by its compression scope (and, in a company repository, its
 `expanded` company documents with their required reads). Every in-scope source
-and every file under `docs/_compressed/` without a structural finding falls
-into exactly one of four mutually exclusive unit states; any unit or path
-carrying a structural finding (unreadable frontmatter, a symbolic link, a
-reserved `_compressed` folder, or a content finding on a matching-digest unit)
-is reported as a finding instead of standing in `current`, `stale`, or
-`missing` (Structural rules, below):
+and every file in the repository's place for units without a unit finding
+(`project/instrukt/spec/domain/publication`) falls into exactly one of four
+mutually exclusive unit states; any unit or path carrying a unit finding is
+reported as a finding instead of standing in `current`, `stale`, or `missing`:
 
 | State | When |
 | --- | --- |
 | current | an in-scope source has a structurally admissible unit whose source digest equals the digest of its source's delivered prose |
-| stale | an in-scope source has a readable unit (with no link finding) whose source digest differs from the digest of its source's delivered prose |
+| stale | an in-scope source has a readable unit without a unit finding whose source digest differs from the digest of its source's delivered prose |
 | missing | an in-scope source has no unit |
-| orphaned | a file under `docs/_compressed/` belongs to a source that no longer exists or is not an in-scope source of this repository |
+| orphaned | a file in the repository's place for units belongs to a source that no longer exists or is not an in-scope source of this repository |
 
 Unit state depends on the repository's content and its positions' `index.yaml`
 compression scopes alone, independent of `instrukt.yaml`, any published home,
@@ -218,12 +216,11 @@ agent files against each runtime's declared vendor instruction-file size cap
 - **Configured values and structural findings.** Resolves `@config` directives
   against the repository's committed configuration defaults alone (no
   machine-local layer or runtime session) and reports any `runtime.*` or
-  unresolvable `@config` path as a finding, failing non-zero. Any structural
-  finding on a checkout unit (unreadable frontmatter, symbolic link, reserved
-  folder, forbidden directive, configured-value mismatch, extra reference, or
-  rendering-rule violation) is reported and fails the check non-zero without
-  falling back to prose. Stale and missing units are non-findings and are
-  rendered in prose for size measurement under Rendering with units.
+  unresolvable `@config` path as a finding, failing non-zero. Any unit finding
+  on a checkout unit (`project/instrukt/spec/domain/publication`) is reported and
+  fails the check non-zero without falling back to prose. Stale and missing
+  units are non-findings and are rendered in prose for size measurement under
+  Rendering with units.
 - **Outcome.** Reports each checked runtime entrypoint's measured byte size and
   declared cap. Exits zero when every checked entrypoint fits within its cap
   (or none apply) and no finding is reported; exits non-zero when any finding
