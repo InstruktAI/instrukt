@@ -20,7 +20,7 @@ use super::_markers::{self, Side};
 use super::_refs::{self, Reference};
 use super::_text::{self, Directive};
 use super::DocsError;
-use crate::config::{Configuration, Env, render_yaml};
+use crate::config::{Configuration, Env, OfflineDefaults, render_yaml};
 use crate::home::Home;
 use crate::ids::ProjectSlug;
 
@@ -62,6 +62,8 @@ pub(super) fn read_confined(
 enum Moment {
     /// At read: the reader's session; a refusal becomes a notice.
     Read,
+    /// Offline: defaults only; every refusal is collected.
+    Offline,
     /// At publication: no runtime session; a refusal fails the rendering.
     Publish,
     /// In a committed rendering: no configured value at all, so the
@@ -69,13 +71,19 @@ enum Moment {
     Commit,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ConfigSource<'a> {
+    Live(&'a Configuration),
+    Offline(&'a OfflineDefaults),
+    None,
+}
+
 /// How `@config` directives resolve: in-process through configuration's
 /// `get`, with its interpolation and its refusals. No shell, no
 /// subprocess, no working directory, nothing cached.
 #[derive(Debug, Clone)]
 pub struct Values<'a> {
-    /// `None` for a committed rendering, which reads no configuration.
-    configuration: Option<&'a Configuration>,
+    configuration: ConfigSource<'a>,
     env: Env,
     moment: Moment,
 }
@@ -87,7 +95,7 @@ impl<'a> Values<'a> {
     /// [`Rendered::config_refusals`].
     pub fn read(configuration: &'a Configuration, env: &Env) -> Self {
         Self {
-            configuration: Some(configuration),
+            configuration: ConfigSource::Live(configuration),
             env: env.clone(),
             moment: Moment::Read,
         }
@@ -108,9 +116,18 @@ impl<'a> Values<'a> {
         }
         .without_caller();
         Self {
-            configuration: Some(configuration),
+            configuration: ConfigSource::Live(configuration),
             env,
             moment: Moment::Publish,
+        }
+    }
+
+    /// Checkout defaults alone, with no environment or runtime session.
+    pub fn offline(defaults: &'a OfflineDefaults) -> Self {
+        Self {
+            configuration: ConfigSource::Offline(defaults),
+            env: Env::default(),
+            moment: Moment::Offline,
         }
     }
 
@@ -119,7 +136,7 @@ impl<'a> Values<'a> {
     /// rendering ([`DocsError::ConfigUnresolved`]).
     pub fn committed() -> Values<'static> {
         Values {
-            configuration: None,
+            configuration: ConfigSource::None,
             env: Env::default(),
             moment: Moment::Commit,
         }
@@ -130,12 +147,19 @@ impl<'a> Values<'a> {
         if self.moment == Moment::Publish && is_runtime(path) {
             return Err("publication has no runtime session".to_owned());
         }
-        let Some(configuration) = self.configuration else {
-            return Err("a committed rendering holds no configured value".to_owned());
+        if self.moment == Moment::Offline && is_runtime(path) {
+            return Err("offline rendering has no runtime session".to_owned());
+        }
+        let value = match self.configuration {
+            ConfigSource::Live(configuration) => configuration.get(Some(path), &self.env),
+            ConfigSource::Offline(defaults) => defaults.get(Some(path), &self.env),
+            ConfigSource::None => {
+                return Err("a committed rendering holds no configured value".to_owned());
+            }
         };
         // As `instrukt config get` prints it: a string as is, anything else,
         // structured values included, as YAML.
-        match configuration.get(Some(path), &self.env) {
+        match value {
             Ok(serde_yaml_ng::Value::String(text)) => Ok(text),
             Ok(other) => render_yaml(&other).map_err(|err| err.to_string()),
             Err(err) => Err(err.to_string()),
@@ -277,7 +301,7 @@ fn resolve_values(
         };
         match values.resolve(&path) {
             Ok(value) => replacements.push((span, fenced(&value))),
-            Err(reason) if values.moment != Moment::Read => {
+            Err(reason) if matches!(values.moment, Moment::Publish | Moment::Commit) => {
                 return Err(DocsError::ConfigUnresolved { path, reason });
             }
             Err(reason) => {
@@ -329,4 +353,27 @@ fn strip_required_reads(body: &str) -> String {
         .get(section.end)
         .map_or(body.len(), |line| line.span.start);
     splice(body, vec![(from..to, String::new())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_bodies_collect_every_refusal_including_runtime_root() {
+        let defaults = OfflineDefaults::from_project_bytes(None).unwrap();
+        let values = Values::offline(&defaults);
+        let cx = RenderContext {
+            home: None,
+            values: &values,
+            project: None,
+        };
+        let rendered = render_unit_body("<!-- @config: runtime -->\n<!-- @config: runtime.session_id -->\n<!-- @config: missing.path -->\n", &cx).unwrap();
+        let paths: Vec<_> = rendered
+            .config_refusals
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect();
+        assert_eq!(paths, ["runtime", "runtime.session_id", "missing.path"]);
+    }
 }
