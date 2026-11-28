@@ -1251,14 +1251,11 @@ fn a_live_deletion_is_confirmed_once_across_relay_passes() {
     c.runtime.flag("show-failure", true);
     c.runtime.delete(&old);
     c.store.unproject_thread(&old);
-    c.slack.direct("D30", "USTEVEN", "What changed?");
-    // The failed probe must finish before advancing the frozen clock;
-    // otherwise its later completion schedules retry beyond that clock.
-    wait_for_answer_fixture("the failed presence probe schedules its retry", || {
-        run_log(&c).lines().any(|line| {
-            line.contains("event=conversation_presence_probe_retry")
-                && line.contains(&format!("session=t3:{old}"))
-        })
+    let question = c.slack.direct("D30", "USTEVEN", "What changed?");
+    // The member-visible failure confirms the probe was accounted for before
+    // the controlled clock advances into its next retry window.
+    wait_for_answer_fixture("the failed presence probe is visible to the member", || {
+        c.slack.status("D30", &question).as_deref() == Some(UNAVAILABLE)
     });
     assert!(c.sessions().is_empty());
     c.runtime.flag("show-failure", false);
