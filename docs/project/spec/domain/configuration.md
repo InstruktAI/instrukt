@@ -195,6 +195,30 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+<!-- planned:project-third-party-and-global-research -->
+### Workspace admission and entry
+
+Workspace operations use the existing action catalog, effective grants and
+owner-supplied assignment lookup. The CLI adapter passes workspace's resolved
+scope as the target; configuration compares project identity with the recorded
+assignment and applies the capability contract in
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+Company-assigned callers are checked before the role-class shortcut. An
+explicit scope reads no unrelated checkout layer; implicit project identity
+comes from the configuration owner's inspection API.
+
+The workspace command family enters with side-effect-free owned-configuration
+and state inspection. Reads retain that mode through completion, including
+diagnostics, with no file logger, configuration conversion, lock creation or
+database write. Refused admission retains it as well. Admitted mutations
+transition only the home to writing and converge machine-owned configuration
+through its owner before taking the workspace lock; they do not converge the
+invoking checkout's layer or open a writing work-record session. The CLI
+startup adapter owns this ordering; workspace owns no configuration migration
+or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
+`sdlc/policy/domain-ownership`).
+<!-- /planned:project-third-party-and-global-research -->
+
 Role-keyed model selection lives in `~/.instrukt/agents.yaml`, with `default`,
 `roles` and typed provider-instance `profiles`, under
 `project/instrukt/spec/feature/configuration/agent-selection`. Procedure content

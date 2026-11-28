@@ -209,7 +209,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with T3 |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's own settings document and its own owner-only secrets, beside the checkout of the company's repository whose committed `instrukt.yaml` is that repository's project layer (`project/instrukt/spec/feature/configuration/company-homes`) | the user; the checkout from the company's repository |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
-| `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
+| `state/index.yaml` | the derived published-snippet index; shape, forward conversion and provenance are owned by `project/instrukt/spec/domain/publication` | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
 | `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log with consumer cursors and handled marks, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
@@ -269,7 +269,7 @@ Living workspaces and the external git clone cache live outside
 | --- | --- | --- | --- |
 | `workspaces/` | Authoritative durable living workspaces owned by the `workspace` context (`project/instrukt/spec/domain/workspace`). Included in `home-backup` archives | Unrecoverable locally once lost unless restored from `home-backup` | Plain filesystem directories with bounded atomic `.meta.yaml` metadata files and leaf-inclusive confinement under the home root; write-isolation unit `state/workspace.lock` (read-only `show` and `list` take no lock and write nothing); per-home scope (`INSTRUKT_HOME`); retention and soft-removal lifecycle owned by `project/instrukt/spec/domain/workspace` |
 | `state/workspace.lock` | Advisory lock file owned by `workspace`, also acquired non-blocking by live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing mutating workspace commands; never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. Scope: per-home |
-| `cache/git/<host>/<owner>/<repo>/` | Regenerable external git repository clones governed by `general/procedure/git-repo-ingestion`; operated with plain `git` CLI (no bespoke CLI wrapper). Excluded from `home-backup` | Zero data loss — re-cloned on demand | Standard git working trees on local disk; no instrukt lock, no database rows. Scope: per-home (`INSTRUKT_HOME`); bounded by operator/procedure reuse |
+| `cache/git/<host>/<owner>/<repo>/` | Derived external git clones governed by `general/procedure/git-repo-ingestion`; source of truth is the upstream repository and fetched revision; plain git owns writes, with no instrukt registry | Re-cloning requires network transfer; irreplaceable notes belong in living workspaces | Standard persistent git working trees, outside backup; no instrukt lock or rows; per-home, retained for reuse until operator removal |
 <!-- /planned:project-third-party-and-global-research -->
 
 The state directory is resolved to its canonical location once, and every path and
@@ -1053,10 +1053,9 @@ reading runner's files or contacting remote storage.
   `state/backup-staleness-notified.json` cannot be read or written.
 
 <!-- planned:project-third-party-and-global-research -->
-- **A workspace path escapes confinement, `state/workspace.lock` is busy, or a retained removal wrapper is malformed (`project/instrukt/spec/domain/workspace`):**
-  workspace operations refuse fail-closed on symlink escapes or lock contention
-  naming `state/workspace.lock` without modifying files, read-only `show` and
-  `list` take no lock and write nothing, expiry purge deletes expired content
-  without following internal symlinks, and malformed or unsupported retained
-  wrappers are preserved intact with a warning without wedging unrelated scopes.
+- **A workspace operation cannot complete:** its envelope and recovery-state
+  failure contract belongs to `project/instrukt/spec/domain/workspace`;
+  inspection and admission remain side-effect-free under
+  `project/instrukt/spec/domain/configuration`. Runner consumes these contracts
+  without interpreting workspace metadata.
 <!-- /planned:project-third-party-and-global-research -->
