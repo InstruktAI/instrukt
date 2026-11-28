@@ -36,6 +36,7 @@ states what an index may say and what validation reports about it.
 | `docs/project/index.yaml` | `expanded`, `listed`, compression scope |
 <!-- /planned-change:compressed-unit-scope-config -->
 
+<!-- planned-change:compressed-unit-scope-config -->
 - **`expanded`** — snippet ids rendered in full, each with its closure: its
   transitive required reads, each once.
 - **`listed`** — snippet ids rendered as one listing line each: id and
@@ -48,14 +49,24 @@ states what an index may say and what validation reports about it.
   surrounding whitespace is invalid. Names are accepted independently of
   installed or configured providers and native instruction-loading support. Those snippets are rendered into that
   runtime's global file only, after everything else.
-<!-- planned:compressed-unit-scope-config -->
-- **Compression scope** — an optional ordered setting selecting which sources
-  of this position carry compressed units: `off`, `baseline`, `listed`, or
-  `everything`, ordered strictly from narrowest to broadest and defaulting to
-  `baseline` when omitted. It lives in each position's own `index.yaml` (never
-  in `instrukt.yaml`) so offline unit inspection stays independent of workspace
-  configuration (`project/instrukt/spec/feature/publication/compressed-units`).
-<!-- /planned:compressed-unit-scope-config -->
+<!-- change:compressed-unit-scope-config -->
+- **`expanded`** — snippet ids rendered in full, each with its closure: its
+  transitive required reads, each once.
+- **`listed`** — snippet ids rendered as one listing line each: id and
+  description, leading to the command that reads it.
+- **`description`** — one line saying what the domain is about; the line that
+  stands for the domain in every agent's global file.
+- **`agents`** — a map from a provider name to snippet ids. A name has 1–64 ASCII
+  characters, starts with a letter and otherwise contains letters, digits,
+  underscores or hyphens (`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`). Case is preserved;
+  surrounding whitespace is invalid. Names are accepted independently of
+  installed or configured providers and native instruction-loading support. Those snippets are rendered into that
+  runtime's global file only, after everything else.
+- **Compression scope** — an optional setting selecting which sources of this
+  position carry compressed units, taking a value from publication's
+  compression-scope vocabulary
+  (`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- /planned-change:compressed-unit-scope-config -->
 
 Every index names only snippets of its own position, `general`'s `expanded`,
 `listed` and `agents` included: references between positions run upward only
@@ -99,7 +110,7 @@ names the `index.yaml`, the key and the offending value.
 | A finding when |
 | --- |
 | a key the position does not allow appears, `agents` outside `docs/general/index.yaml` among them |
-| a value has the wrong shape: `expanded`, `listed` or an `agents` entry that is not a list of ids, a `description` that is not one non-empty line, or a compression scope that is not one of `off`, `baseline`, `listed`, `everything` |
+| a value has the wrong shape: `expanded`, `listed` or an `agents` entry that is not a list of ids, a `description` that is not one non-empty line, or a compression scope outside publication's compression-scope vocabulary (`project/instrukt/spec/feature/publication/compressed-units`) |
 | a domain's `index.yaml` has no `description` (the line the global agent files show for the domain) |
 | an id names no snippet, or names a pending snippet |
 | an index names an id of another position, `general`'s among them |

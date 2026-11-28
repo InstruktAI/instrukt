@@ -102,12 +102,8 @@ source's prose where its unit is stale or missing
 <!-- change:compressed-unit-scope-config -->
 Wherever this spec says a global agent file, a root `AGENTS.md` or a company
 home's `AGENTS.md` holds a snippet or a company document in full, that
-rendering holds the source's current compressed unit in its place when the
-owning index's compression scope enables compression (any level other than
-`off`), and the source's prose when its unit is stale or missing or when
-compression is `off` (`project/instrukt/spec/feature/publication/compressed-units`).
-Domain reads (`instrukt docs get --domain <x>`) follow the same per-source
-compressed-unit rule under `project/instrukt/spec/feature/docs/progressive-retrieval`.
+rendering applies publication's compressed-unit scope and per-source
+substitution rules (`project/instrukt/spec/feature/publication/compressed-units`).
 <!-- /planned-change:compressed-unit-scope-config -->
 
 ### Committed entrypoints
@@ -227,8 +223,7 @@ repository's own renderer, and commits to main only when what it rendered
 differs from what main holds; that workflow and its renderer belong to the
 shared workflows repository (`project/instrukt/policy/shared-workflows`).
 Where the company's standing integrator renders each candidate
-(`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
-candidate), that workflow is a second writer of the default branch beside the
+(`project/instrukt/spec/feature/workflow/integration-gate`), that workflow is a second writer of the default branch beside the
 integrator (`general/policy/commits`).
 
 ### Company home entrypoint
@@ -255,7 +250,7 @@ the home and leaves any other there as it is.
   - a root `instrukt.yaml` that is a project layer declaring
     `company_repository`: company rendering — the company's home, a clone of
     the company's repository, or its CI
-    (`project/instrukt/spec/feature/configuration/company-homes`, The home);
+    (`project/instrukt/spec/feature/configuration/company-homes`);
   - a root `instrukt.yaml` that declares `company` is a company's settings
     document not yet converted to `company.yaml`: company rendering — the
     company's home, where that file is present and ignored;
@@ -276,7 +271,6 @@ the home and leaves any other there as it is.
   document tracked by mistake changes no rendering; configuration validation
   reports the tracked file
   (`project/instrukt/spec/feature/configuration/company-homes`).
-<!-- planned-change:compressed-unit-scope-config -->
 - **The company index.** `docs/index.yaml` holds `expanded` and `listed` and
   no other key; each is a list. Each entry names a company document by its
   path relative to `docs/`, a path ending in `.md`. An index that holds no
@@ -288,21 +282,6 @@ the home and leaves any other there as it is.
   index's shape is stated; its editor schema is generated from the type the
   index is read with
   (`project/instrukt/spec/feature/publication/editor-schemas`).
-<!-- change:compressed-unit-scope-config -->
-- **The company index.** `docs/index.yaml` holds `expanded`, `listed`, and the
-  optional ordered compression-scope setting (`off`, `baseline`, `listed`,
-  `everything`, defaulting to `baseline` when omitted), and no other key.
-  `expanded` and `listed` are lists whose entries each name a company document
-  by its path relative to `docs/`, ending in `.md`. An index that holds no
-  document (an empty file, or comments only), an explicit `null` and an
-  empty mapping each select nothing: the rendering is then the generated
-  line and the company passage. The framing of a company rendering is no
-  key of the index: the company passage below is fixed, and no index
-  replaces, extends or removes it. This is the one place the company
-  index's shape is stated; its editor schema is generated from the type the
-  index is read with
-  (`project/instrukt/spec/feature/publication/editor-schemas`).
-<!-- /planned-change:compressed-unit-scope-config -->
 - **The company passage.** Between the generated line and the first
   document, every company rendering instrukt writes carries one fixed
   passage. It says where the knowledge comes from: the company's repository,
@@ -371,7 +350,6 @@ the home and leaves any other there as it is.
   and `@include` are findings too, wherever they stand, the required reads
   included. These hold for every document the index selects, `expanded` or
   `listed`, and for every document their required reads reach.
-<!-- planned-change:compressed-unit-scope-config -->
 - **What the index may say.** Each of these is a finding naming
   `docs/index.yaml` and what is wrong: a document that is neither a mapping
   of keys nor empty, such as a list or a text; a key other than `expanded`
@@ -381,19 +359,6 @@ the home and leaves any other there as it is.
   mapping, naming why; a
   `listed` document the `expanded` documents already bring in, naming the
   expanded document whose required reads carry it.
-<!-- change:compressed-unit-scope-config -->
-- **What the index may say.** Each of these is a finding naming
-  `docs/index.yaml` and what is wrong: a document that is neither a mapping
-  of keys nor empty, such as a list or a text; a key other than `expanded`,
-  `listed`, and the compression-scope setting; a value for `expanded` or
-  `listed` that is not a list of document paths; a compression-scope value
-  that is not one of `off`, `baseline`, `listed`, `everything`; an entry
-  that does not end in `.md`; a `listed` document without a non-empty
-  `description`; a `listed` document whose frontmatter is not a YAML
-  mapping, naming why; a
-  `listed` document the `expanded` documents already bring in, naming the
-  expanded document whose required reads carry it.
-<!-- /planned-change:compressed-unit-scope-config -->
   `instrukt config validate --company <name>` and `instrukt docs render` in
   the home report every finding of the index and of the documents, and a
   home with a finding is not rendered.
@@ -402,8 +367,7 @@ the home and leaves any other there as it is.
   home or in a clone of the repository; and `instrukt docs render --plugin`,
   which renders it with the company's plugin as one operation and which the
   company's integrator runs on each candidate
-  (`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
-  candidate). The block order above and the
+  (`project/instrukt/spec/feature/workflow/integration-gate`). The block order above and the
   same bytes in a home and in a clone hold for instrukt's rendering, and
   `instrukt docs render --check` compares the working file with that
   rendering. A company repository that carries the shared workflows
@@ -525,12 +489,6 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   implementation, one per runtime instrukt deploys to, each taken from that
   runtime vendor's own documentation (See Also); they are not configuration
   keys.
-<!-- planned:compressed-unit-scope-config -->
-  Where a runtime vendor documents an instruction-file size cap (such as
-  Antigravity's 24,000-byte cap), that declared cap sits alongside the
-  runtime's destination constants and is checked independently by the runtime
-  entrypoint budget check (`project/instrukt/spec/feature/publication/compressed-units`).
-<!-- /planned:compressed-unit-scope-config -->
 - **Native loading at T3 v0.1.8.** The adapter resolves `H` from the selected
   runtime's home facts. The native destinations are:
 
@@ -608,6 +566,13 @@ A compressed unit that keeps a reference left for an agent program never
 enters a global file: the file holds that source's prose in the unit's place,
 and the sync reports the finding naming the unit
 (`project/instrukt/spec/feature/publication/compressed-units`).
+
+<!-- planned:compressed-unit-scope-config -->
+Where a runtime vendor documents an instruction-file size cap, that cap is a
+constant of the publication implementation beside the runtime's destination
+and is checked by the runtime entrypoint budget check
+(`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- /planned:compressed-unit-scope-config -->
 
 #### The uncompressed copy
 

@@ -45,7 +45,6 @@ where each of their files stands.
   document by one line: that file's path inside the skill and the document's
   `description`. A document that requires another names it by where the
   plugin carries it.
-<!-- planned-change:compressed-unit-scope-config -->
 - **Compressed in the main file.** The main file holds each document it
   holds in full as that document's current compressed unit, and in its prose
   where the unit is stale or missing
@@ -53,18 +52,6 @@ where each of their files stands.
   the main file holds compressed is also carried in its prose as a file of
   its own, and the main file names that file with the document's compressed
   rules, so a reader without the repository reaches its full prose.
-<!-- change:compressed-unit-scope-config -->
-- **Compressed in the main file.** When the company index's compression scope
-  enables compression (any level other than `off`), the main file holds each
-  document it holds in full as that document's current compressed unit, and in
-  its prose where the unit is stale or missing
-  (`project/instrukt/spec/feature/publication/compressed-units`). When the
-  company index sets compression scope to `off`, the main file holds every
-  expanded document in full prose and carries no notation legend. A document
-  the main file holds compressed is also carried in its prose as a file of
-  its own, and the main file names that file with the document's compressed
-  rules, so a reader without the repository reaches its full prose.
-<!-- /planned-change:compressed-unit-scope-config -->
 - **Every document's prose once.** Each document the index selects, and each
   document their required reads reach, is carried in its prose exactly once:
   in the main file where an `expanded` document brings it in and the main
