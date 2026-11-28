@@ -3,7 +3,7 @@ source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
 expression: "stdout(&env, &published_only)"
 ---
 # instrukt docs index: snippet ids with their descriptions
-# Filter with --domain <acme|beta|gamma|general> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --third-party, --target <slug>, --project <slug>
+# Filter with --domain <acme|beta|gamma|general> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
 
 acme/principle/care: Why care matters.
 acme/concept/terms: The words used.

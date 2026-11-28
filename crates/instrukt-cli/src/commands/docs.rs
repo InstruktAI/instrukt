@@ -179,9 +179,6 @@ struct IndexArgs {
     /// design, spec, adr (comma-separated).
     #[arg(long, value_delimiter = ',', value_name = "TYPE", value_parser = taxonomy)]
     areas: Vec<Taxonomy>,
-    /// Add the third-party documentation section.
-    #[arg(long)]
-    third_party: bool,
     /// Only snippets this todo delivers or has pending changes for.
     #[arg(long, value_name = "SLUG")]
     target: Option<TodoSlug>,
@@ -562,7 +559,6 @@ fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         cwd: &ctx.cwd,
         domains: &args.domains,
         areas: &args.areas,
-        third_party: args.third_party,
         target: args.target.as_ref(),
         project: args.project.as_ref(),
     })?;
