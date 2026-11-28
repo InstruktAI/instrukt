@@ -139,6 +139,118 @@ fn a_pipeline_learns_offline_exactly_which_units_to_write() {
     insta::assert_snapshot!("units_find_nothing_to_compress", text);
 }
 
+// spec: project/instrukt/spec/feature/publication/compressed-units UC-CU4
+#[test]
+fn a_maintainer_controls_each_position_scope_offline() {
+    let mut env = TestEnv::new();
+    let home = env.path("no-home");
+    let logs = env.path("no-logs");
+    env.set_env("INSTRUKT_HOME", home.to_str().unwrap())
+        .set_env("INSTRUKT_LOG_DIR", logs.to_str().unwrap());
+    let origin = env.git_repo("origin");
+    let alpha = requiring(
+        &policy("Alpha", "Do alpha."),
+        "acme/policy/beta\n- general/policy/foreign",
+    );
+    let beta = policy("Beta", "Do beta, and say so.");
+    let old_beta = policy("Beta", "Do beta.");
+    let domain_index =
+        "description: Acme.\nexpanded: [acme/policy/alpha]\nlisted: [acme/policy/listed]\n";
+    origin
+        .write(
+            "docs/general/index.yaml",
+            "compression: baseline\nexpanded: [general/policy/core]\n",
+        )
+        .write("docs/general/policy/core.md", &policy("Core", "Do core."))
+        .write(
+            "docs/general/policy/foreign.md",
+            &requiring(&policy("Foreign", "Do foreign."), "acme/policy/other"),
+        )
+        .write(
+            "docs/domain/acme/index.yaml",
+            &format!("compression: baseline\n{domain_index}"),
+        )
+        .write("docs/domain/acme/policy/alpha.md", &alpha)
+        .write("docs/domain/acme/policy/beta.md", &beta)
+        .write(
+            "docs/domain/acme/policy/listed.md",
+            &policy("Listed", "Do listed."),
+        )
+        .write(
+            "docs/domain/acme/policy/other.md",
+            &policy("Other", "Do other."),
+        )
+        .write(
+            "docs/domain/acme/policy/pending.md",
+            &policy("Pending", "Do pending.").replacen(
+                "---\n",
+                "---\ndelivered_by: [future-work]\n",
+                1,
+            ),
+        )
+        .write(
+            "docs/domain/unindexed/policy/alone.md",
+            &policy("Alone", "Do alone."),
+        )
+        .write(
+            "docs/_compressed/domain/acme/policy/beta.md",
+            &unit(&prose_digest(&old_beta), "- do beta\n"),
+        )
+        .write(
+            "docs/_compressed/domain/acme/policy/broken.md",
+            "not a unit\n",
+        );
+    origin.commit("positions without workspace configuration");
+    let repo = env.clone_repo(origin.path(), "clone");
+    let before = files_below(repo.path());
+    let (code, baseline) = units(&env, &repo, &["--json"]);
+    assert_eq!(code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&baseline).unwrap();
+    assert_eq!(report["missing"].as_array().unwrap().len(), 2);
+    assert_eq!(report["stale"].as_array().unwrap().len(), 1);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(files_below(repo.path()), before);
+
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/domain/acme/policy/broken.md"),
+    )
+    .unwrap();
+    repo.write(
+        "docs/domain/acme/index.yaml",
+        &format!("compression: listed\n{domain_index}"),
+    );
+    let (code, listed) = units(&env, &repo, &["--json"]);
+    assert_eq!(code, Some(3));
+    let report: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(report["missing"].as_array().unwrap().len(), 3);
+
+    repo.write(
+        "docs/domain/acme/index.yaml",
+        &format!("compression: everything\n{domain_index}"),
+    );
+    let (code, everything) = units(&env, &repo, &["--json"]);
+    assert_eq!(code, Some(3));
+    let report: serde_json::Value = serde_json::from_str(&everything).unwrap();
+    assert_eq!(report["missing"].as_array().unwrap().len(), 4);
+
+    repo.write(
+        "docs/domain/acme/index.yaml",
+        &format!("compression: off\n{domain_index}"),
+    );
+    let (code, off) = units(&env, &repo, &["--json"]);
+    assert_eq!(code, Some(3));
+    let report: serde_json::Value = serde_json::from_str(&off).unwrap();
+    assert_eq!(report["missing"].as_array().unwrap().len(), 1);
+    assert_eq!(report["orphaned"].as_array().unwrap().len(), 1);
+    assert!(!home.exists());
+    assert!(!logs.exists());
+    insta::assert_snapshot!(
+        "position_scope",
+        format!("BASELINE\n{baseline}\nLISTED\n{listed}\nEVERYTHING\n{everything}\nOFF\n{off}")
+    );
+}
+
 /// A general principle titled `title`.
 fn principle(title: &str) -> String {
     format!(
