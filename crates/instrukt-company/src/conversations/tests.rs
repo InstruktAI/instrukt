@@ -646,6 +646,13 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
     assert_eq!(answer_text, STANDARD_ERROR_REPLY);
     assert_eq!(source_msg.as_deref(), Some("m-exhausted"));
 
+    assert!(
+        super::unfinished(&home, &c.company, &c.connector)
+            .unwrap()
+            .iter()
+            .any(|message| message.message == "m-exhausted")
+    );
+
     // Even after posting the terminal error reply, settle_failed_messages must NOT supersede m-earlier.
     state
         .write::<_, instrukt_runner::state::StateError>(|tx| {
@@ -658,6 +665,13 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
             Ok(())
         })
         .unwrap();
+    assert!(
+        !super::unfinished(&home, &c.company, &c.connector)
+            .unwrap()
+            .iter()
+            .any(|message| message.message == "m-exhausted")
+    );
+
     let earlier_superseded: Option<String> = state
         .read(|conn, path| {
             conn.query_row(

@@ -5763,7 +5763,7 @@ fn retry_exhaustion_idle_without_reply_and_pre_upgrade_rollover() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(state, "failed");
+    assert_eq!(state, "answered");
     assert!(terminal_queued.is_some());
     assert!(
         retry_at.is_none(),

@@ -263,7 +263,7 @@ fn settle_terminal_error_in(
                 c.connector,
                 message.conversation,
                 message.message,
-                Stage::Failed.as_str(),
+                Stage::Answered.as_str(),
                 error_turn,
                 cause,
                 stamp,
