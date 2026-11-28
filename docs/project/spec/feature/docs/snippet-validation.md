@@ -84,18 +84,25 @@ skill publication. It applies to domain positions enabled by
 position selected unconditionally by publication
 (`project/instrukt/spec/feature/publication/company-plugin`).
 
-A skill-enabled body supplies a complete standalone installed skill: its
-selected delivered own documents and transitive own required reads are carried
-within it. Every document reference resolves to material in that skill. An
-outside document, including general doctrine, another domain or third-party
-documentation, is not an import or bundling input. A reference outside the
-skill is a finding even when it resolves elsewhere in the repository or on the
-rendering computer. An unresolved, pending-only or otherwise uncarried own
-prerequisite is also a finding. Each finding names its source document and
-reference.
+A skill-enabled body supplies a complete standalone installed skill. An
+ordinary domain's admitted authored body is its own domain position. A company
+skill's admitted body is exactly the release-supplied company-base and the
+company-owned project position selected by publication
+(`project/instrukt/spec/feature/publication/domain-plugin`). References do not
+add positions. This narrow company composition changes no ordinary domain's
+boundary or local-only domain reference rules.
+
+Selected delivered documents and their transitive prerequisites stay within the
+admitted body and are carried in the skill. Both company source sets are
+validated together and deduplicated by full canonical identity, never by relative
+path alone. General doctrine, third-party documentation and another undeclared
+position are outside references even when readable on the local computer.
+An outside, missing, pending-only or otherwise uncarried prerequisite is a
+finding naming its source document and reference. A selected listed or triggered
+document's prerequisite receives the same check as an expanded prerequisite.
 
 The check reads the selected delivered source documents and their transitive
-own prerequisites before publication strips or transforms reference sections.
+admitted prerequisites before publication strips or transforms reference sections.
 It checks the index selection, Required reads and See Also entries. An outside
 or missing prerequisite in expanded, listed or triggered knowledge, or at any
 depth in their closure, produces the same refusal. Omitting a prerequisite,
@@ -107,10 +114,11 @@ body or platform baseline.
 `instrukt docs validate` supplies this pre-merge verdict for both company and
 domain positions. Skill render, check and validation modes consume that same
 docs-owned verdict, with no separate permissive reference policy in publication.
-The check uses the selected body's delivered sources in the repository and
-never resolves missing skill knowledge from the local published home or an
-external reference source. Publication owns skill file locations and path
-handling (`project/instrukt/spec/domain/publication`).
+The check uses the declared body's delivered sources: the repository sources
+and, only for company composition, the base assets identified by the rendering
+release. It never resolves missing knowledge from an ambient published home,
+moving checkout or reference-discovered body. Publication owns skill file
+locations and path handling (`project/instrukt/spec/domain/publication`).
 
 For every carried document, configured-value directives are checked against
 configuration's shipped generic skill values
@@ -195,7 +203,7 @@ Then the run reports success
 Given a developer has written and changed snippets in their project
 When they validate the project's documentation
 Then every snippet that breaks the snippet contract is reported with its file and what is wrong
-And a skill's outside or missing documentation prerequisite is reported even when reached transitively through selected own knowledge
+And a skill's outside or missing documentation prerequisite is reported even when reached transitively through any source layer in its declared authored body
 And local-only bodies retain their local dependency rules
 And a snippet without a description is reported rather than left out
 And the run reports failure while any finding remains

@@ -1,5 +1,5 @@
 ---
-description: Domain plugin — every domain position whose index does not turn skill publication off is rendered through the unified skill publication routine as a prose skill at its repository's root, carrying complete standalone knowledge with uniform generic `@config` interpolation and listed in the repository's plugin catalog beside every other skill.
+description: Domain plugin — every domain position whose index does not turn skill publication off is rendered through the unified skill publication routine as a prose skill at its repository's root, carrying complete declared-body knowledge with uniform generic `@config` interpolation and listed in the repository's plugin catalog beside every other skill.
 delivered_by:
   - domain-skill-publication
 ---
@@ -26,11 +26,13 @@ versioning (`project/instrukt/spec/feature/publication/company-plugin`).
 
 ### Which documentation bodies render as skills
 
-- **Company home.** A company repository's project position publishes
-  unconditionally through the unified routine, using the company identity
-  owned by `project/instrukt/spec/domain/configuration` and the company
-  knowledge and compressed-unit framing owned by
-  `project/instrukt/spec/feature/publication/company-plugin`.
+- **Company home.** Committed company identity selects one company skill
+  unconditionally: the release-supplied company-base and the company's own
+  project position form its declared authored body. Company source content,
+  index and usage wording are supplied by
+  `project/instrukt/spec/feature/configuration/company-homes` and
+  `project/instrukt/spec/feature/publication/company-plugin`; identity is
+  supplied by `project/instrukt/spec/domain/configuration`.
 - **Domain positions.** Each domain position (`docs/domain/<x>/`) with an
   `index.yaml` renders as a skill unless its index turns skill publication off
   (`project/instrukt/spec/feature/docs/position-index`).
@@ -40,6 +42,46 @@ versioning (`project/instrukt/spec/feature/publication/company-plugin`).
   is distinct from home publication (`project/instrukt/spec/domain/publication`),
   which writes committed positions into `~/.instrukt/docs/`; neither changes
   nor depends on the other.
+
+### Declared company body and release inputs
+
+A company skill combines exactly two source positions: the product's authored
+`docs/domain/company-base/` and that company's `docs/project/`. The rendering
+release supplies the base's ordinary index, delivered snippet sources and any
+position schema from that root, together with associated unit assets from
+`docs/_compressed/domain/company-base/` when present. They are read-only release
+content preserving canonical company-base identities and source paths. These bytes belong to the same instrukt release
+that renders them. Neither an ambient published home, a mutable source checkout
+nor references select another version or add a third layer.
+
+The company-base index and instructions are the authored source contract of
+`project/instrukt/spec/feature/configuration/company-homes`. Publication reads
+that index rather than embedding its document list or copying its instructions
+into each company. The base's standalone domain `skill` setting controls only
+its independent skill, not its mandatory inclusion in company output. A company
+project index cannot omit the base or disable company publication.
+
+The same selection routine renders the base expanded closure first and the
+company-project expanded closure second, prerequisites before dependents and
+in declared order. Documents are deduplicated by their full canonical identity,
+including project slug for project snippets. Only expanded closures enter the
+baseline. Listed and triggered knowledge and its admitted prerequisites remain
+on demand unless an expanded closure itself requires them. Merely carrying
+listed maintain-knowledge and its authoring-format required read does not
+promote either to baseline.
+
+The final company project index controls the combined rendering. Its compression
+`off` decision makes both layers prose; otherwise publication consumes each
+source position's eligibility, unit state and framing decision under
+`project/instrukt/spec/feature/publication/compressed-units`. There is no
+aggregate compression setting or company-only unit classifier. This company
+composition does not enable compressed standalone domain skills.
+
+Company identity substitutions use only the committed company key, display name
+and declared project slug, at the identity fields explicitly declared by the
+company source contract. Unknown or absent identity fields are findings before
+output mutation. Substitution supplies data to authored text; it creates no
+instructional paragraph, arbitrary document import or general prose rewriter.
 
 ### What a domain skill holds
 
@@ -98,8 +140,14 @@ skills. With a finding, publication reports it and writes or removes nothing.
 
 - **Where carried documents resolve.** A carried document held in full in
   prose inside `SKILL.md` resolves to `SKILL.md`; every other carried document
-  resolves 1-to-1 to `references/<path>.md` (relative to the skill root). No
-  emitted reference points to an unwritten `references/` file.
+  resolves 1-to-1 to a reference file relative to the skill root. Standalone
+  domains retain `references/<path>.md`. Company-base prose uses
+  `references/company-base/<path>.md`; company project prose uses
+  `references/project/<project-slug>/<path>.md`. Distinct canonical identities
+  remain distinct even when their relative source paths match. A baseline
+  source rendered as a compressed unit has its full prose in that reference
+  file and its heading points there. No emitted reference names an unwritten
+  file, a computer home or an instrukt checkout.
 - **Structured slots only.** Only structured reference slots (`SKILL.md`'s
   listed and triggered index, `## Required reads`, and `## See Also`) are
   parsed and rewritten. Free prose is never scanned or rewritten for snippet
@@ -111,17 +159,43 @@ skills. With a finding, publication reports it and writes or removes nothing.
     only after their complete prerequisites have passed validation and are
     carried within the skill.
   - In each `references/<path>.md` file, `## Required reads` is retained with
-    each carried document rewritten to `SKILL.md` or `references/<path>.md`;
-    a bare own-domain read (`<x>`) resolves to `SKILL.md`.
+    each carried document rewritten to `SKILL.md` or its source-qualified
+    reference location; a bare admitted baseline read resolves to `SKILL.md`.
 - **`## See Also`.** Retained in both `SKILL.md` and `references/<path>.md`,
   with carried documents rewritten to their internal locations and bare
   own-domain reads rewritten to `SKILL.md`.
-- **One baseline note in `SKILL.md`.** The note states that inlined documents
-  are already loaded and that carried snippet IDs resolve to their internal
-  skill locations. Domain IDs use `<x>/<path>`; company IDs use the standard
-  project identity. Documents held as compressed units keep their carried prose
-  locations under the company compressed-unit contract
-  (`project/instrukt/spec/feature/publication/company-plugin`).
+- **Final document locations.** Carried identities resolve once through the
+  complete final location map. The same map supplies listed/triggered entries,
+  required reads and full-prose pointers after per-source compression decisions.
+  Each source has one full-prose representation, inlined or carried as a file.
+
+### Authored common reading guidance
+
+The common authored text is `docs/_assets/publication/knowledge-reading.md`.
+Its `Navigation` and `Notation` H2 sections are the exact release assets consumed
+by publication, excluding their headings. The file is rendering material, not
+another knowledge-body layer or a company-specific base. It is shipped from
+the rendering release's committed source; a missing or unreadable asset is a
+rendering finding, with no Rust-prose or local-home fallback.
+
+Publication emits `Navigation` once in the final output opening and supplies
+actual canonical identity/location rows from the final map. After combined
+selection and per-source compression decisions, it emits `Notation` once before
+the first actual compressed unit if any source contributes a unit, and omits
+it when the entire final output is prose. The two sections are not independently
+injected per layer, and company-base contains no duplicate generic reading
+lesson. Notation meaning, scope, unit state and framing remain supplied by
+`project/instrukt/spec/feature/publication/compressed-units`.
+
+Every rendering that uses this reading guidance consumes the same authored
+source. Output-specific paths and identity values come from that output's
+actual available documents: skills use internal packaged locations, and local
+entrypoints use their actual source/retrieval locations. The consumer provides
+labels, rows, data values and serialization, not complete instructional sections
+as Rust strings. Generic instructional sections are sourced only from this
+authored asset. Company-specific usage/description instructions and the
+company passage source are owned by
+(`project/instrukt/spec/feature/publication/company-plugin`).
 
 ### Uniform `@config` interpolation
 
@@ -139,9 +213,9 @@ skills. With a finding, publication reports it and writes or removes nothing.
   `project/instrukt/spec/feature/docs/snippet-validation` and consumed by the
   hidden plumbing command's validation mode for both company and domain skills.
 - **Deterministic inputs.** Rendering depends on the repository checkout,
-  existing catalog/version state and the instrukt release. The same inputs
-  produce identical bytes. No external documentation source or local-home
-  content is an input to the skill.
+  existing catalog/version state and the instrukt release, including its
+  committed company-base and common reading assets. The same inputs produce
+  identical bytes. No ambient home or moving documentation source is an input.
 
 ### Version, plugin catalog, coexistence, and symlink confinement
 
@@ -172,8 +246,8 @@ skills. With a finding, publication reports it and writes or removes nothing.
 - **No empty catalog created.** A repository that renders no skills creates no
   `.claude-plugin/marketplace.json`, keeping the absence of a catalog intact.
 - **Symlink confinement.** Nothing is read, written, or removed through a
-  symbolic link: a symbolic link at, above, or inside any documentation body's
-  source tree, committed `instrukt.yaml`, `skills/<name>/` (including opt-out
+  symbolic link: a symbolic link at, above, or inside any declared source tree,
+  authored release asset, committed `instrukt.yaml`, `skills/<name>/` (including opt-out
   removal), or `.claude-plugin/marketplace.json` is a finding naming the path
   and changes no file (`project/instrukt/spec/domain/publication`).
 

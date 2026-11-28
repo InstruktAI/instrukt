@@ -72,7 +72,10 @@ local reference rules and local configured-value resolution in effect.
 
 `skill` is allowed only in a domain index. Company publication is selected by
 committed company identity, under
-`project/instrukt/spec/feature/publication/company-plugin`.
+`project/instrukt/spec/feature/publication/company-plugin`. The company-base
+position's domain toggle controls its independent standalone skill only; its
+mandatory inclusion in a declared company output is publication's composition
+contract (`project/instrukt/spec/feature/publication/domain-plugin`).
 <!-- /planned:domain-skill-publication -->
 
 ### The company index
