@@ -649,39 +649,33 @@ Cluster Redis holds requests and answers for their lifetime and keeps nothing
 of a kind's data beyond it.
 
 Within wire protocol version 1, ordinary requests with no required coordination
-capabilities travel in the flat v1 envelope (preserving compatibility with
-older pre-negotiation responders and requiring no membership lookup for query
-kinds that do not consult the membership record), and readers ignore unfamiliar
-optional fields and optional capabilities. Requests carrying a non-v1 wire
-protocol version or one or more required coordination capabilities travel in a
-structured compatibility envelope (`instrukt_fleet_envelope`) with a nested
-kind payload so pre-compatibility responders cannot silently execute them
-without honoring the compatibility requirement. When a compatibility-aware
-responder receives an unexpired request naming a valid reply place whose
-wire protocol version differs from its own (including a flat v1 request
-arriving at a later breaking protocol version) or that requires a capability
-this computer does not support, it refuses fail closed before invoking the
-kind's handler and writes a bounded, non-sensitive runner compatibility refusal
-(`instrukt_fleet_refusal`) to that validated reply place while logging detailed
+capabilities travel in the flat baseline request envelope, requiring no
+membership lookup for query kinds that do not consult the membership record;
+readers ignore unfamiliar optional fields and optional capabilities
+(`sdlc/policy/backward-compatibility-hygiene`). Requests carrying a
+non-baseline wire protocol version or one or more required coordination
+capabilities travel in a structured compatibility envelope whose reply place,
+expiry, compatibility header, and kind payload are all nested inside that
+structured envelope rather than at the top-level flat request keys. When a
+compatibility-aware responder receives an unexpired request naming a valid
+reply place whose wire protocol version differs from its own (including a flat
+baseline request arriving at a later breaking protocol version) or that
+requires a capability this computer does not support, it refuses fail closed
+before invoking the kind's handler and writes a bounded, non-sensitive runner
+compatibility refusal to that validated reply place while logging detailed
 diagnostics locally.
 
 For capability-gated queries (and for callers that supply a live membership
-view), the runner also evaluates known peer compatibility before enqueueing a
-request: a peer advertising an incompatible wire protocol version fails closed
-at once naming the outdated side (local when the peer's protocol version is
-higher, peer when lower); for a query requiring coordination capabilities, a
-peer omitting a required capability or carrying legacy-absent metadata fails
-closed naming the peer as outdated and naming the missing capabilities, while a
-peer whose compatibility metadata is unreadable fails closed as unreadable
-without attributing either side as outdated. On the wire, a runner compatibility
-refusal reply is decoded at the fleet query boundary before kind decoding, with
-directional outdated-side attribution computed from protocol version comparison
-or missing required capabilities; ordinary failure answers from compatible
-peers pass through unchanged with no outdated-side claim. All peer-supplied
-wire strings are length- and character-bounded at decode time, and every
-refusal diagnostic crossing cluster Redis or returned to callers carries no
-URLs, credentials, internal or checkout paths, stack traces, or raw internal
-error text (`sdlc/policy/security-awareness`).
+view), the runner evaluates known peer compatibility before enqueueing a
+request; on the wire, a runner compatibility refusal reply is decoded at the
+fleet query boundary before kind decoding, while ordinary failure answers from
+compatible peers pass through unchanged
+(`project/instrukt/spec/feature/runner/computer-fleet-compatibility`). A
+capability-gated query targeting a peer whose compatibility metadata is
+unreadable fails closed without attributing either side as outdated. All
+peer-supplied wire strings are length- and character-bounded at decode time,
+and cross-peer refusal diagnostics remain strictly non-sensitive
+(`sdlc/policy/security-awareness`).
 
 A query that cannot start tells its consumer so, for the whole query and
 before any computer is asked: no cluster connection is configured on the
@@ -740,37 +734,43 @@ on each invocation that is not refused for a running `instrukt run`, and
 while it runs. A computer writes only its own entry, recording its last-seen
 timestamp alongside its running version, advertised release channel (defaulting
 to `stable` when no explicit machine channel is supplied), wire protocol
-version, and supported capability set (`fleet.events.open-envelope`,
-`fleet.membership.metadata`, and `fleet.query.negotiation` in wire protocol
-version 1). A member that stops running stays on the record with its last
-written entry; nothing removes an entry. A consumer reads the whole record in
-one command. Decoding degrades per member and never fails the read of other
-members: an entry naming no computer identity is counted as unidentified;
-last-seen time decodes as a timestamp or unknown; compatibility metadata
-decodes independently as advertised (with peer channel and unfamiliar
-capability identifiers preserved opaquely within safe string bounds, and
-unfamiliar fields ignored), legacy-absent (when the JSON object carries none of
-the compatibility fields), or unreadable (when the entry is not a valid JSON
-object or any compatibility field is malformed, incomplete, or out of bounds —
-never collapsing into legacy-absent). A read tells the store being unreachable
-apart from the store refusing the read.
+version, and code-owned supported capability set. A member that stops running
+stays on the record with its last written entry; nothing removes an entry. A
+consumer reads the whole record in one command. Decoding degrades per member
+and never fails the read of other members: an entry naming no computer identity
+is counted as unidentified; last-seen time decodes as a timestamp or unknown;
+compatibility metadata decodes independently as advertised (preserving peer
+channel and unfamiliar capability identifiers opaquely within safe string
+bounds and ignoring unfamiliar fields), legacy-absent (when the entry carries
+none of the compatibility fields), or unreadable (when the entry is malformed
+or any compatibility field is invalid, incomplete, or out of bounds — never
+collapsing into legacy-absent). A read tells the store being unreachable apart
+from the store refusing the read.
 
-Live capability-removal readiness is derived conservatively on read from the
-fleet membership record, independent of peer version strings: removal is safe
-only when the membership record is readable, holds at least one identified
-member, has zero unidentified entries, zero unreadable entries (neither unknown
-last-seen nor unreadable compatibility metadata), zero absent-metadata entries,
-and every identified member positively advertises the capability. Any blocking
-condition keeps removal unsafe and is reported explicitly.
+Live capability-removal readiness is derived on read from the fleet membership
+record under `project/instrukt/spec/feature/runner/computer-fleet-compatibility`,
+evaluating all blocking conditions in one pass without consulting version
+strings.
 
-Operators and agents inspect live fleet compatibility through
+Operators and agents inspect live fleet membership through
 `instrukt fleet members [--json]` and evaluate capability-removal readiness
 through `instrukt fleet check-removal <capability> [--json]`. Both are strict
 read-only, lock-free inspection commands (using unrecorded reachability, taking
 no local lock, creating no state or identity file, and requiring no enabled
-events module), mapped to `installation-read` and reusing the existing
-`instrukt:fleet:members` Redis hash and ACLs with no new Redis key prefixes or
-command classes.
+events module) that read the fleet membership record over the configured
+cluster connection under the fleet-query permissions checked at installation
+(`project/instrukt/spec/feature/runner/module-installation`) and are admitted
+as machine-wide installation reads before any project-layer configuration load
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+`instrukt fleet members` writes its membership report (including per-member
+degraded or unidentified entries) and exits `0` once the record is read, and
+fails with one `instrukt:` stderr line and exit status `1` when no cluster
+connection is configured or usable or when the store is unreachable or refuses
+the read; `instrukt fleet check-removal` writes its assessment and any blocking
+conditions (including an unconfigured, unusable, unreachable, or refusing
+cluster store) with no trailing `instrukt:` stderr line, exiting `0` when
+removal is safe and `1` when unsafe, with invalid capability syntax rejected as
+a usage error (`project/instrukt/design/architecture/overview`).
 <!-- /planned-change:fleet-cross-version-interop -->
 
 A responder or membership write that cannot reach the cluster store retries:
@@ -830,10 +830,10 @@ The fleet membership record is durable state (`sdlc/policy/state-storage`):
 <!-- change:fleet-cross-version-interop -->
 | Aspect | Declaration |
 | --- | --- |
-| Nature | Authoritative: the only record of which computers have been fleet members, when each was last seen, and each member's last advertised compatibility metadata (`version`, `channel`, `protocol_version`, `capabilities`). |
+| Nature | Authoritative: the only record of which computers have been fleet members, when each was last seen, and each member's last advertised compatibility metadata (running version, release channel, wire protocol version, and supported capability set). |
 | Owner | The runner; each computer's runner writes its own entry and no other. |
 | Loss cost | A member running `instrukt run` writes its entry (last-seen and compatibility metadata) again within a minute; a member that only ticks writes it again at its next tick, whenever its scheduling runs it. A member that is not running is missing from fleet reports and capability-removal checks until it runs again; an empty record keeps removal unsafe. No evaluation data, stated intent or external effect is lost. |
-| Medium | One hash in cluster Redis (`instrukt:fleet:members`), the only store the computer fleet shares, one field per member; each write sets one field in one command. |
+| Medium | One hash in cluster Redis, the only store the computer fleet shares, one field per member; each write sets one field in one command. |
 | Write isolation | Writers set separate fields and wait on no one; the record shares the cluster store with requests and answers but no key, and never acquires `state/writer.lock` or `state/redis-reachability.lock`. |
 | Scope | The cluster. |
 | Durability | As the cluster store persists its data: instrukt's own Redis persists it, an operator-supplied one as its operator configures. |
