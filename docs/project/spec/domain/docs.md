@@ -210,6 +210,7 @@ recorded by publication.
   cases from feature specs and their heading levels (specs); whether a todo
   slug names an existing todo (work, when the `todos` module is on); deciding
   when publication runs (repository).
+<!-- planned-change:project-third-party-and-global-research -->
 - **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
   `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
   [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
@@ -218,6 +219,16 @@ recorded by publication.
   `general/spec/snippet-authoring-schema`, the position index model and the
   listing-line shape, which publication relies on to derive index entries and
   render agent files.
+<!-- change:project-third-party-and-global-research -->
+- **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
+  `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
+  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
+  <id…> [--closure] [--target <slug>] [--project <slug>]`; `instrukt docs get
+  --domain <x>`; `instrukt docs schema <folder>`; the snippet model as stated in
+  `general/spec/snippet-authoring-schema`, the position index model and the
+  listing-line shape, which publication relies on to derive index entries and
+  render agent files.
+<!-- /planned-change:project-third-party-and-global-research -->
 - **Allowed dependencies** — publication (reads the home it writes and the
   published commit it records, and asks whether a repository's
   `docs/index.yaml` is its company index, which validation leaves to
@@ -247,25 +258,13 @@ name begins with an underscore, so a unit is never a snippet, never an
 index or schema file, and never a finding of validation.
 
 <!-- planned:project-third-party-and-global-research -->
-Project-scoped third-party retrieval refines `instrukt docs index` and
-`instrukt docs get` (`project/instrukt/spec/feature/docs/progressive-retrieval`):
-
-- `instrukt docs index --third-party [--project <slug>]` lists only third-party
-  docs of the resolved project (the caller's project by default, or `<slug>`
-  when `--project` is supplied). `--third-party` is mutually exclusive with
-  `--domain`, `--areas` and `--target`. Outside a project repository without
-  `--project`, it refuses non-zero naming projects that have published
-  third-party docs.
-- `instrukt docs get <id…> [--project <slug>]` accepts `--project <slug>` only
-  for `third-party/…` ids and rejects it when combined with `--closure`,
-  `--domain`, non-third-party ids or an unknown project slug. When a requested
-  `third-party/…` id is absent in the resolved project (or invoked outside a
-  project without `--project`) while published by other projects, `get` refuses
-  with an unambiguous hint naming those projects and `--project <slug>`.
-- `@config` interpolation on `docs get` stays bound to the caller's cwd project
-  layer regardless of `--project`; `docs get --project` therefore stays outside
-  `authorization::named_project`, which redirects project-layer config
-  inspection.
+Project-scoped third-party listing (`instrukt docs index --third-party
+[--project <slug>]`) and reading (`instrukt docs get <id…> [--project <slug>]`)
+follow `project/instrukt/spec/feature/docs/progressive-retrieval`. When
+`--project <slug>` is passed to `instrukt docs get`, it scopes `third-party/…`
+resolution to `<slug>` alone; `@config` directives continue to resolve through
+configuration against the caller's working-directory project layer (or the
+global layer when invoked outside a project).
 <!-- /planned:project-third-party-and-global-research -->
 
 ## Canonical fields
@@ -339,19 +338,18 @@ Project-scoped third-party retrieval refines `instrukt docs index` and
 - **Root:** Third-party doc.
 - **Invariants:**
   - Strictly project-level: always published and presented with
-    `scope: project` and `project: <slug>` (no `owns_general` global-scope
-    exception).
+    `scope: project` and `project: <slug>`.
   - Authors only `description`; its `## Sources` are web URLs or identifiers of
     a documentation service; never a required read.
   - `source:` header provenance derives from `<checkout>/docs/<id>.md` using
-    `entry.id` (never `entry.path`), while body reads resolve `entry.path` under
-    the home through leaf-inclusive confinement so retrieval domain code carries
-    zero schema-version or flat-path fallback logic.
+    the entry's canonical id, while body reads resolve the entry's published
+    path confined under the home's published docs root so retrieval carries zero
+    schema-version or flat-path fallback logic.
 - **Identifier:** `(source_project, third-party/<party>/<doc>)`, derived from
   the owning project's slug and the file's path below `docs/third-party/`.
-- **Lifecycle:** authored and curated in a project repository; published
-  whole-tree under `~/.instrukt/docs/project/<slug>/third-party/…` beside
-  `docs/project/` by `instrukt sync`.
+- **Lifecycle:** authored and curated in a project repository; published under
+  `~/.instrukt/docs/project/<slug>/third-party/…` by publication
+  (`project/instrukt/spec/domain/publication`).
 <!-- /planned-change:project-third-party-and-global-research -->
 
 ### Published subscription declarations

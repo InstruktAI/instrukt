@@ -38,9 +38,9 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
   operates on exactly one explicit scope and never blends scopes.
 
 **Workspace slug**
-: A path-safe identifier naming a workspace within its scope, using the same
-  lowercase slug grammar as `ProjectSlug` and `TodoSlug` (lowercase ASCII
-  letters, digits, `.`, `_`, and `-`, starting with a letter or digit).
+: A path-safe identifier naming a workspace within its scope, using lowercase
+  ASCII letters, digits, `.`, `_`, and `-`, starting with a letter or digit
+  (rejecting leading-dot names such as `.removed` and any path separator).
 
 **Metadata envelope (`.meta.yaml`)**
 : The hidden YAML file inside each workspace folder, owned and written whole
@@ -49,33 +49,37 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
   `revisions`, optional `promoted`, `created_at`, and `updated_at`.
 
 **Soft removal**
-: Moving a live workspace folder atomically under
-  `~/.instrukt/workspaces/.removed/<scope>/<slug>/` beside a CLI-owned
-  `removal.yaml` carrying `removed_at` and a seven-day `expires_at` timestamp,
-  hiding the workspace from `list` and `show` while preserving its files intact
-  for `instrukt workspace restore` (`general/principle/trust-and-guardrails`).
+: Moving a live workspace folder atomically into a retained wrapper at
+  `~/.instrukt/workspaces/.removed/global/<slug>/` or
+  `~/.instrukt/workspaces/.removed/project/<project-slug>/<slug>/` containing
+  CLI-owned `removal.yaml` (`removed_at` and a seven-day `expires_at`
+  timestamp) beside `content/`, hiding the workspace from `list` and `show`
+  while preserving its files intact for `instrukt workspace restore`
+  (`general/principle/trust-and-guardrails`).
 
 **Workspace lock**
 : `~/.instrukt/state/workspace.lock`, the per-home exclusive advisory lock
-  serializing mutating `workspace-write` commands; read-only `show` and `list`
-  never acquire it.
+  serializing mutating `workspace-write` commands with a bounded wait;
+  read-only `show` and `list` never acquire it.
 
 ## Ownership boundary
 
 - **Owns** — the `instrukt workspace` command surface (`init`, `update`,
   `show`, `list`, `rm`, `restore`); scope resolution and non-mixing validation;
-  `WorkspaceSlug`, normalized tag, plain `<host>/<owner>/<repo>` reference, and
+  workspace slug, normalized tag, plain `<host>/<owner>/<repo>` reference, and
   syntactic promoted-ID validation; the `.meta.yaml` schema (`schema_version:
-  1`, `deny_unknown_fields`) and atomic writes via `fsx::atomic_write`; starter
+  1`, unknown fields rejected) and atomic whole-file replacement; starter
   `index.md` creation on `init` when absent; leaf-inclusive symlink confinement
-  under `~/.instrukt/workspaces/` via `fsx::confined`; reversible soft-removal
-  storage under `~/.instrukt/workspaces/.removed/` and expiry purging on
-  mutating commands; serialization under `~/.instrukt/state/workspace.lock`.
+  under the resolved home root (`workspaces/…`); reversible seven-day
+  soft-removal storage under `~/.instrukt/workspaces/.removed/`, expiry
+  purging, and corrupt-wrapper safety on mutating commands; serialization and
+  bounded-wait contention refusal under `~/.instrukt/state/workspace.lock`.
 - **Does not own** — capability admission (`workspace-read`, `workspace-write`)
   and company-assigned session refusal (configuration,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`);
-  project slug configuration parsing (`config::project_slug`, configuration);
-  offsite encrypted home backup and live-home restore locking (runner,
+  project slug configuration parsing (configuration,
+  `project/instrukt/spec/domain/configuration`); offsite encrypted home backup
+  and live-home restore locking (runner,
   `project/instrukt/spec/feature/runner/home-backup`); prose reading, writing,
   or selective extraction into canonical docs (agents using native file tools
   under general doctrine); external git repository clones under
@@ -85,12 +89,13 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
   `project/instrukt/spec/domain/work`).
 - **Published contracts** — `instrukt workspace init|update|show|list|rm|restore`
   (`project/instrukt/spec/feature/workspace/living-workspaces`); the
-  `~/.instrukt/workspaces/` directory layout (consumed by runner's home backup)
+  `~/.instrukt/workspaces/` directory tree (consumed by runner's home backup)
   and `~/.instrukt/state/workspace.lock` (acquired by live-home restore).
-- **Allowed dependencies** — configuration (`config::project_slug` for implicit
-  default project scope when invoked inside a repository, as customer); shared
-  core infrastructure (`home`, `ids`, `git::worktree_root`, `fsx`). Depends on
-  no optional module and no other domain context.
+- **Allowed dependencies** — configuration (the invoking repository's declared
+  project slug for implicit default project scope when invoked inside a
+  repository, as customer); shared core home, identifier, git worktree-root,
+  and filesystem confinement primitives. Depends on no optional module and no
+  other domain context.
 - **Implementation roots** — `crates/instrukt-core/src/workspace/` (domain
   model, confinement, storage, soft-removal, and expiry purge);
   `crates/instrukt-cli/src/commands/workspace.rs` (command surface).
@@ -107,16 +112,21 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
   `index.md` (created on `init` if absent), and unprescribed agent-authored
   supporting files and subfolders.
 - **Invariants:**
-  - Every path read, written, listed, renamed, or purged below
-    `~/.instrukt/workspaces/` passes leaf-inclusive symlink confinement through
-    `fsx::confined`; any escaping path, non-normal component, or symlink
-    (intermediate or leaf, including inside a workspace's file tree during
-    `show`) is refused fail-closed.
-  - `.meta.yaml` carries `schema_version: 1` with unknown fields refused
-    (`#[serde(deny_unknown_fields)]`), written whole and atomically via
-    `fsx::atomic_write`. A directory in a scope that lacks `.meta.yaml` or
-    holds an unreadable/invalid `.meta.yaml` is reported explicitly as
-    unregistered or invalid, never silently dropped or scraped from Markdown.
+  - Every workspace envelope path — `workspaces/`, scope roots, workspace
+    directories, `.meta.yaml`, starter `index.md`, `.removed/`, scope removal
+    directories, `<slug>` removal wrappers, `removal.yaml`, and `content/` —
+    plus every entry traversed during `show` and `list`, is confined relative to
+    the resolved home root with leaf-inclusive symlink refusal: any escaping
+    path, non-normal component, or symlink (including a symlink at
+    `~/.instrukt/workspaces` itself) is refused fail-closed.
+  - `.meta.yaml` carries `schema_version: 1` with unknown fields rejected and
+    atomic whole-file replacement on every write. Reads enforce the same field
+    invariants as writes (positive integer `revisions`, normalized `tags`, plain
+    `<host>/<owner>/<repo>` `repos`, canonical `promoted` IDs, RFC 3339
+    timestamps). A directory in a scope that lacks `.meta.yaml` or holds an
+    unreadable, invalid, or unsupported-schema `.meta.yaml` is reported
+    explicitly as unregistered or invalid, never silently dropped or scraped
+    from Markdown.
   - Tags normalize deterministically on write: trimmed, lowercased ASCII,
     whitespace/underscore/hyphen runs collapsed to single `-`, leading/trailing
     `-` stripped, non-empty ASCII lowercase kebab-case enforced, deduplicated,
@@ -124,34 +134,63 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
   - `repos` entries validate as three path-safe `/`-separated segments
     `<host>/<owner>/<repo>` (no scheme, empty segment, `.`, `..`, whitespace,
     or control character), deduplicated and sorted on write.
-  - `promoted` entries validate syntactically as canonical snippet or
-    third-party IDs (`SnippetId` or `ThirdPartyId`), deduplicated and sorted on
-    write, with no dependency on publication state.
+  - `promoted` entries validate syntactically as canonical snippet IDs or
+    canonical third-party doc IDs (`third-party/<party>/<rest>`), deduplicated
+    and sorted on write, with no dependency on publication state.
   - Archiving sets `status: archived` in `.meta.yaml` without moving the folder
     so existing links and paths never break.
-  - `show` and `list` run strictly read-only under `Ctx::inspection()`, acquire
-    no lock, write no files, and never trigger expiry purge; concurrent atomic
-    renames of `.meta.yaml` are observed whole and lock-free.
+  - `show` and `list` run strictly read-only without acquiring any lock, writing
+    any file, triggering configuration migration, or running expiry purge;
+    concurrent atomic renames of `.meta.yaml` are observed whole and lock-free.
   - Mutating `workspace-write` commands (`init`, `update`, `rm`, `restore`)
-    serialize on `~/.instrukt/state/workspace.lock`, run expired-removal purge
-    (`expires_at <= now` from the invocation clock) first under that lock, and
-    then perform their own mutation.
-  - Soft removal (`rm`) stages `~/.instrukt/workspaces/.removed/<scope>/<slug>/`
-    with atomic `removal.yaml` (`schema_version: 1`, `scope`, `slug`,
-    `removed_at`, `expires_at = removed_at + 7 days`) and moves the live
-    workspace directory atomically via same-filesystem `fsx::rename` into
+    admit the caller read-only before creating any state, then acquire
+    `~/.instrukt/state/workspace.lock` with a bounded wait. If the lock cannot
+    be acquired within its wait, the command refuses naming
+    `state/workspace.lock` and leaves all files untouched. Once the lock is
+    held, the command runs expired-removal purge (`expires_at <= now` from the
+    invocation clock) before executing its own mutation.
+  - Soft removal (`rm`) stages a retained wrapper at
+    `~/.instrukt/workspaces/.removed/global/<slug>/` (global scope) or
+    `~/.instrukt/workspaces/.removed/project/<project-slug>/<slug>/` (project
+    scope) containing atomic `removal.yaml` (`schema_version: 1`, unknown fields
+    rejected, explicit `scope` and `slug` matching its directory location, RFC
+    3339 `removed_at`, and `expires_at = removed_at + 7 days`) and moves the
+    live workspace directory atomically via same-filesystem rename into
     `content/` (preventing filename collision with user files inside the
-    workspace). At most one retained removal stands per `(scope, slug)`; a
-    subsequent `rm` of a recreated same-slug workspace displaces an earlier
-    retained copy safely under the lock. `restore` refuses when no unexpired
-    retained removal matches or when a live workspace already occupies that
-    `(scope, slug)`, and moves `content/` back to the live path atomically
-    before removing the wrapper.
+    workspace).
+  - At most one retained removal stands per `(scope, slug)`. When `rm` removes a
+    recreated workspace while a retained wrapper already exists for that
+    `(scope, slug)`, `rm` stages the new wrapper in a sibling temporary
+    directory under `.removed/`, moves the existing wrapper aside to a sibling
+    rollback slot before renaming the new wrapper into place, and deletes the
+    displaced wrapper only after the new wrapper commits (avoiding non-empty
+    rename failure and rolling back intact on error). When displacing an
+    unexpired retained copy, `rm` explicitly reports the displacement to the
+    caller alongside the new recovery path and window.
+  - For `rm` and expiry purge, confinement validates the envelope path up
+    through the workspace / `content/` directory itself so no symlink is
+    traversed outside `~/.instrukt/workspaces/`, while expiry purge removes
+    expired `content/` trees without following internal symlinks (unlinking
+    symlink entries directly rather than descending through their targets),
+    preventing unprescribed internal symlinks in an expired workspace from
+    escaping confinement or wedging unrelated scopes.
+  - During expiry purge, a retained wrapper whose `removal.yaml` is missing,
+    unreadable, malformed, carries an unsupported schema version, or mismatches
+    its path `(scope, slug)` is never silently deleted and never silently
+    skipped: it is preserved intact on disk and reported via a warning so
+    unrelated scopes remain unblocked; an I/O failure removing an expired
+    wrapper is surfaced explicitly rather than swallowed.
+  - `restore` refuses fail-closed when no unexpired retained removal matches,
+    when a live workspace already occupies that `(scope, slug)`, or when the
+    matching wrapper holds a missing, invalid, or unsupported-schema
+    `removal.yaml` or lacks `content/` (preserving files intact on disk and
+    naming the defect), and otherwise moves `content/` back to the live path
+    atomically before removing the wrapper.
   - Retained soft-removed workspaces stay inside `~/.instrukt/workspaces/.removed/`
     for the seven-day window so home backup preserves them alongside live
-    workspaces, while `.removed` starts with `.` (outside valid `WorkspaceSlug`
+    workspaces, while `.removed` starts with `.` (outside valid workspace slug
     grammar) so `list` and `show` never expose them.
-- **Identifier:** `(WorkspaceScope, WorkspaceSlug)`.
+- **Identifier:** `(scope, slug)`.
 - **Lifecycle:** Created idempotently by `instrukt workspace init`, updated in
   place by `update` (incrementing `revisions` and refreshing `updated_at`),
   optionally archived in place (`status: archived`), soft-removed by `rm` into
@@ -165,8 +204,8 @@ promotion CLI, no central workspace index file, and no git-clone wrapper.
 | Nature | Authoritative for living non-contract working material and workspace metadata envelopes (not rebuilt from git; non-authoritative as product contract truth). |
 | Owner | The `workspace` context owns `~/.instrukt/workspaces/` structure, `.meta.yaml`, starter `index.md` creation, `.removed/` retention, and expiry purge; agents and developers own prose files inside each workspace folder. |
 | Loss cost | Lost working explorations, brainstorms, and cross-session handoffs not yet extracted into git-tracked documentation; therefore included in offsite `home-backup`. |
-| Medium | Per-workspace directories holding a bounded atomic `.meta.yaml` state file (`schema_version: 1`, `< 16 KiB`) plus unprescribed agent-authored files, and `.removed/<scope>/<slug>/{removal.yaml, content/}` for retained removals; no central index file and no SQLite database. |
-| Write isolation | `~/.instrukt/state/workspace.lock` (exclusive advisory lock held only by `init`, `update`, `rm`, `restore`); `show` and `list` are lock-free readers under `Ctx::inspection()`. Never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. |
+| Medium | Per-workspace directories holding a bounded atomic `.meta.yaml` state file (`schema_version: 1`, `< 16 KiB`) plus unprescribed agent-authored files, and `.removed/global/<slug>/{removal.yaml, content/}` or `.removed/project/<project-slug>/<slug>/{removal.yaml, content/}` for retained removals; no central index file and no SQLite database. |
+| Write isolation | `~/.instrukt/state/workspace.lock` (exclusive advisory lock held with bounded wait only by `init`, `update`, `rm`, `restore`); `show` and `list` are lock-free read-only operations. Never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. |
 | Scope | Per-home (`INSTRUKT_HOME`), surviving checkout/worktree deletion and readable across projects and worktrees. |
 | Bound and retirement | Bounded by active and archived workspaces; archived workspaces stay at stable paths; soft-removed workspaces expire after seven days and are purged on subsequent `workspace-write` commands. |
 
@@ -184,26 +223,25 @@ This context emits no events.
 
 ## Use cases
 
-- **living-workspaces** — [project/instrukt/spec/feature/workspace/living-workspaces](../feature/workspace/living-workspaces.md) — agents and developers initialize, inspect, list, update, archive, soft-remove, and restore durable non-contract workspaces across explicit global and project scopes without conflating resources or polluting repositories.
+- **living-workspaces** — `project/instrukt/spec/feature/workspace/living-workspaces` — agents and developers initialize, inspect, list, update, archive, soft-remove, and restore durable non-contract workspaces across explicit global and project scopes without conflating resources or polluting repositories.
 
 ## Governing designs and decisions
 
-- [project/instrukt/design/architecture/overview](../../design/architecture/overview.md) — home layout, two-heuristic locality rule, state-storage inventory, and module placement in `core`.
-- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md) — CLI owns only the predictable envelope; agents own prose and selective extraction.
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md) — reversible seven-day soft removal in the state layer without permission gates.
-- [sdlc/policy/state-storage](../../../../domain/sdlc/policy/state-storage.md) — storage classification, write isolation, and lifecycle bounds.
+- `project/instrukt/design/architecture/overview` — home layout, two-heuristic locality rule, state-storage inventory, and module placement in `core`.
+- `general/principle/intelligence-boundaries` — CLI owns only the predictable envelope; agents own prose and selective extraction.
+- `general/principle/trust-and-guardrails` — reversible seven-day soft removal in the state layer without permission gates.
+- `sdlc/policy/state-storage` — storage classification, write isolation, and lifecycle bounds.
 
 ## Context map position
 
 - **configuration → workspace** — Customer / Supplier. Configuration supplies
-  the invoking repository's project slug (`config::project_slug`) for default
-  project scope resolution, and owns `workspace-read`/`workspace-write`
-  capability admission and company-assigned session refusal.
+  the invoking repository's declared project slug for default project scope
+  resolution, and owns `workspace-read`/`workspace-write` capability admission
+  and company-assigned session refusal.
 - **workspace → runner** — Customer / Supplier. Runner's encrypted home backup
-  snapshots `~/.instrukt/workspaces/` (including `.removed/` within its
-  seven-day window), and live-home `instrukt backup restore` acquires
-  `state/workspace.lock` among its fixed home locks before swapping workspace
-  files.
+  snapshots `~/.instrukt/workspaces/`, and live-home `instrukt backup restore`
+  acquires `state/workspace.lock` among its fixed home locks before swapping
+  workspace files.
 
 ## Known caveats
 
