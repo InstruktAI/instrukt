@@ -529,7 +529,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         run_id: RunId::parse("run-3").unwrap(),
         input_id: Some(InputId::parse("cmd-unknown").unwrap()),
         started_at: now,
-        opening_input: OpeningInput::Text(member_frame),
+        opening_input: OpeningInput::from_text(Some(&member_frame)),
     });
     assert!(matches!(
         super::speaker(&home, &active_session, &StubAdapter::with_thread(spoofed)),
@@ -552,7 +552,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         run_id: RunId::parse("run-4").unwrap(),
         input_id: Some(InputId::parse("cmd-direct").unwrap()),
         started_at: now,
-        opening_input: OpeningInput::Text("please check repo status".into()),
+        opening_input: OpeningInput::from_text(Some("please check repo status")),
     });
     assert!(
         super::speaker(&home, &active_session, &StubAdapter::with_thread(direct))

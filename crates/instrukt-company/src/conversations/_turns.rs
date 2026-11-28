@@ -45,7 +45,7 @@ fn input_matches_boundary(opening: &OpeningInput, boundary: Option<&str>) -> boo
     let (OpeningInput::Text(text), Some(boundary)) = (opening, boundary) else {
         return false;
     };
-    envelopes::segment(text)
+    envelopes::segment(text.as_str())
         .into_iter()
         .any(|span| matches!(span, Span::Member { boundary: found, .. } if found == boundary))
 }

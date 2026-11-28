@@ -75,16 +75,43 @@ pub enum Presence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "text", rename_all = "snake_case")]
 pub enum OpeningInput {
-    Text(String),
+    Text(OpeningText),
     Unavailable,
+}
+
+/// Nonblank opening input. Its private payload and deserializer share validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct OpeningText(String);
+
+impl TryFrom<String> for OpeningText {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.trim().is_empty() {
+            Err("opening input text must not be blank")
+        } else {
+            Ok(Self(text))
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OpeningText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::try_from(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl OpeningText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl OpeningInput {
     pub fn from_text(text: Option<&str>) -> Self {
-        match text {
-            Some(raw) if !raw.trim().is_empty() => Self::Text(raw.to_owned()),
-            _ => Self::Unavailable,
-        }
+        text.and_then(|text| OpeningText::try_from(text.to_owned()).ok())
+            .map_or(Self::Unavailable, Self::Text)
     }
 
     pub fn as_str(&self) -> Option<&str> {
@@ -420,9 +447,19 @@ mod tests {
             OpeningInput::from_text(Some("   \n\t  ")),
             OpeningInput::Unavailable
         );
-        assert_eq!(
+        assert!(matches!(
             OpeningInput::from_text(Some("  hello\n")),
-            OpeningInput::Text("  hello\n".into())
+            OpeningInput::Text(_)
+        ));
+    }
+
+    #[test]
+    fn opening_input_wire_refuses_a_blank_text_variant() {
+        assert!(
+            serde_json::from_value::<OpeningInput>(serde_json::json!({
+                "kind": "text", "text": ""
+            }))
+            .is_err()
         );
     }
 
