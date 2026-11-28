@@ -36,8 +36,7 @@ pub(in crate::conversations) struct RelayWorkers {
     wake: tokio::sync::mpsc::Sender<()>,
     state_reads: Mutex<BTreeMap<String, StateReadJob>>,
     work: Mutex<BTreeMap<String, DeliveryWork>>,
-    answer_anomalies: Mutex<BTreeSet<String>>,
-    terminal_anomalies: Mutex<BTreeSet<(String, String, String, String)>>,
+    message_anomalies: Mutex<BTreeSet<(String, String, String, String)>>,
     env: Env,
 }
 
@@ -125,8 +124,7 @@ impl RelayWorkers {
             env,
             state_reads: Mutex::default(),
             work: Mutex::default(),
-            answer_anomalies: Mutex::default(),
-            terminal_anomalies: Mutex::default(),
+            message_anomalies: Mutex::default(),
         }
     }
 
@@ -182,7 +180,7 @@ impl RelayWorkers {
         }
     }
 
-    pub(super) fn report_terminal_anomaly(
+    pub(super) fn report_message_anomaly(
         &self,
         admitted: &Admitted,
         c: &Conversation,
@@ -196,7 +194,7 @@ impl RelayWorkers {
             message.to_owned(),
         );
         if self
-            .terminal_anomalies
+            .message_anomalies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(dedup_key)
@@ -226,55 +224,35 @@ impl RelayWorkers {
         let cutoff = (now - ANSWER_OPERATOR_BOUND).to_string();
         let due = state
             .read(|conn, path| {
-                match c.session_scope {
-                    SessionScope::Conversation => conn.query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3
-                            AND superseded_at IS NULL AND terminal_error_queued_at IS NULL AND (
-                                (state='failed' AND failed_turns>=2)
-                                OR ((state='sent' AND ?4)
-                                    AND julianday(unavailable_since)<=julianday(?5))
-                            )
-                        )",
-                        params![c.company.as_str(), c.connector, c.conversation, unread, cutoff],
-                        |row| row.get::<_, bool>(0),
-                    ),
-                    SessionScope::Company => conn.query_row(
-                        &format!(
-                            "SELECT EXISTS(
-                                SELECT 1 FROM conversation_messages WHERE company=?1 AND connector=?2
-                                AND superseded_at IS NULL AND terminal_error_queued_at IS NULL AND {COMPANY_OWNED_MESSAGES} AND (
-                                    (state='failed' AND failed_turns>=2)
-                                    OR ((state='sent' AND ?3)
-                                        AND julianday(unavailable_since)<=julianday(?4))
-                                )
-                            )"
-                        ),
-                        params![c.company.as_str(), c.connector, unread, cutoff],
-                        |row| row.get::<_, bool>(0),
-                    ),
-                }
-                .map_err(state::sql(path))
+                let mut query = conn
+                    .prepare(&format!(
+                        "SELECT conversation,message FROM conversation_messages
+                 WHERE company=?1 AND connector=?2
+                   AND ((?4 AND {COMPANY_OWNED_MESSAGES}) OR (NOT ?4 AND conversation=?3))
+                   AND superseded_at IS NULL AND terminal_error_queued_at IS NULL
+                   AND ((state='failed' AND failed_turns>=2)
+                        OR (state='sent' AND ?5 AND julianday(unavailable_since)<=julianday(?6)))"
+                    ))
+                    .map_err(state::sql(path))?;
+                query
+                    .query_map(
+                        params![
+                            c.company.as_str(),
+                            c.connector,
+                            c.conversation,
+                            c.session_scope == SessionScope::Company,
+                            unread,
+                            cutoff
+                        ],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .map_err(state::sql(path))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(state::sql(path))
             })?
-            .unwrap_or(false);
-        if due
-            && self
-                .answer_anomalies
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(c.semantic_key.clone())
-        {
-            let reference = c
-                .session
-                .as_ref()
-                .map_or_else(|| c.semantic_key.clone(), ToString::to_string);
-            let config = admitted.global().clone();
-            let env = self.env.clone();
-            drop(
-                self.spawn(move || {
-                    instrukt_runner::anomaly::notify(&config, &env, &reference, None)
-                }),
-            );
+            .unwrap_or_default();
+        for (conversation, message) in due {
+            self.report_message_anomaly(admitted, c, &conversation, &message);
         }
         Ok(())
     }
