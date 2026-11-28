@@ -268,11 +268,10 @@ fn resolve_reply_origin(
             }
         }
         Ok(None) => Ok(ReplyOrigin::DirectOrCrossConversation),
-        Err(SpeakerError::NotRunning { ref state })
-            if state == instrukt_runtime::SessionState::InputReady.as_str() =>
-        {
-            Ok(ReplyOrigin::DirectOrCrossConversation)
-        }
+        Err(SpeakerError::NotRunning {
+            presence: instrukt_runtime::Presence::Present,
+            state: instrukt_runtime::SessionState::InputReady,
+        }) => Ok(ReplyOrigin::DirectOrCrossConversation),
         Err(error) => Err(ConversationError::Refused(error.to_string())),
     }
 }

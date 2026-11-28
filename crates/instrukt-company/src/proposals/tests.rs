@@ -72,7 +72,8 @@ fn retryable_lookup_errors_retry_while_deterministic_errors_fail_immediately() {
             company: "acme".to_owned(),
         },
         SpeakerError::NotRunning {
-            state: "input-ready".to_owned(),
+            presence: instrukt_runtime::Presence::Present,
+            state: instrukt_runtime::SessionState::InputReady,
         },
         SpeakerError::NoActiveTurn,
         SpeakerError::OpeningInputUnavailable,

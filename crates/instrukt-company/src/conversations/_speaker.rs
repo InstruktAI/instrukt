@@ -33,7 +33,10 @@ pub enum SpeakerError {
     RetiredGeneration { company: String },
     /// Session is not actively running (`InputReady`, `EndedFailed`, `Gone`, or not present).
     #[error("the runtime has no turn of this session in progress")]
-    NotRunning { state: String },
+    NotRunning {
+        presence: Presence,
+        state: SessionState,
+    },
     /// Runtime reports an active state without an active turn or input identity.
     #[error("the runtime has no active turn with an input identity")]
     NoActiveTurn,
@@ -261,7 +264,8 @@ pub(super) fn resolve_active_turn_within(
         .map_err(|err| SpeakerError::RuntimeObservation(err.to_string()))?;
     if thread.presence != Presence::Present {
         return Err(SpeakerError::NotRunning {
-            state: format!("{:?}", thread.presence).to_lowercase(),
+            presence: thread.presence,
+            state: thread.state,
         });
     }
     if !matches!(
@@ -269,7 +273,8 @@ pub(super) fn resolve_active_turn_within(
         SessionState::Running | SessionState::NeedsInput
     ) {
         return Err(SpeakerError::NotRunning {
-            state: thread.state.as_str().to_owned(),
+            presence: thread.presence,
+            state: thread.state,
         });
     }
     let Some(active_turn) = thread.active_turn else {
