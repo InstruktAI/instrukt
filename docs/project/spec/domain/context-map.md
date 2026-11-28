@@ -222,8 +222,8 @@ runtime entrypoint budget check add these crossings; their contracts are
 | --- | --- | --- |
 | publication → docs | Published language | Ordered compression-scope vocabulary and default owned by publication, hosted as the optional `compression` key on each documentation position's `index.yaml` and validated by docs (`project/instrukt/spec/domain/publication`, `project/instrukt/spec/domain/docs`) |
 | publication → docs | Customer / Supplier | Home-side domain-read compressed-unit resolution (owning-position in-scope enforcement, symlink-confined unit read, digest and content checks, unit framing, legend, and structured non-fatal home unit findings) consumed by `instrukt docs get --domain <x>` (`project/instrukt/spec/domain/publication`) |
-| docs → publication | Customer / Supplier | Compressed-unit body rendering through docs' read pipeline, including the offline `@config` evaluation mode (empty environment, unconditional `runtime.*` path refusal, and exhaustive `@config` refusal accumulation) consumed by `instrukt docs budget` (`project/instrukt/spec/domain/docs`) |
-| configuration → publication | Customer / Supplier | Offline defaults-only project-layer configuration construction from checkout project-layer bytes (global layer absent, in-memory schema upcycle only, read-only value lookup with no home handle or admitted runner state, failing closed on unreadable, company-settings, or invalid/newer-schema documents), consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
+| docs → publication | Customer / Supplier | Compressed-unit body rendering and offline evaluation consumed by publication (`project/instrukt/spec/domain/docs`) |
+| configuration → publication | Customer / Supplier | Offline project-layer configuration view consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
 <!-- /planned:compressed-unit-scope-config -->
 
 Workflow and runner coordinate integration without making the workflow engine
