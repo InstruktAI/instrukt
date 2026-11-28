@@ -167,7 +167,6 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS6
 #[test]
 fn an_unset_runtime_is_the_compiled_one() {
     let p = Tracked::new(false);
