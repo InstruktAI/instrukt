@@ -88,6 +88,10 @@ A directory under a workspace scope that lacks `.meta.yaml` or holds an
 unreadable or invalid `.meta.yaml` is reported explicitly as unregistered or
 invalid rather than silently dropped or guessed from prose.
 
+Listing and inspection are read-only: neither command purges retained removals
+or changes workspace files, metadata, or unrelated runtime state. Expiry purge
+runs only with a mutating workspace command.
+
 ### Commands
 
 | Command | Contract |

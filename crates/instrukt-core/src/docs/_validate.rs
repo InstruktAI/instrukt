@@ -255,9 +255,6 @@ pub(super) fn check_all(
             }
         }
     }
-    for doc in corpus.third_party() {
-        check_third_party(doc.version(), doc.sources(), &mut out);
-    }
     out.extend(env.schemas.findings());
     let mut reads = RequiredReads::new(corpus, env.repo_root);
     for snippet in corpus.snippets() {
@@ -740,77 +737,6 @@ fn unpublished_domain(corpus: &Corpus, target: &RefTarget) -> Option<DomainName>
             .home()
             .is_some_and(|home| home.domain_dir(&domain).is_dir());
     (!published).then_some(domain)
-}
-
-/// A documentation-service identifier: `/<org>/<project>`.
-fn is_doc_service_id(source: &str) -> bool {
-    let Some(rest) = source.strip_prefix('/') else {
-        return false;
-    };
-    let Some((org, project)) = rest.split_once('/') else {
-        return false;
-    };
-    !org.is_empty()
-        && !project.is_empty()
-        && org
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        && project
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-}
-
-/// The target of a Markdown link `[text](target)` making up the whole entry.
-fn link_target(source: &str) -> Option<&str> {
-    let rest = source.strip_prefix('[')?;
-    let (text, rest) = rest.split_once("](")?;
-    let target = rest.strip_suffix(')')?;
-    let valid = !text.is_empty()
-        && !text.contains(']')
-        && !target.is_empty()
-        && !target.contains(|c: char| c == ')' || c.is_whitespace());
-    valid.then_some(target)
-}
-
-/// The target of an autolink `<target>` making up the whole entry.
-fn autolink_target(source: &str) -> Option<&str> {
-    let target = source.strip_prefix('<')?.strip_suffix('>')?;
-    let valid =
-        !target.is_empty() && !target.contains(|c: char| c == '<' || c == '>' || c.is_whitespace());
-    valid.then_some(target)
-}
-
-fn check_third_party(version: &Version, sources: Vec<String>, out: &mut Vec<Finding>) {
-    let path = version.path();
-    if !version.frontmatter_valid() {
-        push(out, path, FindingCode::FrontmatterInvalid, None);
-    } else {
-        if version.frontmatter().description.is_none() {
-            push(out, path, FindingCode::DescriptionMissing, None);
-        }
-        for key in version.frontmatter().raw.keys() {
-            if key.as_str() != Some("description") {
-                let name = key
-                    .as_str()
-                    .map_or_else(|| super::_index_check::shown_value(key), str::to_owned);
-                push(
-                    out,
-                    path,
-                    FindingCode::ThirdPartyFieldNotAllowed,
-                    Some(name),
-                );
-            }
-        }
-    }
-    for source in sources {
-        let url = link_target(&source)
-            .or_else(|| autolink_target(&source))
-            .unwrap_or(&source);
-        let web = url.starts_with("https://") || url.starts_with("http://");
-        if !web && !is_doc_service_id(&source) {
-            push(out, path, FindingCode::SourceInvalid, Some(source.clone()));
-        }
-    }
 }
 
 /// The taxonomy an identity spells.

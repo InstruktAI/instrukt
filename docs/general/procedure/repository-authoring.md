@@ -1,6 +1,6 @@
 ---
-description: 'Author and commit in a git repository when no brief or assignment names the workspace: place the work under the commit policy, commit through instrukt, route review and hand the head to the integrator.'
-activation_trigger: 'Use before the first write to a git repository — an edit, branch, worktree or commit — when no brief or assignment names the workspace to write in.'
+description: 'Place, commit via instrukt, review, and hand repository work to the integrator.'
+activation_trigger: 'Before first write (edit, branch, worktree, commit) in a git repo when no brief or assignment names the workspace.'
 visibility: public
 ---
 
@@ -30,7 +30,13 @@ branch prefixed with the change's Commitizen type and never a todo's branch.
    documentation you write ahead for a todo. Work ad hoc in a one-off worktree
    from the freshly fetched canonical branch, on a branch prefixed with the
    change's Commitizen type and never a todo's branch
-   (`general/policy/commits`).
+   (`general/policy/commits`). Prepare or reuse that isolated checkout through
+   the configured operation below, supplying the project, branch, fetched base
+   and continuing task. Confirm its repository, branch and head in the runtime's
+   returned working context before authoring.
+
+   <!-- @config: runtime.prepare_workspace -->
+
 2. **Author and verify.** Make the change there and run the checks the
    repository's own instructions name, `instrukt docs validate` for snippets
    included.

@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::_source::Committed;
 use super::_units::{RepositoryUnits, source_digest};
 use crate::docs::{Corpus, DocDomain, Scope, Snippet, Visibility, published_destination};
 use crate::ids::{DomainName, ProjectSlug};
-use crate::index::{GlobalIndex, IndexEntry, IndexParameter, IndexScope, ThirdPartyEntry};
+use crate::index::{GlobalIndex, IndexEntry, IndexParameter, IndexScope};
 
 /// Why the patch refused a project's contribution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,13 +55,12 @@ pub(super) struct Contribution {
     /// The domains the project publishes.
     pub domains: Vec<DomainName>,
     pub snippets: Vec<IndexEntry>,
-    pub third_party: Vec<ThirdPartyEntry>,
 }
 
 impl Contribution {
     /// The entries of `corpus`: one global entry per snippet of a domain in
-    /// `domains`, one project entry per project snippet and one entry per
-    /// third-party doc. Every path is relative to the published docs store.
+    /// `domains` and one project entry per project snippet. Every path is
+    /// relative to the published docs store.
     pub(super) fn of(project: &ProjectSlug, corpus: &Corpus, domains: &[DomainName]) -> Self {
         let mut snippets: Vec<IndexEntry> = corpus
             .snippets()
@@ -69,28 +68,10 @@ impl Contribution {
             .filter_map(|snippet| entry(project, snippet, domains))
             .collect();
         snippets.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut third_party: Vec<ThirdPartyEntry> = corpus
-            .third_party()
-            .iter()
-            .map(|doc| {
-                let path = doc.path().strip_prefix("docs").unwrap_or(doc.path());
-                ThirdPartyEntry {
-                    id: doc.id().clone(),
-                    description: doc
-                        .description()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| fallback_description(doc.body(), doc.path())),
-                    path: path.to_path_buf(),
-                    source_project: project.clone(),
-                }
-            })
-            .collect();
-        third_party.sort_by(|a, b| a.id.cmp(&b.id));
         Self {
             project: project.clone(),
             domains: domains.to_vec(),
             snippets,
-            third_party,
         }
     }
 }
@@ -180,19 +161,6 @@ fn entry(project: &ProjectSlug, snippet: &Snippet, domains: &[DomainName]) -> Op
     })
 }
 
-/// A third-party doc without a `description`: its first H1, else its file
-/// name.
-fn fallback_description(body: &str, path: &Path) -> String {
-    body.lines()
-        .find_map(|line| line.strip_prefix("# "))
-        .map(|title| title.trim().to_owned())
-        .unwrap_or_else(|| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
-}
-
 /// Applies `contribution` to `index`: every entry its project owns is
 /// dropped, the new entries are checked against those that remain and
 /// added; other projects' entries are carried over unchanged. `owners`
@@ -228,26 +196,11 @@ pub(super) fn patch(
         .filter(|e| &e.source_project != project)
         .cloned()
         .collect();
-    let mut third_party: Vec<ThirdPartyEntry> = index
-        .third_party
-        .iter()
-        .filter(|e| &e.source_project != project)
-        .cloned()
-        .collect();
     let held: BTreeMap<&str, &ProjectSlug> = snippets
         .iter()
         .map(|e| (e.id.as_str(), &e.source_project))
-        .chain(
-            third_party
-                .iter()
-                .map(|e| (e.id.as_str(), &e.source_project)),
-        )
         .collect();
-    let new_ids = contribution
-        .snippets
-        .iter()
-        .map(|e| e.id.as_str())
-        .chain(contribution.third_party.iter().map(|e| e.id.as_str()));
+    let new_ids = contribution.snippets.iter().map(|e| e.id.as_str());
     for id in new_ids {
         if let Some(owner) = held.get(id) {
             return Err(Claim::DuplicateId {
@@ -257,12 +210,9 @@ pub(super) fn patch(
         }
     }
     snippets.extend(contribution.snippets.iter().cloned());
-    third_party.extend(contribution.third_party.iter().cloned());
     snippets.sort_by(|a, b| a.id.cmp(&b.id));
-    third_party.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(GlobalIndex {
         snippets,
-        third_party,
         ..GlobalIndex::default()
     })
 }
@@ -396,7 +346,6 @@ mod tests {
             project: slug(project),
             domains: domains.iter().map(|d| domain(d)).collect(),
             snippets: ids.iter().map(|id| entry(id, project)).collect(),
-            third_party: Vec::new(),
         }
     }
 

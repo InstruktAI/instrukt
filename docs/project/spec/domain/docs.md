@@ -62,19 +62,9 @@ through their description.
 `general` is a position with the same model; it is addressed like a domain
 wherever a domain name is accepted.
 
-<!-- planned-change:project-third-party-and-global-research -->
 **Reserved name**
 : `general` and `project`. No domain may carry either; a folder
 `docs/domain/general/` or `docs/domain/project/` is refused, naming the rule.
-`third-party` keeps its existing special case: it is not a domain, its
-published tree `~/.instrukt/docs/third-party/` is unchanged, and no domain may
-be called `third-party` either.
-<!-- change:project-third-party-and-global-research -->
-**Reserved name**
-: `general`, `project` and `third-party`. No domain may carry any of them; a
-folder `docs/domain/general/`, `docs/domain/project/` or
-`docs/domain/third-party/` is refused, naming the rule.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 **Position index**
 : A position's `index.yaml`: which of its snippets are rendered in full
@@ -125,18 +115,6 @@ by its repository-relative path.
 in-process when the snippet is read, with the value placed where the directive
 stood. The snippet format has no directive that runs a command or includes
 another file.
-
-<!-- planned-change:project-third-party-and-global-research -->
-**Third-party doc**
-: Curated external documentation under `docs/third-party/`, indexed apart from
-taxonomy snippets, never a required read.
-<!-- change:project-third-party-and-global-research -->
-**Third-party doc**
-: Strictly project-level curated external documentation under
-`docs/third-party/`, published per project to
-`~/.instrukt/docs/project/<slug>/third-party/…`, indexed apart from taxonomy
-snippets as unique per `(source_project, id)`, and never a required read.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 **Pending snippet**
 : A snippet carrying `delivered_by`: intended state not yet delivered.
@@ -192,7 +170,7 @@ recorded by publication.
 
 - **Owns** — the snippet model (positions, identity derivation, the domain
   definition and reserved names, taxonomy, frontmatter fields and where each
-  is allowed, sections, the reference form, third-party doc shape);
+  is allowed, sections, the reference form);
   the position index model, its keys per position, findings and notices; the
   root rules, the position schema chain and the effective schema; structural
   validation, its findings and notices, including the required-reads hygiene
@@ -210,25 +188,14 @@ recorded by publication.
   cases from feature specs and their heading levels (specs); whether a todo
   slug names an existing todo (work, when the `todos` module is on); deciding
   when publication runs (repository).
-<!-- planned-change:project-third-party-and-global-research -->
 - **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
   `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
-  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
+  [--target <slug>] [--project <slug>]`; `instrukt docs get
   <id…> [--closure] [--target <slug>]`; `instrukt docs get --domain <x>`;
   `instrukt docs schema <folder>`; the snippet model as stated in
   `general/spec/snippet-authoring-schema`, the position index model and the
   listing-line shape, which publication relies on to derive index entries and
   render agent files.
-<!-- change:project-third-party-and-global-research -->
-- **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
-  `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
-  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
-  <id…> [--closure] [--target <slug>] [--project <slug>]`; `instrukt docs get
-  --domain <x>`; `instrukt docs schema <folder>`; the snippet model as stated in
-  `general/spec/snippet-authoring-schema`, the position index model and the
-  listing-line shape, which publication relies on to derive index entries and
-  render agent files.
-<!-- /planned-change:project-third-party-and-global-research -->
 - **Allowed dependencies** — publication (reads the home it writes and the
   published commit it records, and asks whether a repository's
   `docs/index.yaml` is its company index, which validation leaves to
@@ -243,10 +210,9 @@ recorded by publication.
 A company repository's `docs/` folder is the company's knowledge, not
 documentation positions. Validation asks publication whether the repository
 it validates is a company's (`project/instrukt/spec/domain/publication`);
-in one, it reads no file under `docs/` as a snippet, a position index or a
-third-party doc, places none of them and reports no finding or notice on
-them. The company's index and documents are judged by publication's company
-rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+in one, it reads no file under `docs/` as a snippet or a position index,
+places none of them and reports no finding or notice on them. The company's
+index and documents are judged by publication's company rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 In every other repository a `docs/index.yaml` stays a misplaced index, as
 `project/instrukt/spec/feature/docs/position-index` states.
 
@@ -256,16 +222,6 @@ their currency and their structural rules are publication's
 every position, and docs' walks skip it as they skip every folder whose
 name begins with an underscore, so a unit is never a snippet, never an
 index or schema file, and never a finding of validation.
-
-<!-- planned:project-third-party-and-global-research -->
-Project-scoped third-party listing (`instrukt docs index --third-party
-[--project <slug>]`) and reading (`instrukt docs get <id…> [--project <slug>]`)
-follow `project/instrukt/spec/feature/docs/progressive-retrieval`. When
-`--project <slug>` is passed to `instrukt docs get`, it scopes `third-party/…`
-resolution to `<slug>` alone; `@config` directives continue to resolve through
-configuration against the caller's working-directory project layer (or the
-global layer when invoked outside a project).
-<!-- /planned:project-third-party-and-global-research -->
 
 ## Canonical fields
 
@@ -325,32 +281,6 @@ global layer when invoked outside a project).
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; once present in a project, the
   project's own and never rewritten by instrukt.
-
-#### Third-party doc (aggregate)
-
-<!-- planned-change:project-third-party-and-global-research -->
-- **Root:** Third-party doc.
-- **Invariants:** authors only `description`; its `## Sources` are web URLs or
-  identifiers of a documentation service; never a required read.
-- **Identifier:** derived from its path below the third-party root.
-- **Lifecycle:** authored and curated in a repository; published with it.
-<!-- change:project-third-party-and-global-research -->
-- **Root:** Third-party doc.
-- **Invariants:**
-  - Strictly project-level: always published and presented with
-    `scope: project` and `project: <slug>`.
-  - Authors only `description`; its `## Sources` are web URLs or identifiers of
-    a documentation service; never a required read.
-  - `source:` header provenance derives from `<checkout>/docs/<id>.md` using
-    the entry's canonical id, while body reads resolve the entry's published
-    path confined under the home's published docs root so retrieval carries zero
-    schema-version or flat-path fallback logic.
-- **Identifier:** `(source_project, third-party/<party>/<doc>)`, derived from
-  the owning project's slug and the file's path below `docs/third-party/`.
-- **Lifecycle:** authored and curated in a project repository; published under
-  `~/.instrukt/docs/project/<slug>/third-party/…` by publication
-  (`project/instrukt/spec/domain/publication`).
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Published subscription declarations
 
