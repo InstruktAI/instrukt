@@ -306,8 +306,13 @@ upgrades, and read-only inspection of an older database keeps them visible
 without modifying the database on disk. Every work, runner, and conversation row
 in the remaining tables is kept.
 
+Version 44 adds `agent_execution_capacity` (Agent capacity), initially empty.
+Snapshot-derived and manual restrictions remain in their existing tables.
+
 <!-- planned:thin-live-runtime-boundary -->
-Version 44 moves company conversations to unconditional explicit frontstage and
+Version 45 ensures the execution-capacity table exists for databases created
+by the prepared frontstage schema, preserving any retained capacity rows, and
+moves company conversations to unconditional explicit frontstage and
 live turn correlation:
 
 - `connected_conversations` drops `reply_mode`, `source_identity`, and

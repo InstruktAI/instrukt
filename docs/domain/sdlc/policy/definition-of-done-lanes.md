@@ -36,7 +36,10 @@ approved intent enlarges the horizon and is invalid
 not reallocate ownership); a genuine intent gap is reported as an investigation
 lead, never encoded as a blocking demand.
 
-Lanes run in parallel, each in its own native subagent, under `sdlc/procedure/lifecycle/review`. Each lane produces findings with severity levels.
+Investigator assignment, grouping and dispatch follow
+`sdlc/procedure/lifecycle/review`. Each lane retains its own applicability,
+proof obligations and reported findings or clean-pass evidence when it shares
+an investigator.
 
 A project-scope testing ruling (for example a test moratorium) supersedes the
 tests lane and every per-criterion named-test demand in Scope verification for
@@ -729,9 +732,9 @@ own trigger below, additionally flag the coherence anti-patterns
    on another computer" variant whose `Then` clauses, read without actor and
    surface words, assert outcomes another context's spec decides
    (`general/policy/snippet-value-contract`: an outcome another context decides is
-   cited, not restated). Open the
-   owning context's spec — live, and pending via
-   `instrukt docs get <id> --target <slug>`; an owner that is pending still
+   cited, not restated). Read the
+   owning context's spec — both live and, when pending, its
+   `--target <slug>` view; an owner that is pending still
    exists — and apply the test: delete each `Then` clause the owner decides;
    what remains is this context's rule or nothing. The closure is removal (a
    live id retires per `sdlc/procedure/feature-spec-authoring`; a pending
@@ -917,6 +920,13 @@ exception for when delivery is already correct and only the trailing record is
 wrong about it, not a general softening of root-cause rigor.
 
 ## Rationale
+
+Separate investigators protect focused attention. Related questions can share
+an investigation without repeating its source discovery: error handling and
+logging overlap in failure propagation and diagnostic evidence, while logging
+also covers ordinary operations. Grouping gives up a separate investigator for
+each constituent lane; bounded shared reasoning and distinct lane evidence
+preserve inspectable coverage without claiming the same independent attention.
 
 The lanes were embedded in the build-review procedure and re-described in the
 plan reviewer, so two reviewers shared one copy and a third forked it — the lane

@@ -1938,7 +1938,7 @@ mod tests {
     }
 
     #[test]
-    fn version_44_migrates_v43_conversations_rollover_flags_and_turn1_dispatch_keys() {
+    fn version_45_migrates_v43_conversations_rollover_flags_and_turn1_dispatch_keys() {
         let mut conn = Connection::open_in_memory().unwrap();
         for migration in _schema::MIGRATIONS.iter().take(43) {
             let tx = conn.transaction().unwrap();
@@ -2081,12 +2081,102 @@ mod tests {
             .unwrap();
         assert_eq!(source_msg, None);
 
-        // Re-running v44 is idempotent.
+        // Re-running the forward step is idempotent.
         let tx = conn.transaction().unwrap();
-        if let Some(_schema::Migration::Step(step)) = _schema::MIGRATIONS.get(43) {
-            step(&tx).unwrap();
-        }
+        let _schema::Migration::Step(step) = _schema::MIGRATIONS[44] else {
+            panic!("frontstage migration must be a forward step");
+        };
+        step(&tx).unwrap();
         tx.commit().unwrap();
+    }
+
+    #[test]
+    fn version_45_keeps_main_v44_capacity_and_migrates_company_turns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_store(
+            &mut conn,
+            &Store {
+                migrations: &_schema::MIGRATIONS[..44],
+                file: PathBuf::from(":memory:"),
+                ..Store::state(&Home::at_user_home(PathBuf::from("/")))
+            },
+            Image::Memory,
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("state_db/fixtures/state-v43.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO agent_execution_capacity(runtime,instance,model,run_id,event_at,status_until,reason)
+             VALUES('t3','codex','model','quota-run','2026-11-28T14:00:00Z','2026-11-29T14:00:00Z','quota');"
+        ).unwrap();
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        let capacity: (String, String) = conn
+            .query_row(
+                "SELECT run_id,status_until FROM agent_execution_capacity",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            capacity,
+            ("quota-run".into(), "2026-11-29T14:00:00Z".into())
+        );
+        let turn: (bool, String) = conn.query_row(
+            "SELECT c.needs_explicit_rollover,m.dispatch_command_id FROM connected_conversations c
+             JOIN conversation_messages m ON m.company=c.company AND m.connector=c.connector AND m.conversation=c.conversation
+             WHERE c.semantic_key='k:live' AND m.message='m-live'",
+            [], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).unwrap();
+        assert_eq!(turn, (true, "cmd-live-start".into()));
+    }
+
+    #[test]
+    fn version_45_brings_prepared_v44_forward_without_resetting_turns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_store(
+            &mut conn,
+            &Store {
+                migrations: &_schema::MIGRATIONS[..43],
+                file: PathBuf::from(":memory:"),
+                ..Store::state(&Home::at_user_home(PathBuf::from("/")))
+            },
+            Image::Memory,
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("state_db/fixtures/state-v43.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("state_db/fixtures/state-v44-frontstage.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "UPDATE conversation_messages SET observed_run_id='active-run',turn_started_at='2026-11-28T14:00:00Z'
+             WHERE message='m-live';
+             UPDATE conversation_answers SET source_message='m-exp' WHERE turn='reply:abc';"
+        ).unwrap();
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        let capacity_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM agent_execution_capacity", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(capacity_rows, 0);
+        let turn: (String, String) = conn.query_row(
+            "SELECT observed_run_id,dispatch_command_id FROM conversation_messages WHERE message='m-live'",
+            [], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).unwrap();
+        assert_eq!(turn, ("active-run".into(), "cmd-live-start".into()));
+        let source: String = conn
+            .query_row(
+                "SELECT source_message FROM conversation_answers WHERE turn='reply:abc'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(source, "m-exp");
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            schema_version()
+        );
     }
 
     #[test]

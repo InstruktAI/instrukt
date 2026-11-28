@@ -12,10 +12,10 @@ use jiff::Timestamp;
 
 use crate::cold_text::ColdTextSource;
 use crate::{
-    ArchiveOutcome, AssignmentEvidence, Capability, Conversation, DeliveryRealization,
-    DispatchError, ExecutionRootMode, ExecutionRootStatus, FinishedThread, InputObservation,
-    NativeDiagnostic, ObservedSnapshot, ProviderSnapshot, RuntimeError, RuntimeStart,
-    SelectionOperation, SendEvidence, Thread, diagnose,
+    ArchiveOutcome, AssignmentEvidence, Capability, CapacityOutcome, Conversation,
+    DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus, FinishedThread,
+    InputObservation, NativeDiagnostic, ObservedSnapshot, ProviderSnapshot, RuntimeError,
+    RuntimeStart, SelectionOperation, SendEvidence, Thread, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -43,6 +43,14 @@ pub trait Archive: Send + Sync {
 /// Runtime-neutral live spine and optional capability accessors.
 pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
     fn runtime_name(&self) -> &'static str;
+
+    /// The latest run's normalized capacity evidence, when the runtime reports it.
+    fn capacity_outcome(
+        &self,
+        _session: &SessionRef,
+    ) -> Result<Option<CapacityOutcome>, RuntimeError> {
+        Ok(None)
+    }
 
     fn cold_text_source(
         &self,

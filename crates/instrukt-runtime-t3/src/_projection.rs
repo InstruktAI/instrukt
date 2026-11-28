@@ -60,7 +60,7 @@ impl ThreadStatus {
 /// Native run lifecycle, distinct from the thread's coarse status vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum RunStatus {
+pub(crate) enum RunStatus {
     Preparing,
     Queued,
     Starting,
