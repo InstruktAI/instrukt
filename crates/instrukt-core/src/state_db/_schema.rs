@@ -54,17 +54,28 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     Step(v41),
     Sql(V42),
     Step(v43),
-    Step(v44),
+    Sql(V44),
+    Step(v45),
 ];
 
-/// Version 44: unconditional explicit frontstage and live turn correlation
-/// (`state-database`, Version 44). Drops live-source and `turn_output` columns,
+/// Version 44: execution-derived capacity survives quota snapshot refreshes.
+const V44: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_execution_capacity (
+ runtime TEXT NOT NULL, instance TEXT NOT NULL, model TEXT NOT NULL,
+ run_id TEXT NOT NULL, event_at TEXT NOT NULL, status_until TEXT, reason TEXT,
+ PRIMARY KEY(runtime,instance,model)
+);
+"#;
+
+/// Version 45: unconditional explicit frontstage and live turn correlation
+/// (`state-database`, Version 45). Drops live-source and `turn_output` columns,
 /// marks live and crash-window `turn_output` bindings for one-time demand-driven
 /// explicit-frontstage rollover, clears cached opening requests on unstarted
 /// `turn_output` bindings, adds live turn-correlation and terminal-error columns
 /// on `conversation_messages` with `dispatch_command_id` backfill from
 /// `runtime_bindings.start_key`, and adds `conversation_answers.source_message`.
-fn v44(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+fn v45(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(V44)?;
     let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
         tx.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),

@@ -315,6 +315,14 @@ impl Archive for T3 {
 }
 
 impl RuntimeAdapter for T3 {
+    fn capacity_outcome(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Option<instrukt_runtime::CapacityOutcome>, RuntimeError> {
+        let value = self.fetch_projection(session, self.default_read_timeout())?;
+        crate::_t3_capacity::outcome(value, session)
+    }
+
     fn runtime_name(&self) -> &'static str {
         crate::T3_DECLARATION.name
     }

@@ -438,6 +438,22 @@ pub struct UsageWindow {
     pub model_family: Option<String>,
 }
 
+/// Capacity evidence from an actual run, attributed to its execution selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapacityOutcome {
+    pub run: String,
+    pub instance: ProviderInstanceId,
+    pub model: String,
+    /// Failure event time, or the start of a run confirmed successful.
+    pub at: jiff::Timestamp,
+    pub result: CapacityResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapacityResult {
+    Succeeded,
+    QuotaExhausted { resets_at: Option<jiff::Timestamp> },
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionOperation {
     ThreadStart,

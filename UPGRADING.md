@@ -15,12 +15,15 @@ retention (`thread-retention`) remain on T3's internal database.
     retiring `connectors.<name>.reply_mode` (both `turn_output` and `explicit`
     entries are stripped cleanly; new declarations setting `reply_mode` are
     refused as an unknown key).
-  - `state/instrukt.db` migrates automatically from schema `v43` to `v44`,
+  - `state/instrukt.db` migrates automatically from schema `v43` or `v44` to `v45`,
+    retaining execution-derived quota capacity from accepted `v44` installations,
     dropping legacy `connected_conversations.{source_identity, position_json, reply_mode}`
     and `conversation_messages.turn_update`, adding live turn-correlation
     columns (`observed_run_id`, `turn_started_at`, `terminal_error_queued_at`),
     `conversation_answers.source_message`, and marking pre-upgrade
     `turn_output` bindings with `connected_conversations.needs_explicit_rollover = 1`.
+    The forward step also accepts the prepared frontstage `v44` layout,
+    adding its missing execution-capacity table without resetting company state.
 - **Universal explicit frontstage and curated status:**
   - Every company connector and role now replies exclusively via
     `instrukt company reply [--conversation <id>] --text <text>` (persisted in

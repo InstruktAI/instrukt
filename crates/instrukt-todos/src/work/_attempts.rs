@@ -234,7 +234,7 @@ fn native_selection(
     let adapter = s
         .work
         .runtimes()
-        .adapter(runtime.name(), s.work.env())
+        .adapter(runtime.name, s.work.env())
         .map_err(|e| WorkError::refused(e.to_string()))?;
     Ok(selection.map(|selection| adapter.native_selection(&selection)))
 }
@@ -725,6 +725,13 @@ impl Work {
                 }
                 let encoded =
                     serde_json::to_string(e).map_err(|e| WorkError::refused(e.to_string()))?;
+                instrukt_runner::sessions::Sessions::new(
+                    self.home(),
+                    &s.config,
+                    self.env(),
+                    self.runtimes(),
+                )
+                .record_capacity(&e.session);
                 if binding.attempt.released_at.is_some() {
                     if binding.attempt.failure_workspace.as_deref() != Some(&encoded)
                         || binding.attempt.failure_reason.as_deref() != Some(reason)

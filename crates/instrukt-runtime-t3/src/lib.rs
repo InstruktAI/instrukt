@@ -2,6 +2,7 @@
 mod _factory;
 mod _projection;
 mod _t3;
+mod _t3_capacity;
 mod _t3_conversations;
 mod _t3_diagnostics;
 mod _t3_fingerprint;
