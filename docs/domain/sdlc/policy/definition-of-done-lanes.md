@@ -586,6 +586,18 @@ pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because
 delivery touches it.
 
+**Skill-body boundary check.** When the diff changes a body selected for skill
+publication, its selection, or its export/reference-handling contract, apply
+the self-contained reference boundary in
+`general/policy/referencing-doc-snippets`. Inspect the source body's selected
+documents and transitive prerequisites as well as the intended skill content;
+judge whether the reader has the specialised knowledge needed to execute the
+instructions. An outside prerequisite or a rendering that conceals its absence
+is **Important**. Report the affected body and closure evidence. For a body
+excluded from skill publication, record this additional check as `N/A` and
+retain the ordinary local reference checks. Structural checks cover declared
+references; prose completeness is reviewer judgment in this lane.
+
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
 outcome or necessary invariant at its actual owner, together with affected
