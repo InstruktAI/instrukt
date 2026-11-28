@@ -83,6 +83,7 @@ the sync of the project that owns `docs/general/` writes them whole
 In a repository whose working tree holds `docs/general/` or any
 `docs/domain/<x>/`, init reports, before anything is published:
 
+<!-- planned-change:project-third-party-and-global-research -->
 - each position the repository's first sync will claim — `general` and each
   domain by name — and, for each, whether it is free, already owned by this
   repository, or owned by another project on this computer (naming that
@@ -93,6 +94,18 @@ In a repository whose working tree holds `docs/general/` or any
   runtimes the selected runtime reports as configured, each file it will
   write, whatever that file holds now
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+<!-- change:project-third-party-and-global-research -->
+- each position the repository's first sync will claim — `general` and each
+  domain by name — and, for each, whether it is free, already owned by this
+  repository, or owned by another project on this computer (naming that
+  owner, since the sync would be refused);
+- each `docs/domain/general/`, `docs/domain/project/`, or
+  `docs/domain/third-party/`, as refused because the names are reserved;
+- whether the sync will write the global agent files and, for the agent
+  runtimes the selected runtime reports as configured, each file it will
+  write, whatever that file holds now
+  (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+<!-- /planned-change:project-third-party-and-global-research -->
 
 The report claims nothing and writes nothing; ownership is taken by the sync
 (`project/instrukt/spec/feature/publication/project-publication`).

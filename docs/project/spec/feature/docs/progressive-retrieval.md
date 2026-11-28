@@ -175,9 +175,6 @@ IDs reports each of them.
 
 <!-- planned-change:project-third-party-and-global-research -->
 `--closure` takes exactly one snippet id, delivered, and no `--target`. A
-<!-- change:project-third-party-and-global-research -->
-`--closure` takes exactly one snippet id, delivered, no `--target`, and no `--project`. A
-<!-- /planned-change:project-third-party-and-global-research -->
 closure request naming several ids, or a third-party doc, is refused with an
 error saying a closure is read for exactly one snippet. It renders the
 snippet, every transitive required read once, and, for each bare-domain read,
@@ -189,6 +186,20 @@ For a procedure carrying root frontmatter (`role`, `subscriptions` or
 resolves to no readable published snippet, or names a domain without an
 `index.yaml` refuses the closure, naming it. For any other snippet such a read
 is left out. Triggered-procedure listing lines direct to this form.
+<!-- change:project-third-party-and-global-research -->
+`--closure` takes exactly one snippet id, delivered, no `--target`, and no
+`--project`. A closure request naming several ids, or a third-party doc, is
+refused with an error saying a closure is read for exactly one snippet. It
+renders the snippet, every transitive required read once, and, for each
+bare-domain read, that domain's `expanded` set with its own closure, listing
+the included ids in its header; a domain read is listed by its domain name.
+Transitive reads are listed depth-first in declaration order, each once, at its
+first occurrence. For a procedure carrying root frontmatter (`role`,
+`subscriptions` or `activation_trigger`), a required read that is pending,
+resolves to no readable published snippet, or names a domain without an
+`index.yaml` refuses the closure, naming it. For any other snippet such a read
+is left out. Triggered-procedure listing lines direct to this form.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Domain read
 
