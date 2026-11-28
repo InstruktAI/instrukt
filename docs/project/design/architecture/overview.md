@@ -214,12 +214,21 @@ identity: both converge by name
 A project carries `instrukt.yaml` (the project layer) and documentation in
 three positions:
 
+<!-- planned-change:compressed-unit-scope-config -->
 ```
 docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
 docs/_compressed/   no position: one compressed unit per source an entrypoint holds in full, at the source's path relative to docs/
 ```
+<!-- change:compressed-unit-scope-config -->
+```
+docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
+docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
+docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
+docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope (and each expanded company document), at the source's path relative to docs/
+```
+<!-- /planned-change:compressed-unit-scope-config -->
 
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
 publish it; one project owns each on a computer, and `general`, `project` and
@@ -251,6 +260,7 @@ configured value it could not resolve, `docs schema` with findings, a
 after its output, exit status 1; its line points at what that output holds
 in the mode it was asked for, text or JSON.
 
+<!-- planned-change:compressed-unit-scope-config -->
 A command whose job is to report findings keeps its report as its output
 and adds no line: its exit status says there are findings. `config
 validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
@@ -258,6 +268,19 @@ validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
 coverage --check` exit 1 with findings; `docs units` exits 3 when it names
 only stale, missing or orphaned compressed units, and 0 when there is
 nothing to compress; `status` exits 0 whatever its
+<!-- change:compressed-unit-scope-config -->
+A command whose job is to report findings keeps its report as its output
+and adds no line: its exit status says there are findings. `config
+validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
+`docs plugin --validate`, `docs units`, `docs budget`, `install --check` and
+`specs coverage --check` exit 1 with findings; `docs units` exits 3 when it
+names only stale, missing or orphaned compressed units, and 0 when there is
+nothing to compress; `docs budget` is read-only, repository-local, untraced,
+and mapped to `docs-read`, exiting 0 when every checked capped runtime
+entrypoint fits within its declared cap (or none apply) and no finding is
+reported, and 1 when any finding or cap overrun is reported; `status` exits 0
+whatever its
+<!-- /planned-change:compressed-unit-scope-config -->
 report says once every part was read, and 1 when a part could not be read
 (`project/instrukt/spec/feature/publication/instrukt-status`); `specs reserve`
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
@@ -360,6 +383,7 @@ flowchart LR
 
 ### Compress
 
+<!-- planned-change:compressed-unit-scope-config -->
 ```mermaid
 flowchart LR
   A[prose change merged to main] --> B[renderings hold that source in prose]
@@ -399,6 +423,64 @@ instructions from the selected runtime entry; the agent carries them out in its
 own conversation. The compiled adapter acts for instrukt without an agent, or
 for an explicitly missing native capability. No snippet runs a command. Authoring reads and edits the source file;
 `docs get` is for knowledge.
+<!-- change:compressed-unit-scope-config -->
+```mermaid
+flowchart LR
+  A["prose change merged to main"] --> B["renderings hold that source in prose"]
+  A --> C["post-merge automation of the repository"]
+  C --> D["instrukt docs units --json in a fresh clone"]
+  D -- exit 0 --> BGT["instrukt docs budget in checkout"]
+  D -- exit 3 or 1 --> E["author writes lossless units, removes orphans; independent side-by-side fidelity review until clean"]
+  E --> F["instrukt docs units, then instrukt docs render"]
+  F --> G["commit lossless units and AGENTS.md to main"]
+  G --> H["sync publishes units; entrypoints and domain reads hold in-scope sources compressed"]
+  G --> BGT
+  BGT -- exit 0 --> Z["within declared runtime caps"]
+  BGT -- exit 1 --> R["red check: trim index.yaml selection or prose; never squeeze units"]
+```
+
+instrukt is the mechanical half of this loop and the repository's automation
+the intelligent half. instrukt decides each position's in-scope sources from
+its `index.yaml` `compression` scope, decides each unit's state and structural
+admissibility from the checkout alone, renders entrypoints and domain reads
+through one unified unit-substitution contract with per-source prose fallback,
+and tells the automation, with a distinct no-op outcome, exactly which units to
+write. Budget enforcement runs strictly after lossless units are committed, via
+the separate read-only offline `instrukt docs budget` command — sharing the
+same global-file rendering and framing pipeline over the checkout tree with
+offline defaults-only configuration (`global = None`, empty environment) — so
+runtime-cap overruns mark the pipeline red without blocking lossless unit
+publication or incentivizing lossy squeezing. instrukt never starts the
+automation, calls a model or holds a model credential; the automation is
+composed from the repository's shared workflows
+(`project/instrukt/policy/shared-workflows`), and an authoring agent may renew
+a unit in its own change the same way
+(`project/instrukt/spec/feature/publication/compressed-units`). Units live with
+their sources in each repository, so every view a rendering reads — the commit
+sync publishes, the staged index of the `pre-commit` section, the working tree
+of `instrukt docs render`, `instrukt docs units`, and `instrukt docs budget` —
+decides currency from the same committed bytes on every computer.
+
+### Read
+
+`instrukt docs index` shows everything published plus the `docs/project/` docs
+of the project the caller stands in, and `--domain <x>` narrows it to one
+domain; `instrukt docs get <id>` reads a snippet in authoritative full prose
+naming its required reads, `--closure` adds them transitively in full prose,
+each once, and `--domain <x>` renders that domain's `index.yaml`, holding each
+`expanded` baseline source through publication's compressed-unit resolution
+contract (emitting publication's legend once before the first unit, resolving
+session `@config` directives on held bodies, falling back to published prose
+with a `# WARNING:` header on non-fatal home unit findings, and returning full
+prose with no legend when the domain's `compression` scope is `off`). Every
+reference is a snippet id (or a bare domain name in a required read) that the
+CLI resolves; `get` resolves `@config` directives in-process at read time for
+configured values. Agent operations render native instructions from the
+selected runtime entry; the agent carries them out in its own conversation. The
+compiled adapter acts for instrukt without an agent, or for an explicitly
+missing native capability. No snippet runs a command. Authoring reads and edits
+the source file; `docs get` is for knowledge.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 ### Push and map
 

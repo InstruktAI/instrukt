@@ -70,11 +70,21 @@ published tree `~/.instrukt/docs/third-party/` is unchanged, and no domain may
 be called `third-party` either.
 
 **Position index**
+<!-- planned-change:compressed-unit-scope-config -->
 : A position's `index.yaml`: which of its snippets are rendered in full
 (`expanded`), which as one listing line (`listed`), a domain's one-line
 `description`, and in `general`'s alone, which snippets go to one agent CLI
 only (`agents`) (`project/instrukt/spec/feature/docs/position-index`).
 Not to be confused with the generated global index.
+<!-- change:compressed-unit-scope-config -->
+: A position's `index.yaml`: which of its snippets are rendered in full
+(`expanded`), which as one listing line (`listed`), an optional `compression`
+scope from publication's vocabulary (`project/instrukt/spec/domain/publication`),
+a domain's one-line `description`, and in `general`'s alone, which snippets go
+to one agent CLI only (`agents`)
+(`project/instrukt/spec/feature/docs/position-index`).
+Not to be confused with the generated global index.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 **Listing line**
 : The one line that stands for a snippet wherever a rendering lists rather
@@ -203,6 +213,7 @@ recorded by publication.
   `general/spec/snippet-authoring-schema`, the position index model and the
   listing-line shape, which publication relies on to derive index entries and
   render agent files.
+<!-- planned-change:compressed-unit-scope-config -->
 - **Allowed dependencies** — publication (reads the home it writes and the
   published commit it records, and asks whether a repository's
   `docs/index.yaml` is its company index, which validation leaves to
@@ -211,6 +222,19 @@ recorded by publication.
   interface core declares and the CLI wires only when `todos` is enabled);
   workflow (declared flavor roles through a core-declared lookup interface
   wired by the CLI when `todos` is enabled).
+<!-- change:compressed-unit-scope-config -->
+- **Allowed dependencies** — publication (reads the home it writes and the
+  published commit it records, asks whether a repository's `docs/index.yaml`
+  is its company index, validates position-index `compression` values against
+  publication's published compression-scope vocabulary without redefining its
+  values or selection semantics, and consumes publication's domain-read
+  compressed-unit resolution contract and legend in `instrukt docs get
+  --domain <x>`); configuration (the `project` slug, and the in-process
+  resolution of `@config` paths); work (todo-slug existence through an
+  interface core declares and the CLI wires only when `todos` is enabled);
+  workflow (declared flavor roles through a core-declared lookup interface
+  wired by the CLI when `todos` is enabled).
+<!-- /planned-change:compressed-unit-scope-config -->
 - **Implementation roots** — the docs module of the `instrukt-core` crate;
   its module layout is set by the architecture design.
 
@@ -265,6 +289,7 @@ index or schema file, and never a finding of validation.
 #### Position index (aggregate)
 
 - **Root:** the `index.yaml` at a position's root.
+<!-- planned-change:compressed-unit-scope-config -->
 - **Contains:** `expanded` and `listed` id lists; a domain's `description`;
   `general`'s `agents` map.
 - **Invariants:**
@@ -273,6 +298,18 @@ index or schema file, and never a finding of validation.
     index included.
   - No `listed` id is already in the closure of `expanded`.
   - One per position; never nested.
+<!-- change:compressed-unit-scope-config -->
+- **Contains:** `expanded` and `listed` id lists; optional `compression`
+  scope; a domain's `description`; `general`'s `agents` map.
+- **Invariants:**
+  - Only the keys allowed at its position appear.
+  - `compression`, when present, is a value from publication's published
+    compression-scope vocabulary (`project/instrukt/spec/domain/publication`).
+  - Every id it names is a delivered snippet of its own position, `general`'s
+    index included.
+  - No `listed` id is already in the closure of `expanded`.
+  - One per position; never nested.
+<!-- /planned-change:compressed-unit-scope-config -->
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; absent for a domain that chooses
   no rendering, which is a notice.
@@ -360,10 +397,23 @@ This context emits no events.
 - **Runner** — customer / supplier: docs supplies procedures and their event
   subscriptions.
 
+<!-- planned-change:compressed-unit-scope-config -->
 For compressed units, docs supplies publication a source's current-contract
 body, its `@config` directives and its reference forms, which publication
 digests and compares with a unit's
 (`project/instrukt/spec/domain/publication`).
+<!-- change:compressed-unit-scope-config -->
+For compressed units, docs supplies publication a source's current-contract
+body, its `@config` directives, its reference forms, and `render_unit_body`
+through docs' read pipeline (`Values::read`, `Values::publish`,
+`Values::committed`, and `Values::offline` with empty environment);
+publication supplies docs its published compression-scope vocabulary for
+position-index parsing and validation, and its home-side domain-read unit
+resolution contract (returning held unit bodies, legend when holding units,
+and non-fatal home unit findings surfaced by `instrukt docs get --domain <x>`
+as `# WARNING:` header lines without failing the read)
+(`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:compressed-unit-scope-config -->
 
 ## Known caveats
 
