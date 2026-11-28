@@ -103,7 +103,6 @@ everything a forced one did.
   pending ownership; retrieval decides what a reader sees
   (`project/instrukt/spec/domain/docs`).
 
-<!-- planned:project-third-party-and-global-research -->
 ### Collection retirement
 
 Publication produces no dedicated third-party document bodies or collection
@@ -111,10 +110,9 @@ index entries. The supported transition retires obsolete generated collection
 entries and copies from every contributing project, including sibling
 publishers, so historical shared collection state cannot keep refusing
 ordinary publication. Other published positions, entries and claims remain
-intact. Generated-state retirement preserves every project's authored files and reads no
-sibling checkout to remove its source. Retired collection data is not
+intact. Generated-state retirement preserves every project's authored files
+and reads no sibling checkout to remove its source. Retired collection data is not
 republished from an old source tree.
-<!-- /planned:project-third-party-and-global-research -->
 
 ### Subscription entries and index identity
 
@@ -145,19 +143,6 @@ the project's new entries against the entries that remain, adds them, writes
 the result to a temporary file and renames it into place. Entries and claims
 of other projects are carried over unchanged.
 
-<!-- planned-change:project-third-party-and-global-research -->
-| Refusal | Condition | Outcome |
-| --- | --- | --- |
-| Reserved name | a directory `docs/domain/general/`, `docs/domain/project/` or `docs/domain/third-party/` | sync refused, naming the directory and the rule that `general` and `project` are reserved, `third-party` keeps its special case, and no domain may take them |
-| Position owned by another project | `docs/general/`, or a `docs/domain/<x>/`, already claimed on this computer by another project | sync refused, naming the position and its current owner |
-| Duplicate id | a new entry's id is already held by another project's entry | sync refused, naming the id and its owner |
-
-After configuration migration, a refused sync changes no publication output,
-records no published commit, and exits non-zero. A position becomes free to
-claim once its owner's
-sync retracts it. No name is reserved beyond `general` and `project`, besides
-`third-party`'s existing special case, and no claim is curated.
-<!-- change:project-third-party-and-global-research -->
 | Refusal | Condition | Outcome |
 | --- | --- | --- |
 | Reserved name | a directory `docs/domain/general/` or `docs/domain/project/` | sync refused, naming the directory and the rule that `general` and `project` are reserved and no domain may take them |
@@ -169,7 +154,6 @@ records no published commit, and exits non-zero. A position becomes free to
 claim once its owner's
 sync retracts it. No name is reserved beyond `general` and `project`, and no
 claim is curated.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### What publication renders and refuses by
 
@@ -328,7 +312,7 @@ Then publication is refused and names the domain's directory
 And it says that general and project are reserved and no domain may take them
 And the previously published documentation is unchanged
 ```
-<!-- planned:project-third-party-and-global-research -->
+
 ### UC-PUB11: A developer publishes ordinary documentation after collection retirement
 
 ```gherkin
@@ -340,7 +324,6 @@ And historical collection collisions no longer refuse ordinary publication
 And other published documentation remains intact
 And generated-state retirement leaves every project's authored files untouched
 ```
-<!-- /planned:project-third-party-and-global-research -->
 
 ## Known caveats
 
@@ -349,11 +332,6 @@ And generated-state retirement leaves every project's authored files untouched
 - The default branch is the remote's default (`origin/HEAD`); without a
   remote, it is the local repository's current main line as git reports its
   default.
-<!-- planned-change:project-third-party-and-global-research -->
-- Third-party docs are published by their owning project like its positions,
-  with owner-scoped patching.
-<!-- change:project-third-party-and-global-research -->
-<!-- /planned-change:project-third-party-and-global-research -->
 - A sync refuses committed docs with structural validation findings, reports
   the findings, and retains the previous publication.
 

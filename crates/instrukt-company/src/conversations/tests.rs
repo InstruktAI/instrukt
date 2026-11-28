@@ -147,7 +147,6 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
     let index = instrukt_core::index::GlobalIndex {
         schema_version: 3,
         snippets,
-        third_party: Vec::new(),
     };
     let agents = Agents::parse(SHIPPED_AGENTS).unwrap();
     let opened = opening_procedure_for_role(

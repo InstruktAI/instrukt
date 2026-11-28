@@ -47,36 +47,6 @@ IDs reports each of them.
   snippets of the project the caller stands in — the repository containing the
   working directory, matched by the `project` slug its `instrukt.yaml`
   declares. Outside any project the view holds the published positions only.
-<!-- planned-change:project-third-party-and-global-research -->
-- **Filters** (each only narrows):
-
-  | Filter | Effect |
-  | --- | --- |
-  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets and third-party docs drop out; an unknown domain fails non-zero, naming the valid domains |
-  | `--areas <t,…>` | only these taxonomy types |
-  | `--third-party` | adds the third-party docs section |
-  | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`) |
-  | `--project <slug>` | lists only that project's snippets |
-
-- **Source:** a listing that names a position opens with that position's
-  source, read from publication state, which records the publishing checkout
-  per position: the absolute path of the position's folder in the checkout it
-  was published from, the published commit, and the repository's remote URL
-  (`none` when the repository has no remote). `--domain <x>` opens with the
-  source of each named domain (`docs/domain/<x>/`, or `docs/general/` for
-  `general`); `--project <slug>`, and the project section of the default view,
-  opens with the project's source, its `docs/project/` folder in the
-  project's source checkout. This is where the position's snippets are changed;
-  retrieval reads the committed published store, not this source path.
-- **Entry line:** `<id>: <description>`, followed by `(delivered by: <slugs>)`
-  for a pending snippet and `(superseded by: <slugs>)` for a live snippet with
-  pending material. Entries are ordered by taxonomy (principle, concept,
-  policy, procedure, design, spec, adr), then scope, then id.
-- **Shape:** a header naming the available filters, the entries, the
-  third-party section when requested, a closing line directing the caller to
-  `instrukt docs get` with the ids of interest, and a note explaining the
-  pending suffixes and the `--target` view.
-<!-- change:project-third-party-and-global-research -->
 - **Filters** (each only narrows):
 
   | Filter | Effect |
@@ -103,7 +73,6 @@ IDs reports each of them.
 - **Shape:** a header naming the available filters, the entries, a closing
   line directing the caller to `instrukt docs get` with the ids of interest,
   and a note explaining the pending suffixes and the `--target` view.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Pending documentation source
 
@@ -116,25 +85,6 @@ IDs reports each of them.
   id of another project is read from any location; no project flag is needed.
 - An unknown id prints an error naming it and exits non-zero; known ids in the
   same call are not rendered.
-<!-- planned-change:project-third-party-and-global-research -->
-- Each rendered snippet is a header block (id, type, domain, scope,
-  description, source) followed by its body. `source` is the absolute path of
-  the snippet's file in the checkout it was published from (for a project
-  snippet, its file in its project): the file to edit to change it. A
-  third-party doc's header names its source file the same way. The output header lists the required
-  reads that were not loaded and must have been read at least once: a snippet
-  read by its id, a bare-domain read by its domain name with
-  `instrukt docs get --domain <x>`.
-- Required reads are resolved transitively, by id. A project snippet's
-  required reads follow its own project's snippets and published snippets
-  only.
-- A snippet's required reads are listed in the order the snippet declares
-  them.
-- A withheld snippet's required reads are not named.
-- A live snippet with pending material, read without `--target`, is followed
-  by a notice naming the owning slugs and how to read their view.
-- A third-party id renders its body; required-read resolution does not apply.
-<!-- change:project-third-party-and-global-research -->
 - Each rendered snippet is a header block (id, type, domain, scope,
   description, source) followed by its body. `source` is the absolute path of
   the snippet's file in the checkout it was published from (for a project
@@ -150,36 +100,19 @@ IDs reports each of them.
 - A withheld snippet's required reads are not named.
 - A live snippet with pending material, read without `--target`, is followed
   by a notice naming the owning slugs and how to read their view.
-<!-- /planned-change:project-third-party-and-global-research -->
 
-<!-- planned:project-third-party-and-global-research -->
 ### Supported documentation
 
 Listing and reading serve general, domain and project snippets. A dedicated
 third-party document collection is not a discovery or read source. The
-collection-only `--third-party` selector is not offered or accepted. A former collection id
-does not resolve to a curated document and follows ordinary unknown-id
+collection-only `--third-party` selector is not offered or accepted. A former
+collection id does not resolve to a curated document and follows ordinary unknown-id
 handling. Generic snippet listing, project selection on `index`, reads,
 closures, configured-value interpolation and pending documentation retain
 their contracts.
-<!-- /planned:project-third-party-and-global-research -->
 
 ### Closure
 
-<!-- planned-change:project-third-party-and-global-research -->
-`--closure` takes exactly one snippet id, delivered, and no `--target`. A
-closure request naming several ids, or a third-party doc, is refused with an
-error saying a closure is read for exactly one snippet. It renders the
-snippet, every transitive required read once, and, for each bare-domain read,
-that domain's `expanded` set with its own closure, listing the included ids in
-its header; a domain read is listed by its domain name. Transitive reads are
-listed depth-first in declaration order, each once, at its first occurrence.
-For a procedure carrying root frontmatter (`role`, `subscriptions` or
-`activation_trigger`), a required read that is pending,
-resolves to no readable published snippet, or names a domain without an
-`index.yaml` refuses the closure, naming it. For any other snippet such a read
-is left out. Triggered-procedure listing lines direct to this form.
-<!-- change:project-third-party-and-global-research -->
 `--closure` takes exactly one snippet id, delivered, and no `--target`. A
 closure request naming several ids is refused with an error saying a closure
 is read for exactly one snippet. It renders the snippet, every transitive
@@ -192,7 +125,6 @@ For a procedure carrying root frontmatter (`role`, `subscriptions` or
 published snippet, or names a domain without an
 `index.yaml` refuses the closure, naming it. For any other snippet such a read
 is left out. Triggered-procedure listing lines direct to this form.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Domain read
 
@@ -369,7 +301,7 @@ Then references are shown as plain ids and required reads resolve by id, each on
 And the rendered agent instructions carry the same plain-id references
 And other Markdown links and code examples remain as authored
 ```
-<!-- planned:project-third-party-and-global-research -->
+
 ### UC-DR13: An agent reads current documentation without a retired collection
 
 ```gherkin
@@ -380,7 +312,6 @@ Then the listings and reads serve the supported snippets without curated collect
 When the agent requests a former collection identity or its collection-only selector
 Then the request is refused through ordinary unsupported-input handling
 ```
-<!-- /planned:project-third-party-and-global-research -->
 
 ## Known caveats
 

@@ -19,31 +19,6 @@ their wording.
 
 ### A docs repository
 
-<!-- planned-change:project-third-party-and-global-research -->
-- A docs repository is an adopted project whose committed main holds
-  `docs/general/`, one or more `docs/domain/<x>/`, or both. Holding a position
-  is what publishes it; no setting declares it. A domain that defines a
-  workflow carries it in `docs/domain/<x>/workflow/`
-  (`project/instrukt/spec/feature/workflow/workflow-definition`).
-- A domain is a body of knowledge one publisher is the authority on,
-  published as one unit — its own schema, its own index, optionally its own
-  workflow — named after what it is about, never after a category it belongs
-  to. `general` and `project` are reserved and never a domain's name, nor is
-  `third-party`, which keeps its existing special case. Agents
-  find a domain by its `description` and its procedures' activation
-  triggers; there are no tags.
-- A computer obtains a docs repository by cloning it and adopting it. instrukt
-  bundles, downloads and fetches no doctrine; the repository's own sync
-  publishes its positions into `~/.instrukt/docs/`, triggered like any
-  project's.
-- Each domain, and `docs/general/`, has one owner on a computer. A second
-  repository claiming either is refused and the refusal names the current
-  owner (`project/instrukt/spec/feature/publication/project-publication`).
-  Ownership is recorded internally under `~/.instrukt/state/`; no repository
-  authors it.
-- The repository that owns `docs/general/` renders the global agent files
-  (`project/instrukt/spec/feature/publication/agent-entrypoints`).
-<!-- change:project-third-party-and-global-research -->
 - A docs repository is an adopted project whose committed main holds
   `docs/general/`, one or more `docs/domain/<x>/`, or both. Holding a position
   is what publishes it; no setting declares it. A domain that defines a
@@ -66,7 +41,6 @@ their wording.
   authors it.
 - The repository that owns `docs/general/` renders the global agent files
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### What a project takes from a docs repository
 

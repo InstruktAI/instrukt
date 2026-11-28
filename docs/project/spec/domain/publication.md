@@ -32,7 +32,7 @@ A company repository (`project/instrukt/spec/domain/configuration`) is a
 project like any other to publication, except that its documentation is the
 company's knowledge. Its sync reads none of that knowledge as
 documentation: it runs no snippet validation, stages no position, no
-`docs/project/` and no `docs/third-party/`, writes nothing under
+`docs/project/`, writes nothing under
 `~/.instrukt/docs/` and contributes nothing to the global index, whatever
 folders the company's documents sit in. It writes the editor schemas and the
 eval fingerprint and records the checkout and its published commit, as every
@@ -79,7 +79,6 @@ text, calls a model or judges whether a unit means what its source means.
    `docs/project/` (the project). The docs context owns the snippet model of
    each (`project/instrukt/spec/domain/docs`).
 
-<!-- planned-change:project-third-party-and-global-research -->
 **Published position**
 :  A project's general, domain or project position, published from its
    committed main to `~/.instrukt/docs/general/` or `~/.instrukt/docs/<x>/`.
@@ -89,23 +88,7 @@ text, calls a model or judges whether a unit means what its source means.
 **Domain**
 :  A published `docs/domain/<x>/` position: a body of knowledge one project is
    the authority on, published as one unit, named after what it is about.
-   `general` and `project` are reserved and never a domain's name, nor is
-   `third-party`, which keeps its existing special case.
-<!-- change:project-third-party-and-global-research -->
-**Published position**
-:  A project's general, domain or project position, published from its
-   committed main to `~/.instrukt/docs/general/` or `~/.instrukt/docs/<x>/`.
-   The project position is published to `~/.instrukt/docs/project/<slug>/…`,
-   with the project's `docs/third-party/` staged whole-tree beside it under
-   `~/.instrukt/docs/project/<slug>/third-party/…`. All are read from that
-   committed publication.
-
-**Domain**
-:  A published `docs/domain/<x>/` position: a body of knowledge one project is
-   the authority on, published as one unit, named after what it is about.
-   `general`, `project` and `third-party` are reserved and never a domain's
-   name.
-<!-- /planned-change:project-third-party-and-global-research -->
+   `general` and `project` are reserved and never a domain's name.
 
 **Owner**
 :  The project that published an index entry or a position. Every index entry
@@ -408,31 +391,12 @@ Compressed units extend each part of that boundary:
   current-contract body, its `@config` directives and its reference forms,
   which unit checks compare with the unit's.
 
-<!-- planned:project-third-party-and-global-research -->
-Per-project third-party publication extends this boundary:
-
-- **Owns** — staging a non-company project's `docs/project/` (with its
-  compressed units) and `docs/third-party/` together as one directory tree into
-  `~/.instrukt/docs/project/<slug>/` in a single atomic directory replacement;
-  removing `~/.instrukt/docs/project/<slug>/` and its project claim only when
-  neither `docs/project/` nor `docs/third-party/` exists; executing the
-  owned-data global-index v3 → v4 forward migration under the docs lock during
-  `instrukt sync`; and keeping read-only index loaders strictly lock-free and
-  side-effect-free against unmigrated version 3 homes.
-- **Published contracts** — `~/.instrukt/docs/project/<slug>/third-party/…` as
-  the published location of each project's third-party docs;
-  `~/.instrukt/state/index.yaml` at schema version 4 with per-project
-  `(source_project, id)` third-party uniqueness and published paths of the form
-  `project/<source_project>/<id>.md`.
-<!-- /planned:project-third-party-and-global-research -->
-
 ## Canonical fields
 
 ### Aggregates
 
 #### Global index (aggregate)
 
-<!-- planned-change:project-third-party-and-global-research -->
 - **Root:** the home's global index.
 - **Contains:** index entries (id, description, position, owner, published-file
   location, source checkout provenance, pending ownership and lineage facts).
@@ -461,60 +425,6 @@ Per-project third-party publication extends this boundary:
 - **Identifier:** one per home.
 - **Lifecycle:** created by the first sync on a computer; patched by every
   sync that publishes; re-created from the projects if the home is deleted.
-<!-- change:project-third-party-and-global-research -->
-- **Root:** the home's global index.
-- **Contains:** snippet index entries (id, description, position, owner,
-  published-file location, source checkout provenance, pending ownership and
-  lineage facts) and per-project third-party entries (id, description, owner
-  `source_project`, published-file location `project/<source_project>/third-party/…`).
-- **Invariants:**
-  - A snippet id appears at most once across the home; a third-party entry is
-    unique per `(source_project, id)` and sorted by `(source_project, id)`, so
-    two projects may publish the same third-party id without conflict.
-  - Every entry names exactly one owner.
-  - A published position's entries all have the position's owner.
-  - A patch by one project changes only entries that project owns; duplicate-id
-    refusal across projects applies to snippet entries only, never to
-    third-party entries.
-  - A delivered snippet entry carries its source digest, computed from the bytes
-    its owner's sync published; a pending entry carries none. An entry
-    carries the unit's two facts exactly when its owner's sync published a
-    unit for its snippet. These are raw facts of the published bytes: no
-    rendering's finding, configured runtime or later read changes them.
-  - The index is at schema version 4. Every loader validates each third-party
-    entry's published path against the loaded index's schema version:
-    `project/<source_project>/<id>.md` on version 4 (strictly enforced by every
-    loader and writer, where `<id>` carries the canonical
-    `third-party/<party>/<rest>` prefix), and flat `<id>.md` on version 3 and
-    earlier. Loaders bring version 2 forward in memory without writing disk and
-    preserve the loaded schema version in memory so unmigrated version 3 sibling
-    flat paths remain readable on read-only inspection paths with zero locks,
-    zero disk writes, and zero flat-path fallback or schema-version branching in
-    retrieval.
-  - On the write path, the first non-company `instrukt sync` running under the
-    docs lock against an on-disk index below schema version 4 executes an
-    owned-data v3 → v4 forward migration atomically inside its publication
-    transaction: for every sibling project (`source_project` different from the
-    invoking project) third-party entry carrying a flat `third-party/<rest>`
-    path, sync verifies leaf-inclusive symlink confinement on both source
-    (`docs/third-party/<rest>`) and destination
-    (`docs/project/<source_project>/third-party/<rest>`), copies the file into
-    the per-project tree, rewrites the entry's published path to
-    `project/<source_project>/<id>.md`, and removes the migrated flat file. Any
-    sibling entry whose flat file is missing or blocked by a symlink is never
-    followed and never written into a version 4 index: sync leaves any non-owned
-    symlink untouched, drops that unmigratable entry from the persisted version
-    4 index, logs a warning, and emits a skipped-migration sync finding naming
-    the entry, owner, and reason so the owning project's next sync republishes
-    it cleanly. The invoking project's earlier flat third-party files are
-    removed as its new tree stages under `docs/project/<slug>/third-party/`.
-    Sync prunes empty directories up to `~/.instrukt/docs/third-party/` and
-    persists `schema_version: 4` atomically; any failure rolls back the entire
-    transaction and leaves the version 3 home intact.
-- **Identifier:** one per home.
-- **Lifecycle:** created by the first sync on a computer; patched by every
-  sync that publishes; re-created from the projects if the home is deleted.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 #### Project publication (aggregate)
 
@@ -534,16 +444,6 @@ Per-project third-party publication extends this boundary:
 - **Identifier:** the project slug from the project's `instrukt.yaml`.
 - **Lifecycle:** created by the project's first sync; replaced by each sync
   whose main differs from the published commit.
-
-<!-- planned:project-third-party-and-global-research -->
-Whole-tree project staging invariant: a non-company project stages its
-`docs/project/` (with `_compressed/`) and its `docs/third-party/` (under
-`third-party/`) together into one staging directory and commits one atomic
-directory replacement at `~/.instrukt/docs/project/<slug>/` whenever either
-folder exists, recording its project claim beside it. Only when neither
-`docs/project/` nor `docs/third-party/` exists does sync remove
-`~/.instrukt/docs/project/<slug>/` and its project claim.
-<!-- /planned:project-third-party-and-global-research -->
 
 #### Global agent files (aggregate)
 

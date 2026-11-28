@@ -149,7 +149,7 @@ Deleting the home is not a lossless reset.
 **Two-heuristic locality rule** governs where instrukt places every artifact:
 
 1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
-   `docs/domain/<x>/`, `docs/project/`, `docs/third-party/`, `docs/_compressed/`,
+   `docs/domain/<x>/`, `docs/project/`, `docs/_compressed/`,
    root `AGENTS.md`) lives in the project repository.
 2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
    `.instrukt/eval/index.html`, and `work`'s checkout-local `kind: task` folder
@@ -163,6 +163,7 @@ Living workspaces (`~/.instrukt/workspaces/`, plural, owned by the `workspace`
 context) are distinct from `<project>/.instrukt/workspace/<slug>/` (singular,
 checkout-local, owned by `work` for `kind: task` todos).
 <!-- /planned:project-third-party-and-global-research -->
+
 
 
 
@@ -190,6 +191,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
 | `state/runner-workers/<id>.json` | per-worker current failure records shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next failing pass records the failure again |
+| `state/runner-skipped-wake.json` | the run loop's last skipped wake (`{at, cause}`), written whole atomically on dispatch-lock skip and removed on the next non-skipped wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next skipped wake records it again, and the next non-skipped wake clears it |
+| `state/runner-admission.json` | the run loop's last configuration admission outcome (`{at, outcome}`), written whole atomically on startup and each wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next wake overwrites it |
 | `state/redis-reachability.db` | per-Redis last observed reachability store (SQLite, WAL; `-wal` and `-shm` beside it) for background writers (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next background Redis command observes reachability again (at most one repeated transition log) |
 | `state/redis-reachability.lock` | write-isolation lock of `state/redis-reachability.db` (`project/instrukt/spec/domain/runner`, Runner background state) | taken again by the next background reachability transition |
 | `state/eval-fingerprint/current.yaml` | the current eval fingerprint with its prose digest and units digest (`project/instrukt/spec/feature/publication/eval-fingerprint`) | the next `sync` |
@@ -205,8 +208,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with T3 |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's own settings document and its own owner-only secrets, beside the checkout of the company's repository whose committed `instrukt.yaml` is that repository's project layer (`project/instrukt/spec/feature/configuration/company-homes`) | the user; the checkout from the company's repository |
-| `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, under `_compressed/` the compressed units the position's sources have at each source's path relative to the position, and under `docs/project/<slug>/third-party/…` each project's published third-party docs staged whole-tree beside `docs/project/` | the owning project's committed main, by `sync` |
-| `state/index.yaml` | the global index at schema version 4: snippet entries and per-project `(source_project, id)` third-party entries carrying published paths `project/<source_project>/<id>.md`, source checkout provenance, and lineage facts (`project/instrukt/spec/domain/publication`); read-only loaders accept unmigrated version 3 homes lock-free without writing disk, and the first non-company `sync` under the docs lock migrates version 3 homes forward atomically to version 4 | each project's `sync` |
+| `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
+| `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
 | `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log with consumer cursors and handled marks, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
@@ -222,6 +225,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
 | `state/runner-workers/<id>.json` | per-worker current failure records shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next failing pass records the failure again |
+| `state/runner-skipped-wake.json` | the run loop's last skipped wake (`{at, cause}`), written whole atomically on dispatch-lock skip and removed on the next non-skipped wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next skipped wake records it again, and the next non-skipped wake clears it |
+| `state/runner-admission.json` | the run loop's last configuration admission outcome (`{at, outcome}`), written whole atomically on startup and each wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next wake overwrites it |
 | `state/redis-reachability.db` | per-Redis last observed reachability store (SQLite, WAL; `-wal` and `-shm` beside it) for background writers (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next background Redis command observes reachability again (at most one repeated transition log) |
 | `state/redis-reachability.lock` | write-isolation lock of `state/redis-reachability.db` (`project/instrukt/spec/domain/runner`, Runner background state) | taken again by the next background reachability transition |
 | `state/eval-fingerprint/current.yaml` | the current eval fingerprint with its prose digest and units digest (`project/instrukt/spec/feature/publication/eval-fingerprint`) | the next `sync` |
@@ -233,6 +238,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
 <!-- /planned-change:project-third-party-and-global-research -->
+
 
 
 
@@ -253,6 +259,8 @@ plus one serialization lock for backup runs:
 | `state/backup.lock` | Lock file; taken exclusively by `instrukt backup run` (and non-blocking by live-home `instrukt backup restore`) | Taken again by the next backup run | Advisory lock file serializing concurrent `instrukt backup run` invocations and writes to `state/backup-state.json`; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
 | `state/backup-staleness-notified.json` | External bookkeeping; single writer `instrukt tick` / `instrukt run` (`runner` context). Holds `schema_version`, `episode_anchor` (`last_success_at`, or `first_attempt_at` when no backup has succeeded yet), and `notified_at` so staleness invokes `runner.notify` once per episode | At most one duplicate staleness notification on the next runner wake if lost while still stale; no data loss or network transfer | Bounded single-record JSON file (`< 1 KiB`), written whole and atomically (`0600`) before invoking `runner.notify` for a stale episode and removed when a newer `last_success_at` is observed. Write-isolation unit: `state/runner.lock` (never shared with `state/backup.lock` or `state/writer.lock`). Scope: per-home; overwritten/removed in place, never grows, excluded from backup archives |
 
+
+
 <!-- planned:project-third-party-and-global-research -->
 Living workspaces and the external git clone cache live outside
 `state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`):
@@ -264,20 +272,22 @@ Living workspaces and the external git clone cache live outside
 | `cache/git/<host>/<owner>/<repo>/` | Regenerable external git repository clones governed by `general/procedure/git-repo-ingestion`; operated with plain `git` CLI (no bespoke CLI wrapper). Excluded from `home-backup` | Zero data loss — re-cloned on demand | Standard git working trees on local disk; no instrukt lock, no database rows. Scope: per-home (`INSTRUKT_HOME`); bounded by operator/procedure reuse |
 <!-- /planned:project-third-party-and-global-research -->
 
-
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
 a link at the database file itself is refused
 (`project/instrukt/spec/feature/work/state-database`). The state database also holds
 the read-back cursor of each connector (`connector_read_back`) and each conversation
 message's no-work interval. Runner background worker failures live under
-`state/runner-workers/` beside `state/computer-fleet.json`, and per-Redis
-reachability lives in `state/redis-reachability.db` under
-`state/redis-reachability.lock`, outside the state database and
-`state/writer.lock` (`project/instrukt/spec/domain/runner`, Runner background
-state). Installation keeps no record of the units it wrote and the runner
-service publishes no identity: both converge by name
+`state/runner-workers/` beside `state/computer-fleet.json`, wake-loop admission
+and skipped-wake state live in `state/runner-admission.json` and
+`state/runner-skipped-wake.json`, and per-Redis reachability lives in
+`state/redis-reachability.db` under `state/redis-reachability.lock`, outside
+the state database and `state/writer.lock`
+(`project/instrukt/spec/domain/runner`, Runner background state). Installation
+keeps no record of the units it wrote and the runner service publishes no
+identity: both converge by name
 (`project/instrukt/spec/feature/runner/module-installation`).
+
 
 
 A project carries `instrukt.yaml` (the project layer) and documentation in
@@ -290,10 +300,8 @@ docs/project/       the project: rendered into its root AGENTS.md   ids project/
 docs/_compressed/   no position: one compressed unit per source an entrypoint holds in full, at the source's path relative to docs/
 ```
 
-<!-- planned-change:project-third-party-and-global-research -->
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general`, `project` and
-`third-party` (whose published tree is unchanged) are never a domain's name. Each position may carry an `index.yaml` selecting
+publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
 what is rendered and a `schema.yaml` adding sections
 (`project/instrukt/spec/domain/docs`). The project also carries its one
 committed `AGENTS.md`, at its root, rendered at each commit from
@@ -302,20 +310,6 @@ git-ignored `.instrukt/schemas/` its YAML files' modelines name, and
 instrukt's marked sections in its git hooks. No generated index lives in a
 repository, and no git filter rewrites its files: references are snippet ids
 the CLI resolves when read.
-<!-- change:project-third-party-and-global-research -->
-Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general`, `project` and
-`third-party` are never a domain's name (`docs/third-party/` is strictly
-project-level and publishes under `~/.instrukt/docs/project/<slug>/third-party/…`).
-Each position may carry an `index.yaml` selecting what is rendered and a
-`schema.yaml` adding sections (`project/instrukt/spec/domain/docs`). The
-project also carries its one committed `AGENTS.md`, at its root, rendered at
-each commit from `docs/project/index.yaml` and the repository's own content,
-the generated and git-ignored `.instrukt/schemas/` its YAML files' modelines
-name, and instrukt's marked sections in its git hooks. No generated index lives
-in a repository, and no git filter rewrites its files: references are snippet
-ids the CLI resolves when read.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Common CLI surface
 
@@ -472,7 +466,6 @@ committed bytes on every computer.
 
 ### Read
 
-<!-- planned-change:project-third-party-and-global-research -->
 `instrukt docs index` shows everything published plus the `docs/project/` docs
 of the project the caller stands in, and `--domain <x>` narrows it to one
 domain; `instrukt docs get <id>` reads a snippet naming its required reads,
@@ -484,24 +477,6 @@ instructions from the selected runtime entry; the agent carries them out in its
 own conversation. The compiled adapter acts for instrukt without an agent, or
 for an explicitly missing native capability. No snippet runs a command. Authoring reads and edits the source file;
 `docs get` is for knowledge.
-<!-- change:project-third-party-and-global-research -->
-`instrukt docs index` shows everything published plus the `docs/project/` docs
-of the project the caller stands in, `--domain <x>` narrows it to one domain,
-and `--third-party [--project <slug>]` lists only that project's curated
-third-party docs (mutually exclusive with `--domain`, `--areas` and `--target`);
-`instrukt docs get <id>` reads a snippet naming its required reads, `--closure`
-adds them transitively, each once, `--domain <x>` renders that domain's
-`index.yaml`, and `--project <slug>` scopes `third-party/…` resolution to one
-project while `@config` resolution stays bound to the caller's working-directory
-project layer (or the global layer when invoked outside a project).
-Every reference is a snippet id (or a bare domain name in a required read) that
-the CLI resolves; `get` resolves `@config` directives in-process at read time
-for configured values. Agent operations render native instructions from the
-selected runtime entry; the agent carries them out in its own conversation. The
-compiled adapter acts for instrukt without an agent, or for an explicitly
-missing native capability. No snippet runs a command. Authoring reads and edits
-the source file; `docs get` is for knowledge.
-<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Push and map
 
@@ -1084,10 +1059,4 @@ reading runner's files or contacting remote storage.
   `list` take no lock and write nothing, expiry purge deletes expired content
   without following internal symlinks, and malformed or unsupported retained
   wrappers are preserved intact with a warning without wedging unrelated scopes.
-- **A global-index v3 → v4 migration encounters a missing or symlink-blocked flat third-party file (`project/instrukt/spec/domain/publication`):**
-  `instrukt sync` never follows the symlink, leaves any non-owned symlink
-  untouched, drops that unmigratable entry from the persisted version 4 index
-  with a warning and skipped-migration finding so every persisted version 4
-  index stays strictly valid, and rolls back the entire transaction on write
-  failure so the version 3 home stays intact.
 <!-- /planned:project-third-party-and-global-research -->

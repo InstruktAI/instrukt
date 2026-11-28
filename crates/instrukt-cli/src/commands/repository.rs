@@ -259,7 +259,7 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
     }
     for dir in &claims.reserved {
         lines.push(format!(
-            "  {dir}: refused: a reserved name; no domain may be called `general`, `project` or `third-party`"
+            "  {dir}: refused: a reserved name; no domain may be called `general` or `project`"
         ));
     }
     match &claims.global_files {

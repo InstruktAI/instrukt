@@ -1,6 +1,6 @@
 ---
-activation_trigger: 'On first considering creating, changing, or retiring a snippet under `docs/general/`, `docs/domain/<name>/`, `docs/project/` (companions included), or company home knowledge (`docs/` + index); not README or website prose.'
-description: 'Check readiness and authority, then author or retire taxonomy snippets and company docs.'
+activation_trigger: 'First considering creating/changing/retiring a snippet under `docs/general/`, `docs/domain/<name>/`, `docs/project/` (incl. companions), or company home (`docs/` + index); not README/website prose.'
+description: 'Check readiness/authority, then author or retire snippets and company docs.'
 visibility: public
 ---
 
@@ -100,6 +100,15 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     reader would need "the overview minus a few", split the overview into the
     parts readers need separately and require the parts that apply; never
     subtract.
+    For a body selected for skill publication, establish its self-contained
+    reference boundary before adding prerequisites or citations
+    (`general/policy/referencing-doc-snippets`). Read the selected source
+    documents and their transitive prerequisites within that declared body.
+    Retain its complete specialised instructions when correcting an outside
+    dependency.
+    Assess the complete authored body, including each declared layer, as well
+    as the rendered selection: importing an outside document, or merely
+    removing its link, does not establish the body's own complete instructions.
 6.  Run `instrukt docs schema <folder>` for the target folder and author the
     sections it names for the snippet's type, starting from its skeleton.
 7.  Organize content inside those valid sections. Use subordinate headings such as `###` when they improve readability; do not flatten useful structure just to avoid internal headings.
@@ -261,7 +270,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     Handling too large to stay a step in the entry procedure becomes a
     sub-procedure: a procedure in the group folder the entry procedure heads,
     carrying none of the root frontmatter. The entry procedure's route instructs
-    its agent to load the sub-procedure with `instrukt docs get <id>` when that
+    its agent to read the sub-procedure by ID when that
     route is taken, and never lists it in Required reads, which are inlined into
     every activation. Shared handling that other procedures use as well, such as
     the event-handling instructions, stays a Required read. One agent then holds
