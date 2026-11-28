@@ -3,7 +3,7 @@ source: crates/instrukt-cli/tests/cases/pending-documentation.rs
 expression: "stdout(&env, &listed)"
 ---
 # instrukt docs index: snippet ids with their descriptions
-# Filter with --domain <acme> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --third-party, --target <slug>, --project <slug>
+# Filter with --domain <acme> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
 # Source of project demo: [TMP]/demo/docs/project/ — published commit [SHA] — remote none
 
 acme/concept/old: A concept build-it retires. (superseded by: build-it)

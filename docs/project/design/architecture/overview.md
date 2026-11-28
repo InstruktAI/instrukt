@@ -389,8 +389,7 @@ docs/_compressed/   no position: one compressed unit per source an entrypoint ho
 ```
 
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general`, `project` and
-`third-party` (whose published tree is unchanged) are never a domain's name. Each position may carry an `index.yaml` selecting
+publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
 what is rendered and a `schema.yaml` adding sections
 (`project/instrukt/spec/domain/docs`). The project also carries its one
 committed `AGENTS.md`, at its root, rendered at each commit from

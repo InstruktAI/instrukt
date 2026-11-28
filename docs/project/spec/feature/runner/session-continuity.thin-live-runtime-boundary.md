@@ -154,6 +154,15 @@ When a pending start's reply is lost, replay reuses the captured native command
 and thread identities and opening request without allocating another generation
 or sending the opening brief separately.
 
+A standing conversation may prepare its own isolated checkout through
+`runtime.prepare_workspace` while retaining its native session and project.
+Its responsibility remains bound to that session and home; subsequent event
+delivery reuses it and its native workspace. The assignment's home checkout
+identifies project authority, not a replacement for native working placement.
+After resumption the agent verifies its actual workspace before continuing.
+Replacing a closed or misplaced standing thread remains the existing succession
+operation; it is distinct from moving the same open conversation.
+
 Every placement runs in the checkout's own runtime project. Whenever the runner
 adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
 event, approval, recovery, verdict-notice, author-ask, and conversation input

@@ -27,9 +27,8 @@ pub const INDEX_FILE: &str = "index.yaml";
 pub const SCHEMA_FILE: &str = "schema.yaml";
 
 /// Names no folder below `docs/domain/` may carry: `general` and `project`
-/// are positions of their own, and `third-party` keeps its existing
-/// special case.
-pub const RESERVED_DOMAIN_FOLDERS: [&str; 3] = [GENERAL, "project", "third-party"];
+/// are positions of their own.
+pub const RESERVED_DOMAIN_FOLDERS: [&str; 2] = [GENERAL, "project"];
 
 /// Whether `name` is reserved, so `docs/domain/<name>/` is refused.
 pub fn is_reserved_domain_folder(name: &str) -> bool {
@@ -320,8 +319,8 @@ mod tests {
     }
 
     #[test]
-    fn general_project_and_third_party_are_reserved_domain_folders() {
-        for name in ["general", "project", "third-party"] {
+    fn general_and_project_are_reserved_domain_folders() {
+        for name in ["general", "project"] {
             assert!(is_reserved_domain_folder(name), "{name}");
         }
         assert!(!is_reserved_domain_folder("sdlc"));
