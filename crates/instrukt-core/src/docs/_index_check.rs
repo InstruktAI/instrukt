@@ -24,13 +24,14 @@ use super::_position::{AgentCli, GENERAL, INDEX_FILE, Position, PositionIndex};
 use super::DocsError;
 use crate::ids::{DomainName, SnippetId};
 use crate::index::GlobalIndex;
+use crate::publication::CompressionScope;
 
 /// What one position's `index.yaml` may hold.
 fn allowed_keys(position: &Position) -> &'static [&'static str] {
     match position {
-        Position::General => &["expanded", "listed", "agents"],
-        Position::Domain(_) => &["description", "expanded", "listed"],
-        Position::Project => &["expanded", "listed"],
+        Position::General => &["expanded", "listed", "agents", "compression"],
+        Position::Domain(_) => &["description", "expanded", "listed", "compression"],
+        Position::Project => &["expanded", "listed", "compression"],
     }
 }
 
@@ -267,6 +268,17 @@ impl Index<'_, '_> {
                 continue;
             };
             match name {
+                "compression" => {
+                    if value.as_str().and_then(CompressionScope::parse).is_none() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            format!(
+                                "compression: {} is not a compression scope",
+                                shown_value(value)
+                            ),
+                        );
+                    }
+                }
                 "description" => {
                     described = true;
                     let line = value.as_str().map(str::trim).unwrap_or_default();
