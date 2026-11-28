@@ -78,6 +78,29 @@ pub fn is_rendering(bytes: &[u8]) -> bool {
         .any(|line| first == line.as_bytes())
 }
 
+/// The text written to the global file of the agent runtime `cli`: the
+/// generated line, then, for a file that holds a unit, the line naming its
+/// uncompressed `copy` and how to read a snippet in full followed by the
+/// units' legend, then `rendering`. Where the runtime's file format puts
+/// something of its own first, as Cursor's rule file does with its
+/// frontmatter, the generated line follows it.
+pub(super) fn global_file_text(cli: &str, rendering: &str, copy: Option<&Path>) -> String {
+    let opening = match copy {
+        Some(copy) => format!(
+            "{GENERATED_LINE}\nFull prose: `{}` (no runtime loads it); any snippet: `instrukt docs get <id>`.\n\n{LEGEND}\n\n",
+            copy.display()
+        ),
+        None => format!("{GENERATED_LINE}\n"),
+    };
+    if cli == "cursor" {
+        format!(
+            "---\ndescription: Instrukt doctrine\nglobs: \"\"\nalwaysApply: true\n---\n\n{opening}{rendering}"
+        )
+    } else {
+        format!("{opening}{rendering}")
+    }
+}
+
 /// What one sync's renderings read.
 #[derive(Clone, Copy)]
 pub(super) struct Renderer<'a> {
@@ -143,107 +166,10 @@ impl Expansion {
 }
 
 impl Renderer<'_> {
-    /// The global agent file of `cli`: `general`'s section, one group per
-    /// other published domain with an `index.yaml`, by name, then the
-    /// CLI's `agents` snippets in full with their closure.
-    /// The global file of `cli`, with the references it keeps for an agent
-    /// program to resolve: a global file is written as rendered and each
-    /// such reference is a finding of the sync, never a refusal.
+    /// The global file, selected and framed through the shared source renderer.
     pub(super) fn global_file(&self, cli: &str) -> Result<GlobalFile, PublicationError> {
         let source = self.source();
-        let rendering = self.rendering(&source);
-        let file = "docs/general/index.yaml";
-        let general =
-            DomainName::parse(docs::GENERAL).map_err(|e| render_error(file, &e.to_string()))?;
-        let index = self.indexes.get(&general);
-        let mut expansion = Expansion::default();
-        let mut listed = Vec::new();
-        if let Some(index) = index {
-            rendering.expand(index.expanded(), file, &mut expansion)?;
-            listed = rendering.listings(index.listed(), file, &mut expansion)?;
-        }
-        let shown: BTreeSet<SnippetId> = expansion.shown(&listed).into_iter().cloned().collect();
-        let triggered = rendering.triggered(|e| global_of(e, &general), &shown);
-        // A global file heads its listing lines with their command
-        // (`project/instrukt/spec/feature/publication/agent-entrypoints`).
-        let mut blocks = vec![
-            Selection {
-                position: general.as_str().to_owned(),
-                in_full: expansion.order.clone(),
-                references: expansion.references.clone(),
-                listed,
-                triggered,
-            }
-            .render_headed(),
-        ];
-        if let Some(configured) = docs::responsibilities(
-            self.index
-                .snippets
-                .iter()
-                .filter(|entry| global_of(entry, &general)),
-        ) {
-            blocks.push(format!("{configured}\n"));
-        }
-        for (domain, index) in self.indexes {
-            if domain == &general {
-                continue;
-            }
-            let PositionIndex::Domain(domain_index) = index else {
-                continue;
-            };
-            blocks.push(format!(
-                "{}\n\n{}\n",
-                docs::heading(domain.as_str()),
-                domain_line(domain, domain_index.description.as_deref())
-            ));
-        }
-        let mut own_units = 0;
-        let mut own_fallbacks = Vec::new();
-        if let Some(PositionIndex::General(general_index)) = index {
-            // What the general section holds in full is not repeated.
-            let mut own = Expansion {
-                order: Vec::new(),
-                seen: expansion.seen.clone(),
-                domains: expansion.domains.clone(),
-                references: Vec::new(),
-                units: 0,
-                fallbacks: Vec::new(),
-            };
-            let names: &[&str] = if matches!(cli, "claude" | "claudeAgent") {
-                &["claude", "claudeAgent"]
-            } else {
-                &[cli]
-            };
-            for name in names {
-                if let Some(ids) = general_index.agents.get(*name) {
-                    rendering.expand(ids, file, &mut own)?;
-                }
-            }
-            own_units = own.units;
-            own_fallbacks = std::mem::take(&mut own.fallbacks);
-            if let Some(first) = own.order.first() {
-                blocks.push(
-                    Selection {
-                        position: first.position().to_owned(),
-                        in_full: own.order,
-                        references: Vec::new(),
-                        listed: Vec::new(),
-                        triggered: Vec::new(),
-                    }
-                    .render(),
-                );
-            }
-        }
-        let text = finish(&blocks.join("\n"));
-        let references = kept_references(&text);
-        let mut fallbacks = expansion.fallbacks;
-        fallbacks.extend(own_fallbacks);
-        Ok(GlobalFile {
-            text,
-            references,
-            units: expansion.units + own_units > 0,
-            fallbacks,
-        })
+        self.rendering(&source).global_file(cli, self.indexes)
     }
 
     /// Where this renderer's snippets and domain indexes come from.
@@ -283,6 +209,111 @@ struct Rendering<'r> {
 }
 
 impl Rendering<'_> {
+    /// The global agent file of `cli`: `general`'s section, one group per
+    /// other published domain with an `index.yaml`, by name, then the
+    /// CLI's `agents` snippets in full with their closure.
+    /// The global file of `cli`, with the references it keeps for an agent
+    /// program to resolve: a global file is written as rendered and each
+    /// such reference is a finding of the sync, never a refusal.
+    fn global_file(
+        &self,
+        cli: &str,
+        indexes: &BTreeMap<DomainName, PositionIndex>,
+    ) -> Result<GlobalFile, PublicationError> {
+        let file = "docs/general/index.yaml";
+        let general =
+            DomainName::parse(docs::GENERAL).map_err(|e| render_error(file, &e.to_string()))?;
+        let index = indexes.get(&general);
+        let mut expansion = Expansion::default();
+        let mut listed = Vec::new();
+        if let Some(index) = index {
+            self.expand(index.expanded(), file, &mut expansion)?;
+            listed = self.listings(index.listed(), file, &mut expansion)?;
+        }
+        let shown: BTreeSet<SnippetId> = expansion.shown(&listed).into_iter().cloned().collect();
+        let triggered = self.triggered(|e| global_of(e, &general), &shown);
+        // A global file heads its listing lines with their command
+        // (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+        let mut blocks = vec![
+            Selection {
+                position: general.as_str().to_owned(),
+                in_full: expansion.order.clone(),
+                references: expansion.references.clone(),
+                listed,
+                triggered,
+            }
+            .render_headed(),
+        ];
+        if let Some(configured) = docs::responsibilities(
+            self.index
+                .snippets
+                .iter()
+                .filter(|entry| global_of(entry, &general)),
+        ) {
+            blocks.push(format!("{configured}\n"));
+        }
+        for (domain, index) in indexes {
+            if domain == &general {
+                continue;
+            }
+            let PositionIndex::Domain(domain_index) = index else {
+                continue;
+            };
+            blocks.push(format!(
+                "{}\n\n{}\n",
+                docs::heading(domain.as_str()),
+                domain_line(domain, domain_index.description.as_deref())
+            ));
+        }
+        let mut own_units = 0;
+        let mut own_fallbacks = Vec::new();
+        if let Some(PositionIndex::General(general_index)) = index {
+            // What the general section holds in full is not repeated.
+            let mut own = Expansion {
+                order: Vec::new(),
+                seen: expansion.seen.clone(),
+                domains: expansion.domains.clone(),
+                references: Vec::new(),
+                units: 0,
+                fallbacks: Vec::new(),
+            };
+            let names: &[&str] = if matches!(cli, "claude" | "claudeAgent") {
+                &["claude", "claudeAgent"]
+            } else {
+                &[cli]
+            };
+            for name in names {
+                if let Some(ids) = general_index.agents.get(*name) {
+                    self.expand(ids, file, &mut own)?;
+                }
+            }
+            own_units = own.units;
+            own_fallbacks = std::mem::take(&mut own.fallbacks);
+            if let Some(first) = own.order.first() {
+                blocks.push(
+                    Selection {
+                        position: first.position().to_owned(),
+                        in_full: own.order,
+                        references: Vec::new(),
+                        listed: Vec::new(),
+                        triggered: Vec::new(),
+                    }
+                    .render(),
+                );
+            }
+        }
+        let text = finish(&blocks.join("\n"));
+        let references = kept_references(&text);
+        let mut fallbacks = expansion.fallbacks;
+        fallbacks.extend(own_fallbacks);
+        Ok(GlobalFile {
+            text,
+            references,
+            units: expansion.units + own_units > 0,
+            fallbacks,
+        })
+    }
+
     /// The root `AGENTS.md`'s text below the generated line: the rendering
     /// of `docs/project/index.yaml` (`expanded`, `listed`, then the
     /// project's triggered procedures), then the configured
