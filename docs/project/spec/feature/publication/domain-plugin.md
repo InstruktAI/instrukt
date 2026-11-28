@@ -83,6 +83,33 @@ company source contract. Unknown or absent identity fields are findings before
 output mutation. Substitution supplies data to authored text; it creates no
 instructional paragraph, arbitrary document import or general prose rewriter.
 
+### Source readiness and company runtime activation
+
+The company source prerequisite supplies the ordinary documentation foundation,
+canonical company-base/index/description metadata, optional schema and unit
+assets, and its embedded read-only source interface. Its foundation supplies
+the single typed domain-only skill boolean and corresponding structural/schema
+contract (`project/instrukt/spec/domain/docs`). Source availability changes no
+live company consumer by itself.
+
+Publication activates the ordinary company source model and the composed
+renderer in one coordinated cutover. Company generation uses the ordinary
+project source/index, committed entrypoints and company documentation
+validation/discovery/reads/publication use that model, and unit/plugin planning
+and candidate reproduction consume the same replacement. Local generation and
+integration render entrypoints only; CI remains the sole skill-output writer.
+Knowledge-proposal source-format admission follows the owning company contract
+(`project/instrukt/spec/feature/company/conversations`), and candidate admission
+follows `project/instrukt/spec/feature/workflow/integration-gate`.
+
+The replacement serves these consumers before the obsolete company parser,
+selection/passage injection and legacy consumer paths are removed in that same
+activation. Company instructions remain available through the cutover. There
+is one source model and renderer at activation, with no temporary adapter,
+parallel retirement path or permanent legacy fallback. Replacement content and
+the complete legacy instruction inventory are supplied by the company source
+contract; their authored availability alone certifies no runtime retirement.
+
 ### What a domain skill holds
 
 Each skill-enabled domain position renders as one skill in `skills/<x>/` at
@@ -193,9 +220,10 @@ actual available documents: skills use internal packaged locations, and local
 entrypoints use their actual source/retrieval locations. The consumer provides
 labels, rows, data values and serialization, not complete instructional sections
 as Rust strings. Generic instructional sections are sourced only from this
-authored asset. Company-specific usage/description instructions and the
-company passage source are owned by
-(`project/instrukt/spec/feature/publication/company-plugin`).
+authored asset. Company-specific usage/description instructions and replacement
+company-passage content are supplied by
+`project/instrukt/spec/feature/publication/company-plugin`; publication removes
+the live competing injection at the coordinated activation.
 
 ### Uniform `@config` interpolation
 
