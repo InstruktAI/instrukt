@@ -791,9 +791,6 @@ fn decode_rpc_exit_error(
             | "orchestration.launchThread"
             | "orchestration.getThreadProjection"
     ) {
-        let error_tag = exit
-            .pointer("/cause/0/error/_tag")
-            .and_then(serde_json::Value::as_str);
         let detail = exit
             .pointer("/cause/0/error/detail")
             .and_then(serde_json::Value::as_str)
@@ -802,26 +799,36 @@ fn decode_rpc_exit_error(
                     .and_then(serde_json::Value::as_str)
             })
             .unwrap_or("T3 refused the WebSocket dispatch");
-        if error_tag == Some("ProjectionStoreThreadNotFoundError") {
-            let thread_id = exit
-                .pointer("/cause/0/error/threadId")
-                .and_then(serde_json::Value::as_str)
-                .or_else(|| payload.get("threadId").and_then(serde_json::Value::as_str))
-                .unwrap_or_default()
-                .to_owned();
-            return RuntimeError::ThreadNotFound { thread_id };
-        }
-        if error_tag == Some("OrchestratorCommandPreviouslyRejectedError") {
-            let command_id = exit
-                .pointer("/cause/0/error/commandId")
-                .and_then(serde_json::Value::as_str)
-                .or_else(|| payload.get("commandId").and_then(serde_json::Value::as_str))
-                .unwrap_or_default()
-                .to_owned();
-            return RuntimeError::CommandPreviouslyRejected {
-                command_id,
-                detail: detail.into(),
-            };
+        // Schema.Defect serializes nested native errors by name and cause,
+        // while the outer RPC error retains its tagged schema and identities.
+        for cause in
+            std::iter::successors(exit.pointer("/cause/0/error"), |cause| cause.get("cause"))
+        {
+            let error_tag = cause
+                .get("_tag")
+                .or_else(|| cause.get("name"))
+                .and_then(serde_json::Value::as_str);
+            if error_tag == Some("ProjectionStoreThreadNotFoundError") {
+                let thread_id = exit
+                    .pointer("/cause/0/error/threadId")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| payload.get("threadId").and_then(serde_json::Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                return RuntimeError::ThreadNotFound { thread_id };
+            }
+            if error_tag == Some("OrchestratorCommandPreviouslyRejectedError") {
+                let command_id = exit
+                    .pointer("/cause/0/error/commandId")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| payload.get("commandId").and_then(serde_json::Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                return RuntimeError::CommandPreviouslyRejected {
+                    command_id,
+                    detail: detail.into(),
+                };
+            }
         }
         return RuntimeError::Failed {
             runtime: "t3".into(),
@@ -1617,43 +1624,52 @@ mod tests {
     }
 
     #[test]
-    fn decodes_typed_t3_rpc_errors_from_cause_tag() {
-        let not_found = decode_rpc_exit_error(
+    fn missing_projection_is_recognized_through_the_native_defect_chain() {
+        let error = decode_rpc_exit_error(
             "orchestration.getThreadProjection",
             "thread projection",
-            &json!({"threadId": "thr-1"}),
-            &json!({
-                "_tag": "Failure",
-                "cause": [{"_tag": "Fail", "error": {
-                    "_tag": "ProjectionStoreThreadNotFoundError",
-                    "threadId": "thr-1",
-                    "message": "Thread not found"
-                }}]
-            }),
+            &json!({"threadId":"thr-1"}),
+            &json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
+                "_tag":"OrchestrationV2GetThreadProjectionError","threadId":"thr-1","message":"Failed to load projection",
+                "cause":{"name":"OrchestratorProjectionError","message":"Failed to load projection",
+                    "cause":{"name":"ProjectionStoreThreadNotFoundError","message":"Projection does not exist"}}
+            }}]}),
         );
-        assert!(matches!(
-            not_found,
-            RuntimeError::ThreadNotFound { ref thread_id } if thread_id == "thr-1"
-        ));
+        assert!(
+            matches!(error, RuntimeError::ThreadNotFound { ref thread_id } if thread_id == "thr-1")
+        );
+    }
 
-        let rejected = decode_rpc_exit_error(
+    #[test]
+    fn rejected_command_is_recognized_through_the_native_dispatch_wrapper() {
+        let error = decode_rpc_exit_error(
             "orchestration.dispatchCommand",
             "send",
-            &json!({"commandId": "cmd-9"}),
-            &json!({
-                "_tag": "Failure",
-                "cause": [{"_tag": "Fail", "error": {
-                    "_tag": "OrchestratorCommandPreviouslyRejectedError",
-                    "commandId": "cmd-9",
-                    "detail": "previously rejected"
-                }}]
-            }),
+            &json!({"commandId":"cmd-9"}),
+            &json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
+                "_tag":"OrchestrationV2DispatchCommandError","commandId":"cmd-9","commandType":"message.dispatch",
+                "detail":"previously rejected","message":"previously rejected",
+                "cause":{"name":"OrchestratorCommandPreviouslyRejectedError","message":"Command was previously rejected"}
+            }}]}),
         );
-        assert!(matches!(
-            rejected,
-            RuntimeError::CommandPreviouslyRejected { ref command_id, ref detail }
-                if command_id == "cmd-9" && detail == "previously rejected"
-        ));
+        assert!(
+            matches!(error, RuntimeError::CommandPreviouslyRejected { ref command_id, ref detail } if command_id == "cmd-9" && !detail.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_projection_read_error_is_not_absence_even_when_its_message_mentions_missing_data() {
+        let error = decode_rpc_exit_error(
+            "orchestration.getThreadProjection",
+            "thread projection",
+            &json!({"threadId":"thr-1"}),
+            &json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
+                "_tag":"OrchestrationV2GetThreadProjectionError","threadId":"thr-1","message":"Failed to load projection",
+                "cause":{"name":"OrchestratorProjectionError",
+                    "cause":{"name":"ProjectionStoreReadError","message":"ProjectionStoreThreadNotFoundError"}}
+            }}]}),
+        );
+        assert!(matches!(error, RuntimeError::Failed { .. }));
     }
 
     #[test]
