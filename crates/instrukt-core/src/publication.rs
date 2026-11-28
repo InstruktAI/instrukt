@@ -21,6 +21,7 @@
 mod _adoption;
 mod _agents;
 mod _company;
+mod _compression;
 mod _editor;
 mod _fingerprint;
 mod _patch;
@@ -44,6 +45,7 @@ pub use _adoption::{
 };
 pub use _agents::{InstructionOutcome, InstructionTarget, NonDelivery};
 pub use _company::{CompanyIndexKey, CompanyIndexProblem, CompanyReadProblem};
+pub use _compression::CompressionScope;
 pub use _editor::{
     EditorChange, EditorChangeKind, SCHEMAS_DIR, committed_modeline, editor_schema_describes,
     refresh_editor_schemas,
