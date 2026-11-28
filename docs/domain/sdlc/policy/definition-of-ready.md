@@ -84,6 +84,7 @@ Gates (all required):
   layer inside that context. Every crossing names the published command,
   query, event, or type through which the consumer depends on the owner.
 
+<!-- planned-change:project-third-party-and-global-research -->
 5. **Research complete (when applicable)**
    - Third-party tools, libraries, or integrations have been researched.
    - Research findings are indexed as third-party docs (global or project).
@@ -116,6 +117,39 @@ Gates (all required):
     - If the work changes tooling or scaffolding, the relevant scaffolding
       procedure is updated and verified once.
     - If tooling is unchanged, this gate is automatically satisfied.
+<!-- change:project-third-party-and-global-research -->
+5. **Research complete (when applicable)**
+   - Third-party tools, libraries, or integrations have been researched.
+   - Sources are authoritative and documented in the findings.
+   - If no third-party dependencies exist, this gate is automatically satisfied.
+   - Triggered when the change introduces or modifies third-party tooling/integrations.
+6. **Security awareness (when applicable)**
+   - If the change introduces or modifies API endpoints, authentication or
+     authorization boundaries, data handling, user input paths, or credential
+     management: requirements must identify security implications and the
+     implementation plan must include specific tasks to address them.
+   - If the change has no security surface, this gate is automatically satisfied.
+   - Triggered when the change touches trust boundaries or data flows.
+7. **Performance sensitivity (when applicable)**
+   - If the change touches hot paths, large dataset operations, latency-critical
+     flows, or resource-intensive operations: requirements must note the
+     performance constraints and the implementation plan must address them.
+   - If the change is not performance-sensitive, this gate is automatically
+     satisfied.
+   - Triggered when the change affects throughput, latency, or resource
+     consumption.
+8. **Dependencies & preconditions**
+   - Prerequisite tasks are listed and blocked if needed.
+   - Required configs, access, and environments are known.
+   - Required external systems are reachable or stubbed.
+9. **Integration safety**
+   - The change can be merged incrementally without destabilizing main.
+   - Entry/exit points are explicit; rollback or containment exists if risky.
+10. **Tooling impact (only if applicable)**
+    - If the work changes tooling or scaffolding, the relevant scaffolding
+      procedure is updated and verified once.
+    - If tooling is unchanged, this gate is automatically satisfied.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 Decision:
 

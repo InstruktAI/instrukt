@@ -20,8 +20,13 @@ check documentation before committing, and it changes nothing.
 
 ### Scope of a run
 
+<!-- planned-change:project-third-party-and-global-research -->
 - Without paths: every snippet, position index, position schema,
   companion and third-party doc under the repository's `docs/`.
+<!-- change:project-third-party-and-global-research -->
+- Without paths: every snippet, position index, position schema and
+  companion under the repository's `docs/`.
+<!-- /planned-change:project-third-party-and-global-research -->
 - With paths: only the named files, plus the cross-snippet checks those files
   take part in.
 - Directories whose name starts with `_` are skipped.
@@ -54,7 +59,7 @@ renderings and by sync
 <!-- change:project-third-party-and-global-research -->
 | Family | A finding when |
 | --- | --- |
-| Identity | the path yields no identity (outside `docs/general/`, `docs/domain/<x>/`, `docs/project/` and `docs/third-party/`; an unknown taxonomy directory; a file directly under `docs/domain/`; a project snippet in a repository whose `instrukt.yaml` declares no `project`); a domain folder carries a reserved name (`general`, `project`, `third-party`); classification fields are authored in frontmatter |
+| Identity | the path yields no identity (outside `docs/general/`, `docs/domain/<x>/` and `docs/project/`; an unknown taxonomy directory; a file directly under `docs/domain/`; a project snippet in a repository whose `instrukt.yaml` declares no `project`); a domain folder carries a reserved name (`general`, `project`); classification fields are authored in frontmatter |
 | Frontmatter | `description` is missing; `visibility` is not `public` or `internal`; a procedure-only field sits on another type; `subscriptions` and `activation_trigger` both appear; `parameters` appears without an explicit or subscription-default role or is malformed; obsolete `dispatch` appears; an `adr` lacks `date` or `number`; `eval` is not a boolean |
 | Procedures | a non-subscribed workflow or project procedure has a `role` absent from its `workflow/workflow.yaml` role list; two procedures declare the same `role`; an entry procedure requires a procedure of its own group folder that carries no root frontmatter |
 | Structure | the H1 is missing, not first, or does not end with `— <Type>`; a required H2 section of the effective schema is missing; an H2 outside it appears; `See Also` is not last (`project/instrukt/spec/feature/docs/snippet-schema`) |
@@ -63,8 +68,7 @@ renderings and by sync
 | Position index | as `project/instrukt/spec/feature/docs/position-index` lists |
 | Schema | a `schema.yaml` finding as `project/instrukt/spec/feature/docs/snippet-schema` lists |
 | Pending | `delivered_by` is not a non-empty list of slugs; a companion, planned or change marker names a slug of invalid form; planned markers are inline, nested, unbalanced or overlapping |
-| Third-party | `description` missing; a `## Sources` entry that is neither a web URL nor a documentation-service identifier |
-| Directives | an `@exec` or `@include` directive in a snippet, companion or third-party doc, naming its command or path; a `@config` directive with a `runtime.*` path in a snippet rendered into a global agent file — reached through `docs/general/index.yaml`'s `expanded` closure or `agents`; any `@config` directive in a snippet the repository's committed `AGENTS.md` renders in full (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| Directives | an `@exec` or `@include` directive in a snippet or companion, naming its command or path; a `@config` directive with a `runtime.*` path in a snippet rendered into a global agent file — reached through `docs/general/index.yaml`'s `expanded` closure or `agents`; any `@config` directive in a snippet the repository's committed `AGENTS.md` renders in full (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
 <!-- /planned-change:project-third-party-and-global-research -->
 
 A todo slug is checked for form only. Whether it names an existing todo is

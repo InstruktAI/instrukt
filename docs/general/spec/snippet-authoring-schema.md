@@ -149,7 +149,10 @@ Frontmatter (optional, authored):
 - `date` — `adr` snippets ONLY (required). ISO-8601 date the decision was recorded.
 - `number` — `adr` snippets ONLY (required). Integer matching the filename prefix (e.g., `0007` for `0007-provenance-via-mirror-id.md`).
 
+<!-- planned-change:project-third-party-and-global-research -->
 Third-party docs under `docs/third-party/` or `~/.instrukt/docs/third-party/` are indexed separately from taxonomy snippets. They author only `description`; their `id` and `scope` are derived from their path below the third-party root, and they no longer carry `type`.
+<!-- change:project-third-party-and-global-research -->
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Event subscription declarations
 
@@ -202,6 +205,7 @@ The sections each type requires and allows at a folder are printed by
 `instrukt docs schema <folder>` (see `schema.yaml` and section shape above);
 this spec does not restate them. Across every type:
 
+<!-- planned-change:project-third-party-and-global-research -->
 - H1 title with type suffix (e.g., `# Session Lifecycle — Design`).
 - `## Required reads` — immediately after the H1, one reference per list item.
   A reference names one snippet id, or a bare domain name (`- sdlc`), which
@@ -220,6 +224,25 @@ this spec does not restate them. Across every type:
 - `## See Also` — optional soft references by id, using the same link form for
   same-repository snippets, never rendered into a closure. A code reference stays a repository-relative path.
 - `<!-- @config: <path> -->` — replaced by the configured value at `<path>` when the snippet is read, resolved in-process through configuration. In the global agent files it is resolved at publication against the publishing project's effective configuration, where a `runtime.*` path is a finding. A committed `AGENTS.md` admits none: a `@config` in anything such a file renders in full is a finding, and a snippet carrying one is listed instead. The format has no directive that runs a command or includes another file: `@exec` and `@include` are validation findings, never run or expanded. Text several snippets need is a snippet of its own, named as a required read.
+<!-- change:project-third-party-and-global-research -->
+- H1 title with type suffix (e.g., `# Session Lifecycle — Design`).
+- `## Required reads` — immediately after the H1, one reference per list item.
+  A reference names one snippet id, or a bare domain name (`- sdlc`), which
+  stands for that domain's `expanded` set. A same-repository snippet reference
+  is `- [<id>](<relative path>)`: the text is exactly the id and the target is
+  relative to the referring file, naming that id's file in the working tree.
+  A reference to another repository stays `- <id>`. Resolution and hygiene use
+  only the id; validation accepts plain ids too and checks each link's text,
+  existence, repository confinement and match to that id's file. Agent
+  rendering strips the links to `- <id>`. A snippet path outside these
+  reference entries remains a reference-by-path finding.
+  `instrukt docs get <id>` names a snippet's required reads, and `--closure`
+  renders them with it.
+- Additional structure inside valid sections is allowed. Use subordinate headings such as `###` when they improve clarity; validation constrains the H2 section names, not the internal organization within them.
+- `## See Also` — optional soft references by id, using the same link form for
+  same-repository snippets, never rendered into a closure. A code reference stays a repository-relative path.
+- `<!-- @config: <path> -->` — replaced by the configured value at `<path>` when the snippet is read, resolved in-process through configuration. In the global agent files it is resolved at publication against the publishing project's effective configuration, where a `runtime.*` path is a finding. A committed `AGENTS.md` admits none: a `@config` in anything such a file renders in full is a finding, and a snippet carrying one is listed instead. The format has no directive that runs a command or includes another file: `@exec` and `@include` are validation findings, never run or expanded. Text several snippets need is a snippet of its own, named as a required read.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 A procedure's optional `Discipline` section is required once an agent command
 explicitly delegates to that procedure's discipline. The section is the procedure's
@@ -304,6 +327,7 @@ do not accumulate by default.
 
 ## Allowed values
 
+<!-- planned-change:project-third-party-and-global-research -->
 - `type`: principle, concept, policy, procedure, design, spec, adr.
 - `scope`: global, project.
 - Domain names: any name except `general` and `project`, which are reserved,
@@ -313,6 +337,16 @@ do not accumulate by default.
   syntax validation enforces, independent of configured providers or
   established native loaders.
 - `visibility`: public, internal. Default: `internal`.
+<!-- change:project-third-party-and-global-research -->
+- `type`: principle, concept, policy, procedure, design, spec, adr.
+- `scope`: global, project.
+- Domain names: any name except `general` and `project`, which are reserved;
+  a domain claiming one is refused, naming the rule.
+- `agents` keys in `docs/general/index.yaml`: open provider names, in the
+  syntax validation enforces, independent of configured providers or
+  established native loaders.
+- `visibility`: public, internal. Default: `internal`.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ## Known caveats
 
