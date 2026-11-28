@@ -36,6 +36,9 @@ const DOCS_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 /// The docs lock's file name below the home's lock directory.
 const DOCS_LOCK: &str = "docs.lock";
 
+/// Generated collection output retired by the index-format transition.
+const RETIRED_COLLECTION: &str = "third-party";
+
 /// What one sync is asked to do.
 #[derive(Clone, Copy)]
 pub struct SyncRequest<'a> {
@@ -82,7 +85,7 @@ impl fmt::Display for Refusal {
                 let verb = if named.len() == 1 { "is" } else { "are" };
                 write!(
                     f,
-                    "{} {verb} named after a reserved name: `general` and `project` are reserved and `third-party` keeps its special case, so no domain may take them",
+                    "{} {verb} named after a reserved name: `general` and `project` are reserved, so no domain may take them",
                     named.join(" and ")
                 )
             }
@@ -333,8 +336,9 @@ struct Prepared {
     /// The published positions the committed tree holds, by the domain
     /// name each is addressed by.
     held: Vec<DomainName>,
-    /// The index as it was, and as this sync leaves it.
-    index: GlobalIndex,
+    /// Whether this ordinary sync retires the generated collection.
+    retire_collection: bool,
+    /// The index as this sync leaves it.
     patched: GlobalIndex,
     /// Every claimed position's owner before this sync.
     owners: BTreeMap<DomainName, ProjectSlug>,
@@ -391,7 +395,7 @@ fn publish(
         refusal,
     };
     // A company's repository publishes no knowledge: its documents are the
-    // company's, never positions, snippets or third-party docs
+    // company's, never positions or snippets
     // (`project/instrukt/spec/domain/publication`).
     let company = super::_render::company_home(
         &config::classify_root(committed.file(config::CONFIG_FILE_NAME)),
@@ -477,7 +481,8 @@ fn publish(
         })));
     }
     let owners = _tree::claims(home)?;
-    let (index, undigested) = GlobalIndex::load_with_undigested(home)?.unwrap_or_default();
+    let (index, undigested, retire_collection) = GlobalIndex::load_for_publication(home)?
+        .unwrap_or_else(|| (GlobalIndex::default(), Vec::new(), true));
     let patched = if company {
         index.clone()
     } else {
@@ -548,7 +553,7 @@ fn publish(
         committed,
         company,
         held,
-        index,
+        retire_collection,
         patched,
         owners,
         global,
@@ -620,7 +625,7 @@ pub(super) fn lock_outputs(home: &Home) -> Result<LockGuard, PublicationError> {
 /// Checks every location the sync will write or remove, before the first
 /// write. A location the repository or instrukt controls — a rendered
 /// output in the project or one recorded for retraction; in the home a
-/// published domain, a third-party doc, the index, the eval
+/// published domain, a retired collection, the index, the eval
 /// fingerprint records, an uncompressed copy of a global agent file, the
 /// outputs record or the published record — that
 /// lies behind a symbolic link refuses the sync; a link at the location
@@ -648,15 +653,8 @@ fn preflight(
         .collect();
     let mut targets: Vec<PathBuf> = claimed.iter().map(|d| home.domain_dir(d)).collect();
     targets.extend(claimed.iter().map(|d| _tree::claim_path(home, d)));
-    let docs = home.docs_dir();
-    for index in [&prepared.index, &prepared.patched] {
-        targets.extend(
-            index
-                .third_party
-                .iter()
-                .filter(|d| mine(&d.source_project))
-                .map(|d| docs.join(&d.path)),
-        );
+    if prepared.retire_collection && !prepared.company {
+        targets.push(home.docs_dir().join(RETIRED_COLLECTION));
     }
     targets.push(home.project_docs_dir(&project.slug));
     targets.push(_tree::project_claim_path(home, &project.slug));
@@ -914,6 +912,9 @@ fn write(
             path: root.to_path_buf(),
             source,
         })?;
+    if prepared.retire_collection && !prepared.company {
+        tx.remove_dir(&in_home(&home.docs_dir().join(RETIRED_COLLECTION))?)?;
+    }
     // Positions: staged whole, then swapped in, each claimed in the
     // ownership record.
     let published: BTreeSet<&DomainName> = prepared.held.iter().collect();
@@ -935,8 +936,7 @@ fn write(
             tx.remove_file(&in_home(&_tree::claim_path(home, domain))?)?;
         }
     }
-    // A company's repository publishes no project position, no third-party
-    // doc and no contribution to the index.
+    // A company's repository publishes no project position or index contribution.
     if !prepared.company {
         _project_docs::publish_project_docs(home, project, prepared, &staging, tx)?;
     }

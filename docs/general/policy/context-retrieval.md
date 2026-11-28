@@ -1,5 +1,5 @@
 ---
-description: 'Read role help first, load each domain once at entry, filter discovery, follow closures, and check consolidated third-party docs first.'
+description: 'Read role help first, load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
 visibility: 'public'
 ---
 
@@ -45,8 +45,9 @@ visibility: 'public'
   rules as written; when applying one turns on a case it does not name, on
   its exact wording or on its reasons, read the source in full with
   `instrukt docs get <id>` first.
-- **Third-party docs: consolidated first.** Run `instrukt docs index --third-party`
-  before web search or Context7; those are fallbacks for coverage gaps.
+- **External documentation on demand.** Use available documentation lookup
+  tools such as Context7, or authoritative upstream documentation, to ground
+  external behavior when needed.
 
 ## Rationale
 
@@ -56,8 +57,8 @@ cannot run.
 Immediate context prevents drift from established policy, architecture, and
 procedure. The rendering, not the files behind it, is what an agent reads: it
 leaves undelivered content out and resolves every reference, so the agent
-grounds in the current contract. Consolidated third-party docs are curated and project-aware; live web
-results are noisy and bypass shared knowledge.
+grounds in the current contract. External behavior is checked against its
+upstream authority when the task needs it.
 
 A compressed section keeps every rule of its source with one clause of
 reason and leaves the rest of the reasoning in the source, which stays the

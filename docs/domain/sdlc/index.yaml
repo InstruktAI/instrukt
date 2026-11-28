@@ -57,8 +57,6 @@ listed:
   - sdlc/procedure/network-access-rules
   - sdlc/procedure/project-analysis
   - sdlc/procedure/python/snapshot-testing
-  - sdlc/procedure/research/tech-stack-documentation
-  - sdlc/procedure/research/third-party-research
   - sdlc/procedure/scaffolding/python
   - sdlc/procedure/scaffolding/rust
   - sdlc/procedure/scaffolding/typescript-platforms/astro

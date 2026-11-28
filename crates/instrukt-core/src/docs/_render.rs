@@ -193,9 +193,8 @@ impl Version {
     }
 }
 
-/// Renders a whole source text — a snippet file, or a non-snippet source
-/// such as a third-party doc — through `lens`: its frontmatter, when it has
-/// one, is stripped, then every other step runs.
+/// Renders a whole source text through `lens`, stripping its frontmatter
+/// before applying the body pipeline.
 pub fn render(text: &str, lens: Lens<'_>, cx: &RenderContext<'_>) -> Result<Rendered, DocsError> {
     render_body(_text::split_frontmatter(text).body, lens, cx)
 }

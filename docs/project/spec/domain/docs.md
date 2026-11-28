@@ -65,9 +65,6 @@ wherever a domain name is accepted.
 **Reserved name**
 : `general` and `project`. No domain may carry either; a folder
 `docs/domain/general/` or `docs/domain/project/` is refused, naming the rule.
-`third-party` keeps its existing special case: it is not a domain, its
-published tree `~/.instrukt/docs/third-party/` is unchanged, and no domain may
-be called `third-party` either.
 
 **Position index**
 <!-- planned-change:compressed-unit-scope-config -->
@@ -129,10 +126,6 @@ in-process when the snippet is read, with the value placed where the directive
 stood. The snippet format has no directive that runs a command or includes
 another file.
 
-**Third-party doc**
-: Curated external documentation under `docs/third-party/`, indexed apart from
-taxonomy snippets, never a required read.
-
 **Pending snippet**
 : A snippet carrying `delivered_by`: intended state not yet delivered.
 
@@ -187,7 +180,7 @@ recorded by publication.
 
 - **Owns** — the snippet model (positions, identity derivation, the domain
   definition and reserved names, taxonomy, frontmatter fields and where each
-  is allowed, sections, the reference form, third-party doc shape);
+  is allowed, sections, the reference form);
   the position index model, its keys per position, findings and notices; the
   root rules, the position schema chain and the effective schema; structural
   validation, its findings and notices, including the required-reads hygiene
@@ -208,7 +201,7 @@ recorded by publication.
 <!-- planned-change:compressed-unit-scope-config -->
 - **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
   `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
-  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
+  [--target <slug>] [--project <slug>]`; `instrukt docs get
   <id…> [--closure] [--target <slug>]`; `instrukt docs get --domain <x>`;
   `instrukt docs schema <folder>`; the snippet model as stated in
   `general/spec/snippet-authoring-schema`, the position index model and the
@@ -260,10 +253,9 @@ recorded by publication.
 A company repository's `docs/` folder is the company's knowledge, not
 documentation positions. Validation asks publication whether the repository
 it validates is a company's (`project/instrukt/spec/domain/publication`);
-in one, it reads no file under `docs/` as a snippet, a position index or a
-third-party doc, places none of them and reports no finding or notice on
-them. The company's index and documents are judged by publication's company
-rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+in one, it reads no file under `docs/` as a snippet or a position index,
+places none of them and reports no finding or notice on them. The company's
+index and documents are judged by publication's company rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 In every other repository a `docs/index.yaml` stays a misplaced index, as
 `project/instrukt/spec/feature/docs/position-index` states.
 
@@ -345,14 +337,6 @@ index or schema file, and never a finding of validation.
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; once present in a project, the
   project's own and never rewritten by instrukt.
-
-#### Third-party doc (aggregate)
-
-- **Root:** Third-party doc.
-- **Invariants:** authors only `description`; its `## Sources` are web URLs or
-  identifiers of a documentation service; never a required read.
-- **Identifier:** derived from its path below the third-party root.
-- **Lifecycle:** authored and curated in a repository; published with it.
 
 ### Published subscription declarations
 

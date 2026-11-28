@@ -142,6 +142,20 @@ fn a_busy_runtime_accepts_one_message_and_combines_more_events_after_observed_co
     let r = Responsibility::new("");
     r.append("initial");
     r.tick();
+    // Exercise later event delivery after a native same-thread workspace handoff.
+    let workspace = r.computer.env.path("native-workspace");
+    r.computer.project.git([
+        "worktree",
+        "add",
+        "-b",
+        "integration-work",
+        workspace.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let workspace = workspace.canonicalize().unwrap();
+    r.runtime
+        .change("s1", "worktreePath", workspace.to_str().unwrap().into());
+    r.runtime.change("s1", "branch", "integration-work".into());
     r.append("second");
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
