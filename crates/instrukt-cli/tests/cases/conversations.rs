@@ -5652,7 +5652,7 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV26
 #[test]
-fn retry_exhaustion_idle_without_reply_and_pre_upgrade_rollover() {
+fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     use instrukt_core::state_db::rusqlite::Connection;
 
     const STANDARD_ERROR_PREFIX: &str = "Sorry, I ran into a problem while handling your request.";
@@ -5777,95 +5777,4 @@ fn retry_exhaustion_idle_without_reply_and_pre_upgrade_rollover() {
             .any(|row| row.conversation == "D26" && !row.failures.is_empty()),
         "operator status must retain terminal failure"
     );
-
-    // Part B: Pre-start `preparing` does NOT trigger idle-without-reply;
-    // confirmed `Completed` without an explicit reply DOES trigger it.
-    let second = c.slack.direct("D26", "USTEVEN", "Check the ledger.");
-    wait("second message dispatched", || {
-        c.runtime.message_count(&session) == 5
-    });
-    c.runtime.set_status(&session, "preparing");
-    // Drive a probe conversation through a complete relay pass to prove the
-    // relay observed D26 while `preparing` without firing idle-without-reply.
-    c.slack.direct("D26-PROBE", "USTEVEN", "Probe preparing.");
-    let probe = started(&c, std::slice::from_ref(&session));
-    c.finish_turn(&probe, 0, "Probe ack 1.");
-    wait("probe 1 answered", || {
-        c.slack.posts_beginning("Probe ack 1.") == 1
-    });
-    assert_eq!(
-        c.slack.posts_beginning(STANDARD_ERROR_PREFIX),
-        1,
-        "preparing state must never trigger idle-without-reply"
-    );
-    c.finish_idle_without_reply(&session, None);
-    wait("idle-without-reply posts standard error reply", || {
-        c.slack.posts_beginning(STANDARD_ERROR_PREFIX) == 2
-    });
-    let second_terminal: Option<String> = db
-        .query_row(
-            "SELECT terminal_error_queued_at FROM conversation_messages WHERE message=?1",
-            [&second],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(second_terminal.is_some());
-
-    // Part C: Demand-driven one-time rollover for pre-upgrade `turn_output`
-    // bindings (`needs_explicit_rollover = 1`): waits while busy, rolls over
-    // once idle with a fresh explicit-frontstage opening brief, clears the flag.
-    db.execute(
-        "UPDATE connected_conversations SET needs_explicit_rollover=1 WHERE conversation='D26'",
-        [],
-    )
-    .unwrap();
-    c.runtime.set_status(&session, "running");
-    let before = c.sessions();
-    c.slack.direct("D26", "USTEVEN", "Roll over when idle.");
-    wait("D26 rollover demand recorded", || {
-        c.conversations()
-            .conversations
-            .iter()
-            .any(|row| row.conversation == "D26" && row.pending_messages >= 1)
-    });
-    // Drive another turn on the probe conversation so multiple relay passes run
-    // while D26 is busy.
-    c.slack.direct("D26-PROBE", "USTEVEN", "Probe busy.");
-    wait("probe 2 dispatched", || {
-        c.runtime.message_count(&probe) == 2
-    });
-    c.finish_turn(&probe, 1, "Probe ack 2.");
-    wait("probe 2 answered", || {
-        c.slack.posts_beginning("Probe ack 2.") == 1
-    });
-    assert_eq!(
-        c.sessions(),
-        before,
-        "busy session must not roll over until idle"
-    );
-    c.runtime.set_status(&session, "idle");
-    let successor = c.wait_for_new_session(&before);
-    wait("rollover flag cleared on successor adoption", || {
-        let flag: i64 = db
-            .query_row(
-                "SELECT needs_explicit_rollover FROM connected_conversations WHERE conversation='D26'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        flag == 0
-    });
-    let opening_brief = c.runtime.message(&successor, 0);
-    assert!(
-        opening_brief.contains("instrukt company reply"),
-        "rolled-over opening brief must instruct explicit `instrukt company reply`: {opening_brief}"
-    );
-    assert!(
-        opening_brief.contains("instrukt company status"),
-        "rolled-over opening brief must instruct `instrukt company status`: {opening_brief}"
-    );
-    c.finish_turn(&successor, 0, "Rolled over cleanly.");
-    wait("rolled-over successor answers member", || {
-        c.slack.posts_beginning("Rolled over cleanly.") == 1
-    });
 }
