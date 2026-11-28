@@ -18,6 +18,7 @@ names a home path.
 
 ### Schemas
 
+<!-- planned-change:compressed-unit-scope-config -->
 | File | Schema in `.instrukt/schemas/` | Generated from |
 | --- | --- | --- |
 | `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
@@ -38,6 +39,29 @@ are, and no file carries a modeline naming it: in a project a file at
 project is, so its `.instrukt/schemas/` is written there, and its committed
 project layer carries its modeline from the commit that creates it, so a sync
 of the home changes no committed file.
+<!-- change:compressed-unit-scope-config -->
+| File | Schema in `.instrukt/schemas/` | Generated from |
+| --- | --- | --- |
+| `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type: `expanded`, `listed`, `agents` (open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens), and the optional ordered compression-scope setting (`off`, `baseline`, `listed`, `everything`) |
+| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the domain position's index type: `description`, which the schema requires and admits only as a text, `expanded`, `listed`, and the optional ordered compression-scope setting (`off`, `baseline`, `listed`, `everything`) |
+| `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed`, and the optional ordered compression-scope setting (`off`, `baseline`, `listed`, `everything`) |
+| `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
+| `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
+
+The table lists the files that carry a modeline, each with the schema it
+names. The generated set holds one schema more: `company-index.schema.json`,
+generated from the type publication reads a company home's `docs/index.yaml`
+with (`project/instrukt/spec/feature/publication/agent-entrypoints`:
+`expanded` and `listed`, each a list of paths ending in `.md`, the optional
+ordered compression-scope setting `off` / `baseline` / `listed` / `everything`,
+no other key, and a document holding nothing admitted). It is written wherever
+the others are, and no file carries a modeline naming it: in a project a file
+at `docs/index.yaml` is a misplaced index, and a company repository's
+`docs/index.yaml` carries none. A company repository is synced as every
+project is, so its `.instrukt/schemas/` is written there, and its committed
+project layer carries its modeline from the commit that creates it, so a sync
+of the home changes no committed file.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 - Each schema is generated from the same type the validator reads that file
   with — the position index and snippet schema types of the docs context
