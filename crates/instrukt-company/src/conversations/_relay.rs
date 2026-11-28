@@ -638,7 +638,7 @@ pub(super) fn relay(
             };
 
             if let Some(ref thread) = polled_thread {
-                let observed = thread.presence;
+                let observed = thread.presence();
                 if observed == Presence::Present {
                     set_failure(&state, &c, None)?;
                 } else {
@@ -688,9 +688,9 @@ pub(super) fn relay(
                 && c.needs_explicit_rollover
                 && !open_after.is_empty()
             {
-                let is_idle = thread.active_turn.is_none()
+                let is_idle = thread.active_turn().is_none()
                     && matches!(
-                        thread.state,
+                        thread.state(),
                         SessionState::InputReady | SessionState::EndedFailed
                     );
                 if is_idle {

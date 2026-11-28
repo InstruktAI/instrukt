@@ -386,7 +386,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
         };
         if keyed::recorded_session(state, adapter.runtime_name(), &original.key)?.is_none() {
             let thread = adapter.read_state(target)?;
-            if thread.presence != Presence::Present {
+            if thread.presence() != Presence::Present {
                 replace_deleted(
                     &guard,
                     invocation,
@@ -441,7 +441,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
         })?;
         if !fixed.interruptible
             && !matches!(
-                thread.state,
+                thread.state(),
                 SessionState::InputReady | SessionState::EndedFailed
             )
         {
@@ -974,13 +974,14 @@ pub fn bind_manual(
         let request = &reserved;
         let listed = adapter.list(&request.checkout)?;
         let mut matches = listed.iter().filter(|thread| {
-            thread.presence == Presence::Present && thread.session == evidence.session
+            thread.presence() == Presence::Present && thread.session == evidence.session
         });
         let thread = adapter.read_state(&evidence.session)?;
         let matches_project = matches.next().is_some_and(|entry| {
             entry.session == thread.session && entry.project_id == thread.project_id
         }) && matches.next().is_none();
-        if !matches_project || thread.project_id.is_none() || thread.presence != Presence::Present {
+        if !matches_project || thread.project_id.is_none() || thread.presence() != Presence::Present
+        {
             if retained.is_none() {
                 if !listed.iter().any(|entry| entry.session == evidence.session) {
                     return Err(SessionsError::Refused(format!(
@@ -1051,7 +1052,8 @@ pub fn bind_manual(
         // confirmation.
         let mut candidates = Vec::new();
         for entry in listed.iter().filter(|thread| {
-            thread.presence != Presence::Absent && thread.title.as_deref() == Some(&reserved.title)
+            thread.presence() != Presence::Absent
+                && thread.title.as_deref() == Some(&reserved.title)
         }) {
             match adapter.verify_thread_project(&reserved.checkout, entry, Some(&reserved.key)) {
                 Ok(()) => candidates.push(entry),
@@ -1069,7 +1071,7 @@ pub fn bind_manual(
             if let Some(prior) = previously_seen
                 .as_ref()
                 .filter(|prior| **prior != thread.session)
-                && adapter.read_state(prior)?.presence != Presence::Absent
+                && adapter.read_state(prior)?.presence() != Presence::Absent
             {
                 return Err(keyed::conflict(&reserved.key, [prior, &thread.session]));
             }
@@ -1077,7 +1079,7 @@ pub fn bind_manual(
             return Err(existing_thread(&thread.session));
         }
         if let Some(session) = previously_seen
-            && adapter.read_state(&session)?.presence != Presence::Absent
+            && adapter.read_state(&session)?.presence() != Presence::Absent
         {
             return Err(existing_thread(&session));
         }

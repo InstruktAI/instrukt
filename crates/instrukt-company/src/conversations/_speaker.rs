@@ -262,25 +262,25 @@ pub(super) fn resolve_active_turn_within(
     let thread = adapter
         .read_state_within(session, timeout)
         .map_err(|err| SpeakerError::RuntimeObservation(err.to_string()))?;
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(SpeakerError::NotRunning {
-            presence: thread.presence,
-            state: thread.state,
+            presence: thread.presence(),
+            state: thread.state(),
         });
     }
     if !matches!(
-        thread.state,
+        thread.state(),
         SessionState::Running | SessionState::NeedsInput
     ) {
         return Err(SpeakerError::NotRunning {
-            presence: thread.presence,
-            state: thread.state,
+            presence: thread.presence(),
+            state: thread.state(),
         });
     }
-    let Some(active_turn) = thread.active_turn else {
+    let Some(active_turn) = thread.active_turn() else {
         return Err(SpeakerError::NoActiveTurn);
     };
-    let Some(input_id) = active_turn.input_id else {
+    let Some(input_id) = active_turn.input_id.as_ref() else {
         return Err(SpeakerError::NoActiveTurn);
     };
     let is_company_scope = session_scope == SessionScope::Company.as_str();
@@ -336,7 +336,7 @@ pub(super) fn resolve_active_turn_within(
     };
     let Some((target_conversation, message, identity, name, email, is_admin, is_direct)) = row
     else {
-        return match active_turn.opening_input {
+        return match &active_turn.opening_input {
             OpeningInput::Unavailable => Err(SpeakerError::OpeningInputUnavailable),
             OpeningInput::Text(text) => {
                 let text = text.as_str();
@@ -426,7 +426,7 @@ pub(super) fn resolve_active_turn_within(
                         speaker,
                         conversation: target_conversation,
                         message,
-                        input_id,
+                        input_id: input_id.clone(),
                     }));
                 }
                 let has_member_frame = envelopes::segment(text)
@@ -462,7 +462,7 @@ pub(super) fn resolve_active_turn_within(
         speaker,
         conversation: target_conversation,
         message,
-        input_id,
+        input_id: input_id.clone(),
     }))
 }
 

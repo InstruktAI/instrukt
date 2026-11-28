@@ -51,7 +51,7 @@ fn input_matches_boundary(opening: &OpeningInput, boundary: Option<&str>) -> boo
 }
 
 fn matches_active(message: &Message, thread: &Thread) -> bool {
-    let Some(active) = &thread.active_turn else {
+    let Some(active) = thread.active_turn() else {
         return false;
     };
     if let (Some(expected), Some(actual)) = (
@@ -391,7 +391,7 @@ pub(super) fn reconcile_thread(
         .collect::<Vec<_>>();
 
     // If a turn is actively running, messages waiting behind it are making progress.
-    if thread.active_turn.is_some() && !pending_keys.is_empty() {
+    if thread.active_turn().is_some() && !pending_keys.is_empty() {
         available(state, c, &pending_keys)?;
     }
 
@@ -404,7 +404,7 @@ pub(super) fn reconcile_thread(
     let mut outcome = ReconcileOutcome::default();
 
     // 1. Active turn observation: record observed_run_id / turn_started_at and keep Stage::Sent.
-    if let Some(active) = &thread.active_turn {
+    if let Some(active) = thread.active_turn() {
         for m in &sent {
             if matches_active(m, thread) {
                 active_matched.insert((m.conversation.clone(), m.message.clone()));
@@ -433,9 +433,9 @@ pub(super) fn reconcile_thread(
     }
 
     // 2. Reconcile all Stage::Sent messages not currently matched as the active turn.
-    let is_idle = thread.active_turn.is_none()
+    let is_idle = thread.active_turn().is_none()
         && matches!(
-            thread.state,
+            thread.state(),
             SessionState::InputReady | SessionState::EndedFailed
         );
     let window_full = thread.recent_turns.len() >= RECENT_TURNS_WINDOW_CAP;
@@ -528,7 +528,7 @@ pub(super) fn reconcile_thread(
                     .is_some_and(|at| now >= at + UNOBSERVED_SENT_GRACE);
 
             if was_observed || window_evicted || grace_expired {
-                if thread.state == SessionState::EndedFailed
+                if thread.state() == SessionState::EndedFailed
                     && m.failed_turns < FAILED_RETRY_MAX_ATTEMPTS
                 {
                     schedule_failed_retry_in(tx, c, m, now)?;

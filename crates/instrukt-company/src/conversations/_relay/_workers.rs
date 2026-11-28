@@ -383,8 +383,8 @@ impl RelayWorkers {
             let thread = adapter
                 .read_state(&target)
                 .map_err(SessionsError::Runtime)?;
-            if thread.presence != Presence::Present {
-                return Ok(DeliveryCheck::Presence(thread.presence));
+            if thread.presence() != Presence::Present {
+                return Ok(DeliveryCheck::Presence(thread.presence()));
             }
             // A thread in another runtime project is never served, busy or
             // not: its outcome says whether it can roll over now.
@@ -393,7 +393,7 @@ impl RelayWorkers {
                 .map_err(SessionsError::Runtime)?;
             Ok(
                 if matches!(
-                    thread.state,
+                    thread.state(),
                     SessionState::InputReady | SessionState::EndedFailed
                 ) {
                     DeliveryCheck::Ready

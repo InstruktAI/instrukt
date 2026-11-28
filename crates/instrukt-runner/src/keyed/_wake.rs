@@ -207,7 +207,7 @@ fn check_eligibility(
         }
         Err(error) => return Err(error.into()),
     };
-    if thread.presence != Presence::Present || thread.state == SessionState::Gone {
+    if thread.presence() != Presence::Present || thread.state() == SessionState::Gone {
         return Ok(Err((
             NotWoken::Gone {
                 session: session.clone(),
@@ -235,7 +235,7 @@ fn check_eligibility(
             Some(error),
         )));
     }
-    match thread.state {
+    match thread.state() {
         SessionState::Running | SessionState::NeedsInput => Ok(Err((
             NotWoken::TurnInProgress {
                 session: session.clone(),

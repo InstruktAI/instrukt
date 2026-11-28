@@ -336,7 +336,7 @@ fn pump_inner(
             }
             let entry_only=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND intent='entry')",params![target.runtime.as_str(),target.id.as_str(),id],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
             let thread = adapter.read_state(target)?;
-            if thread.state == SessionState::Gone {
+            if thread.state() == SessionState::Gone {
                 if is_verdict_only_batch(state, target, &id)? {
                     return close_verdict_waiting_batch_gone(state, target, &id);
                 }
@@ -347,7 +347,7 @@ fn pump_inner(
             crate::keyed::verify_delivery_project(state, adapter, work, &thread, now)?;
             if entry_only
                 && !matches!(
-                    thread.state,
+                    thread.state(),
                     SessionState::InputReady | SessionState::EndedFailed
                 )
             {
@@ -364,9 +364,9 @@ fn pump_inner(
     }
     let thread = adapter.read_state(target)?;
     state.write::<_,StateError>(|tx|{
-        tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state,SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
+        tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state(),SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state()==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
-    if thread.state == SessionState::Gone {
+    if thread.state() == SessionState::Gone {
         close_pending_verdict_notices(
             state,
             target,
@@ -388,7 +388,7 @@ fn pump_inner(
         crate::keyed::verify_delivery_project(state, adapter, work, &thread, now)?;
     }
     let idle = matches!(
-        thread.state,
+        thread.state(),
         SessionState::InputReady | SessionState::EndedFailed
     );
     if thread.interrupted
@@ -455,7 +455,7 @@ fn pump_inner(
         if entry_only
             && idle
             && !matches!(
-                adapter.read_state(target)?.state,
+                adapter.read_state(target)?.state(),
                 SessionState::InputReady | SessionState::EndedFailed
             )
         {
@@ -878,8 +878,9 @@ mod tests {
                 project_id: None,
                 title: None,
                 semantic_key: None,
-                state,
-                presence,
+                lifecycle: crate::runtime::ThreadLifecycle::from_observation(
+                    state, presence, None,
+                )?,
                 branch: None,
                 worktree: None,
                 provider: None,
@@ -890,7 +891,6 @@ mod tests {
                 native_status: String::new(),
                 run_id: None,
                 activity: None,
-                active_turn: None,
                 recent_turns: Vec::new(),
                 native_details: serde_json::Value::Null,
             })

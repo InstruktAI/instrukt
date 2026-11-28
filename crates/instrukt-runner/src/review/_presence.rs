@@ -91,7 +91,7 @@ impl<'a> RuntimePresence<'a> {
                 return PresenceAnswer::CannotSay;
             }
         };
-        if thread.state == SessionState::Gone || thread.presence != Presence::Present {
+        if thread.state() == SessionState::Gone || thread.presence() != Presence::Present {
             return PresenceAnswer::NotHeld;
         }
         match crate::keyed::verify_delivery_project(

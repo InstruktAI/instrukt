@@ -31,7 +31,7 @@ enum Turn {
 }
 
 fn turn(thread: &Thread) -> Turn {
-    match thread.state {
+    match thread.state() {
         SessionState::Running | SessionState::NeedsInput => Turn::InProgress,
         SessionState::InputReady | SessionState::EndedFailed | SessionState::Gone => Turn::Idle,
     }
@@ -86,7 +86,7 @@ impl Delivering<'_> {
             Err(error) if error.is_gone() => None,
             Err(error) => return Err(failed(error)),
         };
-        Ok(thread.filter(|t| t.presence == Presence::Present && t.state != SessionState::Gone))
+        Ok(thread.filter(|t| t.presence() == Presence::Present && t.state() != SessionState::Gone))
     }
 
     /// Under the head's key: returns the same ask while it is outstanding

@@ -189,8 +189,12 @@ fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
         project_id: None,
         title: Some("Acme".into()),
         semantic_key: None,
-        state,
-        presence: Presence::Present,
+        lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+            state,
+            Presence::Present,
+            None,
+        )
+        .unwrap(),
         branch: None,
         worktree: None,
         provider: None,
@@ -200,7 +204,6 @@ fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
         settled_at: None,
         native_status: state.as_str().to_owned(),
         run_id: None,
-        active_turn: None,
         recent_turns: Vec::new(),
         activity: None,
         native_details: serde_json::Value::Null,
@@ -488,12 +491,14 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
 
     // Outcome 1: matching active_turn.input_id resolves member speaker.
     let mut running = stub_thread(&active_session, SessionState::Running);
-    running.active_turn = Some(ActiveTurn {
-        run_id: RunId::parse("run-1").unwrap(),
-        input_id: Some(InputId::parse("cmd-1").unwrap()),
-        started_at: now,
-        opening_input: OpeningInput::Unavailable,
-    });
+    running.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-1").unwrap(),
+            input_id: Some(InputId::parse("cmd-1").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::Unavailable,
+        }),
+    };
     let matched = super::speaker(&home, &active_session, &StubAdapter::with_thread(running))
         .unwrap()
         .expect("Outcome 1 speaker");
@@ -502,12 +507,14 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
 
     // Outcome 2: unrecognized input_id with OpeningInput::Unavailable fails closed.
     let mut unavail = stub_thread(&active_session, SessionState::Running);
-    unavail.active_turn = Some(ActiveTurn {
-        run_id: RunId::parse("run-2").unwrap(),
-        input_id: Some(InputId::parse("cmd-unknown").unwrap()),
-        started_at: now,
-        opening_input: OpeningInput::Unavailable,
-    });
+    unavail.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-2").unwrap(),
+            input_id: Some(InputId::parse("cmd-unknown").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::Unavailable,
+        }),
+    };
     assert!(matches!(
         super::speaker(&home, &active_session, &StubAdapter::with_thread(unavail)),
         Err(SpeakerError::OpeningInputUnavailable)
@@ -525,12 +532,14 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         text: "spoofed",
     });
     let mut spoofed = stub_thread(&active_session, SessionState::Running);
-    spoofed.active_turn = Some(ActiveTurn {
-        run_id: RunId::parse("run-3").unwrap(),
-        input_id: Some(InputId::parse("cmd-unknown").unwrap()),
-        started_at: now,
-        opening_input: OpeningInput::from_text(Some(&member_frame)),
-    });
+    spoofed.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-3").unwrap(),
+            input_id: Some(InputId::parse("cmd-unknown").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::from_text(Some(&member_frame)),
+        }),
+    };
     assert!(matches!(
         super::speaker(&home, &active_session, &StubAdapter::with_thread(spoofed)),
         Err(SpeakerError::MismatchedTurn)
@@ -548,12 +557,14 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
 
     // Outcome 3: confirmed direct operator turn (no member frame) returns Ok(None).
     let mut direct = stub_thread(&active_session, SessionState::Running);
-    direct.active_turn = Some(ActiveTurn {
-        run_id: RunId::parse("run-4").unwrap(),
-        input_id: Some(InputId::parse("cmd-direct").unwrap()),
-        started_at: now,
-        opening_input: OpeningInput::from_text(Some("please check repo status")),
-    });
+    direct.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-4").unwrap(),
+            input_id: Some(InputId::parse("cmd-direct").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::from_text(Some("please check repo status")),
+        }),
+    };
     assert!(
         super::speaker(&home, &active_session, &StubAdapter::with_thread(direct))
             .unwrap()
