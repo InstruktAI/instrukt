@@ -40,15 +40,25 @@ visibility: 'public'
 ### Skill bodies
 
 - A documentation body selected for skill publication is self-contained:
-  its instructions, selected documents and transitive prerequisites belong to
-  that body and are carried in the skill. Its references name only its own
-  documents, and its reader needs no other documentation body or platform
-  baseline to carry out its work.
+  its instructions, selected documents and transitive knowledge prerequisites
+  are carried in the skill. Its reader needs no originating computer,
+  separately installed documentation body or platform baseline to carry out
+  its work.
 - Skill publication adds this boundary to the local reference-direction rules.
   A body excluded from skill publication keeps its local reference contract.
-- An exported body carries its own specialised knowledge; importing another
-  body's documents and their closure does not establish independence. Removing
-  or leaving an unresolved reference likewise does not supply the knowledge
+- An exported body carries its own specialised knowledge. Its references name
+  its own documents or bundled global third-party reference material
+  (`general/spec/third-party-docs`). Referenced global documents and their
+  necessary reference-file dependencies are included in the exported package,
+  with package-internal references and identifiable source revision and
+  content provenance.
+- The global-reference exception admits factual reference material, not
+  project-local third-party documents, `general` doctrine or another domain's
+  knowledge. It applies to the complete reference-file dependency chain;
+  importing excluded knowledge through a reference file remains an outside
+  dependency. Build inputs identify the selected committed reference source
+  and file set rather than an ambient computer-home copy.
+- Removing or leaving an unresolved reference does not supply the knowledge
   that reference delegates.
 - Source citations identify evidence. They do not substitute for instructions
   or prerequisites the skill's reader needs to perform its described work.
@@ -75,8 +85,8 @@ visibility: 'public'
   a heading). A gist that names structure breaks silently when the owner is
   reorganised.
 - Citation and anti-duplication rules operate within the body's permitted
-  reference boundary; they confer no permission to add a dependency outside a
-  skill body.
+  reference boundary; they confer no permission to leave a dependency outside
+  the exported package.
 
 ## Rationale
 
@@ -102,8 +112,11 @@ visibility: 'public'
   domain instead would be duplication, so a domain points up at `general`.
 - A skill reaches readers outside the local installation. A single imported
   prerequisite can bring its own transitive prerequisites and local assumptions;
-  keeping the knowledge boundary at the authored body makes its completeness
+  an explicit source and prerequisite boundary makes package completeness
   inspectable before export.
+- Shared factual references can support several skills without coupling their
+  doctrine. Carrying a known reference revision inside each package preserves
+  reuse while leaving each installed skill independent of the source computer.
 - Soft references prevent third-party docs from being auto-included in agent context.
 - A rule stated in two snippets is two rules to a reader: each wording is read
   as possibly distinct, and the copies drift until they contradict. The gist
