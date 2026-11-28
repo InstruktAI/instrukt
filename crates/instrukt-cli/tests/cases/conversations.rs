@@ -7,7 +7,7 @@ use crate::common;
 use crate::fixtures::conversing::{COMPANY, Company, patch_company, wait, wait_for_binding};
 use crate::fixtures::documented;
 use crate::fixtures::slack::Fate;
-use instrukt_company::conversations;
+use instrukt_company::conversations::{self, STANDARD_ERROR_REPLY};
 use instrukt_connector_slack::{SLACK_MESSAGE_LIMIT, TURN_AWAY, UNAVAILABLE, WORKING};
 use instrukt_runner::transport::EVENT_STREAM;
 
@@ -5655,7 +5655,15 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
 fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     use instrukt_core::state_db::rusqlite::Connection;
 
-    const STANDARD_ERROR_PREFIX: &str = "Sorry, I ran into a problem while handling your request.";
+    let error_replies = |company: &Company| {
+        company
+            .slack
+            .posts()
+            .into_iter()
+            .filter_map(|post| post.markdown.or(post.text))
+            .filter(|text| text == STANDARD_ERROR_REPLY)
+            .count()
+    };
 
     // Bounded retry exhaustion publishes a sanitized error and retains its cause
     // for the operator.
@@ -5681,7 +5689,7 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
             .unwrap();
         state == "failed" && failed_turns == 1 && retry_at.is_some()
     });
-    assert_eq!(c.slack.posts_beginning(STANDARD_ERROR_PREFIX), 0);
+    assert_eq!(error_replies(&c), 0);
 
     // Advance the controlled clock past the next retry boundary.
     set_clock(
@@ -5703,7 +5711,7 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
             .unwrap();
         failed_turns == 2
     });
-    assert_eq!(c.slack.posts_beginning(STANDARD_ERROR_PREFIX), 0);
+    assert_eq!(error_replies(&c), 0);
 
     set_clock(
         &clock,
@@ -5724,7 +5732,7 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
             .unwrap();
         failed_turns == 3
     });
-    assert_eq!(c.slack.posts_beginning(STANDARD_ERROR_PREFIX), 0);
+    assert_eq!(error_replies(&c), 0);
 
     // Exhausting FAILED_RETRY_MAX_ATTEMPTS publishes STANDARD_ERROR_REPLY.
     set_clock(
@@ -5736,22 +5744,15 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
     });
     c.fail_turn(&session);
     wait("standard error reply posted on retry exhaustion", || {
-        c.slack.posts_beginning(STANDARD_ERROR_PREFIX) == 1
+        error_replies(&c) == 1
     });
     let posted_text = c
         .slack
         .posts()
         .into_iter()
-        .find_map(|p| {
-            p.markdown
-                .or(p.text)
-                .filter(|t| t.starts_with(STANDARD_ERROR_PREFIX))
-        })
+        .find_map(|p| p.markdown.or(p.text).filter(|t| t == STANDARD_ERROR_REPLY))
         .unwrap();
-    assert_eq!(
-        posted_text,
-        "Sorry, I ran into a problem while handling your request. Please try again in a moment."
-    );
+    assert_eq!(posted_text, STANDARD_ERROR_REPLY);
     let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
     let (state, terminal_queued, retry_at): (String, Option<String>, Option<String>) = db
         .query_row(

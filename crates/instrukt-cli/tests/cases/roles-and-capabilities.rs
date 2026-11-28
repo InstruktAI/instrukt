@@ -709,10 +709,6 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         .assert()
         .failure();
     let status_admitted_err = String::from_utf8_lossy(&status_admitted.get_output().stderr);
-    assert!(
-        status_admitted_err.contains("active company conversation"),
-        "expected company-agent to pass authorization for `company status`: {status_admitted_err}"
-    );
     {
         let db = state_db(&env);
         db.execute(
@@ -732,9 +728,13 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         .assert()
         .failure();
     let status_denied_err = String::from_utf8_lossy(&status_denied.get_output().stderr);
-    assert!(
-        status_denied_err.contains("not admitted") || status_denied_err.contains("builder"),
-        "expected builder to be refused `company status` at capability admission: {status_denied_err}"
+    insta::assert_snapshot!(
+        "company-status-admission",
+        format!(
+            "{}\n{}",
+            status_admitted_err.trim(),
+            status_denied_err.trim()
+        )
     );
 
     // An agents.yaml edited before `report` existed keeps working: its
