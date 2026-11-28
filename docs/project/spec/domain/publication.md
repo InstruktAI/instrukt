@@ -270,6 +270,15 @@ text, calls a model or judges whether a unit means what its source means.
 :  The home-wide lock under which every write to the home's publication
    happens, so syncs of different projects never interleave.
 
+<!-- planned:unify-company-docs-to-taxonomy -->
+**Company-base source**
+: The release's immutable copy of the instrukt-owned company-base domain,
+  exposed as source data to company rendering rather than installed as a
+  second company's knowledge or discovered in a computer's publication.
+  Its authored content and selection belong to
+  `project/instrukt/spec/feature/publication/company-plugin`.
+<!-- /planned:unify-company-docs-to-taxonomy -->
+
 ## Ownership boundary
 
 - **Owns** — reading a project's committed main for publication; the
@@ -343,6 +352,14 @@ text, calls a model or judges whether a unit means what its source means.
 
 Rendering a company's knowledge at integration extends this boundary:
 
+<!-- planned:unify-company-docs-to-taxonomy -->
+The release-source boundary also belongs to publication: it owns the
+company-base inventory and authored usage metadata and exposes
+`CompanyBaseSource`. Docs owns the ordinary source/index types it returns;
+distribution packages the binary that carries it. The release value's model
+is defined under Canonical fields.
+<!-- /planned:unify-company-docs-to-taxonomy -->
+
 - **Owns** — the one operation that renders a tree's agent material: a
   function of the tree and the rendering instrukt release that writes into
   the tree it is given and reads nothing else. It enumerates that material,
@@ -394,6 +411,59 @@ Compressed units extend each part of that boundary:
 ## Canonical fields
 
 ### Aggregates
+
+<!-- planned:unify-company-docs-to-taxonomy -->
+#### Company-base source (release value)
+
+- **Source of truth:** the authored `docs/domain/company-base/` position in
+  instrukt, with its ordinary index, optional position schema and associated
+  units under `docs/_compressed/domain/company-base/`. The content and
+  loading contract is
+  `project/instrukt/spec/feature/publication/company-plugin`.
+- **Contained values:** the source files keyed by repository-relative path;
+  their ordinary canonical snippet identities; the raw index and its parsed
+  docs-owned domain-index value; optional schema and unit bytes; authored
+  company usage metadata; and release identity with a digest of the complete
+  supplied path-and-byte inventory. This bundle digest identifies the bundle,
+  not a verdict on a compressed unit's currency.
+- **Published interface:** publication exposes one read-only
+  `CompanyBaseSource` to its rendering consumers. Its file inventory is
+  suitable for docs' ordinary corpus and index readers. The interface
+  supplies no baseline promotion, destination paths, final location map,
+  reference admission verdict or output mutation; those remain rendering
+  decisions under this context's consumer contracts.
+- **Identity:** the instrukt release identity and content digest. Canonical
+  source paths and snippet identities survive embedding. The base index
+  declares `skill: false`; this is its independent export selection input,
+  distinct from the mandatory company inclusion contracted by
+  `project/instrukt/spec/feature/publication/company-plugin`.
+- **Lifecycle:** build data compiled from the release checkout and held in
+  the binary. It is replaced only with the rendering binary. It is read
+  without an instrukt checkout, a published home, network access or a mutable
+  on-disk extraction. No separate source-version store or publication claim
+  is created for this release value.
+- **Failures:** missing, unreadable or structurally invalid source/index or
+  usage metadata is a source-loading error naming its canonical source;
+  the consumer receives no partial base and no instructional fallback.
+
+##### Authored company usage metadata
+
+The base carries `plugin_description` and `skill_description` as authored
+text in `docs/domain/company-base/_publication/company.yaml`. Their declared
+identity slot is `{{company_name}}`, supplied by configuration's committed
+company identity.
+Substitution is confined to these declared metadata values. The source API
+returns the text and the slot contract; a consumer supplies identity
+data and serializes its output format. Description wording has no Rust copy.
+The metadata is not a snippet, index entry or additional knowledge layer.
+
+The release source's index is read through docs' ordinary domain-index
+model, including the field admission in
+`project/instrukt/spec/domain/docs`. The source supplier does not implement
+independent domain export or the final company composition. The authored
+generic navigation and notation assets have the separate publication
+consumer contract; they are not company-base content.
+<!-- /planned:unify-company-docs-to-taxonomy -->
 
 #### Global index (aggregate)
 
