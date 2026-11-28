@@ -213,11 +213,7 @@ worktree path or a local branch name for any `active`, `iceboxed`, or
 `delivered` todo (`removed` todos are terminal and own neither; structural
 holders have no lifecycle and own neither), through the runner-declared
 `TodoWorkspaceOwnership` interface implemented by `instrukt-todos` and wired
-unconditionally by the CLI. `delivered` todos remain included because
-delivered-todo release writes no completion marker in the state database and
-workflow's delivered-todo reclamation continues to claim any git-present
-worktree or branch matching a delivered todo's record, keeping todo workspaces
-and branches strictly disjoint from ad-hoc submission and reclamation. Worktree
+unconditionally by the CLI. Worktree
 matching inspects the project's matching `session_bindings.worktree` rows and
 compares canonicalized paths (canonicalizing the path, or its longest existing
 ancestor plus relative suffix when absent on disk, rather than relying on exact

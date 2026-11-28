@@ -489,15 +489,9 @@ responsibility is distinct from its configured role class.
   (`sdlc/policy/state-storage`).
 - **Identifier:** Keyed by `(project, worktree)` for the current active slot;
   each admitted submission carries a unique `submission_id`.
-- **Lifecycle:** Interactive `instrukt repo submit` writes a pending
-  (non-active) submission row to `state/worktree-submissions.db` under
-  `state/worktree-submissions.lock` (preserving any prior active submission for
-  that worktree), releases that lock, appends `runner.worktree_submitted` to
-  `state/instrukt.db`'s `events` table under `state/writer.lock`, releases
-  `state/writer.lock`, and then under `state/worktree-submissions.lock` either
-  promotes the pending row to active (superseding any prior active row) on
-  success or deletes the pending row if the event append failed — so a failed
-  append emits no event and arms no unemitted submission for reclamation.
+- **Lifecycle:** Created by interactive `instrukt repo submit`; its
+  submission-to-local-event handover follows
+  `project/instrukt/spec/feature/runner/event-transport`.
   Retired by background runner reclamation once post-merge worktree,
   local-branch, and `origin`-branch cleanup has no owed retry remaining by
   writing `(project, worktree, submission_id, retired_at)` to
@@ -650,7 +644,7 @@ This work starts no session and emits no event:
     every considered project (regardless of `regenerable` or todo enablement),
     serialized across concurrent runner invocations by non-blocking
     `state/ad-hoc-release.lock` (parallel to `state/delivered-release.lock`)
-    and reusing `instrukt-core::git`'s shared mechanical release primitives in
+    and reusing shared mechanical Git release operations in
     strict worktree → local branch → `origin` remote branch order. When remote
     canonical main contains the submitted `head`:
     1. **Worktree release (gates all branch cleanup):** Look up the worktree in
@@ -681,17 +675,16 @@ This work starts no session and emits no event:
        via compare-and-swap (`git update-ref -d refs/heads/<branch> <tip>`),
        keeping cleanup owed for retry on transient deletion failure.
     3. **Remote branch deletion on `origin` (runs only once step 1 is settled
-       and the local branch is deleted or absent):** When a
-       `refs/remotes/origin/<branch>` tracking ref exists, perform remote git
-       operations non-interactively (`git::run_remote`, `GIT_TERMINAL_PROMPT=0`)
-       with fully qualified `refs/heads/<branch>` refspecs: inspect `origin`'s
-       live tip, prune the stale tracking ref if already absent on `origin`,
-       leave `origin` untouched and settle if `origin`'s tip holds commits
-       beyond the submitted `head`, or lease-delete via
-       `git push --force-with-lease=refs/heads/<branch>:<tip> origin --delete
-       refs/heads/<branch>` when `origin`'s tip holds no commits beyond the
-       submitted `head` (keeping cleanup owed for retry on transient remote or
-       prune failure).
+       and the local branch is deleted or absent):** When an `origin`
+       remote-tracking ref exists for the submitted branch, inspect `origin`'s
+       live branch tip. Remote operations target the fully qualified submitted
+       branch reference and run without requesting credentials or other
+       terminal input. If the branch is already absent on `origin`, prune its
+       stale tracking ref and settle. If the live tip holds commits beyond the
+       submitted `head`, leave `origin` untouched and settle. Otherwise delete
+       the remote branch only with a lease requiring its live tip to remain
+       equal to the inspected tip. A transient remote-operation or tracking-ref
+       pruning failure keeps cleanup owed for retry.
     4. **Retirement:** Once no worktree, local-branch, or `origin`-branch
        cleanup remains owed, record `(project, worktree, submission_id,
        retired_at)` in `state/worktree-retirements.db` under
