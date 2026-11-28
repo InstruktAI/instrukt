@@ -188,6 +188,7 @@ pub fn set_turn_status(
         perms
     };
     fsx::atomic_write_with_permissions(&path, &bytes, permissions)?;
+    tracing::info!(target: LOG_TARGET, event = "company_turn_status_published", company = %binding.company, connector = %binding.connector, conversation = %active.conversation, message = %active.message, session = %caller, input_id = %active.input_id);
     Ok(TurnStatusSummary {
         company: binding.company.to_string(),
         connector: binding.connector,
