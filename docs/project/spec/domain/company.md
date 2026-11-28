@@ -102,8 +102,7 @@ person.
   - When the proposal store cannot be opened or written, the recording writes
     its cause to the commit's standard error and records nothing; the commit
     is unrecorded and waits for a person. A failure of this local store is a
-    defect of the part, not an outage
-    (`project/instrukt/policy/checks-and-guards`).
+    defect of the part, not an outage.
   - A head is an admitted proposal only when every commit it adds to the
     company's canonical branch is a proposal, and the paths it changes are
     only the company's knowledge as its owners define it (the company's
@@ -262,6 +261,8 @@ The company context emits no events.
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
+- **Company containers** — [project/instrukt/spec/feature/company/company-containers](../feature/company/company-containers.md)
+  — run each company apart from the others and from the host, keep its logins and conversations through a replaced container, update its tools without a new image and export and import it.
 
 ## Governing designs and decisions
 

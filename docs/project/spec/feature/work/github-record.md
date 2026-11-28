@@ -192,7 +192,8 @@ for it, without reading the content of earlier versions.
 The `instrukt todo artifacts` command family provides `list <slug>`,
 `read <slug> <name>`, `write <slug> <name> <content>` and
 `diff <slug> <name> <old-digest> <new-digest>` through the local record.
-Writing appends a version; diff compares retained evidence. Stamp evidence is
+Writing appends a version, except that a write matching the current version's
+content, provenance and writer records nothing; diff compares retained evidence. Stamp evidence is
 owned by `project/instrukt/spec/feature/work/stamps`.
 
 ### Writer and convergence
@@ -260,14 +261,11 @@ approver comments on the todo's issue:
 A comment from anyone else changes no work record and is answered on the
 issue.
 
-An applied approval or request-changes decision wakes the todo's current
-claim-holding orchestrator if that session is alive, with the as-soon-as-possible
-intent. The notice carries the decision, gate, reason when given, attribution
-and bound evidence. The decision and pending attention commit before runtime
-I/O; failed observation or delivery retains its cause and retries under
-`project/instrukt/spec/feature/runner/session-continuity`. With no live
-orchestrator it is only a state update: next pickup or a deliberate start
-continues from it. No approval event or second stamp-driven wake is emitted.
+An applied approval or request-changes decision and its pending attention
+commit together. The notice carries the decision, gate, reason when given,
+attribution and bound evidence. Delivery targets the session holding the
+claim and retries as specified by
+`project/instrukt/spec/feature/runner/session-continuity`.
 Re-reading an already applied comment neither reapplies the decision nor
 creates another notice. The decision stamp retains its source comment
 identity in the record. Its confirmation reply is retained with acceptance and
@@ -316,7 +314,9 @@ reflection is outstanding. The same content is not sent again: a refused
 request is sent again only once what it sends, or the published branch head
 it concerns, has changed. The todo's other reflection continues, the local
 record continues and other todos reflect independently. A refused artifact
-version is followed by the artifact's next version as usual.
+version is followed by the artifact's next version as usual. Content that does
+not change does not move: an artifact version whose content repeats the version
+before it is not sent, and takes that version's place on GitHub or its refusal.
 
 ## Use cases
 
@@ -388,16 +388,13 @@ version is followed by the artifact's next version as usual.
 
 ### UC-GR7: A todo whose claim moves to a developer's computer is current when work starts
 
-### UC-GR8: Continue preparation after a GitHub decision
+### UC-GR8: Record a GitHub approval decision
 
 ```gherkin
-Given a developer has a current reviewed approval gate on a todo's GitHub issue
+Given a todo has current approval-gate evidence
 When an authorized approver submits an admissible approval or request-changes comment
-Then the decision is recorded with GitHub attribution and current evidence
-And its live claim-holding orchestrator receives the decision as soon as its runtime permits
-But when there is no live orchestrator
-Then only the record changes and the next pickup or deliberate start continues from it
-And replaying that comment creates no second decision notice
+Then the decision records GitHub attribution and current evidence
+And replaying the comment creates no second decision or notice
 ```
 
 ### UC-GR9: Control a todo's hold from its GitHub issue

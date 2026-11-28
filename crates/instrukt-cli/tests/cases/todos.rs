@@ -97,7 +97,7 @@ fn withdrawal_releases_the_working_copy_and_branch_and_refuses_while_work_would_
     std::fs::write(copy.join("draft.rs"), "// unfinished\n").unwrap();
     let uncommitted = remove().failure();
     std::fs::remove_file(copy.join("draft.rs")).unwrap();
-    let workspace = project.repo.path().join("workspace/nested-lists");
+    let workspace = project.repo.path().join(".instrukt/workspace/nested-lists");
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(workspace.join("report.md"), "results\n").unwrap();
     let busy = remove().failure();
@@ -474,7 +474,7 @@ fn a_bug_filed_as_ordinary_work_is_sent_to_the_front_door() {
         }
         let refused = project.todo(args).failure().code(1);
         insta::allow_duplicates! {
-            insta::assert_snapshot!(stderr(&project, &refused), @"instrukt: a bug is not created as ordinary work: report it through the bug front door, `instrukt bugs report '<description>'`, which puts the questions to face before anything is filed");
+            insta::assert_snapshot!(stderr(&project, &refused), @"instrukt: bug records are created by `instrukt bugs report '<description>'`");
         }
     }
     insta::assert_snapshot!(project.ok(["list"]), @"no todos");
