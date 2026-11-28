@@ -136,22 +136,6 @@ the current contract.
   (`project/instrukt/spec/feature/publication/agent-entrypoints`). For
   an on-demand domain this is the full content its description line in the
   global file stands for, not merely that line.
-<!-- planned:compressed-unit-scope-config -->
-- **Compressed baseline units:** when the domain's `index.yaml` compression
-  scope enables compression (`baseline`, `listed`, or `everything`, including
-  when omitted and defaulting to `baseline`), each `expanded` snippet in the
-  domain read is held as its current, structurally admissible compressed unit
-  from the published home (`project/instrukt/spec/feature/publication/compressed-units`),
-  framed under its canonical snippet id with its configured values resolved for
-  the caller's session. A snippet whose unit is stale, missing, or has a
-  finding falls back to its prose alone (with any finding named in a warning
-  without blocking the read). When the domain read holds at least one unit, it
-  carries the notation's legend once before its first section; when it holds
-  none — including when the domain's compression scope is `off` — it carries no
-  legend and renders every snippet in prose. Individual snippet reads
-  (`instrukt docs get <id>` and `--closure`) continue to return full prose so
-  an agent can always read any named rule's full source.
-<!-- /planned:compressed-unit-scope-config -->
 - Each rendered body passes the read pipeline below, so configured values
   resolve for the caller. A required read of an `expanded` snippet that is
   pending or cannot be read is left out and named in the output header.
@@ -160,6 +144,15 @@ the current contract.
   `instrukt docs index --domain <x>`, and exits zero.
 - An unknown domain, or a reserved name other than `general`, fails non-zero,
   naming the valid domains.
+
+<!-- planned:compressed-unit-scope-config -->
+Each baseline snippet in the domain read's `expanded` closure is held through
+publication's compressed-unit rendering contract
+(`project/instrukt/spec/feature/publication/compressed-units`), and its held
+body passes the read pipeline below so configured values resolve for the
+caller. Direct snippet reads (`instrukt docs get <id>` and `--closure`) return
+full prose.
+<!-- /planned:compressed-unit-scope-config -->
 
 ### Listing lines
 
@@ -313,19 +306,15 @@ And other Markdown links and code examples remain as authored
 ```
 
 <!-- planned:compressed-unit-scope-config -->
-### UC-DR10: An agent reading a domain on demand receives its baseline compressed with per-source prose fallback
+### UC-DR10: An agent reading a compressed domain baseline resolves session values and reads full prose on demand
 
 ```gherkin
-Given a published domain whose compression scope includes its baseline and whose baseline snippets each have a current compressed unit
-When an agent acting for a developer reads that domain on demand
-Then it receives each baseline snippet as its compressed unit under the snippet's name, with configured values resolved for its own session
-And the domain read carries the notation's legend once before its first section
-When one baseline snippet's compressed unit is stale or missing
-Then reading the domain on demand returns that snippet in prose while the other baseline snippets stay compressed
-When the agent reads one of those snippets directly by name
-Then it receives that snippet's full authoritative prose
-When the domain turns compression off
-Then reading the domain on demand returns every baseline snippet in prose and carries no legend
+Given a published domain whose baseline carries a compressed unit asking for a configured value
+And two agents acting for the same developer run in different sessions on one machine
+When each agent reads that domain on demand
+Then each receives the compressed baseline with the configured value resolved for its own session
+When either agent reads that snippet directly by name
+Then it receives the snippet's full prose
 ```
 <!-- /planned:compressed-unit-scope-config -->
 

@@ -46,28 +46,24 @@ A domain's own `index.yaml` selects nothing compressed: the domain read, a
 `listed` snippet, a triggered procedure and a domain line always reach agents
 in prose (`project/instrukt/spec/feature/docs/progressive-retrieval`).
 <!-- change:compressed-unit-scope-config -->
-Which sources need a unit is configured per documentation position in that
-position's own `index.yaml` — `docs/general/index.yaml`, each
-`docs/domain/<x>/index.yaml`, `docs/project/index.yaml`, and a company's
-`docs/index.yaml` — never in `instrukt.yaml`, so offline inspection remains
-independent of workspace configuration. Each index carries one ordered
-compression-scope setting with four monotonic levels, defaulting to `baseline`
-when omitted (`general` and domains start at `baseline`):
+Each documentation position's `index.yaml` (`docs/general/index.yaml`, each
+`docs/domain/<x>/index.yaml`, and `docs/project/index.yaml`) selects that
+position's compression scope through its optional compression-scope setting
+(`project/instrukt/spec/feature/docs/position-index`). This spec owns the
+published compression-scope vocabulary: four strictly ordered, monotonic levels
+defaulting to `baseline` when omitted:
 
-| Scope | Sources in compression scope for that position |
+| Scope | In-scope sources of that position |
 | --- | --- |
-| `off` | None. Renderings of this position hold its sources in prose and carry no unit for it. |
-| `baseline` | Each `expanded` entry (and, for `general`, each `agents` entry) with its required-read closure held by the repository. |
-| `listed` | Everything in `baseline`, plus every delivered entry named in the position's `listed` list. |
-| `everything` | Every delivered snippet or company document in the position. |
+| `off` | None. |
+| `baseline` | Each `expanded` id (and, in `docs/general/index.yaml`, each `agents` id) with its transitive required reads within that position. |
+| `listed` | Everything in `baseline`, plus every delivered id named in that position's `listed` list. |
+| `everything` | Every delivered snippet of that position. |
 
-A domain without `index.yaml` selects nothing compressed. Renderings that inline
-a position's baseline — global agent files, project root `AGENTS.md`, company
-`AGENTS.md`, company plugin main files, and domain reads
-(`project/instrukt/spec/feature/docs/progressive-retrieval`) — consume current
-compressed units whenever the owning position's scope enables compression (any
-level other than `off`). Individual snippet reads (`instrukt docs get <id>`)
-remain authoritative full prose.
+A position's compression scope governs only snippets belonging to that
+position; a domain without `index.yaml` has no source in compression scope. In
+a company repository, `docs/index.yaml` carries no compression-scope setting and
+selects each `expanded` company document with its required reads.
 <!-- /planned-change:compressed-unit-scope-config -->
 
 A source's unit lives in the repository that holds the source: the
@@ -80,8 +76,14 @@ offline. A unit lies outside every documentation position, so it is no
 snippet (`project/instrukt/spec/domain/docs`), and it is no company document
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
+<!-- planned-change:compressed-unit-scope-config -->
 An index that selects sources carries only the selection. No digest, model
 or other fact about a unit is written into it.
+<!-- change:compressed-unit-scope-config -->
+A position index carries only its selection and compression scope, and a
+company index carries only its selection; no digest, model or other fact about
+a unit is written into either.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 ### What a unit holds
 
@@ -110,17 +112,22 @@ exists: another repository's `docs/general/index.yaml` may inline it. The
 state depends on the repository's committed content alone, so it is the same
 on every computer and for every runtime that renders it.
 <!-- change:compressed-unit-scope-config -->
+A repository's in-scope sources are the union of each documentation position's
+sources selected by its compression scope (and, in a company repository, its
+`expanded` company documents with their required reads). The four unit states
+partition those sources and every file under `docs/_compressed/` without
+overlap:
+
 | State | When |
 | --- | --- |
-| current | the unit's source digest equals the digest of its source's delivered prose |
-| stale | an in-scope source's unit exists and its source digest differs |
-| missing | a source of this repository selected by its owning position's compression scope (or required by an in-scope entrypoint closure held in this repository) has no unit |
-| orphaned | the unit's source no longer exists, or its source lies outside the compression scope of its owning position and is not inlined by another in-scope position in this repository |
+| current | an in-scope source has a unit whose source digest equals the digest of its source's delivered prose and has no finding |
+| stale | an in-scope source has a unit whose source digest differs from the digest of its source's delivered prose |
+| missing | an in-scope source has no unit |
+| orphaned | a unit exists whose source no longer exists or is not an in-scope source of this repository |
 
-The state depends on the repository's content and its positions' `index.yaml`
-compression scopes alone — never on workspace configuration (`instrukt.yaml`),
-a published home, or a live runtime — so it is the same on every computer and
-for every runtime that renders it.
+Unit state depends on the repository's content and its positions' `index.yaml`
+compression scopes alone, independent of `instrukt.yaml`, any published home,
+or any live runtime.
 <!-- /planned-change:compressed-unit-scope-config -->
 
 ### Rendering with units
@@ -147,25 +154,30 @@ file of a company plugin's skill
 - **Deterministic.** The same content rendered by the same instrukt release
   yields the same bytes on every computer, with units as without them.
 <!-- change:compressed-unit-scope-config -->
-The entrypoint renderings hold sources this way: the global agent files, a
-project's root `AGENTS.md`, a company home's `AGENTS.md`
-(`project/instrukt/spec/feature/publication/agent-entrypoints`), and the main
-file of a company plugin's skill
-(`project/instrukt/spec/feature/publication/company-plugin`). Domain reads
-(`instrukt docs get --domain <x>`) apply the same per-source unit substitution
-and legend rule under `project/instrukt/spec/feature/docs/progressive-retrieval`.
+These renderings hold baseline sources through this contract: the global agent
+files, a project's root `AGENTS.md`, a company home's `AGENTS.md`
+(`project/instrukt/spec/feature/publication/agent-entrypoints`), the main file
+of a company plugin's skill
+(`project/instrukt/spec/feature/publication/company-plugin`), and domain reads
+(`instrukt docs get --domain <x>`, consumed by `docs` under
+`project/instrukt/spec/feature/docs/progressive-retrieval`).
 
-- **A current unit replaces its source when enabled.** While the owning
-  position's compression scope enables compression (any level other than
-  `off`), the rendering holds the unit's body where it would hold the source,
-  without the unit's frontmatter, under the source's canonical id or company
-  document path. When the owning position's compression scope is `off`, the
-  rendering holds its sources in prose.
+- **Position scope precedence.** When the rendered documentation position sets
+  compression scope `off`, the rendering holds every source in prose and
+  carries no legend. Otherwise (and for company renderings), each source held
+  in full is replaced by its current, structurally admissible unit framed under
+  its canonical id or company document path when the source's owning position
+  does not set compression scope `off`; a source whose owning position sets
+  `off` is held in prose.
 - **Stale and missing fall back, one source at a time.** A source whose unit
   is stale or missing is held in its full prose. That decision is taken for
   that source alone, changes how no other source is rendered, is no finding,
-  and never stops a sync, a commit, a rendering or a check. An orphaned unit
-  is never rendered.
+  and never stops a sync, a commit, a rendering, a domain read or a check. An
+  orphaned unit is never rendered.
+- **Domain-read home-finding disposition.** When a domain read loads a unit
+  from the published home and finds it unreadable or behind a symbolic link,
+  that source is held in its published prose and the read reports the unit and
+  finding without failing, matching global agent files.
 - **The legend once.** A rendering that holds at least one unit carries one
   fixed legend of the notation once, before the first unit, in text every
   runtime loads, including a runtime that strips HTML comments. A rendering
@@ -175,42 +187,34 @@ and legend rule under `project/instrukt/spec/feature/docs/progressive-retrieval`
 <!-- /planned-change:compressed-unit-scope-config -->
 
 <!-- planned:compressed-unit-scope-config -->
-### Lossless fidelity authoring and review
-
-Compression pursues lossless behavioral fidelity and has **no byte target**. An
-authoring agent never squeezes, truncates, or drops rules, conditions,
-exceptions, thresholds, owners, or one-clause reasons to fit a runtime size
-cap. Fidelity review compares each compressed unit side-by-side against its
-prose source and returns concrete fidelity findings to the author until clean,
-with no artificial retry cap and no discard-to-prose fallback branch
-(`general/procedure/compressed-unit-authoring`).
-
 ### Runtime entrypoint budget check
 
-Publication provides a separate, read-only CLI check — independent of
-`instrukt docs units`, `instrukt docs validate`, and `instrukt docs render` —
-that measures rendered runtime entrypoints against declared runtime size caps
-(such as Antigravity's 24,000-byte cap).
+Publication provides a separate, read-only CLI check—independent of
+`instrukt docs units` and `instrukt docs render`—that measures rendered global
+agent files against each runtime's declared vendor instruction-file size cap
+(`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
-- **Offline and side-effect-free.** Like unit inspection and committed
-  rendering, it runs from a repository checkout alone with no home,
-  publication, configuration, database, live runtime, or network, and writes
-  nothing, so it runs identically locally and as a post-commit CI step.
-- **Declared runtime caps.** Each checked runtime entrypoint is rendered with
-  current compressed units (falling back to prose per source for stale or
-  missing units) and compared in bytes against that runtime's declared cap.
-- **Independent pass/fail outcome.** It reports each checked runtime
-  entrypoint's measured size and cap, exiting zero when every checked
-  entrypoint fits within its cap or when the repository renders no capped
-  runtime entrypoint, and exiting non-zero naming every over-budget runtime
-  entrypoint, its measured byte size, and its declared cap when any exceeds its
-  budget.
-- **Never blocks lossless compression.** `instrukt docs units`,
-  `instrukt docs validate`, and `instrukt docs render` never fail on a runtime
-  budget overrun, so CI commits and publishes lossless compressed units first
-  and turns the pipeline red afterward when a runtime cap is exceeded,
-  prompting follow-up adjustment of `index.yaml` selection or prose rather than
-  squeezing units.
+- **Scope.** Checks every runtime with a declared size cap when the repository
+  holds `docs/general/`. A repository without `docs/general/` renders no capped
+  global entrypoint and exits zero.
+- **Offline checkout rendering.** Reads the repository checkout alone—no home,
+  publication, live runtime, or network—and writes nothing. Renders each capped
+  runtime's global file from the repository's `docs/general/` and every
+  `docs/domain/<x>/` position in the checkout, with runtime-specific framing,
+  the notation legend when holding units, and a deterministic canonical
+  uncompressed-copy pointer line when holding units.
+- **Configured values and unit findings.** Resolves `@config` directives
+  against the repository's committed configuration defaults alone (no
+  machine-local layer or runtime session) and reports any `runtime.*` or
+  unresolvable `@config` path as a finding, failing non-zero. A unit with a
+  structural finding falls back to its source's prose for size measurement and
+  is reported, matching global agent file rendering.
+- **Outcome.** Reports each checked runtime entrypoint's measured byte size and
+  declared cap. Exits zero when every checked entrypoint fits within its cap or
+  none apply; exits non-zero naming every over-budget runtime entrypoint, its
+  measured byte size, and its declared cap when any exceeds its cap.
+- **Independence.** `instrukt docs units` and `instrukt docs render` never fail
+  on a runtime budget overrun.
 <!-- /planned:compressed-unit-scope-config -->
 
 ### Structural rules
@@ -318,20 +322,22 @@ Given a fresh clone of a maintainer's repository holding always-on doctrine and 
 And both positions select baseline compression in their own indexes
 When an agent acting for the maintainer inspects which sources need compressing
 Then it is told every missing or stale source in the domain's baseline alongside the always-on baseline, and any structural finding on a domain unit
+When all baseline sources have current units and the domain is published and read on demand
+Then each domain baseline source is held as its compressed unit under its name with the notation's legend once, and a stale or missing source falls back to prose alone
 When the maintainer broadens a position's compression scope to include listed sources, and then to every delivered source in that position
 Then inspection expands to name the newly in-scope sources as needing compression
 When the maintainer turns compression off for a position
-Then inspection names no missing source for that position, reports any leftover unit belonging only to that position as orphaned, and rendering that position holds its sources in prose with no legend
+Then inspection names no missing source for that position, reports any leftover unit of that position as orphaned, and rendering that position holds its sources in prose with no legend
 ```
 
 ### UC-CU5: A maintainer checks rendered runtime entrypoints against declared size caps independently of compression
 
 ```gherkin
-Given a fresh clone of a maintainer's repository holding always-on doctrine with current lossless compressed units, and no home or live runtime
+Given a fresh clone of a maintainer's repository holding always-on doctrine with current compressed units, and no home or live runtime
 When the maintainer or their CI pipeline runs the runtime entrypoint budget check while every capped runtime entrypoint fits within its declared size cap
 Then the check reports each checked runtime entrypoint's measured size against its cap, writes nothing, and succeeds
-When the always-on selection grows so that a capped runtime entrypoint exceeds its declared size cap even with lossless compressed units in place
-Then unit inspection, documentation validation, and entrypoint rendering still succeed
+When the always-on selection grows so that a capped runtime entrypoint exceeds its declared size cap even with current units in place
+Then unit inspection and entrypoint rendering still succeed
 And the runtime entrypoint budget check writes nothing and fails, naming the over-budget runtime entrypoint, its measured byte size, and its declared cap
 When the budget check runs in a repository that renders no capped runtime entrypoint
 Then it writes nothing and succeeds
@@ -340,6 +346,7 @@ Then it writes nothing and succeeds
 
 ## Known caveats
 
+<!-- planned-change:compressed-unit-scope-config -->
 - instrukt decides whether a unit is current and structurally admissible,
   never whether its text keeps every rule of its source. A unit the
   post-merge automation commits reaches agents on the strength of the source
@@ -348,22 +355,26 @@ Then it writes nothing and succeeds
 - Between a merged prose change and its renewed unit, the rendering holds
   that source in prose, and a file close to its runtime's size limit can pass
   it for that while; the inspection names the source.
-<!-- planned-change:compressed-unit-scope-config -->
 - A domain repository's inspection names no missing unit for a domain
   snippet that only another repository's always-on selection inlines; that
   snippet is held in prose in the global files until its unit is committed.
 - A runtime's size limit is that runtime's; nothing measures a written file
   against it.
 <!-- change:compressed-unit-scope-config -->
-- The offline runtime entrypoint budget check renders from the repository's
-  own checkout alone, so for a `docs/general/` repository it measures the
-  always-on selection, per-runtime snippets, and domains held in that
-  repository, without domain description lines published on a developer's
-  machine by other repositories. Only runtimes with declared size caps are
-  checked.
-- Domain skill compressed rendering is deferred until domain skill publication
-  exists; domain baseline compression applies now to unit inspection,
-  validation, publication, and domain reads (`instrukt docs get --domain`).
+- instrukt decides whether a unit is current and structurally admissible,
+  never whether its text keeps every rule of its source. A unit the
+  post-merge automation commits reaches agents on the strength of the source
+  review alone; its model, its lineage and the eval fingerprint are what an
+  evaluation attributes a regression to.
+- Between a merged prose change and its renewed unit, the rendering holds
+  that source in prose, and a file close to its runtime's size limit can pass
+  it for that while; the inspection names the source.
+- The offline runtime entrypoint budget check renders each capped global file
+  from the repository checkout's own positions and a canonical
+  uncompressed-copy pointer line; domain description lines published on a
+  developer's machine by other repositories and machine-specific home path
+  lengths lie outside what a repository checkout holds. Only runtimes with
+  declared size caps are checked.
 <!-- /planned-change:compressed-unit-scope-config -->
 
 ## See Also
