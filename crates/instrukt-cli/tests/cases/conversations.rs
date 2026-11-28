@@ -738,6 +738,7 @@ fn an_outage_before_dispatch_keeps_the_question() {
 
 fn an_idle_conversation_retries_an_unrecorded_send() {
     let (mut c, _, session) = answered_conversation(false);
+    let posted = c.slack.posts().len();
     c.runtime.project(&c.env, &session);
     let staged = c.runtime.state_dir().join(format!("{session}.submit-held"));
     c.runtime.flag(&format!("{session}.lose-next-send"), true);
@@ -775,7 +776,7 @@ fn an_idle_conversation_retries_an_unrecorded_send() {
     );
     c.finish_turn(&session, 1, "The revised report is in the drive.");
     wait_for_answer_fixture("the next question follows without a duplicate", || {
-        c.runtime.message_count(&session) == 3 && id().is_none()
+        c.runtime.message_count(&session) == 3 && c.slack.posts().len() == posted + 1
     });
     assert!(c.input(&session, 2).contains("When does the review start?"));
     assert!(
@@ -807,13 +808,12 @@ fn a_late_original_dispatch_is_deduplicated_after_restart() {
         c.env.instrukt_home().join("state/instrukt.db"),
     )
     .unwrap();
-    let tracked =
-        || {
-            db.query_row(
-        "SELECT attempted_at,dispatch_command_id FROM conversation_messages WHERE message=?1",
-        [&message], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+    let tracked = || {
+        db.query_row(
+        "SELECT attempted_at,dispatch_command_id,dispatch_write_at FROM conversation_messages WHERE message=?1",
+        [&message], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
     ).unwrap()
-        };
+    };
     let before = tracked();
     assert!(before.0.is_some());
     assert_eq!(before.1.as_deref(), Some(original.as_str()));
@@ -826,8 +826,14 @@ fn a_late_original_dispatch_is_deduplicated_after_restart() {
     );
     assert_eq!(c.runtime.message(&session, 1).as_bytes(), original_input);
     c.finish_turn(&session, 1, "The plan is by the calendar.");
-    wait_for_answer_fixture("the retry answers and clears the current attempt", || {
-        c.slack.posts_beginning("The plan is by the calendar.") == 1 && tracked() == (None, None)
+    // Pending-write markers clear after completion; an input identity may
+    // remain retained for speaker correlation rather than representing a new send.
+    wait_for_answer_fixture("the retry answers and clears pending native work", || {
+        let (attempted, input_id, written) = tracked();
+        c.slack.posts_beginning("The plan is by the calendar.") == 1
+            && attempted.is_none()
+            && written.is_none()
+            && input_id.as_deref().is_none_or(|id| id == original)
     });
     c.runtime.flag(&format!("{session}.release-submit"), true);
     wait_for_answer_fixture("the original request reaches T3 after the retry", || {
