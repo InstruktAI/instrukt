@@ -334,6 +334,7 @@ pub(super) fn resolve_active_turn_within(
         return match active_turn.opening_input {
             OpeningInput::Unavailable => Err(SpeakerError::OpeningInputUnavailable),
             OpeningInput::Text(text) => {
+                let text = text.as_str();
                 // Late-surfaced `send_unknown` delivery whose exact delivered
                 // envelope now appears on the runtime under a different input id.
                 let late_row = if is_company_scope {
@@ -423,7 +424,7 @@ pub(super) fn resolve_active_turn_within(
                         input_id,
                     }));
                 }
-                let has_member_frame = envelopes::segment(&text)
+                let has_member_frame = envelopes::segment(text)
                     .into_iter()
                     .any(|span| matches!(span, Span::Member { .. }));
                 if has_member_frame {

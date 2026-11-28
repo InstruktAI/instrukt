@@ -1994,7 +1994,7 @@ mod tests {
                     run_id: RunId::parse("run-1").unwrap(),
                     input_id: Some(InputId::parse("cmd-1").unwrap()),
                     started_at: now,
-                    opening_input: OpeningInput::Text("busy".into()),
+                    opening_input: OpeningInput::from_text(Some("busy")),
                 }),
             )),
             created: Mutex::new(Vec::new()),

@@ -696,7 +696,7 @@ mod tests {
         assert_eq!(active.input_id.as_ref().map(InputId::as_str), Some("cmd-2"));
         assert_eq!(
             active.opening_input,
-            OpeningInput::Text("second turn".into())
+            OpeningInput::from_text(Some("second turn"))
         );
         assert_eq!(thread.recent_turns.len(), 2);
         assert!(matches!(
