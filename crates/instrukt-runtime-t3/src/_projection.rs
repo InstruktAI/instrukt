@@ -57,6 +57,51 @@ impl ThreadStatus {
     }
 }
 
+/// Native run lifecycle, distinct from the thread's coarse status vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RunStatus {
+    Preparing,
+    Queued,
+    Starting,
+    Running,
+    Waiting,
+    Completed,
+    Failed,
+    Interrupted,
+    Cancelled,
+    RolledBack,
+}
+
+impl RunStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Preparing => "preparing",
+            Self::Queued => "queued",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+            Self::RolledBack => "rolled_back",
+        }
+    }
+
+    fn is_active(self) -> bool {
+        matches!(self, Self::Starting | Self::Running | Self::Waiting)
+    }
+
+    fn is_prestart(self) -> bool {
+        matches!(self, Self::Preparing | Self::Queued)
+    }
+
+    fn is_unended(self) -> bool {
+        self.is_prestart() || self.is_active()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectionEnvelope {
@@ -111,7 +156,7 @@ struct ProjectionRun {
     ordinal: Option<u64>,
     #[serde(default)]
     user_message_id: Option<String>,
-    status: String,
+    status: RunStatus,
     #[serde(default)]
     requested_at: Option<String>,
     #[serde(default)]
@@ -156,17 +201,6 @@ fn parse_opt_timestamp(
         .transpose()
 }
 
-fn is_active_run_status(status: &str) -> bool {
-    matches!(status, "starting" | "running" | "waiting")
-}
-
-fn is_unended_run_status(status: &str) -> bool {
-    !matches!(
-        status,
-        "completed" | "failed" | "interrupted" | "cancelled" | "rolled_back"
-    )
-}
-
 fn parse_input_id(raw: Option<&str>) -> Result<Option<InputId>, RuntimeError> {
     raw.filter(|s| !s.is_empty())
         .map(|id| InputId::parse(id).map_err(|e| obs(format!("invalid projection input id: {e}"))))
@@ -181,14 +215,14 @@ fn decode_observed_turn(run: &ProjectionRun) -> Result<ObservedTurn, RuntimeErro
     let completed_at = parse_opt_timestamp(run.completed_at.as_deref(), "completedAt")?;
     let requested_at = parse_opt_timestamp(run.requested_at.as_deref(), "requestedAt")?;
 
-    let state = match run.status.as_str() {
-        "preparing" => TurnState::Preparing,
-        "queued" => TurnState::Queued,
-        "starting" | "running" | "waiting" => match started_at {
+    let state = match run.status {
+        RunStatus::Preparing => TurnState::Preparing,
+        RunStatus::Queued => TurnState::Queued,
+        RunStatus::Starting | RunStatus::Running | RunStatus::Waiting => match started_at {
             Some(ts) => TurnState::Active { started_at: ts },
             None => TurnState::Preparing,
         },
-        "completed" => {
+        RunStatus::Completed => {
             let done =
                 completed_at.ok_or_else(|| obs("completed run missing completedAt timestamp"))?;
             let start = started_at
@@ -199,7 +233,10 @@ fn decode_observed_turn(run: &ProjectionRun) -> Result<ObservedTurn, RuntimeErro
                 completed_at: done,
             }
         }
-        "failed" | "interrupted" | "cancelled" | "rolled_back" => {
+        RunStatus::Failed
+        | RunStatus::Interrupted
+        | RunStatus::Cancelled
+        | RunStatus::RolledBack => {
             let done = completed_at
                 .or(requested_at)
                 .ok_or_else(|| obs("failed run missing completedAt timestamp"))?;
@@ -207,9 +244,6 @@ fn decode_observed_turn(run: &ProjectionRun) -> Result<ObservedTurn, RuntimeErro
                 started_at,
                 completed_at: done,
             }
-        }
-        other => {
-            return Err(obs(format!("unrecognized T3 run status `{other}`")));
         }
     };
 
@@ -322,7 +356,7 @@ fn decode_envelope_thread(
     let active_run = ordered_runs
         .iter()
         .rev()
-        .find(|run| is_active_run_status(&run.status))
+        .find(|run| run.status.is_active())
         .copied();
 
     let active_turn = if presence == Presence::Present {
@@ -356,15 +390,15 @@ fn decode_envelope_thread(
             if let Some(status) = env.thread.status.as_deref() {
                 status.to_owned()
             } else if let Some(run) = active_run {
-                run.status.clone()
+                run.status.as_str().to_owned()
             } else if let Some(run) = ordered_runs
                 .iter()
                 .rev()
-                .find(|run| matches!(run.status.as_str(), "preparing" | "queued"))
+                .find(|run| run.status.is_prestart())
             {
-                run.status.clone()
+                run.status.as_str().to_owned()
             } else if let Some(latest) = ordered_runs.last() {
-                latest.status.clone()
+                latest.status.as_str().to_owned()
             } else {
                 "idle".to_owned()
             }
@@ -476,10 +510,7 @@ pub(crate) fn decode_send_evidence(
     if accepted {
         return Ok(SendEvidence::Accepted);
     }
-    let no_unended_run = !env
-        .runs
-        .iter()
-        .any(|run| is_unended_run_status(&run.status));
+    let no_unended_run = !env.runs.iter().any(|run| run.status.is_unended());
     let no_pending = !env
         .runtime_requests
         .iter()
@@ -506,29 +537,11 @@ fn message_input_state(
     if let Some(run_id) = msg.run_id.as_deref().filter(|s| !s.is_empty())
         && let Some(run) = runs.iter().find(|r| r.id == run_id)
     {
-        if !matches!(
-            run.status.as_str(),
-            "preparing"
-                | "queued"
-                | "starting"
-                | "running"
-                | "waiting"
-                | "completed"
-                | "interrupted"
-                | "failed"
-                | "cancelled"
-                | "rolled_back"
-        ) {
-            return Err(obs(format!(
-                "unsupported input run status `{}`",
-                run.status
-            )));
-        }
         // T3 appends steering messages before its steer effect runs. The run's
         // earlier start proves entry only for its opening userMessageId, and
         // cancelled/failed queued runs without a parseable startedAt stay Accepted.
         if run.user_message_id.as_deref() == Some(msg.id.as_str())
-            && !matches!(run.status.as_str(), "queued" | "preparing")
+            && !run.status.is_prestart()
             && let Some(started) = run.started_at.as_deref().filter(|s| !s.is_empty())
         {
             parse_timestamp(started, "startedAt")?;
