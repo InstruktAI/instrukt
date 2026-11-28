@@ -181,7 +181,7 @@ impl Home {
     }
 
     /// `~/.instrukt/docs/` — the published tree: `general/` and one
-    /// directory per published domain, beside `project/<slug>/` and third-party docs.
+    /// directory per published domain, beside `project/<slug>/`.
     pub fn docs_dir(&self) -> PathBuf {
         self.root.join("docs")
     }
@@ -195,12 +195,6 @@ impl Home {
     /// The committed project position in the published store.
     pub fn project_docs_dir(&self, project: &ProjectSlug) -> PathBuf {
         self.docs_dir().join("project").join(project.as_str())
-    }
-
-    /// `~/.instrukt/docs/third-party/` — published third-party docs, at
-    /// their path below a project's `docs/third-party/`.
-    pub fn third_party_dir(&self) -> PathBuf {
-        self.docs_dir().join("third-party")
     }
 
     /// `~/.instrukt/state/index.yaml` — the global index.
@@ -492,7 +486,6 @@ mod tests {
             home.company_secrets_file(&project),
             home.domain_dir(&domain),
             home.index_file(),
-            home.third_party_dir(),
             home.publication_state_dir(),
             home.publication_outputs_dir(),
             home.claims_dir(),

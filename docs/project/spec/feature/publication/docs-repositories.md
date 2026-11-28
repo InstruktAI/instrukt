@@ -35,8 +35,7 @@ depending on its wording. The release-supplied company base follows
 - A domain is a body of knowledge one publisher is the authority on,
   published as one unit — its own schema, its own index, optionally its own
   workflow — named after what it is about, never after a category it belongs
-  to. `general` and `project` are reserved and never a domain's name, nor is
-  `third-party`, which keeps its existing special case. Agents
+  to. `general` and `project` are reserved and never a domain's name. Agents
   find a domain by its `description` and its procedures' activation
   triggers; there are no tags.
 <!-- planned-change:unify-company-docs-to-taxonomy -->

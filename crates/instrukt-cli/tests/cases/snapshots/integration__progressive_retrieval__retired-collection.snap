@@ -1,9 +1,9 @@
 ---
 source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
-expression: "stdout(&env, &with_third_party)"
+expression: "format!(\"{}\\n{}\\n{}\\n{}\", stdout(&env, &listing), stdout(&env, &reading),\nstderr(&env, &former), stderr(&env, &selector))"
 ---
 # instrukt docs index: snippet ids with their descriptions
-# Filter with --domain <acme|beta|gamma|general> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --third-party, --target <slug>, --project <slug>
+# Filter with --domain <acme|beta|gamma|general> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
 # Source of project demo: [TMP]/demo/docs/project/ — published commit [SHA] — remote none
 
 acme/principle/care: Why care matters.
@@ -18,8 +18,52 @@ beta/spec/thing: What a thing is.
 general/spec/ground: What every domain stands on.
 project/demo/spec/feature/x: The x feature.
 
-# Third-party documentation (not part of the taxonomy)
-third-party/tool/guide: How the tool works.
-
 # Read the snippets you need: instrukt docs get <id> [<id>…]
 # Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
+
+# instrukt docs get: acme/policy/rules
+# Required reads (not loaded) that must have been read at least once: acme/principle/care
+
+---
+id: acme/policy/rules
+type: policy
+domain: acme
+scope: global
+description: The rules of the work.
+source: [TMP]/demo/docs/domain/acme/policy/rules.md
+---
+# Rules — Policy
+
+## Rules
+
+Follow the rules.
+
+A reference is written `@docs/project/design/y.md`, for example:
+
+```
+- @~/.instrukt/docs/acme/principle/care.md
+```
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+instrukt: unknown snippet id: third-party/tool/guide
+
+error: unexpected argument '--third-party' found
+
+Usage: instrukt docs index [OPTIONS]
+
+For more information, try '--help'.
