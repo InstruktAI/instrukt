@@ -103,17 +103,23 @@ protection absorbs the repeat while retained.
 <!-- planned:ad-hoc-worktree-submission -->
 `runner.worktree_submitted` is local-scoped (`runner.*`), transported over
 local Redis (or cluster fallback only when local Redis is unconfigured). Its
-handover separates durable submission storage from the event log: `instrukt
-repo submit` first commits the submission row to `state/worktree-submissions.db`
-and releases `state/worktree-submissions.lock`, and then appends the
-`runner.worktree_submitted` row to `state/instrukt.db`'s `events` table under
-`state/writer.lock` without ever nesting the two locks. From that append
-onward, retryable Redis publication with the same occurrence ID follows this
-contract unchanged; when `modules.events` is disabled, the local event row is
-still appended and consumer activation remains inert. If the event-log append
-fails after the submission row commits, the command fails visibly so the
-caller can re-run `instrukt repo submit`, which replaces `submission_id` and
-re-emits cleanly.
+handover separates durable submission storage from the event log without ever
+nesting `state/worktree-submissions.lock` and `state/writer.lock` and without
+exposing an unemitted submission to background reclamation: `instrukt repo
+submit` first writes a pending (non-active) submission row in
+`state/worktree-submissions.db` under `state/worktree-submissions.lock`
+(leaving any prior active submission for that worktree untouched) and releases
+that lock; then appends the `runner.worktree_submitted` row to
+`state/instrukt.db`'s `events` table under `state/writer.lock` and releases
+`state/writer.lock`; and finally, under `state/worktree-submissions.lock`,
+either promotes the pending row to active (superseding any prior active row)
+on success or deletes the pending row if the event-log append failed. Because
+background reclamation reads only active (emitted) submissions, a failed
+event-log append exits non-zero with no event emitted and no active submission
+armed for reclamation. Once the event-log append commits, retryable Redis
+publication with the same occurrence ID follows this contract unchanged; when
+`modules.events` is disabled, the local event row is still appended and
+consumer activation remains inert.
 <!-- /planned:ad-hoc-worktree-submission -->
 
 The local event log also materializes received envelopes with their coordinates

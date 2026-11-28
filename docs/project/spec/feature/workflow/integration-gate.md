@@ -24,14 +24,16 @@ approval, verification disposition and `--finalize-ready` stamp defined in
 `project/instrukt/spec/feature/workflow/delivery-cycle`.
 
 <!-- planned:ad-hoc-worktree-submission -->
-Submitted ad-hoc worktree heads (`runner.worktree_submitted`,
+In ordinary project repositories (never in a company home, where only an
+admitted proposal handed off via `runner.proposal_approved` enters automated
+review and integration under `project/instrukt/spec/domain/company`),
+submitted ad-hoc worktree heads (`runner.worktree_submitted`,
 `project/instrukt/spec/feature/runner/worktree-submission`) also enter the
-standing integrator's candidate composition alongside finalized todo commits
-and approved company knowledge proposals, naming the exact submitted commit
-and branch. They remain subject to the same review-coverage, CI, and
-canonical-branch admission rules below: submitting a worktree wakes the
-integrator and grants no bypass of independent review coverage or required
-checks.
+standing integrator's candidate composition alongside finalized todo commits,
+naming the exact submitted commit and branch. They remain subject to the same
+review-coverage, CI, and canonical-branch admission rules below: submitting a
+worktree wakes the integrator and grants no bypass of independent review
+coverage, required checks, or company-home proposal admission.
 <!-- /planned:ad-hoc-worktree-submission -->
 
 The active candidate is the fetched `origin/integrate` head while it is not

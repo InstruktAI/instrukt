@@ -651,10 +651,10 @@ exposes.
 
 <!-- planned:ad-hoc-worktree-submission -->
 For T3, `worktree_activity(checkout, worktree, hint_session)` realizes active-turn
-observation entirely inside the T3 adapter over the documented `t3` CLI — never
-reading T3's internal SQLite database and never exposing untyped `native_details`
-to generic runner code — using a two-step lookup with canonicalized worktree path
-comparison:
+observation entirely inside the T3 adapter over T3's documented project snapshot
+and `t3` CLI — never reading T3's internal SQLite database and never exposing
+untyped `native_details` to generic runner code — using a two-step lookup with
+canonicalized worktree path comparison:
 
 1. **Optional hint fast-path:** When `hint_session` is `Some(session)` on runtime
    `t3`, call `t3 thread show --json --messages 0 -- <id>`. An absent (`Gone`) or
@@ -669,23 +669,33 @@ comparison:
    is `None` (terminal submission), already absent/archived, idle/ended, or
    attached to another worktree, proceed to Step 2 so another active thread in
    `worktree` is never missed.
-2. **Project-wide list and targeted show:** Call `t3 thread list --project
-   <checkout> --json` (which omits `worktreePath` and archived threads; any CLI or
-   parse error fails closed). Skip any thread already checked in Step 1. Select
-   every listed thread whose listed `status` is missing, unrecognised (`unknown`),
-   or maps to `running` or `needs-input`, whose `pendingRequestCount` is present
-   and non-zero or malformed, or whose `pendingBackgroundTasks` is present and
-   non-empty or malformed (covering T3's representation of live delegated
-   subagents via parent `status: "waiting"` and non-empty
-   `pendingBackgroundTasks`). For each selected candidate, call `t3 thread show
-   --json --messages 0 -- <id>` (failing closed on CLI/parse error; treating
-   `Gone` or `archived: true` as not active) and evaluate its `worktreePath` and
-   active/unknown state by the exact rule in Step 1. Return `Active` on the first
-   non-archived candidate attached to `worktree` that is active, an observation
-   error if any candidate attached to `worktree` reports `unknown` or malformed
-   state, and `Idle` only when every candidate has been verified not active in
-   `worktree`. Releases that omit `pendingBackgroundTasks` from `list` or `show`
-   report none.
+2. **Project-registration check, project-wide list, and targeted show:** First
+   resolve whether `checkout` has a live registered T3 project via T3's
+   authenticated project snapshot (`GET /api/projects`, matching exact canonical
+   root as `execution_root` does — never reading T3's internal database). An
+   unreachable runtime or unreadable snapshot fails closed by returning an
+   observation error. If `checkout` has no live T3 project, T3 holds no threads
+   for that checkout (whereas calling `t3 thread list --project <checkout> --json`
+   would exit non-zero), so return `Idle`. Otherwise call `t3 thread list
+   --project <checkout> --json` (which omits `worktreePath`, `pendingRequestCount`,
+   and archived threads; any CLI or parse error fails closed). Skip any thread
+   already checked in Step 1. Select every listed thread whose listed `status` is
+   missing, unrecognised (`unknown`), or maps to `running` or `needs-input`
+   (including `waiting_for_input` and `waiting_for_approval`, which T3 reports for
+   threads holding pending requests), whose `pendingBackgroundTasks` is present
+   and non-empty or malformed (covering live delegated subagents via parent
+   `status: "waiting"` and non-empty `pendingBackgroundTasks`), whose
+   `blockedOnThreadWait` is `true`, or (forward-compatibly if a release includes
+   it) whose `pendingRequestCount` is present and non-zero or malformed. For each
+   selected candidate, call `t3 thread show --json --messages 0 -- <id>` (failing
+   closed on CLI/parse error; treating `Gone` or `archived: true` as not active)
+   and evaluate its `worktreePath`, `archived`, `status`, `pendingRequestCount`,
+   and `pendingBackgroundTasks` by the exact rule in Step 1. Return `Active` on
+   the first non-archived candidate attached to `worktree` that is active, an
+   observation error if any candidate attached to `worktree` reports `unknown` or
+   malformed state, and `Idle` only when every candidate has been verified not
+   active in `worktree`. Releases that omit `pendingBackgroundTasks` from `list`
+   or `show` report none.
 <!-- /planned:ad-hoc-worktree-submission -->
 
 ### One worktree per todo team

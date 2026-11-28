@@ -122,11 +122,16 @@ caller alike (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 `code-commit`, addressing the caller's current worktree (just as `instrukt
 repo commit` does), so `own` reaches it in a workspace the caller's assignment
 records and roleless ad-hoc sessions (with or without a runtime session ID)
-are admitted subject to the command's own workspace invariants. The grant
-reaches the command; whether the current directory is an eligible non-todo
-linked worktree on a non-canonical branch with a clean tree is decided by
-`project/instrukt/spec/feature/runner/worktree-submission`, which binds every
-caller alike.
+are admitted subject to the command's own workspace invariants. A session
+whose recorded assignment names a company (a company conversation's among
+them) is refused `instrukt repo submit` whatever its role class, naming the
+company knowledge-proposal path (`project/instrukt/spec/domain/company`) and
+recording or emitting nothing (`sdlc/policy/security-awareness`). Beyond that
+guard, the grant reaches the command; whether the current directory is an
+eligible non-todo, non-company-home linked worktree on a non-canonical branch
+with a clean tree is decided by
+`project/instrukt/spec/feature/runner/worktree-submission` and
+`project/instrukt/spec/domain/runner`, which bind every caller alike.
 <!-- /planned:ad-hoc-worktree-submission -->
 
 `instrukt review start` asks for a requested review

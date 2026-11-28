@@ -209,19 +209,24 @@ is workflow's, and how a head is reviewed is its review procedure's.
 
 <!-- planned:ad-hoc-worktree-submission -->
 Work also answers whether a project's local work record claims a linked
-worktree path or a local branch name for any live or unreleased todo
-(`active`, `iceboxed`, `delivered`, or `removed` with an open
-`withdrawal_intents` row; structural holders own neither), through the
-runner-declared `TodoWorkspaceOwnership` interface implemented by
-`instrukt-todos` and wired by the CLI when `todos` is enabled. Worktree
-matching compares canonicalized paths against `session_bindings.worktree`
-(falling back to lexical comparison when a recorded path no longer exists);
-branch matching checks `todos.branch` and `session_bindings.branch`. Both
-queries read the local state database lock-free without migrating an older
-database on disk and without calling GitHub, keeping todo workspaces and
-branches strictly disjoint from ad-hoc worktree submission and reclamation
-(`project/instrukt/spec/feature/runner/worktree-submission`,
-`project/instrukt/spec/feature/runner/worktree-reclamation`).
+worktree path or a local branch name for any `active`, `iceboxed`, or
+`delivered` todo (`removed` todos are terminal and own neither; structural
+holders have no lifecycle and own neither), through the runner-declared
+`TodoWorkspaceOwnership` interface implemented by `instrukt-todos` and wired
+unconditionally by the CLI. `delivered` todos remain included because
+delivered-todo release writes no completion marker in the state database and
+workflow's delivered-todo reclamation continues to claim any git-present
+worktree or branch matching a delivered todo's record, keeping todo workspaces
+and branches strictly disjoint from ad-hoc submission and reclamation. Worktree
+matching inspects the project's matching `session_bindings.worktree` rows and
+compares canonicalized paths (canonicalizing the path, or its longest existing
+ancestor plus relative suffix when absent on disk, rather than relying on exact
+SQL string equality); branch matching checks `todos.branch` and
+`session_bindings.branch`. Both queries read the local state database in
+read-only inspection mode (through a migrated in-memory image on older schemas,
+never taking `state/writer.lock`, never mutating or creating files on disk, and
+never calling GitHub; a project with no local state database owns no worktree
+or branch).
 <!-- /planned:ad-hoc-worktree-submission -->
 
 ## Canonical fields
@@ -483,21 +488,12 @@ owning design snippet or decision record is declared.
 
 <!-- planned:ad-hoc-worktree-submission -->
 - **Work → runner (ad-hoc worktree submission and reclamation)** —
-  customer-supplier. Work answers, through a runner-declared ownership-query
-  interface implemented by `instrukt-todos` and wired by the CLI when the
-  todos module is enabled, two read-only local questions: (1) whether a
-  canonicalized worktree path is recorded on a todo's `session_bindings` for
-  any live or unreleased todo of that project (`active`, `iceboxed`,
-  `delivered`, or `removed` with an open `withdrawal_intents` row; structural
-  holders own no workspace), and (2) whether a local branch name is attributed
-  by any such todo (in `todos.branch` or `session_bindings.branch`). Both reads
-  use the local state database without taking `state/writer.lock`, without
-  migrating an older database on disk, and without calling GitHub; a project
-  with no local work database owns no worktree or branch. The runner consumes
-  these answers to refuse todo worktrees in `instrukt repo submit`
-  (`project/instrukt/spec/feature/runner/worktree-submission`) and to keep
-  todo-owned worktrees and branches out of ad-hoc reclamation
-  (`project/instrukt/spec/feature/runner/worktree-reclamation`). Work owns
-  which todos hold workspace or branch ownership; the runner owns submission
-  admission and ad-hoc reclamation.
+  customer-supplier. Through the runner-declared `TodoWorkspaceOwnership`
+  interface wired unconditionally by the CLI, work answers read-only and
+  lock-free whether a worktree path or local branch name belongs to a project's
+  todo record under the ownership predicate defined in Ownership boundary
+  above. The runner consumes these answers to keep todo-owned workspaces and
+  branches out of `instrukt repo submit` and ad-hoc reclamation
+  (`project/instrukt/spec/feature/runner/worktree-submission`,
+  `project/instrukt/spec/feature/runner/worktree-reclamation`).
 <!-- /planned:ad-hoc-worktree-submission -->

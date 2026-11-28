@@ -120,6 +120,22 @@ row shows it archived. The release and its fake are compared for each of
 these. A fixture
 state the release cannot reach provider-free is reported as an exclusion.
 
+<!-- planned:ad-hoc-worktree-submission -->
+Worktree active-turn observation (`worktree_activity` in
+`project/instrukt/spec/feature/runner/session-continuity`) is checked through
+the adapter's public interface against both the real release and its fake:
+an unregistered checkout resolves through the project snapshot without failing
+as a CLI error (returning `Idle`), `t3 thread list --project <checkout> --json`
+agrees on consumed fields (including omitted `worktreePath` and
+`pendingRequestCount`, and present `status`, `pendingBackgroundTasks`, and
+`blockedOnThreadWait`), and `t3 thread show --json --messages 0 -- <id>` agrees
+on `worktreePath`, `archived`, `status`, `pendingRequestCount`, and
+`pendingBackgroundTasks` across idle, deferred-run active, and archived threads.
+Provider-dependent states (such as live `waiting_for_approval` or delegated
+subagent `pendingBackgroundTasks` requiring model execution) are reported as
+explicit provider-free exclusions.
+<!-- /planned:ad-hoc-worktree-submission -->
+
 The consumed expectations derive from the owning specs and adapter contract,
 not from copying every field of an upstream response. Additional upstream fields
 are acceptable where the adapter permits them. Release and migration numbers

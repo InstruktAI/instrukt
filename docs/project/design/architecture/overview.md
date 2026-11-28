@@ -119,18 +119,23 @@ primitive shared by runner's home backup and single-company export
 <!-- planned:ad-hoc-worktree-submission -->
 Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
 mechanical worktree-and-branch release primitives — porcelain worktree listing
-and attribute checks (non-primary index-0 check, lock state, branch and `HEAD`
-inspection, cleanliness check), move-aside / recheck / remove / restore-on-failure
-worktree release, atomic compare-and-swap local branch deletion (`git update-ref
--d refs/heads/<branch> <tip>`), and live-tip ancestry verification with
-`--force-with-lease=refs/heads/<branch>:<tip>` `origin` branch deletion and
-stale tracking-ref pruning — consumed by both `instrukt-todos` (delivered todo
-release) and `instrukt-runner` (merged ad-hoc submission release) without
-reversing `instrukt-todos` → `instrukt-runner` → `instrukt-core`. Runner
-declares a read-only `TodoWorkspaceOwnership` interface (`owns_worktree`,
-`owns_branch`) implemented by `instrukt-todos` and wired by `instrukt-cli` when
-`todos` is enabled so `instrukt repo submit` and ad-hoc reclamation exclude
-todo-owned worktrees and branches without importing `instrukt-todos`.
+with canonicalized path matching (checking both the recorded worktree path and
+the caller's deterministic move-aside staging path for crash recovery) and
+attribute checks (non-primary index-0 check, lock state, branch and `HEAD`
+inspection, cleanliness check), deterministic move-aside / recheck / remove /
+restore-on-failure worktree release, atomic compare-and-swap local branch
+deletion (`git update-ref -d refs/heads/<branch> <tip>`), and non-interactive
+remote operations via `git::run_remote` (`GIT_TERMINAL_PROMPT=0`) for live-tip
+ancestry verification, `--force-with-lease=refs/heads/<branch>:<tip>` `origin`
+branch deletion (`--delete refs/heads/<branch>`), and stale tracking-ref
+pruning — consumed by both `instrukt-todos` (delivered todo release) and
+`instrukt-runner` (merged ad-hoc submission release) without reversing
+`instrukt-todos` → `instrukt-runner` → `instrukt-core`. Runner declares a
+read-only `TodoWorkspaceOwnership` interface (`owns_worktree`, `owns_branch`)
+implemented by `instrukt-todos` and wired unconditionally by `instrukt-cli` so
+`instrukt repo submit` and ad-hoc reclamation exclude todo-owned worktrees and
+branches across every project regardless of invocation working directory or
+transient `todos` admission findings without importing `instrukt-todos`.
 <!-- /planned:ad-hoc-worktree-submission -->
 
 The shared GitHub boundary uses configured project/author/reviewer Apps and
@@ -208,7 +213,7 @@ backup's fixed live-home restore lock set), all kept outside
 
 | Path | Holds | Re-created from |
 | --- | --- | --- |
-| `state/worktree-submissions.db` | active and unpruned ad-hoc worktree submissions keyed by `(project, worktree)` with fresh `submission_id`, `branch`, `head`, nullable `session`, and `submitted_at`; written exclusively by interactive `instrukt repo submit`, read lock-free by background reclamation | nothing automatically (authoritative for submitted worktrees; re-running `instrukt repo submit` in a surviving worktree re-records it) |
+| `state/worktree-submissions.db` | active (emitted) and in-flight pending ad-hoc worktree submissions keyed by `(project, worktree)` with fresh `submission_id`, `branch`, `head`, nullable `session`, emission state, and `submitted_at`; written exclusively by interactive `instrukt repo submit`, read lock-free (emitted rows only) by background reclamation | nothing automatically (authoritative for submitted worktrees; re-running `instrukt repo submit` in a surviving worktree re-records it) |
 | `state/worktree-submissions.lock` | write-isolation lock of `state/worktree-submissions.db`, taken only by interactive `instrukt repo submit` and never nested with `state/writer.lock`, `state/worktree-retirements.lock`, or `state/ad-hoc-release.lock` | taken again by the next submission |
 | `state/worktree-retirements.db` | retired ad-hoc submissions keyed by `(project, worktree, submission_id)` with `retired_at`; written exclusively by background runner reclamation so background retirement never contends on interactive `instrukt repo submit` | nothing: losing it causes the next reclamation pass to re-evaluate unpruned rows in `worktree-submissions.db` safely (absent worktrees and branches retire again idempotently) |
 | `state/worktree-retirements.lock` | write-isolation lock of `state/worktree-retirements.db`, taken only by background runner reclamation | taken again by the next retirement |
