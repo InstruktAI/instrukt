@@ -51,9 +51,21 @@ meaning and the writes of the conversation tables.
   records).
 
 
-- **No file stores:** the work record and the runner's state have no other
-  home. Directories left by earlier builds (`state/work/`, `state/runner/`)
-  are neither read nor migrated.
+
+- **Runner background worker failures, wake-loop state, and Redis reachability stay outside it:**
+  per-worker failure files live under `state/runner-workers/` (beside
+  `state/computer-fleet.json`), wake-loop state files live in
+  `state/runner-skipped-wake.json` and `state/runner-admission.json`, and
+  per-Redis reachability lives in `state/redis-reachability.db` under
+  `state/redis-reachability.lock`, each isolated from `state/writer.lock`
+  (`project/instrukt/spec/domain/runner`, Runner background state).
+
+
+
+
+- **No legacy file stores:** directories left by earlier builds
+  (`state/work/`, `state/runner/`) are neither read nor migrated.
+
 
 ### Writing
 
@@ -262,6 +274,33 @@ are read without reading the rest of the record
 (`project/instrukt/spec/feature/runner/worktree-reclamation`). It changes no
 table, column or row.
 
+
+Version 41 retires `runner_workers` and `redis_reachability` once their data
+has left the state database (`project/instrukt/spec/domain/runner`, Runner
+background state). Each table is dropped immediately when it holds no rows;
+while either holds active rows, it stays in place until the runner moves those
+rows into `state/runner-workers/` or `state/redis-reachability.db` and drops
+the table. Active failure text, `since` times and last observed reachability
+are therefore preserved across upgrades, and read-only inspection of an older
+database keeps active worker rows visible without modifying the database on
+disk. Every work, runner and conversation row in the remaining tables is kept.
+
+Version 42 adds `review_asks` (Runner tables), the runner's record of each ask
+to a held integration candidate's authoring session. It starts empty.
+
+
+Version 43 retires `runner_skipped_wake` and `runner_admission` once their rows
+have left the state database (`project/instrukt/spec/domain/runner`, Runner
+background state). Each table is dropped immediately when it holds no row; while
+either holds a row, it stays in place until the runner moves its row into
+`state/runner-skipped-wake.json` or `state/runner-admission.json` and drops both
+tables. Recorded skipped-wake and admission state are therefore preserved across
+upgrades, and read-only inspection of an older database keeps them visible
+without modifying the database on disk. Every work, runner, and conversation row
+in the remaining tables is kept.
+
+
+
 ### Work tables
 
 Owned and written by work through its command contract. Reflection to
@@ -428,7 +467,7 @@ intent: it is never reflected to GitHub and never copied to another computer.
 | `branch` | The work branch the withdrawal releases, or `NULL` when there is none. |
 | `branch_head` | The commit that branch pointed at when the withdrawal last read it, or `NULL`. It is recorded before the branch is deleted, against that commit, and kept as the deleted branch's recovery commit. |
 | `worktrees` | The worktrees the withdrawal releases, as JSON: each with why it belongs to the todo (`bound`, named by a session binding, or `on_branch`, with the work branch checked out), the checkout it had when the withdrawal checked it (its branch, or the commit it was detached at), whether it is released yet, its git directory (its administrative directory in the repository, which a move keeps), and its stage: how far the withdrawal's own moves of it have come, each recorded before the `git worktree move` it names — not moved by the withdrawal (left out of the JSON), `moving_to` its staging location, `staged` at the place that move put it, or `restoring_from` that place back to its path. The staging location is a sibling of its path in the same directory, of bounded length whatever the worktree is called and distinct for each worktree; the place a move put it is its destination or, when a directory took that destination meanwhile, the worktree's directory name inside it. |
-| `workspace_path` | Where the todo's workspace is in the checkout the withdrawal was admitted from (`<checkout>/workspace/<slug>`): the one workspace the withdrawal checks and releases, whichever checkout of the project runs it again. |
+| `workspace_path` | Where the todo's workspace is in the checkout the withdrawal was admitted from (`<checkout>/.instrukt/workspace/<slug>`): the one workspace the withdrawal checks and releases, whichever checkout of the project runs it again. |
 | `workspace` | The workspace at `workspace_path`: `absent` when there was none to release when the withdrawal checked, `present` while it is there, empty, to release, `released` once removed or found gone. |
 | `branch_state` | How far the work branch's release has come: `pending` while it is not deleted; `partial_marker` once a failed deletion is known to have left only the withdrawal's marker beside the branch it did not delete; `deleted` once it is deleted by this withdrawal, or found gone or recreated at a commit that does not descend from `branch_head`. |
 | `started_at` | When the withdrawal began. |
@@ -674,11 +713,25 @@ parking coordinates, outcomes, cursors, failures and confirmation booleans. The
 same normalization applies to in-progress parking records before consumption.
 Old open announcements get no final replay. The former recovery cursor is inert.
 
-**`runner_workers`** — current worker failures, deferred consumer source
-transitions and keyed-start findings. A keyed-start finding keeps its first
-observation on the operator clock and is cleared when reconciliation ends it.
-The process remembers which runtime keys it has notified during its lifetime. Each deferred transition retains its first reported time across
-retries. Completing the transition removes the row.
+
+**Worker failures and Redis reachability** — retired from this database in
+version 41 once moved to `state/runner-workers/` and
+`state/redis-reachability.db` outside `state/writer.lock`
+(`project/instrukt/spec/domain/runner`, Runner background state).
+
+
+**Wake-loop skipped wake and admission** — retired from this database in version
+43 once moved to `state/runner-skipped-wake.json` and
+`state/runner-admission.json` outside `state/writer.lock`
+(`project/instrukt/spec/domain/runner`, Runner background state).
+
+
+
+A `review-presence:<project>` row names the sessions the runtime could not say
+about in that project's latest held-candidate derivation
+(`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held
+candidate's authors). The tick's review pass writes it and removes it on the
+first derivation that leaves no session unanswered or finds no held candidate.
 
 Redis itself owns stream payloads, group pending entries, transport progress,
 source-scoped ingress claims and dead letters. These are not alternate work
@@ -740,7 +793,8 @@ session or initiates a competing generation. These record-only reservations
 are distinct from instrukt-owned `runtime_starts`.
 
 **`runtime_inputs`** — durable inputs to a native target session, shared across
-procedure events, approvals and runner-owned recovery inputs. Key:
+procedure events, approvals, requested-review verdict notices, author asks and
+runner-owned recovery inputs. Key:
 `(runtime, session, input_id)`. Retains intent (`asap` or `entry`), entry kind, source and arrival timestamps, ordered item
 references and immutable selected content, pending/selected/accepted/entered/
 failed outcome, native message identity when available, acceptance and entry
@@ -759,8 +813,14 @@ for seven days (`SET_ASIDE_RETENTION`) from the input's arrival or the
 activation's acceptance. On a wake after the bound, the runner settles any
 dependent standing or approval record before retiring the input and its
 set-aside mirrors in the same transaction. An input with an unsettled
-reference is retained. Status reports the retained count and up to
-`SET_ASIDE_STATUS_LIMIT` recent findings. Wake requests coalesce per target.
+reference is retained. A pending verdict notice closed `failed` because its
+session was archived, deleted or succeeded before sending is retired after
+`SET_ASIDE_RETENTION` from its arrival; a verdict notice already `selected` or
+`accepted` when its session is archived, deleted or succeeded becomes
+`unconfirmed` with its slot released and is retained. Status reports the
+retained count and up to `SET_ASIDE_STATUS_LIMIT` recent findings, for
+set-aside inputs and for closed verdict notices alike. Wake requests coalesce
+per target.
 Only-at-entry selection rechecks idleness before handover. Runtime calls run
 outside transactions; the fixed target and selected input commit before send.
 A lost acknowledgement can repeat input and remains distinguishable from
@@ -782,6 +842,23 @@ absent claimant records `no-live-claim`; observation failure stays pending.
 Replayed decision intake reuses the decision and its attention record. These
 rows are local runtime delivery bookkeeping, not reflected approval evidence.
 
+**`review_asks`** — the runner's record of each ask to a held candidate's
+authoring session (`project/instrukt/spec/feature/runner/pull-request-review`,
+Asking a held candidate's authors). Key: `(project, commit, session)`. Retains
+the candidate that first held the commit, the attempt number, the input id of
+the current attempt, the state (`queued`, `asked` or `undelivered`), the cause
+of an undelivered attempt, and when it was queued and when its state last
+changed. The tick's review pass writes a record with its `runtime_inputs` row
+in one transaction, takes `asked` from that input's runtime acceptance and
+`undelivered` from its ending without acceptance, an `unconfirmed` input
+without acceptance included, and queues a further attempt under a new input id
+only from `undelivered`, removing the previous attempt's failed input in the
+same transaction once its cause is on the record. A record is retired on a
+runner wake-up once the canonical branch contains its commit or no branch of
+the project's repository reaches it; in the same transaction its inputs that
+delivery has not selected or that ended failed are removed. A record thus keeps
+at most one failed input, and none once retired. These rows are local runtime
+delivery bookkeeping, not review evidence.
 **MCP sign-in tables** — what signing in to a company's MCP servers keeps,
 under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
 email address in lower case. These tables hold credentials; they are written
@@ -1134,15 +1211,7 @@ Seen identities retire after 30 days. Missed records within that period keep
 the written time and provider link. They carry no message text. The active
 page holds text only until intake and the scan checkpoint commit.
 
-**`runner_workers`** — one row per background worker of the runner: the history
-workers (extraction, query responder) and the readiness refresh (`readiness`,
-which keeps the runtime's provider snapshot current,
-`project/instrukt/spec/feature/runner/session-continuity`). `failure` and `since`,
-its current outside failure — for `readiness`, a refresh that failed or ran past
-its limit — written by that worker alone on a change and cleared by its next
-success; current state only. A row lives while its worker exists on this computer:
-the history rows while history is on, `readiness` while the runner runs with a
-runtime that reports provider facts.
+
 
 A message is stored, with its sender's connector identity, before the
 connector acknowledges it to its provider, so admission is taken up again

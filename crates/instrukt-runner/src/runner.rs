@@ -222,10 +222,6 @@ pub fn tick(
     let Some(runner) = _holder::tick(cx.home)? else {
         return Ok(TickOutcome::Busy);
     };
-    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
-        tracing::info!(event = "tick_runner_busy");
-        return Ok(TickOutcome::Busy);
-    };
     let candidate = Admitted::load(cx.home)?;
     Admission::default().report(&candidate.findings);
     // The wake uses what it admitted: nothing in this process reads the
@@ -233,6 +229,18 @@ pub fn tick(
     let current = Current::new(candidate.generation);
     instrukt_core::config::serve(cx.home, &current);
     let admitted = current.get();
+    reconcile_background_state(cx.home, &admitted);
+    // The computer fleet's step runs before the dispatch gate is tried, so a
+    // tick that finds it taken still keeps its membership entry and answers
+    // waiting evaluation requests within their life.
+    crate::computer_fleet::tick_step(cx.home, admitted.global(), cx.wiring, clock());
+    // Evaluate local home backup staleness under the runner lock independently
+    // of event-platform or wake failures.
+    crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
+    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
+        tracing::info!(event = "tick_runner_busy");
+        return Ok(TickOutcome::Busy);
+    };
     // Readiness is refreshed once, on entry, before any start; a failure
     // leaves the starts with the configured order. The token is revoked when
     // the tick ends.
@@ -257,8 +265,8 @@ pub fn tick(
             &invocation,
         )
     });
-    // The tick's readiness ends with it: its token is revoked and its row,
-    // if a failed refresh left one, removed.
+    // The tick's readiness ends with it: its token is revoked and its failure
+    // file, if a failed refresh left one, removed.
     if readiness.take().is_some() {
         _readiness::ended(cx.home);
     }
@@ -342,7 +350,7 @@ pub fn run(
     // From here on every part of this runner uses the generation in force:
     // nothing in its process reads the configuration files on its own.
     instrukt_core::config::serve(cx.home, &current);
-    crate::state::admission_outcome(cx.home, clock(), true);
+    crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
     // Readiness is kept on a thread of its own: refreshed now and on each
     // wake, never by a start.
     let readiness = match current
@@ -369,6 +377,7 @@ pub fn run(
     let mut readers: Option<consumers::ConsumerWorkers> = None;
     let mut handover_pending = false;
     let mut history = crate::history::Readers::default();
+    let mut evaluation = crate::computer_fleet::EvaluationHost::default();
     // The relay serves connected company conversations while a company
     // declares a connector; the connections take the intake. Unexpected task
     // exits wake this supervision loop at once.
@@ -456,18 +465,30 @@ pub fn run(
                 if offered == Offer::Kept {
                     tracing::debug!(event = "configuration_kept");
                 }
-                crate::state::admission_outcome(cx.home, clock(), offered == Offer::Replaced);
+                let outcome = match offered {
+                    Offer::Replaced => crate::state::AdmissionOutcome::Replaced,
+                    Offer::Kept => crate::state::AdmissionOutcome::Kept,
+                };
+                crate::state::admission_outcome(cx.home, clock(), outcome);
             }
             Err(error) => {
                 admission.report(&[]);
                 tracing::warn!(event = "configuration_kept", error = %error);
-                crate::state::admission_outcome(cx.home, clock(), false);
+                crate::state::admission_outcome(
+                    cx.home,
+                    clock(),
+                    crate::state::AdmissionOutcome::Kept,
+                );
             }
         }
         if let Some(connections) = &mut connections {
             connections.check();
         }
         let admitted = current.get();
+        // Evaluate local home backup staleness under the runner lock on every
+        // wake independently of RuntimeInvocation::acquire.
+        crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, woke_at);
+        reconcile_background_state(cx.home, &admitted);
         if let Some(readiness) = &readiness {
             readiness.wake();
         }
@@ -501,6 +522,7 @@ pub fn run(
             }
         }
         history.refresh(cx.home, cx.env, &current);
+        evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         let considered = considered(&admitted);
         let events_enabled = admitted.module_anywhere(Module::Events).unwrap_or(false);
         if platform.is_none() && events_enabled {
@@ -723,6 +745,32 @@ struct EventPlatform {
     transport: ScopedTransport,
     runtime: ConsumerRuntime,
     wakeups: tokio::sync::mpsc::Receiver<()>,
+}
+
+/// Reconciles isolated runner background state for the current admitted
+/// generation: completes any pending legacy table transfers out of the state
+/// database and prunes unconfigured Redis reachability rows.
+fn reconcile_background_state(home: &Home, admitted: &Admitted) {
+    if let Err(error) = crate::state::ensure_workers_migrated(home) {
+        tracing::warn!(event = "runner_workers_migration_failed", %error);
+    }
+    if let Err(error) = crate::state::ensure_wake_loop_migrated(home) {
+        tracing::warn!(event = "runner_wake_loop_migration_failed", %error);
+    }
+    if let Err(error) = crate::transport::ensure_reachability_migrated(home) {
+        tracing::warn!(event = "redis_reachability_migration_failed", %error);
+    }
+    match crate::transport::configured_source_identities(admitted.global()) {
+        Ok(active) => {
+            let refs: Vec<&str> = active.iter().map(String::as_str).collect();
+            if let Err(error) = crate::transport::retire_unconfigured_reachability(home, &refs) {
+                tracing::warn!(event = "redis_reachability_retirement_failed", %error);
+            }
+        }
+        Err(error) => {
+            tracing::warn!(event = "redis_reachability_retirement_skipped", %error);
+        }
+    }
 }
 
 /// The event platform of an admitted generation: none while no event
@@ -1025,18 +1073,20 @@ fn github_pass(
         now,
     );
     match readiness {
-        Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => review_pass(
-            cx,
-            state,
-            log,
-            considered,
-            observed.candidate.as_ref(),
-            observation.token(),
-            &api_url,
-            &repository,
-            clock,
-            now,
-        ),
+        Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
+            crate::review::pass(
+                cx,
+                state,
+                log,
+                considered,
+                observed.candidate.as_ref(),
+                observation.token(),
+                &api_url,
+                &repository,
+                clock,
+                now,
+            )
+        }
         Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
             tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
         }
@@ -1209,52 +1259,6 @@ fn ci_read(
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
         }
         Err(err) => tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err),
-    }
-}
-
-/// Automatic review's part of the GitHub pass, on a project this pass
-/// admitted: its pull requests are observed with the observation
-/// credential readiness issued, and publication issues its own credential
-/// on `clock`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one pass over the project's resolved GitHub source"
-)]
-fn review_pass(
-    cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
-    considered: &Considered,
-    candidate: Option<&CommitSha>,
-    token: &str,
-    api_url: &str,
-    repository: &str,
-    clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
-) {
-    let project = &considered.project;
-    let Some(port) = &cx.wiring.review else {
-        return;
-    };
-    let pass = crate::review::ReviewPass {
-        home: cx.home,
-        candidate,
-        state,
-        log,
-        project,
-        api_url,
-        repository,
-        token,
-        port: port.as_ref(),
-        now,
-        clock,
-        company: cx.wiring.company.as_deref(),
-        reports: cx.reports,
-        config: &considered.config,
-        env: cx.env,
-    };
-    if let Err(error) = crate::review::observe(&pass) {
-        tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
     }
 }
 

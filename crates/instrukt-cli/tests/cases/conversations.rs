@@ -3129,7 +3129,7 @@ fn an_upgraded_connector_reads_before_the_newest_retained_message() {
             "DROP TABLE connector_read_back_seed; DROP TABLE conversation_missed_identities;",
         )
         .unwrap();
-    state.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
+    state.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); CREATE TABLE runner_workers (worker TEXT PRIMARY KEY, failure TEXT NOT NULL, since TEXT NOT NULL); CREATE TABLE redis_reachability (source TEXT PRIMARY KEY NOT NULL, reachable INTEGER NOT NULL); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
     state.pragma_update(None, "user_version", 25).unwrap();
 
     c.slack.read_back_channels(&["D30"]);
@@ -3755,14 +3755,7 @@ fn an_operator_onboards_a_company_while_the_runner_runs() {
     c.start_runner();
     wait("the runner starts with no company", || {
         assert!(c.runner_running(), "runner exited before admission");
-        let db = home.state_db_file();
-        db.exists()
-            && instrukt_core::state_db::rusqlite::Connection::open(db).is_ok_and(|db| {
-                db.query_row("SELECT at FROM runner_admission WHERE id=1", [], |row| {
-                    row.get::<_, String>(0)
-                })
-                .is_ok()
-            })
+        c.status()["admission"]["runner"]["at"].is_string()
     });
     assert_eq!(c.slack.connections(), 0);
     company_home(

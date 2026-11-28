@@ -1,6 +1,6 @@
 ---
-description: Onboard a company — take the intake, have instrukt generate the company's repository and its home on this computer, write its knowledge, connect the messaging its people talk in and the services its work runs on, hand its reviewed knowledge to its repository's integrator, and prove that a person of the company asks its agent and is answered; also the routes for connecting or repairing an onboarded company's services and for turning on software building for an onboarded company.
-activation_trigger: Use when a company is to be onboarded, when an onboarded company's setup is to be brought in line with this procedure or a step of it is to be found, when an onboarded company's services are to be connected or repaired, or when software building is to be turned on for an onboarded company.
+description: 'Onboard a company end-to-end (repo, home, knowledge, messaging, services, live proof).'
+activation_trigger: 'Onboarding a company, bringing an onboarded setup in line, finding a step, connecting/repairing its services, or enabling software building.'
 role: company-operator
 visibility: public
 ---
@@ -169,14 +169,13 @@ onboarded company runs step 11, then step 7, then step 10.
    the services.
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
-   load `general/procedure/company-onboarding/service-connection` with
-   `instrukt docs get general/procedure/company-onboarding/service-connection`
+   read `general/procedure/company-onboarding/service-connection`
    and run it for the services the intake named. Tell each person to sign in
    to a service with the account whose email address their messaging
    workspace shows for them.
 7. **Install what the company needs.** Make sure this computer publishes the
-   procedure for the role `company-agent`: run `instrukt docs get
-   general/procedure/company-assistance`. When it is not found, clone the docs
+   procedure for the role `company-agent` by reading
+   `general/procedure/company-assistance`. When it is not found, clone the docs
    repository that publishes it, adopt it with `instrukt init` and run
    `instrukt sync` in it. Then run `instrukt install`, then `instrukt install
    --check` and `instrukt events status`. Each names what is unmet or not
