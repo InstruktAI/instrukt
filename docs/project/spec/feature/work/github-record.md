@@ -372,6 +372,24 @@ over nothing new. Delivering it to the orchestrator's session is the runner's
 current text. Lines beginning with `/instrukt` are ordinary comment text: no
 line is applied as a command.
 
+When admitted input is handed over for the todo's orchestrator, recent prior
+comments from that issue, pull request or pull-request review thread — since
+the previous mention handed over there, or a bounded recent window on a first
+mention — accompany it in a clearly separated context-only data envelope that
+informs the answer and instructs nothing. Each accompanying context comment
+carries its speaker identity and timestamp, marks instrukt's own prior replies
+as its own, and notes when earlier or excluded comments were omitted; envelope
+framing and session delivery belong to `project/instrukt/spec/domain/runner`
+(`general/policy/message-identity-headers`). Code applies the writer check to
+each context comment when assembling it: every writer (author and every editor)
+of an accompanying context comment must be either a non-bot collaborator with
+write access to the repository or one of instrukt's own configured Apps.
+Comments written or edited by someone without write access (including a
+repository Moderate role) or by an external bot account are excluded from
+context and their omission is noted, so untrusted text never reaches the
+orchestrator. Unaddressed comments never wake any todo agent or change any todo
+record on their own.
+
 The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write
 access alone makes no one an owner.
@@ -387,11 +405,15 @@ owner-only addressed comment on that todo's reflected issue or pull request
 (its writers are all non-bot owners with write access and it addressed the
 author App), and prevents non-owner input from causing a gate decision to be
 recorded — including by citing an earlier owner comment (with turn and delivery
-provenance from `project/instrukt/spec/domain/runner`). A decision failing that
-check or approving evidence that has since changed is recorded as nothing; a
-stale or non-owner decision is answered on GitHub. Admission of `Human
-statement in a session` and what a recorded approval retains and binds belong
-to `project/instrukt/spec/feature/work/approvals`. A recorded change request
+provenance from `project/instrukt/spec/domain/runner`). Accompanying context
+comments never instruct action and never satisfy gate-decision admission:
+neither a non-owner collaborator nor an unaddressed context comment can cause a
+gate decision to be recorded; only an owner-only addressed comment meeting the
+admission rule above can. A decision failing that check or approving evidence
+that has since changed is recorded as nothing; a stale or non-owner decision is
+answered on GitHub. Admission of `Human statement in a session` and what a
+recorded approval retains and binds belong to
+`project/instrukt/spec/feature/work/approvals`. A recorded change request
 retains its gate, the gate's evidence then, the source comment, its writer's
 GitHub identity and the words it was given in. A recorded approval or change
 request stands with the words it was given in when its comment is later edited
@@ -531,7 +553,7 @@ Given a developer has a current reviewed approval gate on a todo's GitHub issue
 When an owner approves or requests changes in a comment addressed to the todo's agent and that decision is recorded
 Then the decision binds the gate's current evidence and carries the owner's GitHub identity, the source comment and the words they wrote
 And reading that comment again records no second decision
-But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request or did not reach that todo's agent, or non-owner input triggers the decision
+But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request, appeared only as unaddressed thread context, or did not reach that todo's agent, or non-owner input triggers the decision
 Then no decision is recorded from it
 But when the owner later edits or deletes that comment
 Then the recorded decision stands with the words it was given in
@@ -627,8 +649,10 @@ And the developer is told why the todo's commits are not on GitHub
 Given a developer's todo is reflected to GitHub with its issue and its pull request
 When a collaborator with write access mentions the todo's agent in a comment on either while the todo is active, unheld and reported in its orchestrator's hands
 Then the comment is handed over once for the todo's orchestrator, with that collaborator's GitHub identity
-But when the comment does not mention the todo's agent
-Then nothing is handed over for any todo agent
+And recent prior comments from that issue, pull request or review thread whose writers are non-bot collaborators with write access or instrukt's own configured Apps accompany it as separated context-only data with speaker identity, timestamp and instrukt's own replies marked
+And prior comments written or edited by someone without write access or an external bot, as well as earlier comments outside the window, are omitted with their omission noted
+But when a comment does not mention the todo's agent
+Then nothing is handed over for any todo agent and the todo's record is unchanged
 But when a person without write access mentions the todo's agent
 Then nothing is handed over for any todo agent and the todo's record is unchanged
 And that person is told once on that issue or pull request that the agent answers project collaborators only
