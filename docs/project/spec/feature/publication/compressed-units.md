@@ -56,7 +56,7 @@ in prose (`project/instrukt/spec/feature/docs/progressive-retrieval`).
 <!-- change:compressed-unit-scope-config -->
 Each documentation position's `index.yaml` (`docs/general/index.yaml`, each
 `docs/domain/<x>/index.yaml`, and `docs/project/index.yaml`) selects that
-position's compression scope through its optional compression-scope setting
+position's compression scope through its optional `compression` setting
 (`project/instrukt/spec/feature/docs/position-index`). This spec owns the
 published compression-scope vocabulary: four strictly ordered, monotonic levels
 defaulting to `baseline` when omitted:
@@ -70,8 +70,11 @@ defaulting to `baseline` when omitted:
 
 A position's compression scope governs only snippets belonging to that
 position; a domain without `index.yaml` has no source in compression scope. In
-a company repository, `docs/index.yaml` carries no compression-scope setting and
-selects each `expanded` company document with its required reads.
+the legacy company adapter, `docs/index.yaml` carries no compression-scope
+setting and selects each `expanded` company document with its required reads.
+Its composition is owned by
+`project/instrukt/spec/feature/publication/agent-entrypoints`; this scope
+setting applies to the documentation positions above.
 <!-- /planned-change:compressed-unit-scope-config -->
 
 A source's unit lives in the repository that holds the source: the
@@ -200,7 +203,8 @@ of a company plugin's skill
 ### Runtime entrypoint budget check
 
 Publication provides a separate, read-only CLI check—independent of
-`instrukt docs units` and `instrukt docs render`—that measures rendered global
+`instrukt docs units`, `instrukt docs validate` and `instrukt docs render`—that
+measures rendered global
 agent files against each runtime's declared vendor instruction-file size cap
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
@@ -227,12 +231,13 @@ agent files against each runtime's declared vendor instruction-file size cap
   is reported or any checked entrypoint exceeds its cap, naming every finding
   and every over-budget runtime entrypoint with its measured byte size and
   declared cap.
-- **Independence.** `instrukt docs units` and `instrukt docs render` never fail
-  on a runtime budget overrun.
+- **Independence.** `instrukt docs units`, `instrukt docs validate` and
+  `instrukt docs render` never fail on a runtime budget overrun.
 <!-- /planned:compressed-unit-scope-config -->
 
 ### Structural rules
 
+<!-- planned-change:compressed-unit-scope-config -->
 A unit entering a rendering is held to every structural rule that rendering
 applies to its source: the directives it forbids or resolves, references an
 agent program would be left to resolve, and, in a company's knowledge, the
@@ -253,6 +258,14 @@ frontmatter cannot be read or lacks its source digest or model:
   rendering that is written despite a finding, as a global agent file is
   with a reference left for an agent program, holds the source's prose in
   that unit's place and reports the finding.
+<!-- change:compressed-unit-scope-config -->
+A unit entering a rendering is held to the structural rules that rendering
+applies to its source. Unit findings and each reader's disposition are owned
+by `project/instrukt/spec/domain/publication`: checkout inspection and sync
+retain the complete content checks, while home reads distinguish a broken
+cached unit from an authoritative position-index error. A unit with a finding
+never stands in for its source.
+<!-- /planned-change:compressed-unit-scope-config -->
 
 ### Inspecting units
 
@@ -390,10 +403,10 @@ Then every baseline source is held in prose and no legend appears
   against it.
 <!-- change:compressed-unit-scope-config -->
 - instrukt decides whether a unit is current and structurally admissible,
-  never whether its text keeps every rule of its source. A unit the
-  post-merge automation commits reaches agents on the strength of the source
-  review alone; its model, its lineage and the eval fingerprint are what an
-  evaluation attributes a regression to.
+  never whether its text keeps every rule of its source. Semantic fidelity is
+  governed by `general/procedure/compressed-unit-authoring`; a unit's model,
+  lineage and the eval fingerprint support attribution of a compression
+  regression.
 - Between a merged prose change and its renewed unit, the rendering holds
   that source in prose, and a file close to its runtime's size limit can pass
   it for that while; the inspection names the source.

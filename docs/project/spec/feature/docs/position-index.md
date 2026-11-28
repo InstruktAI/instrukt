@@ -31,9 +31,9 @@ states what an index may say and what validation reports about it.
 <!-- change:compressed-unit-scope-config -->
 | Position | Allowed keys |
 | --- | --- |
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, compression scope |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, compression scope |
-| `docs/project/index.yaml` | `expanded`, `listed`, compression scope |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 <!-- /planned-change:compressed-unit-scope-config -->
 
 <!-- planned-change:compressed-unit-scope-config -->
@@ -62,7 +62,7 @@ states what an index may say and what validation reports about it.
   surrounding whitespace is invalid. Names are accepted independently of
   installed or configured providers and native instruction-loading support. Those snippets are rendered into that
   runtime's global file only, after everything else.
-- **Compression scope** — an optional setting selecting which sources of this
+- **`compression`** — an optional setting selecting which sources of this
   position carry compressed units, taking a value from publication's
   compression-scope vocabulary
   (`project/instrukt/spec/feature/publication/compressed-units`).

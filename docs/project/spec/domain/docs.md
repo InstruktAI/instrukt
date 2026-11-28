@@ -210,7 +210,7 @@ recorded by publication.
 <!-- change:compressed-unit-scope-config -->
 - **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
   `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
-  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
+  [--target <slug>] [--project <slug>]`; `instrukt docs get
   <id…> [--closure] [--target <slug>]`; `instrukt docs get --domain <x>`
   (which presents publication's legend once before the first section when
   holding compressed baseline units, resolves read-time `@config` directives on

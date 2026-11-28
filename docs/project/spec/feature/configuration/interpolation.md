@@ -60,6 +60,18 @@ runtime.session_id` and references to it fail non-zero with a clear reason.
 Ordinary configuration reads still work. `@config` resolves values, including
 this identity where available, under the same rules.
 
+<!-- planned:compressed-unit-scope-config -->
+### Offline configuration reads
+
+The offline configuration view evaluates project-layer defaults without a
+machine-local layer through configuration's construction contract
+(`project/instrukt/spec/domain/configuration`). Its lookups use the same
+cross-key expansion and credential redaction as ordinary configuration reads.
+The docs context supplies the empty environment, runtime-path refusal and
+refusal collection for offline documentation evaluation
+(`project/instrukt/spec/domain/docs`).
+<!-- /planned:compressed-unit-scope-config -->
+
 ## Use cases
 
 ### UC-VI2: An agent reads a configured value in its current environment

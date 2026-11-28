@@ -29,9 +29,9 @@ names a home path.
 <!-- change:compressed-unit-scope-config -->
 | File | Schema in `.instrukt/schemas/` | Generated from |
 | --- | --- | --- |
-| `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type (`project/instrukt/spec/feature/docs/position-index`): `expanded`, `listed`, `agents` (open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens), and the optional compression-scope setting |
-| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the domain position's index type (`project/instrukt/spec/feature/docs/position-index`): `description` (required text), `expanded`, `listed`, and the optional compression-scope setting |
-| `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type (`project/instrukt/spec/feature/docs/position-index`): `expanded`, `listed`, and the optional compression-scope setting |
+| `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type (`project/instrukt/spec/feature/docs/position-index`) |
+| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the domain position's index type (`project/instrukt/spec/feature/docs/position-index`) |
+| `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type (`project/instrukt/spec/feature/docs/position-index`) |
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
 | `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
 <!-- /planned-change:compressed-unit-scope-config -->
