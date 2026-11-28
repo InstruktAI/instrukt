@@ -560,9 +560,13 @@ fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
             json!({
                 "_tag":"Failure",
                 "cause":[{"_tag":"Fail","error":{
-                    "_tag":"OrchestratorCommandPreviouslyRejectedError",
+                    "_tag":"OrchestrationV2DispatchCommandError",
                     "commandId":rejected_id,
-                    "detail":"Command was previously rejected."
+                    "commandType":payload["type"],
+                    "detail":"Command was previously rejected.",
+                    "message":"Command was previously rejected.",
+                    "cause":{"name":"OrchestratorCommandPreviouslyRejectedError",
+                        "message":"Command was previously rejected."}
                 }}]
             })
         } else {
@@ -613,9 +617,13 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
         return json!({
             "_tag":"Failure",
             "cause":[{"_tag":"Fail","error":{
-                "_tag":"ProjectionStoreThreadNotFoundError",
+                "_tag":"OrchestrationV2GetThreadProjectionError",
                 "threadId":id,
-                "detail":"Thread not found."
+                "message":format!("Failed to load orchestration V2 thread {id}"),
+                "cause":{"name":"OrchestratorProjectionError",
+                    "message":format!("Failed to load orchestration projection for thread {id}."),
+                    "cause":{"name":"ProjectionStoreThreadNotFoundError",
+                        "message":format!("No orchestration projection exists for thread {id}.")}}
             }}]
         });
     };

@@ -1191,7 +1191,7 @@ pub fn real(root: &Path) -> Result<()> {
     }
     ensure!(changed, "durable input change was not observed");
     // Verify live orchestration.getThreadProjection returns runs[], messages[], and runtimeRequests[]
-    // and maps missing thread to ProjectionStoreThreadNotFoundError.
+    // and exposes the typed missing-thread cause through its native Defect chain.
     let live_projection = rpc(
         &token.secret,
         "orchestration.getThreadProjection",
@@ -1210,10 +1210,10 @@ pub fn real(root: &Path) -> Result<()> {
     )?;
     ensure!(
         missing_exit
-            .pointer("/cause/0/error/_tag")
+            .pointer("/cause/0/error/cause/cause/name")
             .and_then(Value::as_str)
             == Some("ProjectionStoreThreadNotFoundError"),
-        "missing thread must return ProjectionStoreThreadNotFoundError: {missing_exit}"
+        "missing thread must retain its typed ProjectionStoreThreadNotFoundError cause: {missing_exit}"
     );
     let result = observe(id)?;
     let websocket = websocket_dispatch(id)?;
