@@ -1,10 +1,11 @@
 ---
-description: Docs repositories — instrukt ships no doctrine; an adopted docs repository publishes it through its `docs/general/` and `docs/domain/<x>/` positions, one owner per position per computer, instrukt enforces its format and never depends on its wording, and anyone may fork the shipped one or bring their own.
+description: Docs repositories — adoption, publication and ownership of doctrine positions, the release boundary and bringing an alternative doctrine source.
 ---
 # Docs Repositories — Spec
 
 ## What it is
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 instrukt ships no documentation of its own to adopters. Doctrine — the
 principles, policies, procedures, briefs, workflow definitions and the eval
 report procedure that agents follow — comes from a docs repository: an
@@ -14,6 +15,13 @@ publishes `general` and `sdlc`; anyone may fork it, change it, or bring a
 repository of their own. instrukt publishes whichever docs repositories a
 computer has adopted and validates their format; its code never depends on
 their wording.
+<!-- change:unify-company-docs-to-taxonomy -->
+An adopted docs repository supplies doctrine through its general and domain
+positions. Anyone may fork it, change it or bring a repository of their own;
+instrukt publishes the adopted source and enforces its format, without
+depending on its wording. The release-supplied company base follows
+`project/instrukt/spec/feature/publication/company-plugin`.
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 ## Canonical fields
 
@@ -31,10 +39,18 @@ their wording.
   `third-party`, which keeps its existing special case. Agents
   find a domain by its `description` and its procedures' activation
   triggers; there are no tags.
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 - A computer obtains a docs repository by cloning it and adopting it. instrukt
   bundles, downloads and fetches no doctrine; the repository's own sync
   publishes its positions into `~/.instrukt/docs/`, triggered like any
   project's.
+<!-- change:unify-company-docs-to-taxonomy -->
+- A computer obtains a docs repository by cloning it and adopting it. Its
+  own sync publishes its positions into `~/.instrukt/docs/`, triggered like
+  any project's. The company-base release source follows
+  `project/instrukt/spec/feature/publication/company-plugin`; it imports no
+  other doctrine into the release.
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 - Each domain, and `docs/general/`, has one owner on a computer. A second
   repository claiming either is refused and the refusal names the current
   owner (`project/instrukt/spec/feature/publication/project-publication`).

@@ -135,7 +135,7 @@ publication, database, configuration or network is needed, and a fresh clone
 with the binary is enough. It writes nothing.
 
 - It names each source whose unit is stale or missing, with the source's
-  canonical id or company document path, the source's file, where its unit
+  canonical id, the source's file, where its unit
   belongs, and the digest of its current delivered prose, which is the
   source digest a renewed unit declares.
 - It names each orphaned unit, and each finding of the Structural rules above
