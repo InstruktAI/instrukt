@@ -517,13 +517,10 @@ Compressed units extend each part of that boundary:
 - **Allowed dependencies** — docs, as customer, also for a source's
   current-contract body, its `@config` directives, its reference forms, and
   compressed-unit body rendering through docs' read pipeline across read-time,
-  publication-time, committed, and offline `@config` evaluation modes (the
-  offline mode using an empty environment, refusing every `runtime.*` path, and
-  accumulating all `@config` refusals); configuration, as customer, for
-  read-only offline defaults-only project-layer configuration construction from
-  checkout project-layer bytes (global layer absent, in-memory forward schema
-  upcycle only, no machine-local layer, home handle, or admitted runner state)
-  consumed by `instrukt docs budget`.
+  publication-time, committed, and offline evaluation
+  (`project/instrukt/spec/domain/docs`); configuration, as customer, for the
+  offline project-layer configuration view consumed by `instrukt docs budget`
+  (`project/instrukt/spec/domain/configuration`).
 <!-- /planned-change:compressed-unit-scope-config -->
 
 ## Canonical fields
@@ -781,7 +778,7 @@ What each reader does with a finding:
 | the sync of the project that publishes the unit's position | a content finding on a unit of a position it publishes refuses the sync with its findings, and the previous publication stays (`project/instrukt/spec/feature/publication/docs-repositories`) |
 | a global agent file, rendered by the sync of the `docs/general/` owner | when `docs/general/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise, for every source in its owning position's compression scope (evaluated from in-flight committed state for owned positions and symlink-confined published home `index.yaml` for foreign positions, where confinement, read, or parse errors fail the sync), a rendering-rule finding on any unit (reporting every kept reference on that unit), and an unreadable or link finding on a unit read from the home, never fails the sync: the file holds that source's prose in the unit's place and the sync reports every finding (`project/instrukt/spec/feature/publication/project-publication`, `project/instrukt/spec/feature/publication/agent-entrypoints`); a unit that is absent is missing, not a finding, and an out-of-scope (orphaned) file is not read |
 | `instrukt docs get --domain <x>` (through publication's domain-read unit contract) | when the rendered domain sets `compression: off` or a source is outside its owning position's compression scope, holds prose with no unit read and no finding (an unreadable, symlinked, or invalid published `index.yaml` for the rendered or owning position fails the read explicitly rather than defaulting to absent); otherwise an `unreadable` or `link` finding on a unit read from the home holds that source in its published prose and returns the structured finding for `docs` to surface without failing the read, matching global agent files (`forbidden directive`, `configured values`, and `references` are refused by `sync` before publication; if present on an altered home unit, the unit is never held and falls back to published prose with the structured finding returned; `rendering rule` does not apply to domain reads; missing or stale units hold published prose with no finding) |
-| `instrukt docs budget` | fails closed without prose fallback and accumulates every finding across all evaluated positions, snippets, units, and capped runtimes: any symlink (tracked or git-ignored) at, above, or inside checkout `instrukt.yaml`, `docs/`, `docs/general/`, `docs/domain/`, each `docs/domain/<x>/`, position `index.yaml` files, evaluated snippets, or evaluated `docs/_compressed/` paths (a symlink at `docs/` or `docs/general/` fails rather than treating `docs/general/` as absent); absent `docs/general/index.yaml` when `docs/general/` exists (absent `docs/domain/<x>/index.yaml` omits that domain from global files, matching `sync`); unparseable or invalid `docs/general/index.yaml` or `docs/domain/<x>/index.yaml`; missing, pending, or external/cross-position required reads in `docs/general/` (never degraded to reference stubs); unreadable, company-settings, unknown/newer-schema, or invalid `instrukt.yaml` (absent `instrukt.yaml` uses shipped defaults alone while still indexing `docs/general/` and `docs/domain/<x>/`); reserved `_compressed` folders in evaluated positions; unsupported directives (`@exec`, `@include`) in evaluated sources; every `runtime.*` or unresolvable `@config` path under docs' offline read-pipeline mode; and every unit finding (content and every kept-reference rendering-rule finding) on evaluated global-file units. Measures every capped runtime whose rendering has zero findings (emitting no misleading prose-fallback measurement for a runtime with findings) and exits 1 when any finding or cap overrun is reported. Stale and missing units are non-findings and render in prose for size measurement. When `docs/general/index.yaml` sets `compression: off`, global files hold no units and no `_compressed/` units are evaluated |
+| `instrukt docs budget` | fails closed without prose fallback and accumulates every finding across all evaluated positions, snippets, units, and capped runtimes: any symlink (tracked or git-ignored) at, above, or inside checkout `instrukt.yaml`, `docs/`, `docs/general/`, `docs/domain/`, each `docs/domain/<x>/`, position `index.yaml` files, evaluated snippets, or evaluated `docs/_compressed/` paths (a symlink at `docs/` or `docs/general/` fails rather than treating `docs/general/` as absent); absent `docs/general/index.yaml` when `docs/general/` exists (absent `docs/domain/<x>/index.yaml` omits that domain from global files, matching `sync`); unparseable or invalid `docs/general/index.yaml` or `docs/domain/<x>/index.yaml`; missing, pending, or external/cross-position required reads in `docs/general/` (never degraded to reference stubs); configuration-construction refusals returned under `project/instrukt/spec/domain/configuration`; reserved `_compressed` folders in evaluated positions; unsupported directives (`@exec`, `@include`) in evaluated sources; offline evaluation refusals returned under `project/instrukt/spec/domain/docs`; and every unit finding (content and every kept-reference rendering-rule finding) on evaluated global-file units. Checkout position indexing is independent of project-layer presence or project identity. Measures every capped runtime whose rendering has zero findings (emitting no misleading prose-fallback measurement for a runtime with findings) and exits 1 when any finding or cap overrun is reported. Stale and missing units are non-findings and render in prose for size measurement. When `docs/general/index.yaml` sets `compression: off`, global files hold no units and no `_compressed/` units are evaluated |
 | the eval fingerprint | from the home's published bytes alone (with symlink-confined reads of `~/.instrukt/docs/<pos>/index.yaml` that fail explicitly on confinement, read, or parse error): when `docs/general/index.yaml` sets `compression: off`, or an always-on source is outside its owning position's compression scope, records no active unit regardless of files on disk; otherwise a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
 <!-- /planned-change:compressed-unit-scope-config -->
 
@@ -877,20 +874,16 @@ underscore.
 <!-- change:compressed-unit-scope-config -->
 For compressed units, the docs relationship runs both ways: docs supplies
 publication a source's current-contract body, its `@config` directives, its
-reference forms, and compressed-unit body rendering through docs' read pipeline
-(read-time, publication-time, committed, and offline `@config` evaluation
-modes, the offline mode using an empty environment, refusing every `runtime.*`
-path, and accumulating all `@config` refusals); publication supplies docs its
+reference forms, and compressed-unit body rendering
+(`project/instrukt/spec/domain/docs`); publication supplies docs its
 published compression-scope vocabulary (Published language) for position-index
 parsing and validation (also reflected into the position-index editor schemas
 publication generates from docs' position-index types), and its home-side
 domain-read compressed-unit resolution contract (held unit body or prose
 fallback, legend indicator and text, and structured non-fatal home unit
 findings) for `instrukt docs get --domain <x>`. For `instrukt docs budget`,
-configuration also supplies publication a read-only offline defaults-only
-project-layer configuration view constructed from checkout project-layer bytes
-(global layer absent, in-memory forward schema upcycle only, no machine-local
-layer, home handle, or admitted runner state). Publication keeps units in
+configuration supplies publication the offline project-layer configuration
+view (`project/instrukt/spec/domain/configuration`). Publication keeps units in
 `docs/_compressed/`, which docs' walks skip as they skip every folder whose
 name begins with an underscore.
 <!-- /planned-change:compressed-unit-scope-config -->
