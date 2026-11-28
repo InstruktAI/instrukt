@@ -51,7 +51,7 @@ repository's name, `company-<name>`, while the folder keeps the company's name
 | Settings document | `company.yaml` in the home folder | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`. |
 | Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton (Generation): the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`, The company identity), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 | Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
-| Company knowledge | The project position of the company repository | The skeleton supplies the starter knowledge below. Snippet identity and authoring follow `project/instrukt/spec/domain/docs`; rendered instructions, skill publication and home publication follow `project/instrukt/spec/domain/publication`. |
+| Company knowledge | The project position of the company repository | The skeleton supplies the company-owned starter knowledge below. Shared company instructions come from the release's authored company base (`project/instrukt/spec/feature/publication/company-plugin`). Snippet identity and authoring follow `project/instrukt/spec/domain/docs`; rendering and publication follow `project/instrukt/spec/domain/publication`. |
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
 <!-- /planned-change:unify-company-docs-to-taxonomy -->
 
@@ -151,30 +151,21 @@ repository's name, `company-<name>`, while the folder keeps the company's name
 <!-- planned:unify-company-docs-to-taxonomy -->
 ### Starter knowledge
 
-The generated skeleton carries the company's knowledge in `docs/project/`,
-with the ordinary project index and optional position schema. It supplies:
+The generated skeleton carries company-owned knowledge in `docs/project/`,
+with the ordinary project index and optional position schema. It supplies
+`concept/company.md`, the company's baseline overview, selected in full by
+that index. The company owns and evolves its knowledge through this position.
 
-- `concept/company.md`, the company's baseline overview, selected in full
-  by the project index;
-- `procedure/maintain-knowledge.md`, a self-contained authoring procedure
-  whose `activation_trigger` names adding, updating or retiring company
-  knowledge. Its body is retrieved when that work applies.
+The skeleton seeds no independently maintained copy of shared reading,
+routing, maintenance or authoring-format instructions. Those are supplied by
+the instrukt-owned company base, whose source and loading contract is
+`project/instrukt/spec/feature/publication/company-plugin`. Configuration
+supplies committed company identity and repository adoption requests
+publication's rendered agent material; neither owns a second documentation
+selection or renderer.
 
-The starter procedure is usable by an agent with a checkout or the company's
-skill, including an agent without instrukt or platform doctrine. It gives the
-compact authoring contract: taxonomy folders, path-derived snippet ids,
-frontmatter with `description`, an H1 of `# <Title> — <Type>`, present-tense
-knowledge and the position index's selection. It directs changes through a
-branch and pull request with independent review, keeping the serving home on
-the reviewed default branch, under `general/policy/documentation-discipline`.
-It explicitly says never to hand-edit `AGENTS.md` or `skills/`.
-
-The procedure directs an author with instrukt to run `instrukt docs validate`.
-After pushing or opening the pull request, the author inspects its GitHub
-Actions check results and fixes reported failures before treating the edit as
-ready for review or merge. The procedure carries this feedback loop in its
-own text, with no required read of external doctrine. Knowledge-authoring
-rules follow `general/procedure/doc-snippet-authoring`.
+The home's settings, credentials, secrets and ignored local state stay
+outside its knowledge documents, under What stays out of the repository.
 
 <!-- /planned:unify-company-docs-to-taxonomy -->
 

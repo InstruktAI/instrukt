@@ -1,5 +1,5 @@
 ---
-description: Company plugin — committed company identity always selects the company's project knowledge for skill publication, using the standard project index and carrying its on-demand authoring procedure; rendering, checking and validation use the standard snippet contract.
+description: Company plugin — company identity always selects ordinary company project knowledge and the release's authored company-base instructions; the shared source stays instrukt-owned and supplies self-contained reading, routing and on-demand knowledge maintenance.
 ---
 # Company Plugin — Spec
 
@@ -9,9 +9,10 @@ A person or an agent that works for a company through Claude without a
 checkout of the company's repository receives the company's knowledge as a
 Claude plugin. The repository that is the company's home
 (`project/instrukt/spec/feature/configuration/company-homes`) is also the
-catalog the plugin is installed from. instrukt renders the plugin from the
-standard project position and the same selection as the home's committed
-`AGENTS.md` (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+catalog the plugin is installed from. The company supplies its ordinary
+project-position selection; the instrukt release supplies the shared company
+base. Both also supply the home's committed instructions
+(`project/instrukt/spec/feature/publication/agent-entrypoints`).
 The plugin holds one skill and carries the on-demand documents it names,
 so its knowledge is usable without a checkout or instrukt. The plugin is
 rendered when a caller asks for it, and its version is raised exactly when
@@ -21,13 +22,98 @@ its rendering changes.
 
 ### Company skill publication
 
-A company repository publishes its `docs/project/` as its company skill.
+A company repository's skill includes its `docs/project/` selection and the
+release's company-base selection.
 The committed company identity supplied by configuration determines this
 unconditionally (`project/instrukt/spec/domain/configuration`). The project
 index selects knowledge; it has no `skill` toggle and cannot disable updates
 to the company skill (`project/instrukt/spec/feature/docs/position-index`).
+Neither the company's project index nor a standalone domain-skill setting on
+company-base can disable shared-base inclusion in company outputs.
 This invariant does not make every repository's project position a skill.
 The rendering operations below remain the operations that produce it.
+
+### Authored company base
+
+`docs/domain/company-base/` in instrukt is the canonical authored home of
+shared company instructions. Its ordinary domain index selects four initial
+snippets by their path-derived identities; no overview convention or floating
+project spec selects another body.
+
+| Snippet id | Type | Loading |
+| --- | --- | --- |
+| `company-base/procedure/read-knowledge` | procedure | `expanded` |
+| `company-base/procedure/route-work` | procedure | `expanded` |
+| `company-base/procedure/maintain-knowledge` | procedure | `listed`, on demand |
+| `company-base/spec/authoring-format` | spec | Required read of maintain-knowledge, no separate index entry |
+
+Only the expanded closures enter the baseline. The maintenance procedure's
+activation cue names adding, correcting or retiring company knowledge. Its
+listed line makes that work discoverable; carrying it and its authoring-format
+prerequisite does not expand them into the baseline. The read-knowledge and
+route-work procedures do not require the maintenance manual.
+
+The base's company-specific content is partitioned as follows:
+
+- **Read knowledge.** Identifies company knowledge as company-owned sources
+  under the repository's ordinary project position and its index. Identifies
+  the company's home as the serving checkout, conventionally
+  `~/.instrukt/companies/<slug>/`, with `<slug>` the company's key, kept on
+  the reviewed default branch. It gives compact company source orientation.
+- **Route work.** Directs readers to the company's own documented live
+  services, agents and messaging channels, their purposes and who may reach
+  them. For live-service or software-building requests, it helps the person
+  frame the request and follows those routing and access rules. It directs
+  a person to a documented agent only when that agent handles the work and
+  admits them; otherwise it follows the documented route or states that no
+  live agent is documented for the work. Reading the skill grants no tool
+  access, authority to invoke or relay to live agents, or authority to push
+  company software directly.
+- **Maintain knowledge.** Gives the complete knowledge-change workflow to
+  an agent with repository access, including a cloud agent with no instrukt
+  or general doctrine: ground the correction in its source, edit the
+  company-owned documents and their index on a branch in a separate worktree
+  or clone, conventionally `company-<slug>`, and keep the serving checkout on
+  the reviewed default branch. Open a pull request, obtain review from
+  someone other than its author, and merge through the repository's review
+  path so the reviewed knowledge reaches company agents. Run `instrukt docs
+  validate` when instrukt is available; after pushing or opening the pull
+  request, inspect GitHub Actions results and fix failures before treating
+  the edit as ready for review or merge. Edit sources: `AGENTS.md` and
+  `skills/` are generated outputs. Settings, credentials, secrets and ignored
+  local state are not knowledge documents.
+- **Authoring format.** Supplies the compact authoring specification needed
+  by that workflow: taxonomy folders, path-derived ids, non-empty
+  `description` frontmatter, an H1 ending in the taxonomy's type suffix,
+  present-tense current company knowledge with history left in git, index
+  selection, and internal reference and prerequisite discipline. It is
+  self-contained within the base, with no required read of general or
+  another outside collection. Its source-model lineage is
+  `general/spec/snippet-authoring-schema` and
+  `general/procedure/doc-snippet-authoring`; these platform citations are not
+  dependencies to copy into the published instructions.
+
+The release supplies identifiable committed base snippets, index and authored
+company usage metadata. The metadata supplies the plugin/catalog description
+and skill description, including the cue to use the company's knowledge for
+work for or about that company. Committed company identity supplies the name
+substituted into this authored wording. The metadata belongs with the shared
+source, adds no fifth instructional snippet and changes no position-index
+schema. Renderer code owns structural labels, paths, substitution and format
+serialization; it supplies no complete instructional sections or alternate
+prose fallback.
+
+The company's repository owns its project knowledge, not a seeded copy of
+the shared instructions. Subsequent rendering takes common instruction
+improvements from the release's base; a moving source checkout or arbitrary
+home publication is no source of base bytes. The skeleton contract is
+`project/instrukt/spec/feature/configuration/company-homes`.
+
+Generic document navigation, notation explanations and full-prose reading
+instructions have their own authored publication source. They are composed
+once by publication, outside the company-specific read-knowledge procedure;
+the compression contract is
+`project/instrukt/spec/feature/publication/compressed-units`.
 
 ### What the plugin holds
 
@@ -42,17 +128,18 @@ catalog files (See Also).
   version, a description and the company as its author.
 - **One skill**, named by the company's key. Its main file carries the
   skill's name and description, the company's display name as its title,
-  and the delivered knowledge the standard project index selects in full,
-  with its required-read closure. The rendering injects no fixed company
-  passage. Company overview and authoring guidance are authored snippets.
-- **On-demand knowledge.** The skill carries each other own-position
+  and the delivered expanded company-base selection before the delivered
+  company project selection, each with its required-read closure. The
+  rendering injects no fixed company passage. The company overview is a
+  company-owned snippet; shared instructions are authored company-base
+  snippets.
+- **On-demand knowledge.** The skill carries each other admitted
   document it names as a file of its own. Its main file lists selected
   on-demand snippets and triggered procedures with their descriptions and
   carried-file locations. A triggered procedure's line carries its activation
-  cue. The starter knowledge-authoring procedure is discoverable from that
-  line and readable without instrukt or platform doctrine; its content is
-  supplied by the company skeleton
-  (`project/instrukt/spec/feature/configuration/company-homes`).
+  cue. The shared knowledge-authoring procedure and its authoring-format
+  prerequisite come from the authored base above and are readable without
+  instrukt, a checkout or platform doctrine.
 - **Compressed in the main file.** Sources held in full follow the
   compressed-unit contract
   (`project/instrukt/spec/feature/publication/compressed-units`). A compressed
@@ -61,9 +148,8 @@ catalog files (See Also).
 - **Every carried document's prose once.** Its prose stands in the main file
   when expanded there in prose, otherwise as a file of its own. Carried
   document references name their locations in the skill.
-- **The descriptions are instrukt's.** The plugin's and skill's descriptions
-  identify the company and when its knowledge applies, taking the company's
-  name from committed identity.
+- **The descriptions are authored.** The base's company usage metadata above
+  supplies the wording; committed identity supplies company values.
 - **Each file opens as its format requires.** Plugin files carry no
   instruction-file generated line
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
@@ -80,11 +166,16 @@ Configured snippet reads use the standard interpolation contract
 instruction files retain their configured-value restriction
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
+The skill's declared authored body is the release's selected company base
+plus the company's selected project knowledge. References add no other body.
 The skill carries delivered knowledge, excluding pending snippets and
-companions and using the current side of planned changes. A reference to an
-own-position document that the skill does not carry is a packaging finding
-naming the document and reference. With a finding, no file is written or
-removed.
+companions and using the current side of planned changes. Selected documents
+and admitted transitive prerequisites are carried within the skill, with
+canonical identities and source-qualified locations wherever equal relative
+paths occur in both sources. A reader resolves no prerequisite outside it.
+Publication's shared renderer owns admission, complete closure and reference
+mapping; company sources use that contract, with no second company checker.
+With a packaging finding, no file is written or removed.
 
 ### The version
 
@@ -107,9 +198,10 @@ removed.
 ### What the rendering is a function of
 
 The plugin and its catalog entry are a function of the repository's standard
-project index, snippets and compressed units, the company identity its committed project
-layer declares, the plugin the repository already holds, and the rendering
-instrukt release.
+project index, snippets and compressed units, the company identity its
+committed project layer declares, the plugin the repository already holds,
+and the rendering instrukt release with its committed base selection and
+authored company usage metadata.
 Nothing else from the computer enters: no home, no publication, no
 configuration layer of the computer, no caller's argument and no environment.
 A fresh clone and the binary are enough, and a home and a clone of the
@@ -194,11 +286,11 @@ plugin its base held.
 Given an operator keeps the company's knowledge in its repository and selects baseline and on-demand knowledge
 And the repository's plugin catalog lists other plugins
 When the operator has the company's plugin rendered
-Then the company's skill holds the selected baseline knowledge and carries the on-demand knowledge it names
+Then the company's skill holds the shared company instructions before its selected company baseline knowledge and carries the on-demand knowledge it names
 And the knowledge-authoring procedure is discoverable by its activation cue and readable without a checkout or platform tools
 And carried document references reach their documents within the skill
 And the catalog lists the company's plugin with every other entry as it was
-But when a carried document names another company document the skill does not carry
+But when a carried document requires knowledge outside the skill's declared body
 Then the rendering reports the document and the reference, and no file changes
 ```
 
@@ -221,7 +313,7 @@ And a branch changes that knowledge without rendering the plugin
 When the operator validates whether the branch's knowledge can be packaged
 Then validation succeeds although the generated plugin is behind its sources
 And no file changes
-But when a carried document names company knowledge that the skill does not carry
+But when a carried document requires knowledge outside the skill's declared body
 Then validation fails naming the document and the reference, and no file changes
 ```
 

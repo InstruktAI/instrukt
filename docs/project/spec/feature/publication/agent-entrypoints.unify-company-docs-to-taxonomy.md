@@ -1,5 +1,5 @@
 ---
-description: Rendered agent instructions — a repository's rendered `AGENTS.md` is committed, rendered at each commit from the repository's committed content alone (a project's root file renders `docs/project/index.yaml`, doctrine another repository publishes named by the command that reads it; a company home's file renders its project position by the same rules), a check in CI catches a commit made without the hook; and the owner of `docs/general/` renders a global file for each agent runtime the selected runtime reports as configured, in that runtime's own home, with per-runtime `agents` snippets, written whole on every sync with no record of what was written, merging exactly the entrypoint-loading settings keys.
+description: Rendered agent instructions — committed root instructions use ordinary project selections, with the release's authored shared base also supplying company instructions; global files follow configured runtimes and the general owner's selection.
 ---
 # Agent Entrypoints — Spec
 
@@ -10,8 +10,9 @@ load. A repository carries at most one rendered instruction file, the
 `AGENTS.md` at its root: instrukt renders it at each commit from what the
 commit holds and stages it into it, so every checkout carries it — on a
 computer without instrukt, in a linked worktree, and in a cloud agent's clone.
-Every repository's root `AGENTS.md`, company homes included, is the
-selection in `docs/project/index.yaml`. No instruction file below a
+Every repository's root `AGENTS.md` uses the ordinary selection in
+`docs/project/index.yaml`; company instructions also receive the release's
+authored company base, under Company home entrypoint. No instruction file below a
 repository's root is rendered. A company's repository also carries the company's plugin, which
 instrukt renders from the same index when asked and which is no instruction
 file: it is installed from the repository as a plugin catalog
@@ -24,8 +25,8 @@ and that runtime's own `agents` snippets. It sets the one settings key that
 makes a runtime load `AGENTS.md` files. Every instruction file instrukt
 renders is its own: it opens with the generated line, is written whole each
 time, whatever it held, and no record is kept of what was written. There is no
-master file and there are no addenda: each rendering has one source, an
-`index.yaml`.
+master file and there are no addenda: position indexes select the authored
+knowledge each rendering receives.
 
 
 ## Canonical fields
@@ -103,8 +104,9 @@ source's prose where its unit is stale or missing
 A repository's rendered `AGENTS.md` is committed, and it stands at the
 repository's root, where the repository holds its entry index,
 `docs/project/index.yaml`.
-instrukt renders it from the repository's committed content alone: that index
-and the documentation the repository holds. Nothing from the computer enters
+instrukt renders it from that index and the documentation the repository
+holds, with the release-supplied authored base for a company home under
+Company home entrypoint. Nothing else from the computer enters
 that rendering — not the documentation other repositories publish, not the
 configuration layers, not the environment — so two computers rendering the
 same content with the same instrukt release write the same bytes.
@@ -220,20 +222,27 @@ integrator (`general/policy/commits`).
 
 ### Company home entrypoint
 
-A company home uses the project entrypoint contract above. Its knowledge is
-the standard project position; the company identity supplied by configuration
-does not select another documentation format, index, parser or renderer
+A company home supplies the ordinary project selection above and receives
+the release's authored company-base selection before it. Company identity
+requires shared-base inclusion; the company's index cannot disable it. The
+shared source and its loading are defined in
+`project/instrukt/spec/feature/publication/company-plugin`. Both positions
+use the ordinary documentation model, index and renderer
 (`project/instrukt/spec/feature/configuration/company-homes`,
-`project/instrukt/spec/domain/docs`). The rendering contains no fixed company
-passage: the company's overview and authoring guidance are ordinary snippets
-supplied by its skeleton.
+`project/instrukt/spec/domain/docs`). The rendering contains no injected
+company passage: company overview belongs to the company skeleton, while
+reading, routing and maintenance instructions come from the authored base.
 
-The triggered knowledge-authoring procedure appears through the same
-triggered-procedure rendering as every project procedure. The baseline holds
-its one-line trigger, and the procedure's text stays available on demand.
+The shared knowledge-authoring procedure is listed with its activation cue.
+The baseline holds that line; the procedure and its authoring-format
+prerequisite stay available on demand and are not inlined by being carried.
 A checkout on a computer without instrukt carries the same committed
-`AGENTS.md`; the company's skill carries the procedure for a reader without
-the checkout (`project/instrukt/spec/feature/publication/company-plugin`).
+`AGENTS.md`. The on-demand line reaches the carried base source in the
+repository's rendered agent material for a checkout reader without instrukt;
+the company's skill carries the same procedure and prerequisite for a reader
+without the checkout. Publication owns that source-to-output mapping. Generic
+navigation and compression reading guidance come from publication's authored
+common source, outside company-base.
 
 Company snippets follow ordinary reference, visibility and configured-value
 rules (`project/instrukt/spec/domain/docs`). The committed-entrypoint rule
@@ -568,12 +577,11 @@ And no agent runtime loads it
   names no other entrypoint and no finding. Where the company's integrator
   renders each candidate, the publisher's commits are a second writer's
   beside it (`general/policy/commits`).
-- What the shared workflows repository's publisher reads is that
-  repository's contract. A release of it that renders a company's knowledge
-  from an `AGENTS.master.md` renders nothing from a repository that holds
-  `docs/index.yaml` and no master; a company's repository moves to a
-  publisher release that reads the index in the change that removes its
-  master.
+- The shared workflows repository's publisher reads the source model its
+  own released contract supports. A company using it needs a publisher
+  release that consumes ordinary company project knowledge and the declared
+  shared base; changing this repository's renderer does not change that
+  external publisher.
 - Between a commit made without the hook and the commit that repairs it,
   every checkout carries the stale rendering, and a company home started from
   it reads the previous knowledge.
@@ -605,7 +613,7 @@ And no agent runtime loads it
   selects.
 - A listed project snippet is named, not held. A reader with only a copy of
   `AGENTS.md`, without the checkout or an accessible publication, cannot read
-  its on-demand body. The company's skill carries its own on-demand sources
+  its on-demand body. The company's skill carries both sources' on-demand knowledge
   (`project/instrukt/spec/feature/publication/company-plugin`).
 - A start in a company home renders nothing and takes no docs lock, so it
   never waits on a sync that is publishing; it reads the `AGENTS.md` the
