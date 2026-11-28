@@ -18,6 +18,7 @@ names a home path.
 
 ### Schemas
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 | File | Schema in `.instrukt/schemas/` | Generated from |
 | --- | --- | --- |
 | `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
@@ -25,8 +26,16 @@ names a home path.
 | `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
 | `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
+<!-- change:unify-company-docs-to-taxonomy -->
+| File | Schema in `.instrukt/schemas/` | Generated from |
+| --- | --- | --- |
+| `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
+| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the docs-owned domain-index model, including the domain-only `skill` field of `project/instrukt/spec/feature/docs/position-index` |
+| `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
+| `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
+| `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
-<!-- planned-change:unify-company-docs-to-taxonomy -->
 The table lists the files that carry a modeline, each with the schema it
 names. The generated set holds one schema more: `company-index.schema.json`,
 generated from the type publication reads a company home's `docs/index.yaml`
@@ -39,12 +48,6 @@ are, and no file carries a modeline naming it: in a project a file at
 project is, so its `.instrukt/schemas/` is written there, and its committed
 project layer carries its modeline from the commit that creates it, so a sync
 of the home changes no committed file.
-<!-- change:unify-company-docs-to-taxonomy -->
-The table applies to company repositories as to every adopted repository.
-A company's knowledge index uses the project-index schema and its modeline.
-No separate company-index schema is generated
-(`project/instrukt/spec/feature/docs/position-index`).
-<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 - Each schema is generated from the same type the validator reads that file
   with — the position index and snippet schema types of the docs context

@@ -36,11 +36,10 @@ renderings and by sync
 (`project/instrukt/spec/feature/publication/compressed-units`).
 
 <!-- planned:unify-company-docs-to-taxonomy -->
-A company home's knowledge is validated as the ordinary project position,
-with the same taxonomy, snippet identities, schema, reference and directive
-checks. Company identity supplies no validation exemption and no second
-parser. The position-index contract includes the findings for a misplaced
-index (`project/instrukt/spec/feature/docs/position-index`).
+Structural index validation consumes the field contract in
+`project/instrukt/spec/feature/docs/position-index`, including the domain-only
+boolean `skill` input. Admitting that field changes no company-repository
+classification or legacy validation exemption.
 <!-- /planned:unify-company-docs-to-taxonomy -->
 
 ### Checks
