@@ -22,11 +22,19 @@ states what an index may say and what validation reports about it.
 
 ### Keys per position
 
+<!-- planned-change:domain-skill-publication -->
 | Position | Allowed keys |
 | --- | --- |
 | `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
 | `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed` |
 | `docs/project/index.yaml` | `expanded`, `listed` |
+<!-- change:domain-skill-publication -->
+| Position | Allowed keys |
+| --- | --- |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `skill` |
+| `docs/project/index.yaml` | `expanded`, `listed` |
+<!-- /planned-change:domain-skill-publication -->
 
 - **`expanded`** — snippet ids rendered in full, each with its closure: its
   transitive required reads, each once.
@@ -48,6 +56,24 @@ agent files through its `description` line, never through `general`'s index.
 
 An index is the only one in its position. Depth comes from required reads — a
 listed overview's closure — never from nested indexes.
+
+<!-- planned:domain-skill-publication -->
+### Domain skill selection
+
+A domain index's optional `skill` boolean defaults to `true`. It selects
+whether the domain is published as a skill under
+`project/instrukt/spec/feature/publication/domain-plugin`; `false` leaves the
+domain available for local retrieval alone. A non-boolean value is an index
+finding naming the key and value.
+
+An enabled domain is subject to the standalone package reference-boundary contract
+of `project/instrukt/spec/feature/docs/snippet-validation`. Opting out leaves
+local reference rules and local configured-value resolution in effect.
+
+`skill` is allowed only in a domain index. Company publication is selected by
+committed company identity, under
+`project/instrukt/spec/feature/publication/company-plugin`.
+<!-- /planned:domain-skill-publication -->
 
 ### The company index
 

@@ -75,6 +75,71 @@ isolation. A workflow flow definition's separate top-level `requires` list names
 runtime capabilities under `project/instrukt/spec/feature/workflow/workflow-definition`;
 it is not that module list or snippet frontmatter.
 
+<!-- planned:domain-skill-publication -->
+### Skill-enabled reference boundary
+
+Docs owns the standalone documentation reference-boundary verdict consumed by
+skill publication. It applies to domain positions enabled by
+`project/instrukt/spec/feature/docs/position-index` and to the company project
+position selected unconditionally by publication
+(`project/instrukt/spec/feature/publication/company-plugin`).
+
+A skill-enabled body supplies a complete standalone installed package: its
+selected delivered documents and transitive required reads are carried within
+it, together with referenced global third-party factual documents and their
+necessary reference-file closure. The authoritative global source
+classification and committed reference inputs are supplied through the docs source-consumption contract
+(`project/instrukt/spec/feature/docs/progressive-retrieval`;
+`general/spec/third-party-docs`). That material is a reusable input, not a
+taxonomy domain. General doctrine and its closure, other domains,
+and project-local third-party material are excluded, including dependencies
+reached indirectly through a bundled reference file. A reference to excluded
+material is a finding even when it resolves in the repository or on the
+rendering computer. An unresolved, pending-only or otherwise uncarried
+prerequisite is a finding; so is a structured documentation reference to an
+uncarried own-body document. Each finding names its source document and
+reference.
+
+This check reads the selected delivered source documents, their transitive
+prerequisites, and the admitted global factual reference-file closure before
+publication strips or transforms reference sections. It checks the index
+selection, Required reads and See Also entries, and documentary references in
+reference files' Sources entries admitted by the existing convention. Global
+factual references retain their Sources/See Also convention and are not converted into Required reads. The
+same boundary applies in expanded, listed, triggered and bundled reference
+files and at every depth of their closure. Omitting a necessary file, deleting
+its reference during rendering, or retaining its external name cannot produce
+a successful verdict. Authoritative web-source citations remain evidence;
+they supply no missing packaged instructions.
+
+`instrukt docs validate` supplies this pre-merge verdict for both company and
+domain positions. Skill render, check and validation modes consume that same
+docs-owned verdict, with no separate permissive reference policy in publication.
+The check uses the source repository and identified, versioned global factual
+source files supplied to publication
+(`project/instrukt/spec/feature/publication/domain-plugin`). It consumes the
+source owner's admitted global classification,
+immutable source revision/file identities, exact bytes and provenance through
+the docs source-consumption contract; it defines no replacement source policy.
+A missing, mismatched or unidentifiable input is a finding,
+with no fallback to an arbitrary local-home copy or a project-local document
+sharing its id. Publication consumes those source inputs and owns packaged
+provenance, file locations and path handling (`project/instrukt/spec/domain/publication`).
+
+For every carried document, configured-value directives are checked against
+configuration's shipped generic skill values
+(`project/instrukt/spec/feature/configuration/interpolation`). A missing key is
+a finding naming its document and key, shared by render, check and pre-merge
+validation. Opted-out local domains retain their local/general dependencies
+and read-time configuration contract. Local third-party storage and its
+publication layout are outside this change.
+
+Only the declared structured reference slots are checked. Prose completeness,
+meaning and any assumption of outside awareness remain author and independent
+reviewer judgments (`general/principle/intelligence-boundaries`); validation
+neither scans nor deletes free prose to manufacture portability.
+<!-- /planned:domain-skill-publication -->
+
 ### Subscription declarations
 
 Subscribed procedures require nonempty shared-matcher patterns and one
@@ -130,6 +195,7 @@ one, and never fails the run.
 
 ### UC-SV1: A developer learns which snippets break the contract before committing
 
+<!-- planned-change:domain-skill-publication -->
 ```gherkin
 Given a developer has written and changed snippets in their project
 When they validate the project's documentation
@@ -139,6 +205,19 @@ And the run reports failure while any finding remains
 But when no snippet breaks the contract
 Then the run reports success
 ```
+<!-- change:domain-skill-publication -->
+```gherkin
+Given a developer has written and changed snippets in their project
+When they validate the project's documentation
+Then every snippet that breaks the snippet contract is reported with its file and what is wrong
+And a skill-enabled package's excluded or missing documentation prerequisite is reported even when reached transitively through selected knowledge or a bundled factual reference file
+And local-only bodies retain their local dependency rules
+And a snippet without a description is reported rather than left out
+And the run reports failure while any finding remains
+But when no snippet breaks the contract
+Then the run reports success
+```
+<!-- /planned-change:domain-skill-publication -->
 
 ### UC-SV2: A developer learns which required reads are already implied
 
