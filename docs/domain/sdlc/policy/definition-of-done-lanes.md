@@ -593,8 +593,8 @@ the self-contained reference boundary in
 documents and their transitive prerequisites as well as the intended skill
 content. Confirm that documentation references remain within the body's own
 skill and judge whether its instructions provide the specialised knowledge
-needed to execute the work. An outside prerequisite, direct or transitive
-third-party inclusion, or a rendering that conceals a missing instruction is
+needed to execute the work. An outside reference or prerequisite, or a
+rendering that conceals a missing instruction, is
 **Important**. Report the affected body and closure evidence. For a body
 excluded from skill publication, record this additional check as `N/A` and
 retain the ordinary local reference checks. Structural checks cover declared
