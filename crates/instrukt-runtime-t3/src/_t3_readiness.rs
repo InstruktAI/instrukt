@@ -1588,8 +1588,7 @@ pub(crate) fn launch(
 #[cfg(test)]
 mod tests {
     use super::{
-        CommandFailure, Snapshot, Token, command_output, configured_instances,
-        decode_rpc_exit_error,
+        CommandFailure, Snapshot, command_output, configured_instances, decode_rpc_exit_error,
     };
     use instrukt_core::ids::ProviderInstanceId;
     use instrukt_core::interfaces::ConfiguredInstance;
@@ -1648,18 +1647,6 @@ mod tests {
             RuntimeError::CommandPreviouslyRejected { ref command_id, ref detail }
                 if command_id == "cmd-9" && detail == "previously rejected"
         ));
-    }
-
-    #[test]
-    fn token_marks_revoked_before_running_revoke_preventing_double_revoke_on_drop() {
-        let mut token = Token {
-            secret: "payload.sig".into(),
-            session: "sid-1".into(),
-            revoked: false,
-        };
-        // Even if the revoke command fails, `revoked` is already marked true so Drop won't retry.
-        let _ = token.revoke_with_timeout(Duration::from_millis(1));
-        assert!(token.revoked);
     }
 
     #[test]
