@@ -212,6 +212,19 @@ Home backup adds these crossings; its contract is
 | configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
+<!-- planned:compressed-unit-scope-config -->
+Per-position compression scope, domain-baseline unit rendering, and the offline
+runtime entrypoint budget check add these crossings; their contracts are
+`project/instrukt/spec/feature/publication/compressed-units` and
+`project/instrukt/spec/feature/docs/position-index`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| publication → docs | Published language | Ordered compression-scope vocabulary and default owned by publication, hosted as the optional `compression` key on each documentation position's `index.yaml` and validated by docs (`project/instrukt/spec/domain/publication`, `project/instrukt/spec/domain/docs`) |
+| publication → docs | Customer / Supplier | Home-side domain-read compressed-unit resolution (owning-position in-scope enforcement, symlink-confined unit read, digest/content checks, unit framing, legend, and non-fatal home unit findings) consumed by `instrukt docs get --domain <x>` (`project/instrukt/spec/domain/publication`) |
+| configuration → publication | Customer / Supplier | Offline defaults-only configuration construction from checkout project-layer bytes (`global = None`, empty environment, in-memory schema upcycle only, no machine-local layer, host `${VAR}`, or runtime session), consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
+<!-- /planned:compressed-unit-scope-config -->
+
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator

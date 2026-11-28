@@ -132,6 +132,7 @@ be absent outside that runtime and does not change runtime selection.
   keys and module switches governing their capabilities; the flavor's
   procedures run the checks the project documents. Configuration migration
   precedes refusal or skip on every path; configuration owns its ordering and conversion.
+<!-- planned-change:compressed-unit-scope-config -->
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
@@ -141,6 +142,21 @@ be absent outside that runtime and does not change runtime selection.
   configuration schema type the editor schema of `instrukt.yaml` is generated
   from (`project/instrukt/spec/feature/publication/editor-schemas`); the runtime selection and adapter caller-identity lookup used by
   commit composition.
+<!-- change:compressed-unit-scope-config -->
+- **Published contracts** — `instrukt config get [<path>] [--global]`,
+  `instrukt config patch --revision <rev> [--global]`,
+  `instrukt config init [--global]`, `instrukt config validate [--global]`,
+  each also addressing a company home with `--company <name>`, and `get` and
+  `patch` addressing the agents file with `--agents`;
+  the migration operation every entry path invokes before refusal or skip; the
+  configuration schema type the editor schema of `instrukt.yaml` is generated
+  from (`project/instrukt/spec/feature/publication/editor-schemas`); offline
+  defaults-only configuration construction from checkout project-layer bytes
+  (global layer absent, empty environment, in-memory schema upcycle only, no
+  machine-local layer, host `${VAR}`, or runtime session), consumed by
+  publication's offline runtime entrypoint budget check; the runtime selection
+  and adapter caller-identity lookup used by commit composition.
+<!-- /planned-change:compressed-unit-scope-config -->
 - **Allowed dependencies** — the company context's connector declarations, as
   published data; configuration depends on no other context's behavior.
   It declares the caller-identity lookup interface; CLI wiring supplies the
@@ -306,12 +322,26 @@ This context emits no events.
 
 - **Docs** — customer / supplier: configuration supplies read-time
   interpolation through the CLI.
+<!-- planned-change:compressed-unit-scope-config -->
 - **Publication** — customer / supplier: configuration supplies the project
   slug, runtime choice and the configuration schema type the editor schema of
   `instrukt.yaml` is generated from. Publication also invokes configuration’s
   migration operation; it is a callable contract, not a configuration key. What a
   project publishes follows from its `docs/general/` and `docs/domain/<x>/`
   positions, never from a configuration key.
+<!-- change:compressed-unit-scope-config -->
+- **Publication** — customer / supplier: configuration supplies the project
+  slug, runtime choice, the configuration schema type the editor schema of
+  `instrukt.yaml` is generated from, and offline defaults-only configuration
+  construction from checkout project-layer bytes (`global = None`, in-memory
+  schema upcycle only, evaluated against an empty environment so host `${VAR}`
+  lookups and caller-session `runtime.session_id` fail closed; `docs`'s offline
+  read-pipeline mode refuses every `runtime.*` path) for publication's offline
+  runtime entrypoint budget check (`instrukt docs budget`). Publication also
+  invokes configuration’s migration operation; it is a callable contract, not a
+  configuration key. What a project publishes follows from its `docs/general/`
+  and `docs/domain/<x>/` positions, never from a configuration key.
+<!-- /planned-change:compressed-unit-scope-config -->
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug
