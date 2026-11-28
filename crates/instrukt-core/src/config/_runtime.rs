@@ -159,7 +159,15 @@ impl std::fmt::Display for WorkflowCapability {
 /// Agent actions as `(name, contract)`: the contract is the one line the
 /// configuration schema prints for the action; its execution wording lives
 /// only in configuration data.
-pub(crate) const ACTIONS: [(&str, &str); 14] = [
+pub(crate) const ACTIONS: [(&str, &str); 16] = [
+    (
+        "prepare_workspace",
+        "Prepare or reuse this conversation's isolated runtime-recognized checkout for the supplied project, branch, base and continuing task; confirm repository, branch and head.",
+    ),
+    (
+        "open_pull_request",
+        "Open or reuse a pull request from the prepared workspace and confirm its repository, source branch, exact head and target against the supplied candidate.",
+    ),
     (
         "dispatch",
         "Delegate this agent's worker with shared isolation in the parent's recorded workspace.",

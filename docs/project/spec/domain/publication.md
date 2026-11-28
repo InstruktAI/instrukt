@@ -32,7 +32,7 @@ A company repository (`project/instrukt/spec/domain/configuration`) is a
 project like any other to publication, except that its documentation is the
 company's knowledge. Its sync reads none of that knowledge as
 documentation: it runs no snippet validation, stages no position, no
-`docs/project/` and no `docs/third-party/`, writes nothing under
+`docs/project/`, writes nothing under
 `~/.instrukt/docs/` and contributes nothing to the global index, whatever
 folders the company's documents sit in. It writes the editor schemas and the
 eval fingerprint and records the checkout and its published commit, as every
@@ -88,8 +88,7 @@ text, calls a model or judges whether a unit means what its source means.
 **Domain**
 :  A published `docs/domain/<x>/` position: a body of knowledge one project is
    the authority on, published as one unit, named after what it is about.
-   `general` and `project` are reserved and never a domain's name, nor is
-   `third-party`, which keeps its existing special case.
+   `general` and `project` are reserved and never a domain's name.
 
 **Owner**
 :  The project that published an index entry or a position. Every index entry

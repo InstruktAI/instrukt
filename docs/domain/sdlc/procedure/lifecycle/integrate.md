@@ -46,9 +46,10 @@ failure interpretation, promotion and recovery.
   its branch and the exact head commit whose approving verdict was admitted.
 - One standing integrator session is recorded per subscribing procedure and
   project; the runner starts or wakes that session.
-- The integrator operates in the persistent integration worktree at
-  `.instrukt/trees/_integration/`, separately from the project checkout and todo
-  worktrees.
+- The integrator operates in its runtime-recognized isolated checkout,
+  separately from the canonical checkout and todo worktrees. The runtime owns
+  its path; its working branch is non-canonical. `origin/integrate` identifies
+  the published candidate independently of that local branch and path.
 - Every todo candidate — and every ad hoc candidate that owes independent review
   under `general/policy/commits` — MUST carry an independent reviewer's `APPROVE`
   stamp (or digest-bound review report for ad hoc branches) bound to that
@@ -121,9 +122,13 @@ or promote whatever commit now occupies the integration branch.
 
 1. Fetch current remote main and candidate branches. Inspect the integration
    worktree before reuse; preserve any unique edits or an in-flight candidate.
-   If `git worktree list` already lists a worktree on the `integrate` branch at
-   another path, relocate it to `.instrukt/trees/_integration/` with
-   `git worktree move` rather than creating a second worktree.
+   Prepare or reuse this session's isolated checkout with the configured
+   operation, supplying the project, non-canonical working branch, accepted
+   base and continuing task. Confirm runtime placement and Git identity before
+   composition; keep an existing candidate's exact head through any transition.
+
+   <!-- @config: runtime.prepare_workspace -->
+
 2. Compose from accepted upstream main in the integration worktree. Merge the
    finalized `<slug>/work` branch or ready one-off branch.
    Where `general/policy/commits` requires independent review, match independent
@@ -172,13 +177,25 @@ or promote whatever commit now occupies the integration branch.
 7. Push the resulting exact commit to `origin/integrate`. Keep main unchanged
    while verification is pending. A rejected candidate push is a failed
    publication, never verification evidence.
+8. Inspect the project's configured CI triggers. Where candidate CI requires
+   a pull request, open or reuse one from this runtime-attached working branch
+   to canonical main using the operation below. Supply its repository, branch,
+   frozen head, target, title and delivery description. Confirm the PR head is
+   exactly the commit published to `origin/integrate` and that its verification
+   starts. A PR for a different commit supplies no candidate evidence. Reuse
+   an existing PR on later candidates and verify its updated head after pushing.
+
+   <!-- @config: runtime.open_pull_request -->
 
 ### 3. Verify the exact candidate
 
-With CI, the push to `integrate` runs checks. The runner checks that candidate's
-CI status with conditional requests on ticks and wakes this session through
-`runner.ci_completed`. Yield to that event rather than constructing a local
-watch. Missing, incomplete or mismatched results leave main unchanged.
+With CI, start verification through the project's configured trigger; publishing
+`origin/integrate` alone suffices only when that push is a configured trigger.
+The runner checks the exact candidate's CI status with conditional requests on
+ticks and wakes this session through `runner.ci_completed`. Follow the runtime's
+native PR-watch instructions when a PR supplies that verification, and yield
+to native or runner completion delivery. Reconcile either wake against the
+same candidate. Missing, incomplete or mismatched results leave main unchanged.
 
 Without CI, the runner wakes this session through `runner.ci_completed` with
 the result `no_ci` for the exact candidate. Read the project's documented test

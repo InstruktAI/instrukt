@@ -12,8 +12,8 @@
 //! delivered entry carries its source digest, and an entry whose snippet has
 //! a published compressed unit carries that unit's two lineage facts
 //! (`docs/project/spec/domain/publication.md`, Lineage facts). Both loaders
-//! bring an older index forward before anything reads its entries, and drop
-//! no entry doing so.
+//! bring an older index forward before anything reads its snippets; the
+//! collection retirement drops its separate entries without decoding them.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsx::FsError;
 use crate::home::Home;
-use crate::ids::{ProjectSlug, RoleName, SnippetId, ThirdPartyId, TodoSlug};
+use crate::ids::{ProjectSlug, RoleName, SnippetId, TodoSlug};
 use crate::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
 
 /// The global index could not be read or written.
@@ -52,9 +52,6 @@ pub struct GlobalIndex {
     pub schema_version: u64,
     /// Taxonomy snippets, global and local.
     pub snippets: Vec<IndexEntry>,
-    /// Third-party docs, indexed apart from taxonomy snippets.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub third_party: Vec<ThirdPartyEntry>,
 }
 
 /// Whether an entry is of a published domain or a project's local half.
@@ -130,16 +127,6 @@ pub struct IndexParameter {
     pub rest: bool,
 }
 
-/// One third-party doc.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThirdPartyEntry {
-    pub id: ThirdPartyId,
-    pub description: String,
-    /// Relative to `~/.instrukt/docs/`.
-    pub path: PathBuf,
-    pub source_project: ProjectSlug,
-}
-
 /// A procedure declaring a role, as the index holds it: delivered, or still
 /// pending its delivering todo. Each consumer decides what a pending one
 /// means for it.
@@ -182,6 +169,15 @@ impl GlobalIndex {
     /// without a source digest, their published file unreadable; `None`
     /// when nothing has been published yet.
     pub fn load_with_undigested(home: &Home) -> Result<Option<(Self, Vec<SnippetId>)>, IndexError> {
+        Ok(Self::load_for_publication(home)?.map(|(index, undigested, _)| (index, undigested)))
+    }
+
+    /// The upgraded index and undigested ids, with whether the persisted
+    /// format predates collection retirement. Publication persists the
+    /// transition together with generated-copy removal.
+    pub(crate) fn load_for_publication(
+        home: &Home,
+    ) -> Result<Option<(Self, Vec<SnippetId>, bool)>, IndexError> {
         let path = home.index_file();
         let Some(text) = read_text(&path)? else {
             return Ok(None);
@@ -218,8 +214,6 @@ impl GlobalIndex {
         struct Document {
             schema_version: u64,
             snippets: Vec<serde_yaml_ng::Value>,
-            #[serde(default)]
-            third_party: Vec<serde_yaml_ng::Value>,
         }
 
         let document: Document =
@@ -231,7 +225,6 @@ impl GlobalIndex {
             })?;
         let mut out = IndexEntries::default();
         out.entries = decode_entries(document.snippets, &mut out.dropped);
-        out.third_party = decode_entries(document.third_party, &mut out.dropped);
         if document.schema_version == 1 {
             upcast_paths(&mut out.entries);
         }
@@ -285,6 +278,13 @@ impl GlobalIndex {
                 found,
             });
         }
+        if value["schema_version"]
+            .as_u64()
+            .is_some_and(|v| v < SCHEMA_VERSION)
+            && let Some(map) = value.as_mapping_mut()
+        {
+            map.remove("third_party");
+        }
         Ok(value)
     }
 
@@ -294,13 +294,14 @@ impl GlobalIndex {
         path: &Path,
         text: &str,
         published: &Path,
-    ) -> Result<(Self, Vec<SnippetId>), IndexError> {
+    ) -> Result<(Self, Vec<SnippetId>, bool), IndexError> {
         let value = Self::prepared(path, text)?;
         let mut index: Self =
             serde_yaml_ng::from_value(value).map_err(|source| IndexError::Parse {
                 path: path.into(),
                 source,
             })?;
+        let retire_collection = index.schema_version < SCHEMA_VERSION;
         // Upcast old checkout locations without reading them. Publication
         // persists the current shape under its existing owner lock.
         if index.schema_version == 1 {
@@ -310,14 +311,14 @@ impl GlobalIndex {
         let mut undigested = Vec::new();
         if index.schema_version == 2 {
             undigested = upcast_digests(&mut index.snippets, published);
-            index.schema_version = SCHEMA_VERSION;
         }
-        Ok((index, undigested))
+        index.schema_version = SCHEMA_VERSION;
+        Ok((index, undigested, retire_collection))
     }
 }
 
 /// The schema version this release writes.
-const SCHEMA_VERSION: u64 = 3;
+const SCHEMA_VERSION: u64 = 4;
 
 /// The v2→v3 step: each delivered entry gains its source digest from the
 /// file it names below `published`, read through no symbolic link, and no
@@ -395,7 +396,6 @@ fn read_text(path: &Path) -> Result<Option<String>, IndexError> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IndexEntries {
     pub entries: Vec<IndexEntry>,
-    third_party: Vec<ThirdPartyEntry>,
     /// The entries this version could not decode.
     pub dropped: Vec<DroppedEntry>,
 }
@@ -405,7 +405,6 @@ impl IndexEntries {
         GlobalIndex {
             schema_version: SCHEMA_VERSION,
             snippets: self.entries,
-            third_party: self.third_party,
         }
     }
 }
@@ -432,7 +431,6 @@ impl Default for GlobalIndex {
         Self {
             schema_version: SCHEMA_VERSION,
             snippets: Vec::new(),
-            third_party: Vec::new(),
         }
     }
 }
@@ -494,13 +492,18 @@ snippets:
         std::fs::write(elsewhere.join("policy/behind.md"), kept).unwrap();
         std::os::unix::fs::symlink(&elsewhere, published.join("linked")).unwrap();
 
-        let (index, undigested) =
-            GlobalIndex::parse(Path::new("index.yaml"), VERSION_2, &published).unwrap();
+        let (index, undigested, retire_collection) = GlobalIndex::parse(
+            Path::new("index.yaml"),
+            &format!("{VERSION_2}{COLLECTION_V3}"),
+            &published,
+        )
+        .unwrap();
         let entries = GlobalIndex::entries(Path::new("index.yaml"), VERSION_2, &published)
             .unwrap()
             .into_index();
         assert_eq!(index, entries);
-        assert_eq!(index.schema_version, 3);
+        assert_eq!(index.schema_version, SCHEMA_VERSION);
+        assert!(retire_collection);
         let digests: Vec<(&str, Option<&str>)> = index
             .snippets
             .iter()
@@ -535,17 +538,19 @@ snippets:
     }
     #[test]
     fn an_old_index_upcasts_project_locations_without_changing_other_entries() {
-        let old = "schema_version: 1\nsnippets:\n- id: project/demo/spec/thing\n  description: A thing.\n  type: spec\n  scope: local\n  domain: project\n  path: /source/demo/docs/project/spec/thing.md\n  source_project: demo\n- id: acme/spec/thing\n  description: Published thing.\n  type: spec\n  scope: global\n  domain: acme\n  path: acme/spec/thing.md\n  source_project: demo\n";
-        let expected = old
-            .replace("schema_version: 1", "schema_version: 3")
-            .replace(
-                "/source/demo/docs/project/spec/thing.md",
-                "project/demo/spec/thing.md",
-            );
+        let old = "snippets:\n- id: project/demo/spec/thing\n  description: A thing.\n  type: spec\n  scope: local\n  domain: project\n  path: /source/demo/docs/project/spec/thing.md\n  source_project: demo\n- id: acme/spec/thing\n  description: Published thing.\n  type: spec\n  scope: global\n  domain: acme\n  path: acme/spec/thing.md\n  source_project: demo\n";
+        let expected = format!("schema_version: 4\n{old}").replace(
+            "/source/demo/docs/project/spec/thing.md",
+            "project/demo/spec/thing.md",
+        );
         assert_eq!(
-            GlobalIndex::parse(Path::new("index.yaml"), old, Path::new(NO_TREE))
-                .unwrap()
-                .0,
+            GlobalIndex::parse(
+                Path::new("index.yaml"),
+                &format!("{old}{COLLECTION_V3}"),
+                Path::new(NO_TREE)
+            )
+            .unwrap()
+            .0,
             serde_yaml_ng::from_str::<GlobalIndex>(&expected).unwrap()
         );
     }
@@ -650,12 +655,39 @@ snippets:
         ));
     }
 
+    /// The legacy collection can hold colliding identities from different
+    /// publishers. Its entries do not participate in snippet decoding.
+    const COLLECTION_V3: &str = "third_party:
+- id: third-party/tool/guide
+  description: First.
+  path: third-party/tool/guide.md
+  source_project: first
+- id: third-party/tool/guide
+  description: Second.
+  path: third-party/tool/other.md
+  source_project: second
+";
+
+    #[test]
+    fn a_version_3_collection_is_retired_before_decoding_entries() {
+        let old = format!("schema_version: 3\nsnippets: []\n{COLLECTION_V3}");
+        let (index, undigested, retire_collection) =
+            GlobalIndex::parse(Path::new("index.yaml"), &old, Path::new(NO_TREE)).unwrap();
+        let entries =
+            GlobalIndex::entries(Path::new("index.yaml"), &old, Path::new(NO_TREE)).unwrap();
+        assert_eq!(index, GlobalIndex::default());
+        assert_eq!(index, entries.into_index());
+        assert!(undigested.is_empty());
+        assert!(retire_collection);
+        insta::assert_snapshot!(serde_yaml_ng::to_string(&index).unwrap(), @"schema_version: 4\nsnippets: []");
+    }
+
     #[test]
     fn a_newer_index_does_not_require_this_versions_body_shape() {
-        let newer = "schema_version: 4\nfuture_field: future_value\n";
+        let newer = "schema_version: 5\nfuture_field: future_value\n";
         assert!(matches!(
             GlobalIndex::parse(Path::new("index.yaml"), newer, Path::new(NO_TREE)),
-            Err(IndexError::Version { found: 4, .. })
+            Err(IndexError::Version { found: 5, .. })
         ));
     }
 }

@@ -54,8 +54,9 @@ All Committizen types are allowed.
 - Include migration notes when schema or data shape changes.
 - Squash noisy fixups before merge to keep history readable.
 - **Main is green by construction.** The integrator merges a candidate in its
-  integration worktree and pushes it to `integrate`; CI runs on that push, and
-  only a green result fast-forwards main to exactly that commit. Branch
+  integration worktree and pushes it to `integrate`; it starts verification
+  through the project's configured CI trigger, including a pull request where
+  required. Only a green result fast-forwards main to exactly that commit. Branch
   protection on main with required status checks refuses any other push. A
   project without CI runs its documented test command on the candidate instead. When main
   still turns red, it is reverted first and repaired in its own todo.
