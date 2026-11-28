@@ -36,6 +36,7 @@ runtime adapter and consumed as facts by publication.
 
 ### Modules and crates
 
+<!-- planned-change:project-third-party-and-global-research -->
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
 | `core` | docs, configuration, publication, repository, specs | always on | files, git |
@@ -44,6 +45,16 @@ runtime adapter and consumed as facts by publication.
 | `history` | runner history extraction, retained search and merged queries | on by default | runtime conversation source for extraction; cluster Redis for merged search only, independently of events |
 | `events` | runner sources, scoped transport, independent consumers and procedure activation | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions and the answer back | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+<!-- change:project-third-party-and-global-research -->
+| Module | Contexts | Switch | Needs |
+| --- | --- | --- | --- |
+| `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git |
+| `blueprint` | blueprint | on/off | a graph engine adapter |
+| `todos` | work, workflow; the runner dispatching todos | on/off; `runner.autostart` | GitHub, a runtime adapter |
+| `history` | runner history extraction, retained search and merged queries | on by default | runtime conversation source for extraction; cluster Redis for merged search only, independently of events |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `conversations` | company: connectors, conversation sessions and the answer back | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+<!-- /planned-change:project-third-party-and-global-research -->
 
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,
 `instrukt-core`, `instrukt-blueprint`, `instrukt-runner` (the runner context,
@@ -134,6 +145,25 @@ history and the work record need preservation: the state database holds the
 work record's only copy, and GitHub shows it to people without holding it.
 Deleting the home is not a lossless reset.
 
+<!-- planned:project-third-party-and-global-research -->
+**Two-heuristic locality rule** governs where instrukt places every artifact:
+
+1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
+   `docs/domain/<x>/`, `docs/project/`, `docs/third-party/`, `docs/_compressed/`,
+   root `AGENTS.md`) lives in the project repository.
+2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
+   `.instrukt/eval/index.html`, and `work`'s checkout-local `kind: task` folder
+   `<project>/.instrukt/workspace/<slug>/`) lives in `<project>/.instrukt/`.
+3. **Durable or cross-project/worktree state** (living workspaces under
+   `~/.instrukt/workspaces/`, published docs, SQLite stores, caches under
+   `~/.instrukt/cache/git/`, locks, configuration, secrets) lives in
+   `~/.instrukt/`.
+
+Living workspaces (`~/.instrukt/workspaces/`, plural, owned by the `workspace`
+context) are distinct from `<project>/.instrukt/workspace/<slug>/` (singular,
+checkout-local, owned by `work` for `kind: task` todos).
+<!-- /planned:project-third-party-and-global-research -->
+
 
 
 | Path | Holds | Re-created from |
@@ -187,6 +217,33 @@ plus one serialization lock for backup runs:
 | `state/backup.lock` | Lock file; taken exclusively by `instrukt backup run` (and non-blocking by live-home `instrukt backup restore`) | Taken again by the next backup run | Advisory lock file serializing concurrent `instrukt backup run` invocations and writes to `state/backup-state.json`; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
 | `state/backup-staleness-notified.json` | External bookkeeping; single writer `instrukt tick` / `instrukt run` (`runner` context). Holds `schema_version`, `episode_anchor` (`last_success_at`, or `first_attempt_at` when no backup has succeeded yet), and `notified_at` so staleness invokes `runner.notify` once per episode | At most one duplicate staleness notification on the next runner wake if lost while still stale; no data loss or network transfer | Bounded single-record JSON file (`< 1 KiB`), written whole and atomically (`0600`) before invoking `runner.notify` for a stale episode and removed when a newer `last_success_at` is observed. Write-isolation unit: `state/runner.lock` (never shared with `state/backup.lock` or `state/writer.lock`). Scope: per-home; overwritten/removed in place, never grows, excluded from backup archives |
 
+<!-- planned:project-third-party-and-global-research -->
+Living workspaces, per-project third-party publication, and the git cache
+update the home layout above:
+
+- `docs/project/<slug>/` now also holds `third-party/…`, staged whole-tree
+  beside `docs/project/` in one `Transaction` replacement; flat
+  `docs/third-party/` (`Home::third_party_dir()`) is retired.
+- `state/index.yaml` advances to schema version 4: third-party entries are
+  unique per `(source_project, id)` with `path: project/<source_project>/third-party/…`;
+  read-only `Ctx::inspection()` loaders accept v3 flat paths in memory without
+  writing disk, and the first non-company `instrukt sync` under `locks/docs.lock`
+  performs the owned-data v3 → v4 relocation inside its `Transaction`
+  (`project/instrukt/spec/domain/publication`).
+- `git/<host>/<owner>/<repo>/` (`Home::git_dir()`) is retired in favour of
+  `cache/git/<host>/<owner>/<repo>/` (ephemeral external-repo clones outside
+  home backup) and `workspaces/` (durable living workspaces inside home backup).
+
+Per `sdlc/policy/state-storage`, the new home directories and lock are declared
+explicitly outside `state/instrukt.db` and `state/writer.lock`:
+
+| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
+| --- | --- | --- | --- |
+| `workspaces/global/<slug>/`, `workspaces/project/<project-slug>/<slug>/`, `workspaces/.removed/<scope>/<slug>/{removal.yaml, content/}` | User- and agent-authored durable research/exploration folders plus bounded `.meta.yaml` (schema v1) and 7-day soft-removal retention; owned by the `workspace` context (`project/instrukt/spec/domain/workspace`). Included in `home-backup` archives (replacing retired `git/` and `explore/`) | Unrecoverable locally once lost unless restored from `home-backup`; `.removed/` protects against accidental deletion for 7 days | Plain filesystem directories + small UTF-8 YAML metadata files written atomically via `fsx::atomic_write`, with leaf-inclusive symlink confinement (`fsx::confined`). Write-isolation unit: `state/workspace.lock` (taken by `workspace-write` commands and non-blocking by live-home `instrukt backup restore`; `show`/`list` run strictly read-only under `Ctx::inspection()` with zero locks and zero writes). Scope: per-home (`INSTRUKT_HOME`); `.removed/` entries purge on mutating commands once `expires_at <= now` |
+| `state/workspace.lock` | Advisory lock file (`Home::workspace_lock_file()`); owned by `workspace`, also listed in runner's `FIXED_STATE_LOCKS` for live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing `init`, `update`, `rm`, `restore`, and expired-removal purge; never shared with `state/writer.lock`, `locks/docs.lock`, or `state/runner.lock`. Scope: per-home |
+| `cache/git/<host>/<owner>/<repo>/` | Regenerable external git repository clones used by `general/procedure/git-repo-ingestion`; operated with plain `git` CLI (no bespoke CLI wrapper, no `Home::git_dir()`). Excluded from `home-backup` | Zero data loss — re-cloned on demand | Standard git working trees on local disk; no instrukt lock, no database rows. Scope: per-home (`INSTRUKT_HOME`); bounded by operator/procedure reuse |
+<!-- /planned:project-third-party-and-global-research -->
+
 
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
@@ -213,6 +270,7 @@ docs/project/       the project: rendered into its root AGENTS.md   ids project/
 docs/_compressed/   no position: one compressed unit per source an entrypoint holds in full, at the source's path relative to docs/
 ```
 
+<!-- planned-change:project-third-party-and-global-research -->
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
 publish it; one project owns each on a computer, and `general`, `project` and
 `third-party` (whose published tree is unchanged) are never a domain's name. Each position may carry an `index.yaml` selecting
@@ -224,6 +282,20 @@ git-ignored `.instrukt/schemas/` its YAML files' modelines name, and
 instrukt's marked sections in its git hooks. No generated index lives in a
 repository, and no git filter rewrites its files: references are snippet ids
 the CLI resolves when read.
+<!-- change:project-third-party-and-global-research -->
+Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
+publish it; one project owns each on a computer, and `general`, `project` and
+`third-party` are never a domain's name (`docs/third-party/` is strictly
+project-level and publishes under `~/.instrukt/docs/project/<slug>/third-party/…`).
+Each position may carry an `index.yaml` selecting what is rendered and a
+`schema.yaml` adding sections (`project/instrukt/spec/domain/docs`). The
+project also carries its one committed `AGENTS.md`, at its root, rendered at
+each commit from `docs/project/index.yaml` and the repository's own content,
+the generated and git-ignored `.instrukt/schemas/` its YAML files' modelines
+name, and instrukt's marked sections in its git hooks. No generated index lives
+in a repository, and no git filter rewrites its files: references are snippet
+ids the CLI resolves when read.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Common CLI surface
 
@@ -380,6 +452,7 @@ committed bytes on every computer.
 
 ### Read
 
+<!-- planned-change:project-third-party-and-global-research -->
 `instrukt docs index` shows everything published plus the `docs/project/` docs
 of the project the caller stands in, and `--domain <x>` narrows it to one
 domain; `instrukt docs get <id>` reads a snippet naming its required reads,
@@ -391,6 +464,24 @@ instructions from the selected runtime entry; the agent carries them out in its
 own conversation. The compiled adapter acts for instrukt without an agent, or
 for an explicitly missing native capability. No snippet runs a command. Authoring reads and edits the source file;
 `docs get` is for knowledge.
+<!-- change:project-third-party-and-global-research -->
+`instrukt docs index` shows everything published plus the `docs/project/` docs
+of the project the caller stands in, `--domain <x>` narrows it to one domain,
+and `--third-party [--project <slug>]` lists only that project's curated
+third-party docs (mutually exclusive with `--domain`, `--areas` and `--target`);
+`instrukt docs get <id>` reads a snippet naming its required reads, `--closure`
+adds them transitively, each once, `--domain <x>` renders that domain's
+`index.yaml`, and `--project <slug>` scopes `third-party/…` resolution to one
+project without altering `@config` resolution (which stays bound to the caller's
+cwd project, keeping `docs get --project` outside `authorization::named_project`).
+Every reference is a snippet id (or a bare domain name in a required read) that
+the CLI resolves; `get` resolves `@config` directives in-process at read time
+for configured values. Agent operations render native instructions from the
+selected runtime entry; the agent carries them out in its own conversation. The
+compiled adapter acts for instrukt without an agent, or for an explicitly
+missing native capability. No snippet runs a command. Authoring reads and edits
+the source file; `docs get` is for knowledge.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ### Push and map
 
@@ -948,3 +1039,17 @@ reading runner's files or contacting remote storage.
   aborting unrelated runner work or fabricating staleness notifications, and
   skip `runner.notify` rather than looping when
   `state/backup-staleness-notified.json` cannot be read or written.
+
+<!-- planned:project-third-party-and-global-research -->
+- **A workspace path traverses a symlink (intermediate or leaf) or `state/workspace.lock` cannot be acquired within its wait:**
+  every `workspace` command refuses fail-closed via `fsx::confined` without
+  following the symlink or modifying files; mutating commands refuse naming
+  `state/workspace.lock` on contention while read-only `show` and `list`
+  (`Ctx::inspection()`) never acquire the lock and never mutate disk.
+- **A `GlobalIndex` v3 → v4 migration encounters a missing or symlink-blocked flat third-party file:**
+  `instrukt sync` never follows the symlink, leaves any non-owned symlink
+  untouched, logs a warning, emits `SyncFinding::ThirdPartyMigrationSkipped`
+  naming the entry and owner, and completes migration for all remaining valid
+  entries; any transaction write failure rolls back atomically so the v3 home
+  stays intact.
+<!-- /planned:project-third-party-and-global-research -->

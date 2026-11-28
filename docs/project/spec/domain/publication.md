@@ -79,6 +79,7 @@ text, calls a model or judges whether a unit means what its source means.
    `docs/project/` (the project). The docs context owns the snippet model of
    each (`project/instrukt/spec/domain/docs`).
 
+<!-- planned-change:project-third-party-and-global-research -->
 **Published position**
 :  A project's general, domain or project position, published from its
    committed main to `~/.instrukt/docs/general/` or `~/.instrukt/docs/<x>/`.
@@ -90,6 +91,22 @@ text, calls a model or judges whether a unit means what its source means.
    the authority on, published as one unit, named after what it is about.
    `general` and `project` are reserved and never a domain's name, nor is
    `third-party`, which keeps its existing special case.
+<!-- change:project-third-party-and-global-research -->
+**Published position**
+:  A project's general, domain or project position, published from its
+   committed main to `~/.instrukt/docs/general/` or `~/.instrukt/docs/<x>/`.
+   The project position is published to `~/.instrukt/docs/project/<slug>/…`,
+   with the project's `docs/third-party/` staged whole-tree beside it under
+   `~/.instrukt/docs/project/<slug>/third-party/…` (replacing the retired flat
+   `~/.instrukt/docs/third-party/` tree). All are read from that committed
+   publication.
+
+**Domain**
+:  A published `docs/domain/<x>/` position: a body of knowledge one project is
+   the authority on, published as one unit, named after what it is about.
+   `general`, `project` and `third-party` are reserved and never a domain's
+   name.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 **Owner**
 :  The project that published an index entry or a position. Every index entry
@@ -392,12 +409,32 @@ Compressed units extend each part of that boundary:
   current-contract body, its `@config` directives and its reference forms,
   which unit checks compare with the unit's.
 
+<!-- planned:project-third-party-and-global-research -->
+Per-project third-party publication updates this boundary:
+
+- **Owns** — staging a non-company project's `docs/project/` (with its
+  compressed units) and `docs/third-party/` together as one directory tree into
+  `~/.instrukt/docs/project/<slug>/` inside a single `Transaction` replacement
+  (replacing file-by-file writes into `~/.instrukt/docs/third-party/` and
+  retiring `Home::third_party_dir()`); removing `~/.instrukt/docs/project/<slug>/`
+  and its project claim only when neither `docs/project/` nor
+  `docs/third-party/` exists; executing the owned-data `GlobalIndex` v3 → v4
+  forward migration under `locks/docs.lock` during `instrukt sync`; and keeping
+  read-only `GlobalIndex` loaders (`Ctx::inspection()`) strictly lock-free and
+  side-effect-free against unmigrated v3 homes.
+- **Published contracts** — `~/.instrukt/docs/project/<slug>/third-party/…` as
+  the published location of each project's third-party docs; `~/.instrukt/state/index.yaml`
+  at schema version 4 with per-project `(source_project, id)` third-party
+  uniqueness and `path: project/<source_project>/third-party/…`.
+<!-- /planned:project-third-party-and-global-research -->
+
 ## Canonical fields
 
 ### Aggregates
 
 #### Global index (aggregate)
 
+<!-- planned-change:project-third-party-and-global-research -->
 - **Root:** the home's global index.
 - **Contains:** index entries (id, description, position, owner, published-file
   location, source checkout provenance, pending ownership and lineage facts).
@@ -426,6 +463,57 @@ Compressed units extend each part of that boundary:
 - **Identifier:** one per home.
 - **Lifecycle:** created by the first sync on a computer; patched by every
   sync that publishes; re-created from the projects if the home is deleted.
+<!-- change:project-third-party-and-global-research -->
+- **Root:** the home's global index.
+- **Contains:** snippet index entries (id, description, position, owner,
+  published-file location, source checkout provenance, pending ownership and
+  lineage facts) and per-project third-party entries (id, description, owner
+  `source_project`, published-file location `project/<source_project>/third-party/…`).
+- **Invariants:**
+  - A snippet id appears at most once across the home; a third-party entry is
+    unique per `(source_project, id)` and sorted by `(source_project, id)`, so
+    two projects may publish the same third-party id without conflict.
+  - Every entry names exactly one owner.
+  - A published position's entries all have the position's owner.
+  - A patch by one project changes only entries that project owns; duplicate-id
+    refusal across projects applies to snippet entries only, never to
+    third-party entries.
+  - A delivered snippet entry carries its source digest, computed from the bytes
+    its owner's sync published; a pending entry carries none. An entry
+    carries the unit's two facts exactly when its owner's sync published a
+    unit for its snippet. These are raw facts of the published bytes: no
+    rendering's finding, configured runtime or later read changes them.
+  - The index is at schema version 4. Every loader validates
+    `ThirdPartyEntry.path` shape against the index's schema version:
+    `project/<source_project>/<id>.md` on version 4, and flat `<id>.md` on
+    version 3 (and earlier). Loaders bring version 2 forward to version 3 in
+    memory as before without writing disk. On read-only inspection paths
+    (`Ctx::inspection()`), loaders take no lock, write nothing to disk, and
+    retain unmigrated version 3 sibling flat paths in memory so retrieval reads
+    `entry.path` directly with zero flat-path fallback or schema-version
+    branching in retrieval domain code.
+  - On the write path, the first non-company `instrukt sync` running under
+    `locks/docs.lock` against an index below version 4 (or carrying flat
+    `third-party/…` entries) executes an owned-data v3 → v4 forward migration
+    inside its `Transaction`: for every sibling project (`source_project !=
+    invoking_project`) entry with flat `path: third-party/<rest>`, sync verifies
+    leaf-inclusive symlink confinement (`fsx::confined`) on both source
+    (`docs/third-party/<rest>`) and destination
+    (`docs/project/<source_project>/third-party/<rest>`), copies bytes via the
+    transaction, updates `entry.path` to
+    `project/<source_project>/third-party/<rest>`, and removes the migrated flat
+    file. Missing or symlink-blocked flat files are never followed: sync logs a
+    warning, emits `SyncFinding::ThirdPartyMigrationSkipped` naming the entry
+    and owner, leaves any non-owned symlink untouched, and keeps migrating all
+    other sibling entries. The invoking project's old flat third-party files are
+    removed while its new ones stage whole-tree under
+    `docs/project/<slug>/third-party/`. Sync prunes empty directories up to
+    `~/.instrukt/docs/third-party/` and persists `schema_version: 4` atomically;
+    on failure, `Transaction` rollback leaves the v3 home intact.
+- **Identifier:** one per home.
+- **Lifecycle:** created by the first sync on a computer; patched by every
+  sync that publishes; re-created from the projects if the home is deleted.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 #### Project publication (aggregate)
 
@@ -445,6 +533,16 @@ Compressed units extend each part of that boundary:
 - **Identifier:** the project slug from the project's `instrukt.yaml`.
 - **Lifecycle:** created by the project's first sync; replaced by each sync
   whose main differs from the published commit.
+
+<!-- planned:project-third-party-and-global-research -->
+Whole-tree project staging invariant: a non-company project stages its
+`docs/project/` (with `_compressed/`) and its `docs/third-party/` (under
+`third-party/`) together into one staging directory and commits one
+`Transaction` directory replacement at `~/.instrukt/docs/project/<slug>/`
+whenever either folder exists, recording its project claim beside it. Only when
+neither `docs/project/` nor `docs/third-party/` exists does sync remove
+`~/.instrukt/docs/project/<slug>/` and its project claim.
+<!-- /planned:project-third-party-and-global-research -->
 
 #### Global agent files (aggregate)
 

@@ -5,11 +5,19 @@ description: Instrukt's bounded contexts, their module placement and directed re
 
 ## What it is
 
+<!-- planned-change:project-third-party-and-global-research -->
 The semantic map of instrukt: eleven bounded contexts with separate ownership,
 ten assembled into modules with downward dependencies and one, distribution,
 outside the binary. Contexts own behavior;
 modules determine which capabilities are enabled. The map indexes their domain
 contracts and the designs governing their relationships.
+<!-- change:project-third-party-and-global-research -->
+The semantic map of instrukt: twelve bounded contexts with separate ownership,
+eleven assembled into modules with downward dependencies and one, distribution,
+outside the binary. Contexts own behavior;
+modules determine which capabilities are enabled. The map indexes their domain
+contracts and the designs governing their relationships.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ## Ownership boundary
 
@@ -21,6 +29,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 ### Bounded contexts
 
 
+<!-- planned-change:project-third-party-and-global-research -->
 | Context | Owns | Domain spec |
 | --- | --- | --- |
 | docs | Snippet model, validation, index reading and retrieval | `project/instrukt/spec/domain/docs` |
@@ -46,6 +55,34 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | history | runner's extraction, retained conversations and merged search | On by default; local operations need no Redis; merged search independently demands cluster Redis, with no events dependency |
 | events | runner's event sources and standing-agent dispatch | Independently switchable; runtime adapter required; shares the single runner process |
 | conversations | company | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+<!-- change:project-third-party-and-global-research -->
+| Context | Owns | Domain spec |
+| --- | --- | --- |
+| docs | Snippet model, validation, index reading and retrieval | `project/instrukt/spec/domain/docs` |
+| configuration | Layered settings, company homes with their own settings and secrets, role classes/scoped bundles/model selection, App declarations, secrets, validation, migration and interpolation | `project/instrukt/spec/domain/configuration` |
+| publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
+| repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
+| specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
+| workspace | Durable non-contract living workspaces under `~/.instrukt/workspaces/`, explicit non-mixing scope routing, atomic per-folder `.meta.yaml`, symlink confinement and reversible seven-day soft removal | `project/instrukt/spec/domain/workspace` |
+| blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
+| work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
+| workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
+| runner | Runtime dispatch, standing agents, event sources, scheduled ticks, agents' MCP access, per-computer searchable history, the container each company runs in on a host, and encrypted home backup with guarded restore | `project/instrukt/spec/domain/runner` |
+| company | Connectors, the conversations they carry bound to agent sessions, who is answered, the answers posted back and the speaker of each turn | `project/instrukt/spec/domain/company` |
+| distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
+
+
+### Modules
+
+| Module | Contexts | Availability and dependencies |
+| --- | --- | --- |
+| core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules |
+| blueprint | blueprint | Switchable; uses core repository information and a graph engine |
+| todos | work, workflow, runner | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search | On by default; local operations need no Redis; merged search independently demands cluster Redis, with no events dependency |
+| events | runner's event sources and standing-agent dispatch | Independently switchable; runtime adapter required; shares the single runner process |
+| conversations | company | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+<!-- /planned-change:project-third-party-and-global-research -->
 
 Distribution is in no module: it is release tooling and the skill beside
 the binary, reaching it only through its command surface.
@@ -211,6 +248,16 @@ Home backup adds these crossings; its contract is
 | --- | --- | --- |
 | configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
+
+<!-- planned:project-third-party-and-global-research -->
+Living workspaces add these crossings; their contract is
+`project/instrukt/spec/feature/workspace/living-workspaces`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+| workspace → runner | Customer / Supplier | Durable `~/.instrukt/workspaces/` tree (including `.removed/` during its seven-day retention window) snapshotted by home backup, and `state/workspace.lock` acquired among live-home restore's fixed home locks (`project/instrukt/spec/feature/runner/home-backup`) |
+<!-- /planned:project-third-party-and-global-research -->
 
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives

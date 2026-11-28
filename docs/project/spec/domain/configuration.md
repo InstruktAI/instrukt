@@ -116,11 +116,21 @@ be absent outside that runtime and does not change runtime selection.
   revisions and safe patching; interpolation (keeping `backup` secret references
   as stored references and redacting non-reference credentials); validation of
   the runtime choice, agent-action instruction entries and derived caller identity.
+<!-- planned-change:project-third-party-and-global-research -->
   Code owns the action catalog and operation mappings (including machine-wide
   backup actions and company-session refusal,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`);
   configuration owns the composed grants, with admission consuming owner-supplied
   assignment facts.
+<!-- change:project-third-party-and-global-research -->
+  Code owns the action catalog and operation mappings (including machine-wide
+  backup actions, `workspace-read`/`workspace-write` workspace actions with
+  global `any`-only scoping, and company-session refusal on backup, company
+  init, and workspace commands,
+  `project/instrukt/spec/feature/configuration/roles-and-capabilities`);
+  configuration owns the composed grants, with admission consuming owner-supplied
+  assignment facts.
+<!-- /planned-change:project-third-party-and-global-research -->
 - **Does not own** — what any key does: docs and publication read
   `project`; repository decides when publication runs and its commit
   composition reads adapter caller identity and `agents.<name>.git_author` and decides the
@@ -344,6 +354,14 @@ This context emits no events.
   supplies company-home settings resolution and forward conversion
   (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
   symlink confinement across company settings documents before conversion.
+
+<!-- planned:project-third-party-and-global-research -->
+- **Workspace** — customer / supplier: configuration supplies the invoking
+  repository's project slug (`config::project_slug`) for implicit default
+  project scope resolution, and owns `workspace-read`/`workspace-write`
+  capability admission and company-assigned session refusal
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- /planned:project-third-party-and-global-research -->
 
 These are context relationships; module switches determine enablement, not
 semantic ownership. Configuration is the supplier in each relationship except
