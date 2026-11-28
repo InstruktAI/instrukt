@@ -34,34 +34,25 @@ visibility: 'public'
 - A placeholder pattern that names the reader's own project — `project/<slug>/…`
   where `<slug>` is the reader's project — is a pattern, not a reference, and may
   appear in any snippet.
-- Third-party sources must appear under **See also** only (soft references).
-  They must not appear in Required reads.
+- In local documentation, third-party sources appear under **See also** only
+  (soft references), never in Required reads.
 
 ### Skill bodies
 
 - A documentation body selected for skill publication is self-contained:
-  its instructions, selected documents and transitive knowledge prerequisites
-  are carried in the skill. Its reader needs no originating computer,
-  separately installed documentation body or platform baseline to carry out
-  its work.
+  its instructions, selected documents and transitive prerequisites belong to
+  that body and are carried in its own skill. Its documentation references name
+  only material within that skill. Its reader needs no originating computer,
+  separately installed documentation body or platform baseline to carry out its
+  work.
 - Skill publication adds this boundary to the local reference-direction rules.
   A body excluded from skill publication keeps its local reference contract.
-- An exported body carries its own specialised knowledge. Its references name
-  its own documents or bundled global third-party reference material
-  (`general/spec/third-party-docs`). Referenced global documents and their
-  necessary reference-file dependencies are included in the exported package,
-  with package-internal references and identifiable source revision and
-  content provenance.
-- The global-reference exception admits factual reference material, not
-  project-local third-party documents, `general` doctrine or another domain's
-  knowledge. It applies to the complete reference-file dependency chain;
-  importing excluded knowledge through a reference file remains an outside
-  dependency. Build inputs identify the selected committed reference source
-  and file set rather than an ambient computer-home copy.
+- Third-party reference material stays in project/development context, outside
+  published business and domain skills. Skill publication admits no direct or
+  transitive inclusion of that material, `general` doctrine or another domain's
+  knowledge through import, bundling or prerequisite closure.
 - Removing or leaving an unresolved reference does not supply the knowledge
   that reference delegates.
-- Source citations identify evidence. They do not substitute for instructions
-  or prerequisites the skill's reader needs to perform its described work.
 
 ### Inline citations
 
@@ -85,8 +76,8 @@ visibility: 'public'
   a heading). A gist that names structure breaks silently when the owner is
   reorganised.
 - Citation and anti-duplication rules operate within the body's permitted
-  reference boundary; they confer no permission to leave a dependency outside
-  the exported package.
+  reference boundary; they confer no permission to reference or import another
+  body into a published skill.
 
 ## Rationale
 
@@ -112,11 +103,8 @@ visibility: 'public'
   domain instead would be duplication, so a domain points up at `general`.
 - A skill reaches readers outside the local installation. A single imported
   prerequisite can bring its own transitive prerequisites and local assumptions;
-  an explicit source and prerequisite boundary makes package completeness
-  inspectable before export.
-- Shared factual references can support several skills without coupling their
-  doctrine. Carrying a known reference revision inside each package preserves
-  reuse while leaving each installed skill independent of the source computer.
+  keeping the prerequisite boundary within the authored body makes package
+  completeness inspectable before export.
 - Soft references prevent third-party docs from being auto-included in agent context.
 - A rule stated in two snippets is two rules to a reader: each wording is read
   as possibly distinct, and the copies drift until they contradict. The gist

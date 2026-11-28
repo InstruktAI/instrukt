@@ -590,16 +590,15 @@ delivery touches it.
 publication, its selection, or its export/reference-handling contract, apply
 the self-contained reference boundary in
 `general/policy/referencing-doc-snippets`. Inspect the source body's selected
-documents, admitted global third-party reference files and their transitive
-prerequisites as well as the intended skill content. Verify the bundled
-reference set's global eligibility and source/content provenance, and judge
-whether the reader has the specialised knowledge needed to execute the
-instructions. An outside prerequisite or a rendering that conceals its absence
-is **Important**. Report the affected body, admitted reference inputs and
-closure evidence. For a body excluded from skill publication, record this
-additional check as `N/A` and retain the ordinary local reference checks.
-Structural checks cover declared references; prose completeness is reviewer
-judgment in this lane.
+documents and their transitive prerequisites as well as the intended skill
+content. Confirm that documentation references remain within the body's own
+skill and judge whether its instructions provide the specialised knowledge
+needed to execute the work. An outside prerequisite, direct or transitive
+third-party inclusion, or a rendering that conceals a missing instruction is
+**Important**. Report the affected body and closure evidence. For a body
+excluded from skill publication, record this additional check as `N/A` and
+retain the ordinary local reference checks. Structural checks cover declared
+references; prose completeness is reviewer judgment in this lane.
 
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
