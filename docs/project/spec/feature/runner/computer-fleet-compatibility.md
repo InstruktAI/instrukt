@@ -10,11 +10,11 @@ delivered_by:
 
 Computer fleet compatibility keeps computers running different versions and
 release channels (`edge` and `stable`) on the same cluster Redis safely
-interoperable as the steady state. Because skewed channels are permanent rather
-than a transient rollout window, newer computers never break older peers on
-shared wire surfaces, shared compatibility behaviors stay in place until every
-fleet member advertises support, and breaking wire boundaries fail closed with
-clear attribution of which side is outdated.
+interoperable as the steady state (`sdlc/policy/backward-compatibility-hygiene`).
+Newer computers do not break older peers on shared wire surfaces, shared
+compatibility behaviors remain in place until every fleet member advertises
+support, and breaking wire boundaries fail closed with clear attribution of
+which side is outdated.
 
 This contract is owned by the runner context
 (`project/instrukt/spec/domain/runner`) and applies
@@ -95,16 +95,18 @@ compatibility boundary (`sdlc/principle/design-fundamentals`):
   operation requires a capability that the target peer does not advertise
   (including a legacy peer advertising none), the interaction fails closed,
   naming the missing capability and identifying the peer as outdated.
-- **Diagnostic preservation:** every compatibility refusal preserves the
-  underlying diagnostic context (peer identity, protocol versions or missing
-  capability, and any diagnostic detail returned by the peer). A peer failure
-  occurring between protocol- and capability-compatible peers surfaces its own
-  error without adding a false outdated-side claim.
-- **Consumer boundary:** the runner decides compatibility and returns the
-  refusal outcome; fleet-query consumers
-  (`project/instrukt/spec/feature/runner/history`,
-  `project/instrukt/spec/feature/work/eval-report`) own only how their own
-  surface words that outcome (`sdlc/policy/domain-ownership`).
+- **Diagnostic preservation:** every compatibility refusal preserves safe,
+  non-sensitive diagnostic context (peer identity, protocol versions or missing
+  capability, and any safe peer-reported diagnostic summary), carrying no URLs,
+  credentials, internal or checkout paths, stack traces, or raw internal error
+  text across cluster Redis or into caller-facing outcomes
+  (`sdlc/policy/security-awareness`). Detailed internal error context remains
+  in the responding computer's own logs. A peer failure occurring between
+  protocol- and capability-compatible peers preserves its safe diagnostic
+  without adding a false outdated-side claim.
+- **Runner decision boundary:** the runner decides wire and capability
+  compatibility and returns the refusal outcome on the fleet query boundary
+  (`project/instrukt/spec/domain/runner`).
 
 ## Use cases
 
@@ -144,29 +146,23 @@ Then removal is reported as unsafe regardless of the version strings peers adver
 ```gherkin
 Given an operator's computer attempts a cross-peer fleet interaction that requires mutual protocol agreement or a required coordination capability
 When the remote peer sits on a newer incompatible protocol version
-Then the interaction fails closed, identifies the local computer as outdated, and preserves the underlying diagnostic context
+Then the interaction fails closed, identifies the local computer as outdated, and preserves safe diagnostic context without exposing sensitive internal details
 But when the remote peer sits on an older incompatible protocol version or lacks the required coordination capability
-Then the interaction fails closed, identifies the remote peer as outdated, and preserves the underlying diagnostic context
+Then the interaction fails closed, identifies the remote peer as outdated, and preserves safe diagnostic context without exposing sensitive internal details
 And when both peers share a compatible protocol version and required capabilities and the operation fails for another reason
-Then the underlying failure is preserved without claiming either side is outdated
+Then the peer's safe failure diagnostic is preserved without claiming either side is outdated
 ```
 
 ## Known caveats
 
-- Version and channel skew between `edge` and `stable` hosts is the permanent
-  steady state; there is no post-rollout point where skew disappears.
-- Because a member that stops running remains on the fleet membership record
-  (`project/instrukt/spec/domain/runner`), an offline member continues to be
-  counted conservatively in live capability-removal checks so a temporarily
-  offline host is not broken when it reconnects.
-- Machine channel configuration, release polling, binary upgrades, and standing
-  upgrade handling belong outside this contract; this contract provides the
-  compatibility advertisement and fail-closed boundary that upgrade flows pair
-  with.
-- Pre-release legacy-wire compatibility prior to fleet membership advertisement
-  is bounded to tolerating last-seen-only membership entries and additive wire
-  tolerance; wire upcasters are outside this contract unless a non-additive
-  shared shape change later requires one.
+- An offline computer remains on the fleet membership record
+  (`project/instrukt/spec/domain/runner`) and continues to be counted in live
+  capability-removal checks.
+- Machine channel configuration, release polling, binary upgrades, and
+  automated upgrade execution are outside this contract.
+- Compatibility with pre-advertisement builds is limited to tolerating
+  last-seen-only membership entries and additive wire decoding; this contract
+  includes no wire upcasters.
 
 ## See Also
 

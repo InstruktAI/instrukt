@@ -112,7 +112,7 @@ The shipped `runner.upstream_changed`, `runner.ci_completed`, and
 `runner.main_failing` are state.
 `runner.dependency_failing`, `workflow.finalized` and `instrukt.system.event.dead_lettered` are occurrence. Dependency failures identify the exact check run and retain its branch and commit evidence.
 External names default to occurrence. A webhook source may explicitly declare
-state names and a payload field supplying the subject under inbound-webhook-endpoint-framework.
+state names and a payload field supplying the subject under `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`.
 
 `runner.review_needed` is state. Its subject names the pull request, or the
 integration branch for a candidate, and the commit and request number stay in
