@@ -685,15 +685,9 @@ pub(super) fn position_indexes(
         if owner == project {
             continue;
         }
-        let position = Position::of_domain(domain);
-        let path = home.domain_dir(domain).join(INDEX_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(PublicationError::Io { path, source }),
+        let Some(index) = super::home_position_index(home, domain)? else {
+            continue;
         };
-        let index = PositionIndex::parse(&position, &text)
-            .map_err(|source| PublicationError::Parse { path, source })?;
         indexes.insert(domain.clone(), index);
     }
     for domain in held {

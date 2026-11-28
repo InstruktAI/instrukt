@@ -24,6 +24,8 @@ mod _company;
 mod _compression;
 mod _editor;
 mod _fingerprint;
+mod _home_units;
+pub(crate) use _home_units::{HomeUnitResolver, position_index as home_position_index};
 mod _patch;
 pub(crate) use _patch::target_entries;
 mod _plugin;

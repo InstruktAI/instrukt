@@ -37,7 +37,7 @@ use super::_source::{Committed, EntryIndex};
 use super::_units::{
     self, Decision, Fallback, LEGEND, RepositoryUnits, UnitFinding, UnitFindingKind,
 };
-use super::PublicationError;
+use super::{CompressionScope, HomeUnitResolver, PublicationError};
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::docs::{
     self, Corpus, DocsError, Entry, INDEX_FILE, InFull, Lens, Listing, Named, Notice, NoticeCode,
@@ -184,6 +184,7 @@ impl Renderer<'_> {
             values: self.values,
             units: self.units,
             index: self.index,
+            home_units: HomeUnitResolver::new(self.home, self.index),
         }
     }
 
@@ -563,6 +564,7 @@ enum UnitText {
 /// for every other, and every published position's `index.yaml` as this
 /// sync leaves the computer.
 struct Published<'a> {
+    home_units: HomeUnitResolver<'a>,
     home: &'a Home,
     project: &'a ProjectSlug,
     tree: &'a Committed,
@@ -577,11 +579,8 @@ struct Published<'a> {
 }
 
 impl Published<'_> {
-    /// The source `id` is, with the source digest the global index records
-    /// for it, and what stands where its unit belongs: from the committed
-    /// tree for a position the project publishes, from the home's published
-    /// tree, through no symbolic link, for every other; `None` when the
-    /// snippet is pending, has no recorded digest or cannot be read here.
+    /// An owned committed source with its recorded digest and cached unit;
+    /// pending sources and absent lineage cannot supply a current unit.
     fn unit_read(
         &self,
         id: &SnippetId,
@@ -615,28 +614,7 @@ impl Published<'_> {
             let read = RepositoryUnits::of(self.tree).read(&path);
             return Ok(Some((source, read)));
         }
-        let (Some(domain), Some(rel)) = (id.domain(), id.as_str().split_once('/')) else {
-            return Ok(None);
-        };
-        let path = self.home.docs_dir().join(format!("{}.md", id.as_str()));
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Ok(None);
-        };
-        let Some(origin) = docs::published_source(id) else {
-            return Ok(None);
-        };
-        let corpus =
-            Corpus::from_sources(None, Some(self.home), [SourceFile { path: origin, text }]);
-        let Some(snippet) = corpus.snippet(id) else {
-            return Ok(None);
-        };
-        let View::Visible { version, body } = snippet.view(Lens::Current) else {
-            return Ok(None);
-        };
-        let shown = path.display().to_string();
-        let source = _units::Source::recorded(id, &shown, version.body(), &body, None, digest);
-        let read = _units::read_home(self.home, &domain, &format!("{}.md", rel.1));
-        Ok(Some((source, read)))
+        Ok(None)
     }
 }
 
@@ -645,13 +623,43 @@ impl Source for Published<'_> {
     /// agent program, is held in prose and reported; a global file is
     /// written despite it.
     fn unit(&self, id: &SnippetId) -> Result<UnitText, PublicationError> {
-        if self.units == UnitRendering::Prose {
+        if self.units == UnitRendering::Prose
+            || self.indexes.iter().any(|(domain, index)| {
+                domain.as_str() == docs::GENERAL && index.compression() == CompressionScope::Off
+            })
+        {
             return Ok(UnitText::Prose);
         }
-        let Some((source, read)) = self.unit_read(id)? else {
-            return Ok(UnitText::Prose);
+        let own = id
+            .domain()
+            .is_none_or(|domain| self.owned.contains(&domain));
+        let decision = if own {
+            let Some(domain) = id.domain() else {
+                return Ok(UnitText::Prose);
+            };
+            let Some(index) = self.indexes.get(&domain) else {
+                return Ok(UnitText::Prose);
+            };
+            if !index
+                .compression()
+                .in_scope_ids(
+                    &Position::of_domain(&domain),
+                    index,
+                    self.corpus,
+                    Lens::Current,
+                )
+                .contains(id)
+            {
+                return Ok(UnitText::Prose);
+            }
+            let Some((source, read)) = self.unit_read(id)? else {
+                return Ok(UnitText::Prose);
+            };
+            _units::decide(read, &source)
+        } else {
+            self.home_units.decision(id)?
         };
-        match _units::decide(read, &source) {
+        match decision {
             Decision::Unit(unit) => {
                 let own = id.domain().is_none_or(|d| self.owned.contains(&d));
                 let cx = RenderContext {
@@ -661,13 +669,17 @@ impl Source for Published<'_> {
                 };
                 let rendered = docs::render_unit_body(&unit.body, &cx)
                     .map_err(|e| render_error(&unit.path, &e.to_string()))?;
-                if let Some(reference) = kept_references(&rendered.text).into_iter().next() {
-                    return Ok(UnitText::Fallback(vec![UnitFinding {
-                        path: unit.path,
+                let findings: Vec<_> = kept_references(&rendered.text)
+                    .into_iter()
+                    .map(|reference| UnitFinding {
+                        path: unit.path.clone(),
                         kind: UnitFindingKind::RenderingRule {
                             rule: format!("it keeps `{reference}` for an agent program to resolve"),
                         },
-                    }]));
+                    })
+                    .collect();
+                if !findings.is_empty() {
+                    return Ok(UnitText::Fallback(findings));
                 }
                 Ok(UnitText::Held(_units::frame(id.as_str(), &rendered.text)))
             }
@@ -750,6 +762,7 @@ impl Source for Published<'_> {
 /// from the tree alone. A document it would hold that carries an `@exec`
 /// or `@include` directive is refused, as validation reports it.
 struct Repository<'a> {
+    units: bool,
     project: Option<&'a ProjectSlug>,
     /// The tree it reads.
     tree: &'a Committed,
@@ -807,6 +820,25 @@ impl Source for Repository<'_> {
     /// A unit with findings is a finding of the rendering, which leaves the
     /// file as it is.
     fn unit(&self, id: &SnippetId) -> Result<UnitText, PublicationError> {
+        if !self.units {
+            return Ok(UnitText::Prose);
+        }
+        let position = id
+            .domain()
+            .as_ref()
+            .map(Position::of_domain)
+            .unwrap_or(Position::Project);
+        let Some(index) = super::_sync::committed_index(self.tree, &position)? else {
+            return Ok(UnitText::Prose);
+        };
+        if !index
+            .compression()
+            .in_scope_ids(&position, &index, self.corpus, Lens::Current)
+            .contains(id)
+        {
+            return Ok(UnitText::Prose);
+        }
+
         let Some(snippet) = self.corpus.snippet(id) else {
             return Ok(UnitText::Prose);
         };
@@ -1167,6 +1199,7 @@ fn render_project(
     };
     let held: BTreeSet<DomainName> = held.into_iter().collect();
     let source = Repository {
+        units: project_index.compression() != CompressionScope::Off,
         project,
         tree,
         corpus: &corpus,
