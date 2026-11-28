@@ -30,14 +30,13 @@ are specified in
 | Human statement in a session | The session (runtime and id), recorded by that session’s agent, and the approved evidence; no guessed GitHub identity. |
 | Peer approval | The peer session, reasoning and approved evidence, explicitly marked as peer approval. |
 
-Inside an agent session, code admits `Human statement in a session` only when
-code verifies that the calling session's current turn was opened by a local
-human statement in that session. Turns opened by an external GitHub mention,
-delegated child turns, runner-delivered or child-report turns, and turns whose
-origin cannot be verified are refused; a human approval recorded from GitHub
-enters only as a `Human action on GitHub` admitted under
-`project/instrukt/spec/feature/work/github-record`. Direct CLI invocations
-outside an agent session are admitted without a session turn check.
+GitHub-mention input cannot satisfy a human gate approval as a `Human statement
+in a session`: a human approval arising from GitHub enters only as a `Human
+action on GitHub` admitted under
+`project/instrukt/spec/feature/work/github-record` (with turn and delivery
+provenance from `project/instrukt/spec/domain/runner`). Local human statements
+in a session outside GitHub-mention handling use `Human statement in a session`
+as above.
 <!-- /planned-change:github-mention-todo-agent -->
 
 Approval binds the current artifact; changing it leaves the old approval stale.
@@ -103,8 +102,8 @@ reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
   When the developer approves the current outcome
   Then the record attributes that approval to its observed source
   And binds the approval to the evidence they approved
-  But when an agent session's current turn is not verified as opened by a local human statement in that session
-  Then a session-attributed human approval is refused
+  But when a gate decision arises from GitHub-mention input
+  Then it is not recorded as a human statement in a session
 ```
 <!-- /planned-change:github-mention-todo-agent -->
 
