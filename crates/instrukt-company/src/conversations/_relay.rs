@@ -868,7 +868,6 @@ pub(super) fn relay(
                             send_unknown(&state, &c, next, clock(), &cause)?;
                             continue;
                         }
-                        tracing::debug!(target: LOG_TARGET, event = "conversation_presence_probe_retry", session = %session);
                         record_delivery_failure(
                             adapter.as_ref(),
                             &state,
