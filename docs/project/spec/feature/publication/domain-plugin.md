@@ -28,11 +28,10 @@ versioning (`project/instrukt/spec/feature/publication/company-plugin`).
 - **Company home.** A company repository's `docs/index.yaml` renders as the
   company's skill through the unified routine, using the company identity
   owned by `project/instrukt/spec/domain/configuration` and the fixed company
-  passage, `visibility` checks, standalone-reference rule, and compressed-unit
-  framing owned by `project/instrukt/spec/feature/publication/company-plugin`
-  and `project/instrukt/spec/feature/publication/agent-entrypoints` (departing
-  from their blanket `@config` prohibition and inline prose scanning as stated
-  below).
+  passage, structured-slot `visibility` checks, standalone-reference rule, and
+  compressed-unit framing owned by
+  `project/instrukt/spec/feature/publication/company-plugin` and
+  `project/instrukt/spec/feature/publication/agent-entrypoints`.
 - **Domain positions.** Each domain position (`docs/domain/<x>/`) with an
   `index.yaml` renders as a skill unless its index turns skill publication off
   (`project/instrukt/spec/feature/docs/position-index`).
@@ -56,10 +55,11 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
   passage, and its description is the `description` from the domain's
   `index.yaml`.
 - **Own delivered documents only.** A domain skill carries only the domain's
-  own delivered documents, read through the current-contract lens owned by
-  `project/instrukt/spec/feature/docs/pending-documentation` (stripping
-  frontmatter, pending snippets, companion files, and planned blocks; pending
-  material never stops a rendering).
+  own delivered documents, stripping frontmatter
+  (`project/instrukt/spec/feature/docs/progressive-retrieval`) and filtering
+  pending snippets, companion files, and planned blocks through the
+  current-contract lens (`project/instrukt/spec/feature/docs/pending-documentation`);
+  pending material never stops a rendering.
 - **Inlined documents, listed documents, and triggered procedures.**
   - Each `expanded` document and its transitive own required reads appear in
     full in prose inside `SKILL.md`, in index order, each prerequisite before
@@ -89,9 +89,7 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
 ### Structured references, required reads, and baseline note
 
 These rules apply uniformly across every skill-enabled documentation body
-(company homes and domain positions alike), superseding inline prose link and
-`@path.md` scanning in `project/instrukt/spec/feature/publication/company-plugin`
-and `project/instrukt/spec/feature/publication/agent-entrypoints`:
+(company homes and domain positions alike):
 
 - **Where carried documents resolve.** A carried document held in full in
   prose inside `SKILL.md` resolves to `SKILL.md`; every other carried document
@@ -105,8 +103,7 @@ and `project/instrukt/spec/feature/publication/agent-entrypoints`:
   `project/instrukt/spec/feature/docs/progressive-retrieval`, which strips
   `## Required reads` unconditionally on single-snippet reads:
   - In `SKILL.md`, `## Required reads` is stripped from inlined `expanded`
-    documents (own prerequisites are already inlined above them, and
-    `SKILL.md`'s baseline note covers external `general` references).
+    documents.
   - In each `references/<path>.md` file, `## Required reads` is retained with
     each entry rewritten to its target: a carried own document to `SKILL.md`
     or `references/<path>.md`; a bare own-domain read (`<x>`) to `SKILL.md`;
@@ -124,11 +121,16 @@ and `project/instrukt/spec/feature/publication/agent-entrypoints`:
   home, standalone-reference and `visibility` findings are checked on the
   company index, `## Required reads`, and `## See Also`
   (`project/instrukt/spec/feature/publication/company-plugin`).
-- **One baseline note in `SKILL.md`.** `SKILL.md` states once that documents
-  inlined in `SKILL.md` are already loaded, that every other carried
-  document ID (`<x>/<path>`) refers to `references/<path>.md`, and — for a
-  domain skill — that any `general/` ID names platform doctrine outside the
-  skill.
+- **One baseline note in `SKILL.md`.**
+  - In a **domain skill**, `SKILL.md` states once that documents inlined in
+    `SKILL.md` are already loaded, that every other carried `<x>/<path>`
+    snippet ID refers to `references/<path>.md`, and that any `general/` ID
+    names platform doctrine outside the skill.
+  - In a **company skill**, `SKILL.md` coordinates with the fixed company
+    passage (`project/instrukt/spec/feature/publication/agent-entrypoints`) to
+    state once that documents inlined in `SKILL.md` are already loaded and
+    that every other carried `docs/`-relative company document path refers to
+    `references/<path>`.
 
 ### Uniform `@config` interpolation
 
@@ -144,7 +146,13 @@ and `project/instrukt/spec/feature/publication/agent-entrypoints`:
   and validation report a finding naming the document and key and write
   nothing (`sdlc/principle/design-fundamentals`). Pre-merge validation of
   domain `@config` keys against the shipped value set is owned by
-  `project/instrukt/spec/feature/docs/snippet-validation`.
+  `project/instrukt/spec/feature/docs/snippet-validation`; pre-merge branch
+  validation of company documents (including `visibility`, structured
+  references, and generic `@config` keys) runs locally through
+  `instrukt docs render --check`
+  (`project/instrukt/spec/feature/publication/agent-entrypoints`) and in CI
+  through the hidden plumbing command's validation mode
+  (`project/instrukt/spec/feature/publication/company-plugin`).
 - **Deterministic inputs.** Rendering depends only on the repository checkout
   and the instrukt release that renders it; two renderings of the same commit
   with the same release produce identical bytes.
@@ -163,8 +171,8 @@ and `project/instrukt/spec/feature/publication/agent-entrypoints`:
   `project` slug in `instrukt.yaml` as the catalog `name` and the owner
   segment of committed `github.repository` (`<owner>/<repo>`) in
   `instrukt.yaml` as `owner.name`. When either committed value is absent or
-  malformed and no catalog exists, rendering and checking report a finding
-  naming the missing metadata and write nothing
+  malformed and no catalog exists, rendering, checking, and validation report
+  a finding naming the missing metadata and write nothing
   (`sdlc/principle/design-fundamentals`); folder names, local git remotes, and
   environment variables are never guessed from.
 - **Owned folders and opt-out removal.** Each folder `skills/<name>/` owned by
@@ -219,15 +227,22 @@ And the operator has the repository's skills rendered
 Then the rendering fails naming the document and the unresolved key and changes no file
 ```
 
-### UC-DP3: An operator opts a domain position out of skill publication without creating an empty catalog
+### UC-DP3: An operator opts a previously rendered domain position out of skill publication
+
+```gherkin
+Given a repository holds a hand-written skill, a previously rendered skill folder and catalog entry for a domain position, and another plugin's entry in the plugin catalog
+And that domain position's index now turns skill publication off
+When the operator has the repository's skills rendered
+Then that domain's skill folder and catalog entry are removed
+And the hand-written skill and the other plugin's catalog entry stay as they were
+```
+
+### UC-DP4: An operator renders a repository with no skill-enabled positions without creating an empty catalog
 
 ```gherkin
 Given a repository holds a hand-written skill, no plugin catalog, and only a domain position whose index turns skill publication off
 When the operator has the repository's skills rendered
 Then no plugin catalog is created, no skill folder is created for that domain, and the hand-written skill is untouched
-When a repository holds a previously rendered skill folder and catalog entry for a domain position whose index now turns skill publication off
-And the operator has the repository's skills rendered
-Then that domain's skill folder and catalog entry are removed and every other skill and catalog entry stay as they were
 ```
 
 ## Known caveats
