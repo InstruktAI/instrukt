@@ -667,7 +667,7 @@ pub(super) fn relay(
                         .unwrap_or(4000);
                     let outcome = reconcile_thread(&state, &c, thread, message_chars, clock())?;
                     for (conversation, message) in &outcome.terminal_errors {
-                        workers.report_terminal_anomaly(admitted, &c, conversation, message);
+                        workers.report_message_anomaly(admitted, &c, conversation, message);
                     }
                     if !outcome.terminal_errors.is_empty() {
                         post_pending_answers(admitted, &state, connectors, receipts, &c)?;
