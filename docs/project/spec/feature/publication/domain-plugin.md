@@ -134,9 +134,8 @@ These rules apply uniformly across every skill-enabled documentation body
 
 ### Uniform `@config` interpolation
 
-- **Shipped generic value set on every doc body.** Skill rendering resolves
-  `<!-- @config: ... -->` directives in both company homes and domain
-  positions through configuration
+- **Shipped generic value set.** Skill rendering resolves every admitted
+  `<!-- @config: ... -->` directive through configuration
   (`project/instrukt/spec/feature/configuration/interpolation`) against the
   shipped generic/skill value set
   (`project/instrukt/spec/feature/configuration/layered-configuration`), never
@@ -145,12 +144,10 @@ These rules apply uniformly across every skill-enabled documentation body
   `@config` key absent from that shipped value set, skill rendering, checking,
   and validation report a finding naming the document and key and write
   nothing (`sdlc/principle/design-fundamentals`). Pre-merge validation of
-  domain `@config` keys against the shipped value set is owned by
-  `project/instrukt/spec/feature/docs/snippet-validation`; pre-merge branch
-  validation of company documents (including `visibility`, structured
-  references, and generic `@config` keys) runs locally through
-  `instrukt docs render --check`
-  (`project/instrukt/spec/feature/publication/agent-entrypoints`) and in CI
+  skill-enabled domain positions' `@config` keys against the shipped value set
+  is owned by `project/instrukt/spec/feature/docs/snippet-validation`;
+  pre-merge validation of company-skill documents (including `visibility`,
+  structured references, frontmatter mapping, and `@config` rules) runs
   through the hidden plumbing command's validation mode
   (`project/instrukt/spec/feature/publication/company-plugin`).
 - **Deterministic inputs.** Rendering depends only on the repository checkout
