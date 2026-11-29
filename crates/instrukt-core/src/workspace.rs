@@ -1,11 +1,13 @@
 //! Scoped living-workspace envelopes over native authored files.
 
 mod _model;
+mod _recovery;
 mod _store;
 
 use std::path::PathBuf;
 
 pub use _model::{Init, Metadata, Repository, Scope, Status, StatusFilter, Tag, Update};
+pub use _recovery::Removal;
 pub use _store::{
     Change, Diagnostic, FileEntry, FileKind, Inspection, Listing, Mutation, Transition, Workspace,
     Workspaces, resolve_scope,
@@ -34,6 +36,21 @@ pub enum Error {
     ScopeRequired,
     #[error("workspace mutation requires an admitted writing home")]
     InspectionOnly,
+    #[error("no retained workspace removal at {0}")]
+    MissingRemoval(PathBuf),
+    #[error(
+        "cannot restore workspace: the live address {0} is occupied; retained content was preserved"
+    )]
+    Occupied(PathBuf),
+    #[error("the workspace recovery window has expired at {0}")]
+    Expired(PathBuf),
+    #[error("workspace maintenance failed before the requested mutation: {0}")]
+    Maintenance(#[source] Box<Error>),
+    #[error("workspace removal did not commit: {reason}; recovery locations: {preserved:?}")]
+    Recovery {
+        reason: String,
+        preserved: Vec<PathBuf>,
+    },
     #[error(
         "workspace {operation} committed at {path}, but {reason}; preserved locations: {preserved:?}"
     )]
