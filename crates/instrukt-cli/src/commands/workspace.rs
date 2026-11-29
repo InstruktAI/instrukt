@@ -279,7 +279,7 @@ fn status(clean: bool) -> ExitCode {
 
 fn render_inspection(out: &mut Output, inspection: &Inspection) -> anyhow::Result<bool> {
     out.line(&format!("path: {}", inspection.workspace.path.display()))?;
-    out.line(".meta.yaml:")?;
+    out.line(&format!("{}:", workspace::METADATA_FILE))?;
     out.text(&serde_yaml_ng::to_string(&inspection.workspace.metadata)?)?;
     out.line("files:")?;
     for entry in &inspection.files {

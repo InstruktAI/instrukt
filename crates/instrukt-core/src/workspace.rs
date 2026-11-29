@@ -9,8 +9,8 @@ use std::path::PathBuf;
 pub use _model::{Init, Metadata, Repository, Scope, Status, StatusFilter, Tag, Update};
 pub use _recovery::Removal;
 pub use _store::{
-    Change, Diagnostic, FileEntry, FileKind, Inspection, Listing, Mutation, Transition, Workspace,
-    Workspaces, resolve_scope,
+    Change, Diagnostic, FileEntry, FileKind, Inspection, Listing, METADATA_FILE, Mutation,
+    Transition, Workspace, Workspaces, resolve_scope,
 };
 
 #[derive(Debug, thiserror::Error)]
