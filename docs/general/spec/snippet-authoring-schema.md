@@ -107,8 +107,7 @@ What each rendering carries — the global agent files, `instrukt docs get
 
 Company-owned knowledge follows the ordinary project position above: taxonomy,
 path-derived identities, its index and optional schema. There is no separate
-company snippet or index grammar. The position model does not select a
-published skill's body (`general/policy/referencing-doc-snippets`).
+company snippet or index grammar.
 <!-- /planned:domain-skill-publication -->
 ### `schema.yaml` and section shape
 
