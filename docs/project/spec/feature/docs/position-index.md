@@ -135,6 +135,7 @@ A notice is reported with its file and code and never fails the run.
 
 ## Use cases
 
+<!-- planned-change:domain-skill-publication -->
 ### UC-PI1: A publisher learns what their index cannot say before publishing
 
 ```gherkin
@@ -146,6 +147,20 @@ And a domain's index without a description is reported
 And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it
 And the run reports failure while any of these remains
 ```
+<!-- change:domain-skill-publication -->
+### UC-PI1: A publisher learns what their index cannot say before publishing
+
+```gherkin
+Given a developer has written the index of a position they publish in a project or company repository
+When they validate the project's documentation
+Then every key the position does not allow, every id that names no delivered snippet, every malformed provider name, and every unrecognized compression scope is reported with the index and the offending value
+And an id of another position is reported, whichever position's index names it, `general`'s included
+And a domain's index without a description is reported
+And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it
+And an index outside every position root is reported with its path
+And the run reports failure while any of these remains
+```
+<!-- /planned-change:domain-skill-publication -->
 
 ### UC-PI2: A publisher is told a domain has no index
 
@@ -168,17 +183,7 @@ When they validate the project's documentation
 Then that index is reported as sitting at no position's root
 ```
 <!-- change:domain-skill-publication -->
-### UC-PI3: An operator validating a company repository receives ordinary project-index findings
-
-```gherkin
-Given an operator's clone of a company's repository whose knowledge is selected by its ordinary project index
-And that index holds a key the project position does not allow
-When they validate the repository's documentation
-Then the project index and the offending key are reported and the run fails
-Given that company repository holds an index outside every position's root
-When they validate the repository's documentation
-Then that index is reported as sitting at no position's root and the run fails
-```
+### UC-PI3
 <!-- /planned-change:domain-skill-publication -->
 
 ## Known caveats
