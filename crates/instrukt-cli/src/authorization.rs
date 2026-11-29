@@ -28,9 +28,10 @@ pub fn caller(ctx: &Ctx) -> anyhow::Result<Option<Recorded>> {
 /// that role's grants.
 pub fn caller_identity(ctx: &Ctx) -> anyhow::Result<(Option<SessionRef>, Option<Recorded>)> {
     let inspection = ctx.home.for_inspection();
-    let config = Configuration::load_global(&inspection)?;
     let env = wiring::environment(ctx)?;
-    let Some(session) = config.caller(&env)? else {
+    let config = Configuration::load_global(&inspection)?;
+    let session = config.caller(&env)?;
+    let Some(session) = session else {
         return Ok((None, None));
     };
     let assignment = instrukt_runner::assignments::resolve(
@@ -41,7 +42,8 @@ pub fn caller_identity(ctx: &Ctx) -> anyhow::Result<(Option<SessionRef>, Option<
     )?;
     let recorded = assignment
         .map(|assignment| {
-            let grants = Agents::load(&inspection)?.capabilities(assignment.role.as_str())?;
+            let agents = Agents::load(&inspection)?;
+            let grants = agents.capabilities(assignment.role.as_str())?;
             Ok::<_, anyhow::Error>((assignment, grants))
         })
         .transpose()?;
@@ -68,7 +70,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "todo",
             "create" | "update" | "freeze" | "unfreeze" | "remove" | "reactivate",
         ] => TodoWrite,
-        ["company", "reply"] => CompanyReply,
+        ["company", "reply" | "status"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show"] => HistoryRead,
         ["history", "extract"] => HistoryRead,

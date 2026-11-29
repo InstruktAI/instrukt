@@ -1,39 +1,62 @@
 ---
-description: Company containers — on a Linux host each company runs in one long-running container of its own, with T3 and the agent tools inside; its agents reach no other company and nothing of the host, its state lives in its folder on the host and survives the container, it is signed in once, its tools take each release that passed instrukt's nightly check automatically and without a new image, shared defaults reach every company, no credential that opens its environment is kept in a log, and its irreplaceable state can be exported while it runs and imported on a prepared host.
+description: Two-tier company hosting — Tier-1 shared-host onboarding with per-company BYOS account isolation through chat connectors, and Tier-2 isolated Linux containers with self-contained host-folder state, export/import portability, and authenticated operator plus optional technical company-owner dual access.
 ---
-
 # Company Containers — Spec
 
 ## What it is
 
-A host runs several companies. Each company runs in one container of its
-own, and every agent session that works for that company runs there and
-nowhere else: its conversations
-(`project/instrukt/spec/feature/company/conversations`) and the procedures
-that run in its home
-(`project/instrukt/spec/feature/runner/procedure-standing-agent`). T3 is the
-runtime inside the container. The container is long-running and holds no
-state of its own: the company's state lives in the company's folder on the
-host.
+Companies onboard and grow along a **two-tier hosting ladder**, strictly
+independent of any specific agent runtime
+(`project/instrukt/spec/feature/runtime/adapter`):
+
+- **Tier 1 (shared host):** Day-1 onboarding on the operator's host as a
+  company home (`project/instrukt/spec/feature/configuration/company-homes`).
+  The company brings its own model subscription (BYOS) through the selected
+  runtime's optional multi-account provider isolation capability, selected via
+  the home's `profiles` setting. Company members interact exclusively through
+  declared business chat connectors
+  (`project/instrukt/spec/feature/company/conversations`).
+- **Tier 2 (isolated container):** When a company requires hard OS and
+  filesystem confinement, portable export/import, or direct runtime access for
+  a technical company owner, it runs in one long-running Linux container of its
+  own. Every agent session for that company — its conversations and the
+  procedures running in its home
+  (`project/instrukt/spec/feature/runner/procedure-standing-agent`) — runs
+  inside that container and nowhere else. The container holds no state of its
+  own: all irreplaceable company state lives in the company's folder on the
+  host.
 
 A **company's folder** is the one folder on the host, under the operator's
 `~/.instrukt`, that holds all of one company's state. The company's home
 (`project/instrukt/spec/feature/configuration/company-homes`) is part of it;
-how the rest is laid out beside the home is the architecture's.
+how the rest is laid out beside the home belongs to architecture.
 
-Three kinds of people are involved. The company's **members** talk to its
-agent. The **operator** runs the host and sets companies up on it. **Another company** on the same host is kept apart from this one.
+Four kinds of people are involved: the company's **members** who talk to its
+agent in business chat; the **operator** who runs the host and sets companies
+up on it; an optional **technical company owner / administrator** who may
+directly inspect and steer their Tier-2 company's agents; and **another
+company** on the same host, kept apart from this one at Tier 2.
 
 ## Canonical fields
 
-### The container
+### Two-tier hosting growth ladder
+
+| Dimension | Tier 1 (shared host) | Tier 2 (isolated container) |
+| --- | --- | --- |
+| Placement | Company home folder on the operator's host (`project/instrukt/spec/feature/configuration/company-homes`). | One dedicated long-running Linux container per company on a Linux host. |
+| Model subscription (BYOS) | Isolated per-company provider accounts via the runtime's optional multi-account provider isolation capability (`project/instrukt/spec/feature/runtime/adapter`), bound by the company home's `profiles`. | Dedicated agent program login stored inside the company's own host folder; never shared with the operator or other companies. |
+| OS and filesystem isolation | Folder separation only under one OS user (no OS confinement between companies). | Hard OS and filesystem boundary: the company's agents reach no other company and nothing of the host (`sdlc/policy/security-awareness`). |
+| Surfaces and access | Business chat connectors (`project/instrukt/spec/feature/company/conversations`) only. | Business chat connectors, plus **dual runtime access** via the runtime's optional remote peer-linking capability: operator visibility from the host runtime, and optional direct steering/mobile access for a technical company owner under their own client account. |
+| Portability | Git repository plus company home files. | Consistent online export and prepared-host import of the company's irreplaceable folder state. |
+
+### The Tier-2 container
 
 | Fact | Contract |
 | --- | --- |
 | Host | A Linux computer. A Mac runs the same container for testing and is no host. |
-| One per company | A company has one container on a host, and a container serves one company. Two companies never share a container, its runtime or its agent program's login (`sdlc/policy/security-awareness`: isolate components so a compromise in one cannot reach others). |
+| One per company | A company has one container on a host, and a container serves one company. Two companies never share a container, its runtime, or its agent program's login (`sdlc/policy/security-awareness`: isolate components so a compromise in one cannot reach others). |
 | Long-running | The container runs until the operator stops it, and starts again with the host. A session in it keeps its conversation across a restart under `project/instrukt/spec/feature/runner/session-continuity`. |
-| What runs in it | T3 and the agent programs it starts, for this company only. |
+| What runs in it | The selected runtime and the agent programs it starts, for this company only. |
 | The image | Lean: it carries nothing of any company, and the agent tools are not part of it. |
 
 ### What a company's container reaches
@@ -43,20 +66,46 @@ agent. The **operator** runs the host and sets companies up on it. **Another com
   company's projects. Each has one location that holds on the host and in the
   container alike, so a document or procedure that names the company's home or
   its projects names one path, valid wherever it is read.
-- The services the company is connected to: the channels its connectors
-  speak to, the MCP servers it declares
-  (`project/instrukt/spec/feature/runner/mcp-access`), the agent program's
-  provider and the shared services of the host the company uses.
+- The services the company is connected to: the channels its connectors speak
+  to, the MCP servers it declares (`project/instrukt/spec/feature/runner/mcp-access`),
+  the agent program's provider, and the shared services of the host the company
+  uses.
 - Nothing else of the host: no other company's folder, no file of the
   operator's, no state database or secrets file that holds another company's
-  values, and no way to start, stop or change another container or the host
+  values, and no way to start, stop, or change another container or the host
   (`sdlc/policy/security-awareness`: isolate components so a compromise in one
   cannot reach others).
 
-Every behaviour the company context and the runner specify for a company
-holds the same in its container: who is answered, the answer posted back,
-whose login a call carries (`project/instrukt/spec/domain/company`,
+Every behavior the company context and the runner specify for a company holds
+the same in its container: who is answered, the answer posted back, and whose
+login a call carries (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/runner/mcp-access`).
+
+### Operator and technical company-owner dual access
+
+When the selected runtime declares the optional remote peer-linking capability
+(`project/instrukt/spec/feature/runtime/adapter`), a Tier-2 container supports
+two independent access paths while enforcing defense-in-depth network and
+authentication isolation (`sdlc/policy/security-awareness`):
+
+- **Per-container endpoint authentication and egress isolation:** Every
+  published Tier-2 container runtime port requires per-container authentication
+  (never relying on network reachability alone, with credentials kept out of
+  logs and diagnostics). Container egress is blocked from reaching host-bound
+  runtime ports and sibling containers' published endpoints, so an agent or
+  account inside one company's container cannot reach another company's runtime
+  or the host's runtime.
+- **Operator access:** The operator links the container's runtime into their
+  own host runtime over a private host-local or operator-managed private
+  network boundary restricted to authorized operator peers.
+- **Optional technical company-owner access:** A technical company
+  administrator may link their own personal client account directly to their
+  company's container to inspect sessions, steer agents, and receive mobile
+  notifications. That link grants reach only inside their own company's
+  container and never exposes the operator's host or any other company.
+
+How each concrete runtime realizes these two links belongs to that runtime's
+adapter specification.
 
 ### Where a company's state lives
 
@@ -70,9 +119,9 @@ recomputation is persisted and survives restarts).
 | --- | --- |
 | The company's home: settings, secrets, documents | Yes |
 | The company's projects | Yes |
-| The installed tools: T3 and the agent programs, each at the version it was updated to | Yes |
-| T3's data: projects, threads, its own server keys | Yes |
-| The agent program's login, its settings and its transcripts | Yes |
+| The installed tools: the selected runtime and the agent programs, each at the version it was updated to | Yes |
+| The runtime's data: projects, threads, server keys | Yes |
+| The agent program's login, its settings, and its transcripts | Yes |
 | Caches the tools rebuild | Not required |
 
 A company's state never lies in another company's folder, and no folder holds
@@ -84,22 +133,21 @@ secret access to the component that needs it).
 The operator signs a company's agent program in once, from the host, with the
 account the company's agent uses. The holder of that account approves the
 sign-in in a browser on any device, a phone included, and hands back the code
-the browser shows. Nothing from outside the host has to reach the container
-for it. The login lands in the company's folder and is renewed by the agent
-program itself; it survives restarts and recreation until the account holder
-or the operator ends it (`sdlc/policy/state-storage`: state whose loss forces
-more than cheap local recomputation is persisted and survives restarts). A
-wrong code leaves the sign-in waiting for the right one. A sign-in that ends
-unfinished, cancelled or expired, leaves no login and nothing waiting.
+the browser shows. Nothing from outside the host has to reach the container for
+it. The login lands in the company's folder and is renewed by the agent program
+itself; it survives restarts and recreation until the account holder or the
+operator ends it (`sdlc/policy/state-storage`). A wrong code leaves the sign-in
+waiting for the right one. A sign-in that ends unfinished, cancelled, or
+expired leaves no login and nothing waiting.
 
 ### Tools and their releases
 
-The tools in a company's container are installed into the company's folder,
-not into the image. Each tool takes its newest release that has passed
-instrukt's nightly check against that tool, automatically: once a release has
-passed, it reaches every company's container without anyone acting for one
+The tools in a company's container are installed into the company's folder, not
+into the image. Each tool takes its newest release that has passed instrukt's
+nightly compatibility check against that tool, automatically: once a release
+has passed, it reaches every company's container without anyone acting for one
 company, without the image being rebuilt, without a version set by hand, and
-without touching a company's logins, threads or projects. A release that fails
+without touching a company's logins, threads, or projects. A release that fails
 the check is not taken, and the failure is reported as an anomaly through
 `project/instrukt/spec/feature/runner/anomaly-notification`; every company
 keeps the release it runs meanwhile.
@@ -107,9 +155,9 @@ keeps the release it runs meanwhile.
 ### Shared defaults
 
 The operator maintains one source of defaults for every company's tools, for
-example that no conversation is compacted automatically after it has been
-idle. It applies to every company's container, and a change to it reaches
-every company from that one source.
+example that no conversation is compacted automatically after it has been idle.
+It applies to every company's container, and a change to it reaches every
+company from that one source.
 
 ### Credentials that open an environment
 
@@ -120,18 +168,18 @@ enter logs).
 
 ### Export and import
 
-- instrukt exports a company's irreplaceable state as one consistent copy
-  while the company keeps running: its settings and secrets, its
-  conversations, its agent's sessions with their history and the logins kept
-  for it. A database in it is copied consistently even while it is being
-  written to. What a repository governs, the company's own documents and every
-  checkout under its projects, and what can be installed again, the agent
-  tools, are not in the copy.
-- Work in a checkout that is not committed and pushed is in no copy; the
-  export names every such checkout in its output.
-- instrukt imports such a copy on a host where the operator's prerequisites
-  for companies are in place. The company then starts and works, with its
-  conversations, sessions and logins as they were when the copy was taken, and
+- instrukt exports a company's irreplaceable state as one consistent copy while
+  the company keeps running: its settings and secrets, its conversations, its
+  agent's sessions with their history, and the logins kept for it. A database in
+  it is copied consistently even while it is being written to. What a
+  repository governs (the company's own documents and every checkout under its
+  projects) and what can be installed again (the agent tools) are not in the
+  copy.
+- Work in a checkout that is not committed and pushed is in no copy; the export
+  names every such checkout in its output.
+- instrukt imports such a copy on a host where the operator's prerequisites for
+  companies are in place. The company then starts and works, with its
+  conversations, sessions, and logins as they were when the copy was taken, and
   no other company is touched. Its documents and projects come from their
   repositories and its tools are installed again.
 
@@ -230,26 +278,27 @@ And no other company on the host changed
 
 ## Known caveats
 
-- Inside its container a company's team agent is not confined further: it
-  can read, change or erase anything of its own company's that the container
-  holds, the company's secrets file and its login included. Importing its
-  last export brings back what that copy holds and what the repositories
-  hold; anything newer, and work in a checkout that was not committed and
-  pushed, is lost.
+- Inside its container a company's team agent is not confined further: it can
+  read, change, or erase anything of its own company's that the container
+  holds, the company's secrets file and its login included. Importing its last
+  export brings back what that copy holds and what the repositories hold;
+  anything newer, and work in a checkout that was not committed and pushed, is
+  lost.
 - A company's container is not confinement enough for an agent that answers
   people outside the company, and this feature delivers no such agent.
 - A Mac is for testing the container, not for hosting companies.
-- A company whose container is stopped receives no messages; a message
-  written meanwhile is received when the container runs again only as far as
-  its connector's provider still offers it
+- A company whose container is stopped receives no messages; a message written
+  meanwhile is received when the container runs again only as far as its
+  connector's provider still offers it
   (`project/instrukt/spec/feature/company/conversations`).
 
 ## See Also
 
-- [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/domain/company](../../domain/company.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
 - [project/instrukt/spec/feature/configuration/company-homes](../configuration/company-homes.md)
 - [project/instrukt/spec/feature/company/conversations](conversations.md)
 - [project/instrukt/spec/feature/runner/mcp-access](../runner/mcp-access.md)
 - [project/instrukt/spec/feature/runner/module-installation](../runner/module-installation.md)
 - [project/instrukt/spec/feature/runner/anomaly-notification](../runner/anomaly-notification.md)
-- [project/instrukt/spec/feature/runner/t3-contract](../runner/t3-contract.md)

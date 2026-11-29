@@ -170,9 +170,10 @@ text, calls a model or judges whether a unit means what its source means.
    (`project/instrukt/spec/domain/docs`).
 
 **Configured agent runtime**
-:  An agent runtime the runtime `runner.runtime` selects reports as configured
-   and enabled — for T3, an enabled provider instance — with the home that
-   instance runs with.
+:  An agent runtime the selected runtime adapter reports as configured and
+   enabled through its optional configured-agent-runtimes capability
+   (`project/instrukt/spec/feature/runtime/adapter`), with the instruction home
+   directory that instance runs with.
 
 **Global agent file**
 :  The user-scope instruction file of a configured agent runtime, in the home
@@ -343,10 +344,10 @@ text, calls a model or judges whether a unit means what its source means.
   runtime choice, its migration operation, and the configuration schema type
   the editor schema of `instrukt.yaml` is generated from, as customer);
   for `instrukt status` only, repository (hook-section state, as customer);
-  runner (the configured agent runtimes and their homes read through the
-  selected runtime's adapter, and runner's local-only, lock-free home backup
-  standing query, each behind an interface core declares and the CLI wires, as
-  customer).
+  runtime (the configured agent runtimes and their homes read through the
+  selected runtime's adapter, behind an interface core declares and the CLI
+  wires, as customer); runner (the local-only, lock-free home backup standing
+  query, behind an interface core declares and the CLI wires, as customer).
 - **Implementation roots** — `crates/instrukt-core/` (publication);
   `crates/instrukt-cli/` (command surface).
 
@@ -737,13 +738,15 @@ This context emits no events.
 - **work (evaluation report)** — Customer / Supplier. Publication supplies the
   projects a home publishes and their checkout paths from its existing state,
   read by the evaluation report (`project/instrukt/spec/feature/work/eval-report`).
+- **runtime** — Customer / Supplier. The selected runtime's adapter supplies
+  the configured agent runtimes and their homes the global agent files are
+  written for, through an interface core declares and the CLI wires
+  (`project/instrukt/spec/domain/runtime`).
 - **runner** — Customer / Supplier, both ways. Publication supplies project
   checkout paths beside published commits in its existing state
-  (`project/instrukt/spec/domain/runner`); the selected runtime's adapter
-  supplies the configured agent runtimes and their homes the global agent
-  files are written for, and runner supplies the local-only, lock-free home
-  backup standing query rendered verbatim by `instrukt status`, each through
-  an interface core declares and the CLI wires
+  (`project/instrukt/spec/domain/runner`); runner supplies the local-only,
+  lock-free home backup standing query rendered verbatim by `instrukt status`,
+  through an interface core declares and the CLI wires
   (`project/instrukt/spec/feature/publication/instrukt-status`).
 - **Workflow** — Customer / Supplier. Publication supplies definitions, roles,
   actions and templates from `docs/domain/<x>/workflow/` to
