@@ -22,7 +22,6 @@ pub use _t3_conversations::{
 /// Static declaration for the compiled T3 runtime adapter, installed at CLI startup.
 pub static T3_DECLARATION: RuntimeDeclaration = RuntimeDeclaration {
     name: "t3",
-    archives_threads: true,
     purges_threads: true,
     worktree_create: true,
     worktree_attach: true,

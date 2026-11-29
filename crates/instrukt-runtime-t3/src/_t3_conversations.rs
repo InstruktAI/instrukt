@@ -1,5 +1,5 @@
 //! Non-live read-only projection batches from T3's SQLite state:
-//! strictly isolated behind optional `ColdTextSource` (`history`) and `Archive` (`thread-retention`).
+//! strictly isolated behind optional `ColdTextSource` (`history`) and `Purge` (`thread-retention`).
 //! Zero live operational paths call into this module.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,9 +10,7 @@ use std::time::Duration;
 use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, RunId, SessionId};
-use instrukt_core::state_db::rusqlite::{
-    Connection, OpenFlags, OptionalExtension, params, types::ValueRef,
-};
+use instrukt_core::state_db::rusqlite::{Connection, OpenFlags, params, types::ValueRef};
 use instrukt_runtime::cold_text::{
     Authorship, ColdTextSource, CompleteDialogue, ConversationOwnRecord, ConversationText,
     DialogueRevision, MessageProvenance, MessageText, Role, SourceError, SourceIncarnation,
@@ -99,58 +97,6 @@ fn source_error(detail: &'static str) -> SourceError {
     SourceError::Shape(detail)
 }
 
-const NO_UNENDED_RUN: &str = "NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs \
-     WHERE thread_id=?1 AND (status IS NULL OR status NOT IN \
-     ('completed','failed','interrupted','cancelled','rolled_back')))";
-
-/// What thread retention reads of a listed thread from its projection row.
-pub(crate) struct RetentionRow {
-    pub pinned: bool,
-    pub opened_at: Result<Option<jiff::Timestamp>, ()>,
-}
-
-/// The projection rows of `threads`, by thread id: their pin and latest opening
-/// (`opens.openedAt`, epoch milliseconds). A thread without a row is absent.
-pub(crate) fn retention_rows(
-    home: &Home,
-    env: &Env,
-    threads: &[&str],
-) -> Result<BTreeMap<String, RetentionRow>, SourceError> {
-    let location = T3Home::discover(home, env);
-    let path = location.database();
-    validate(&path, &location, &[Projection::Threads])?;
-    let db = open(&path)?;
-    let ids = serde_json::to_string(threads)?;
-    let mut statement = db.prepare(
-        "SELECT thread_id,payload_json FROM orchestration_v2_projection_threads \
-         WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    )?;
-    let rows = statement
-        .query_map(params![ids], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, payload)| {
-            let payload = payload
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .filter(|payload| payload["id"] == id.as_str());
-            let row = match payload {
-                Some(payload) => RetentionRow {
-                    pinned: !payload["pinnedAt"].is_null(),
-                    opened_at: opened_at(&payload),
-                },
-                None => RetentionRow {
-                    pinned: true,
-                    opened_at: Err(()),
-                },
-            };
-            (id, row)
-        })
-        .collect())
-}
-
 pub(crate) fn opened_at(payload: &Value) -> Result<Option<jiff::Timestamp>, ()> {
     let opens = &payload["opens"];
     if opens.is_null() {
@@ -164,102 +110,6 @@ pub(crate) fn opened_at(payload: &Value) -> Result<Option<jiff::Timestamp>, ()> 
     jiff::Timestamp::from_millisecond(millis)
         .map(Some)
         .map_err(|_| ())
-}
-
-const ARCHIVE_READ: &[(&str, &[(&str, &str)])] = &[
-    (
-        "orchestration_v2_projection_threads",
-        &[
-            ("thread_id", "TEXT"),
-            ("payload_json", "TEXT"),
-            ("updated_at", "TEXT"),
-            ("archived_at", "TEXT"),
-            ("deleted_at", "TEXT"),
-        ],
-    ),
-    (
-        "orchestration_v2_projection_runs",
-        &[("thread_id", "TEXT"), ("status", "TEXT")],
-    ),
-    (
-        "orchestration_v2_projection_runtime_requests",
-        &[("thread_id", "TEXT"), ("status", "TEXT")],
-    ),
-    (
-        "orchestration_v2_projection_subagents",
-        &[("thread_id", "TEXT"), ("status", "TEXT")],
-    ),
-];
-
-/// Whether `thread` still stands as it was observed for archiving, at `now`.
-pub(crate) fn archive_holds(
-    home: &Home,
-    env: &Env,
-    thread: &str,
-    latest_activity: jiff::Timestamp,
-    now: jiff::Timestamp,
-) -> Result<bool, SourceError> {
-    let db = open(&T3Home::discover(home, env).database())?;
-    for (table, required) in ARCHIVE_READ {
-        let found = columns(&db, table)?;
-        if required
-            .iter()
-            .any(|(name, kind)| found.get(*name).map(String::as_str) != Some(*kind))
-        {
-            return Err(source_error(
-                "required projection column or type is incompatible",
-            ));
-        }
-    }
-    let row: Option<(String, String, bool)> = db
-        .query_row(
-            &format!(
-                "SELECT payload_json,updated_at,{NO_UNENDED_RUN} \
-                AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests \
-                       WHERE thread_id=?1 AND status='pending') \
-                AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents \
-                       WHERE thread_id=?1 AND (status IS NULL OR status NOT IN \
-                       ('completed','failed','interrupted','cancelled','idle'))) \
-             FROM orchestration_v2_projection_threads \
-             WHERE thread_id=?1 AND archived_at IS NULL AND deleted_at IS NULL"
-            ),
-            params![thread],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((payload, updated_at, quiet)) = row else {
-        return Ok(false);
-    };
-    let payload: Value = serde_json::from_str(&payload)?;
-    let instant = |value: &Value| {
-        value
-            .as_str()
-            .and_then(|text| text.parse::<jiff::Timestamp>().ok())
-    };
-    let not_after = |at: Option<jiff::Timestamp>| at.is_some_and(|at| at <= latest_activity);
-    Ok(quiet
-        && payload["id"] == thread
-        && payload["settledOverride"] == "settled"
-        && instant(&payload["settledAt"]).is_some()
-        && payload["pinnedAt"].is_null()
-        && (payload["snoozedUntil"].is_null()
-            || instant(&payload["snoozedUntil"]).is_some_and(|until| until <= now))
-        && not_after(updated_at.parse().ok())
-        && opened_at(&payload).is_ok_and(|opened| opened.is_none_or(|at| at <= latest_activity)))
-}
-
-/// Whether `thread`'s projection row shows it archived.
-pub(crate) fn archived(home: &Home, env: &Env, thread: &str) -> Result<bool, SourceError> {
-    let db = open(&T3Home::discover(home, env).database())?;
-    Ok(db
-        .query_row(
-            "SELECT archived_at IS NOT NULL FROM orchestration_v2_projection_threads \
-             WHERE thread_id=?1",
-            params![thread],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false))
 }
 
 pub(crate) fn open(path: &Path) -> Result<Connection, SourceError> {

@@ -4,7 +4,6 @@
 #![allow(clippy::unwrap_used, reason = "isolated CLI setup")]
 
 use crate::common::redis::RedisServer;
-use crate::common::t3_readiness;
 use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::workflow::Crew;
@@ -187,7 +186,6 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
         RECENTLY,
     );
     crew.project.env.run(&root, ["tick"]).success();
-    assert!(t3_readiness::archived(&crew.project.env).is_empty());
     let mut listed = t3.listed(&root);
     listed.sort();
     let mut kept = vec![standing, open, creator, plain, pinned, recent];

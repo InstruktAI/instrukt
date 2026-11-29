@@ -101,20 +101,19 @@ pub fn availability(runtime: &RuntimeDeclaration, features: &[Feature]) -> Optio
 mod tests {
     use super::*;
     #[test]
-    fn retention_requires_guarded_purge_without_inheriting_archive_permission() {
+    fn retention_requires_guarded_purge_capability() {
         crate::config::_runtime::install_fixture();
-        let archive = crate::config::_runtime::runtime_declaration("t3").unwrap();
+        let runtime = crate::config::_runtime::runtime_declaration("t3").unwrap();
         assert_eq!(
-            availability(archive, &[Feature::ThreadRetention]),
+            availability(runtime, &[Feature::ThreadRetention]),
             Some(Unavailable::MissingCapabilities {
                 runtime: "t3".into(),
                 capabilities: vec!["guarded thread purge"]
             })
         );
         let purge = RuntimeDeclaration {
-            archives_threads: false,
             purges_threads: true,
-            ..*archive
+            ..*runtime
         };
         assert_eq!(availability(&purge, &[Feature::ThreadRetention]), None);
     }

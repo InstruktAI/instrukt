@@ -545,7 +545,6 @@ mod tests {
     fn install_test_runtime() {
         static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
             name: "t3",
-            archives_threads: true,
             purges_threads: false,
             worktree_create: true,
             worktree_attach: true,
