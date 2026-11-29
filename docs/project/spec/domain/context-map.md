@@ -65,6 +65,24 @@ is on there; it adds no module, switch or connection.
 
 ### Context relationships
 
+<!-- planned:cold-history-and-thread-purge -->
+Cold dialogue and retention extend the existing relationships. Runtime supplies
+neutral cold-source evidence and guarded purge/reconciliation to runner;
+company supplies dialogue membership and a hosted-home catalog through
+runner-declared, CLI-wired interfaces; work supplies protected native-session
+identities; configuration supplies destructive-retention admission. Runner
+owns history capture, maintenance requests and retention intents in separate
+owner-local stores. Their composition is
+`project/instrukt/design/architecture/overview`; each participant's decisions
+remain in its domain spec under `sdlc/policy/domain-ownership`.
+
+The independent behavioral extractor supplies completion through the
+runner-declared pre-deletion query. This is an explicit extension seam, not
+an activity-store read by runner, a new bounded context or a reverse crate
+dependency. Its collector and evaluation consumers are outside the retention
+implementation.
+<!-- /planned:cold-history-and-thread-purge -->
+
 Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
 not permission for an upstream module to depend on its consumer.

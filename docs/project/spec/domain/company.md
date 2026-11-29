@@ -32,6 +32,35 @@ person.
 
 ## Canonical fields
 
+<!-- planned:cold-history-and-thread-purge -->
+### Cold-dialogue membership and hosted stores
+
+Company publishes a read-only cold-dialogue membership snapshot through a
+runner-declared interface implemented here and wired by the CLI. It identifies
+the exact company home and native session/input identities bound to addressed
+human requests, including retained conversation generations, with a membership
+revision. It distinguishes confirmed membership, confirmed non-membership and
+unavailable evidence. A retired generation does not lose its membership merely
+because the current binding moved. The answer carries no surrounding channel
+history or authority to interpret runtime message provenance.
+
+The host catalog publishes hosted company identities and their confined
+Instrukt home locations through the same composition boundary. It uses the
+hosting and company-home contracts, not filesystem searches for arbitrary
+database files. Each isolated environment's state location belongs to that
+company's persistent host folder and moves with it under
+`project/instrukt/spec/feature/company/company-containers`. Runner owns the
+history files within that location and the read-only attributed host search
+under `project/instrukt/spec/feature/runner/history`; the catalog grants no
+host-side migration or mutation.
+
+Company membership selects which bound runtime dialogue history can admit;
+it neither selects a retention inventory nor redefines native project
+discovery. Company consumers obtain these facts through this published
+snapshot, rather than opening conversation tables. This boundary follows
+`sdlc/policy/domain-ownership`.
+<!-- /planned:cold-history-and-thread-purge -->
+
 ### Aggregates
 
 #### Conversation binding
