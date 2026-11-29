@@ -80,11 +80,15 @@ pub struct Listing {
 pub enum Change {
     Init(Init),
     Update(Update),
+    Remove,
+    Restore,
 }
 pub enum Transition {
     Created(Inspection),
     Joined(Inspection),
     Updated(Inspection),
+    Removed(super::Removal),
+    Restored(Inspection),
 }
 pub struct Mutation {
     pub transition: Transition,
@@ -141,6 +145,14 @@ impl<'a> Workspaces<'a> {
 
     pub fn show(&self, slug: &WorkspaceSlug) -> Result<Inspection, Error> {
         let workspace = self.entry(slug)?;
+        self.inspect_at(workspace, &self.live_relative(slug))
+    }
+
+    pub(super) fn inspect_at(
+        &self,
+        workspace: Workspace,
+        root_relative: &Path,
+    ) -> Result<Inspection, Error> {
         let mut files = Vec::new();
         let mut diagnostics = Vec::new();
         for entry in walkdir::WalkDir::new(&workspace.path)
@@ -166,7 +178,7 @@ impl<'a> Workspaces<'a> {
                 });
                 FileKind::UnsafeLink
             } else {
-                self.path(&self.live_relative(slug).join(&relative))?;
+                self.path(&root_relative.join(&relative))?;
                 if entry.file_type().is_dir() {
                     FileKind::Directory
                 } else if entry.file_type().is_file() {
@@ -243,13 +255,17 @@ impl<'a> Workspaces<'a> {
         }
         let lock = fsx::confined(&self.home.state_dir(), Path::new(WORKSPACE_LOCK_FILE_NAME))?;
         let _guard = fsx::LockGuard::acquire(&lock, LOCK_WAIT)?;
+        let diagnostics = super::_recovery::expire(self, now)
+            .map_err(|error| Error::Maintenance(Box::new(error)))?;
         let transition = match change {
             Change::Init(input) => self.init(slug, input, now)?,
             Change::Update(input) => self.update(slug, input, now)?,
+            Change::Remove => super::_recovery::remove(self, slug, now)?,
+            Change::Restore => super::_recovery::restore(self, slug, now)?,
         };
         Ok(Mutation {
             transition,
-            diagnostics: Vec::new(),
+            diagnostics,
         })
     }
 
