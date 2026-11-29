@@ -212,8 +212,9 @@ The company-home source contract supplies the prepared company-owned overview
 as embedded read-only authored data
 (`project/instrukt/spec/feature/configuration/company-homes`).
 Repository consumes that source for new-home generation and publication selects
-it under the ordinary project model. It is distinct from publication's shared
-company-base source and creates no third company layer. Existing company corpus
+it under the ordinary project model for the new home's project-only local
+knowledge. It is distinct from the compiler's company-base skill input; shared
+base instructions are not seeded into a local baseline. Existing company corpus
 conversion is not a generation operation.
 
 ### Shipped skill values and committed metadata
