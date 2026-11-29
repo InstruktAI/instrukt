@@ -298,6 +298,7 @@ formats, for the company plugin it renders into a company's repository
 | configuration → docs | Customer / Supplier | Read-only shipped skill values for declared-key validation/substitution |
 | configuration → publication | Customer / Supplier | Committed identity/catalog metadata without local configuration |
 | docs → publication | Customer / Supplier | Ordinary source model and standalone admitted selection/structured slots |
+| publication → docs | Customer / Supplier | Read-only committed-company/release-base source capture for explicit local discovery/prose queries |
 | publication → company | Customer / Supplier | Ordinary knowledge-source classification; company owns admission |
 | publication → repository, workflow | Customer / Supplier | Entrypoint-only operation for generation and parent-tree reproduction |
 | publication → external skill clients | Conformist | Agent Skills main/references and Claude root catalog entry |

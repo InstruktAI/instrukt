@@ -563,8 +563,35 @@ and configuration's committed identity; it is no general template engine.
 
 The final assembler emits Navigation once with actual identity/location data.
 It emits Notation once before the first actual unit only when the assembled
-output contains a unit. Local entrypoints use actual source/retrieval locations;
-skills use their packaged map. Output adapters borrow no unavailable destination.
+output contains a unit. Skills use their packaged map. Local company
+entrypoints use the local reading-address map below. Output adapters borrow
+no unavailable destination.
+
+#### Local company reading addresses
+
+Publication exposes a read-only company-source capture operation independently
+of rendering or home publication. It captures the current company's committed
+HEAD, identity, ordinary project index/schema/sources and the running binary's
+CompanyBaseSource through the existing source-view reader. It supplies that
+snapshot as ordinary docs-owned values; docs owns discovery, prerequisite
+resolution and prose reads
+(`project/instrukt/spec/domain/docs`).
+
+Every carried company identity has a local reading address through docs'
+explicit company-source mode. On-demand listed/triggered documents and each
+compressed source's full prose use that address, including the release-base
+maintenance document and its prerequisite. The address carries the canonical
+ID and the existing source bundle digest; prerequisite reads retain the same
+source context. No address assumes a source file in the company checkout or
+a CI skill output. Inlined prose remains already loaded.
+
+The entrypoint assembler supplies these actual query addresses to the common
+authored Navigation region, listing/triggered rows and compressed-source prose
+pointers. It neither inlines on-demand maintenance to hide an absent address
+nor publishes/extracts the base into a mutable home. The capture operation
+creates no claim/index entry, writes no file and performs no full validation
+inside the release-source loading query. Shared docs-owned admission remains
+the consumer verdict for the captured body.
 
 #### Plan, compare and apply
 
@@ -861,7 +888,10 @@ What each reader does with a finding:
 Company project sources use the normal copying, index-patching, discovery and
 retrieval contracts. The embedded base remains a release input for company
 composition; it is not another project publication or a replacement of a local
-domain claim. Structural validation has no company bypass.
+domain claim. Ordinary published reads keep that source. The explicit company
+source-read mode additionally supplies the complete local reading graph from
+the company checkout and binary, through docs' existing reader. Structural
+validation has no company bypass.
 
 Company entrypoints and skills share the admitted source model and selection.
 Their adapters retain distinct contracts: entrypoints enforce the committed
