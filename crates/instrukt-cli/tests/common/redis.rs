@@ -1,4 +1,4 @@
-//! Real, disposable Redis. Port zero disables TCP; only this test owns the socket.
+//! Real, disposable Redis on a test-owned Unix socket or loopback TCP port.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +11,7 @@ pub struct RedisServer {
     child: Child,
     dir: TempDir,
     home: PathBuf,
+    port: Option<u16>,
 }
 
 impl RedisServer {
@@ -28,6 +29,28 @@ impl RedisServer {
             child,
             dir,
             home: env.home().to_path_buf(),
+            port: None,
+        }
+    }
+
+    /// A real operator bus bound only to an ephemeral loopback TCP port.
+    pub fn loopback(env: &super::TestEnv) -> Self {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let dir = tempfile::Builder::new()
+            .prefix("instrukt-redis-")
+            .tempdir()
+            .unwrap();
+        let mut child = spawn_loopback(dir.path(), port);
+        let url = format!("redis://127.0.0.1:{port}/");
+        ready(&mut child, &url);
+        Self {
+            url,
+            child,
+            dir,
+            home: env.home().to_path_buf(),
+            port: Some(port),
         }
     }
 
@@ -36,8 +59,14 @@ impl RedisServer {
             self.child.try_wait().unwrap().is_some(),
             "stop this disposable instance before restarting it"
         );
-        let socket = Path::new(self.url.strip_prefix("unix://").unwrap());
-        self.child = spawn(&self.home, self.dir.path(), socket);
+        self.child = match self.port {
+            Some(port) => spawn_loopback(self.dir.path(), port),
+            None => spawn(
+                &self.home,
+                self.dir.path(),
+                Path::new(self.url.strip_prefix("unix://").unwrap()),
+            ),
+        };
         ready(&mut self.child, &self.url);
     }
 
@@ -52,6 +81,28 @@ impl RedisServer {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
     }
+}
+
+fn spawn_loopback(dir: &Path, port: u16) -> Child {
+    Command::new(super::tool_executable("redis-server"))
+        .args([
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--protected-mode",
+            "yes",
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+            "--dir",
+        ])
+        .arg(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
 }
 
 impl Drop for RedisServer {

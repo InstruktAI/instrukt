@@ -1,5 +1,8 @@
 //! Revision-specific durable dialogue coverage, queried without acquiring a writer.
-use super::{_db, _selection, HistoryError};
+use super::{
+    _inspection::{self, Budget, Readiness},
+    _selection, HistoryError,
+};
 use crate::{interfaces::MembershipRevision, runtime::cold_text::CompleteDialogue};
 use instrukt_core::{
     home::Home,
@@ -70,21 +73,30 @@ fn read(
     expected: &CompleteDialogue,
     selection: &SelectionRevision,
 ) -> Result<Capture, HistoryError> {
-    let Some(db) = _db::inspect(home)? else {
-        return Ok(Capture::Absent);
-    };
-    let stored:Option<(String,bool,Option<String>)>=db.query_row("SELECT selection,complete,coverage FROM history_captures WHERE source=?1 AND native_id=?2",params![source,expected.conversation.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-    let Some((revision, complete, coverage)) = stored else {
-        return Ok(Capture::Absent);
-    };
-    if serde_json::from_str::<SelectionRevision>(&revision)? != *selection {
-        return Ok(Capture::Stale);
-    }
-    let Some(coverage) = coverage else {
-        return Ok(Capture::Incomplete);
-    };
-    let covered: CoveredCapture = serde_json::from_str(&coverage)?;
-    Ok(compare(complete, covered, expected, selection))
+    let source = source.to_owned();
+    let expected = expected.clone();
+    let selection = selection.clone();
+    Ok(_inspection::query(
+        home,
+        &mut Budget::new(std::time::Duration::from_secs(2)),
+        Readiness::Dialogue,
+        move |db| {
+            let stored: Option<(String, bool, Option<String>)> = db.query_row(
+                "SELECT selection,complete,coverage FROM history_captures WHERE source=?1 AND native_id=?2",
+                params![source, expected.conversation.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).optional()?;
+            let Some((revision, complete, coverage)) = stored else {
+                return Ok(Capture::Absent);
+            };
+            if serde_json::from_str::<SelectionRevision>(&revision)? != selection {
+                return Ok(Capture::Stale);
+            }
+            let Some(coverage) = coverage else {return Ok(Capture::Incomplete);};
+            let covered: CoveredCapture = serde_json::from_str(&coverage)?;
+            Ok(compare(complete, covered, &expected, &selection))
+        },
+    )?.unwrap_or(Capture::Absent))
 }
 
 fn compare(

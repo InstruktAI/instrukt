@@ -5,7 +5,10 @@
 //! text from those rows through the `history_search` view.
 #[cfg(test)]
 use super::RetainedMessage;
-use super::{_db, HistoryError, Match};
+use super::{
+    _inspection::{self, Budget, Readiness},
+    HistoryError, Match,
+};
 #[cfg(test)]
 use crate::runtime::cold_text::Role;
 use instrukt_core::{
@@ -71,10 +74,14 @@ impl From<jiff::Timestamp> for StoredTime {
 }
 
 pub(super) fn search(home: &Home, query: &str, limit: usize) -> Result<Vec<Match>, HistoryError> {
-    let Some(db) = _db::read(home)? else {
-        return Ok(Vec::new());
-    };
-    search_in(&db, query, limit)
+    let query = query.to_owned();
+    Ok(_inspection::query(
+        home,
+        &mut Budget::new(std::time::Duration::from_secs(5)),
+        Readiness::Dialogue,
+        move |db| search_in(db, &query, limit),
+    )?
+    .unwrap_or_default())
 }
 
 pub(super) fn search_in(
@@ -98,6 +105,7 @@ pub(super) fn search_in(
     rows.map(|row| {
         let (computer, source, conversation, title, parent, aliases, excerpt, limitations) = row?;
         Ok(Match {
+            company: None,
             store_computer: String::new(),
             computer,
             source,
@@ -115,10 +123,15 @@ pub(super) fn search_in(
 /// The retained document of `conversation`, by native identity or archive
 /// alias, with each text that has a place in it back in that place.
 pub(super) fn show(home: &Home, source: &str, conversation: &str) -> Result<Value, HistoryError> {
-    let Some(db) = _db::read(home)? else {
-        return Err(HistoryError::Source("conversation not retained".into()));
-    };
-    show_in(&db, source, conversation)
+    let source = source.to_owned();
+    let conversation = conversation.to_owned();
+    _inspection::query(
+        home,
+        &mut Budget::new(std::time::Duration::from_secs(5)),
+        Readiness::Dialogue,
+        move |db| show_in(db, &source, &conversation),
+    )?
+    .ok_or_else(|| HistoryError::Source("conversation not retained".into()))
 }
 
 pub(super) fn show_in(

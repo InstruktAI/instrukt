@@ -191,7 +191,9 @@ pub(super) fn open_with_budget(
     home: &Home,
     budget: &super::_maintenance::Budget,
 ) -> Result<StoreDb, HistoryError> {
+    budget.check()?;
     let mut db = StoreDb::open(&store(home))?;
+    budget.check()?;
     reclaim(&mut db)?;
     move_in(home, &mut db, budget)?;
     Ok(db)
@@ -239,6 +241,13 @@ pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
     if !selected {
         return Err(HistoryError::MaintenanceRequired);
     }
+    let reclaim: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM history_reclaim)", [], |row| {
+            row.get(0)
+        })?;
+    if reclaim {
+        return Err(HistoryError::MaintenanceRequired);
+    }
     Ok(Some(conn))
 }
 
@@ -247,16 +256,22 @@ pub(super) fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> 
     let Some(conn) = instrukt_core::state_db::inspect_file(&home.history_db_file())? else {
         return Ok(None);
     };
-    let version: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != MIGRATIONS.len() {
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let known = store(home).version();
+    if version > known {
+        return Err(HistoryError::Store(
+            instrukt_core::state_db::StoreError::Newer {
+                store: "the history store",
+                path: home.history_db_file(),
+                found: version,
+                known,
+            },
+        ));
+    }
+    if version < known {
         return Err(HistoryError::MaintenanceRequired);
     }
     Ok(Some(conn))
-}
-
-/// Query-only retained access. Recovery and migration belong to maintenance.
-pub(super) fn read(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    inspect(home)
 }
 
 /// The messages that carry a role of conversation `thread` from `source`,

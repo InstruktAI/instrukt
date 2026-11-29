@@ -18,13 +18,30 @@ use crate::runtime::cold_text::{ColdTextSource, SourcePosition, TextChanges};
 
 /// Bounds work between atomic batches; individual existing schema/reclaim steps
 /// retain their established transaction boundary.
-pub(super) struct Budget(std::time::Instant);
+pub(super) struct Budget {
+    until: std::time::Instant,
+    stopped: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
 impl Budget {
     pub fn new() -> Self {
-        Self(std::time::Instant::now() + std::time::Duration::from_secs(120))
+        Self {
+            until: std::time::Instant::now() + std::time::Duration::from_secs(120),
+            stopped: None,
+        }
+    }
+    fn cancelled(&self) -> bool {
+        self.stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.load(std::sync::atomic::Ordering::Acquire))
+    }
+    pub(super) fn with_stop(stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            stopped: Some(stopped),
+            ..Self::new()
+        }
     }
     pub fn check(&self) -> Result<(), HistoryError> {
-        if std::time::Instant::now() >= self.0 {
+        if std::time::Instant::now() >= self.until || self.cancelled() {
             Err(HistoryError::Pending)
         } else {
             Ok(())
@@ -45,10 +62,26 @@ pub fn maintain(
     sources: &Sources,
     now: jiff::Timestamp,
 ) -> Result<Maintenance, HistoryError> {
+    supervised(home, env, sources, now, Budget::new())
+}
+
+pub(super) fn supervised(
+    home: &Home,
+    env: &Env,
+    sources: &Sources,
+    now: jiff::Timestamp,
+    budget: Budget,
+) -> Result<Maintenance, HistoryError> {
     if !super::enabled(home)? {
         return Ok(Maintenance::Settled);
     }
-    let result = pass(home, env, sources, now);
+    let result = match pass(home, env, sources, now, &budget) {
+        Err(HistoryError::Pending) => Ok(Maintenance::Pending),
+        result => result,
+    };
+    if budget.cancelled() {
+        return result;
+    }
     match &result {
         Ok(_) => {
             crate::state::worker_state(home, "history-extraction", None);
@@ -65,13 +98,17 @@ fn pass(
     env: &Env,
     sources: &Sources,
     now: jiff::Timestamp,
+    budget: &Budget,
 ) -> Result<Maintenance, HistoryError> {
-    let budget = Budget::new();
-    let mut db = match _db::open_with_budget(home, &budget) {
+    let mut db = match _db::open_with_budget(home, budget) {
         Ok(db) => db,
         Err(HistoryError::Pending) => return Ok(Maintenance::Pending),
         Err(error) => return Err(error),
     };
+    budget.check()?;
+    if !super::enabled(home)? {
+        return Ok(Maintenance::Settled);
+    }
     let requests = _requests::requests(home)?;
     let source = match super::source(home, env, &sources.runtimes) {
         Ok(source) => source,
@@ -122,7 +159,7 @@ fn pass(
     if !requested && due.is_some_and(|due| due > now.as_second()) {
         return Ok(Maintenance::Settled);
     }
-    let result = drain(home, env, sources, source.as_ref(), &mut db, &budget);
+    let result = drain(home, env, sources, source.as_ref(), &mut db, budget);
     let (status, delay) = match &result {
         Ok(report) => (
             Some(ExtractionStatus::Completed {
@@ -186,7 +223,14 @@ fn drain(
     let mut report = Extraction::default();
     loop {
         budget.check()?;
-        let batch = ingest(home, db, source, position.as_ref(), membership.as_ref())?;
+        let batch = ingest(
+            home,
+            db,
+            source,
+            position.as_ref(),
+            membership.as_ref(),
+            budget,
+        )?;
         report.loaded += batch.loaded;
         report.position = serde_json::to_value(&batch.position)?;
         position = Some(batch.position);
@@ -208,6 +252,7 @@ pub(super) fn ingest(
     source: &dyn ColdTextSource,
     position: Option<&SourcePosition>,
     membership: &dyn crate::interfaces::ColdMembership,
+    budget: &Budget,
 ) -> Result<Batch, HistoryError> {
     let started = std::time::Instant::now();
     let TextChanges {
@@ -215,6 +260,7 @@ pub(super) fn ingest(
         position: next,
         has_more,
     } = source.text_since(position)?;
+    budget.check()?;
     let changed = position != Some(&next);
     let loaded = _projection::apply(
         home,
@@ -225,7 +271,7 @@ pub(super) fn ingest(
         membership,
     )?;
     if changed || loaded > 0 {
-        tracing::debug!(event="history_extract_completed",source=source.identity(),loaded,position=?next,duration_ms=started.elapsed().as_millis() as u64);
+        tracing::debug!(event="history_extract_completed",source=source.identity(),loaded,position_reference=%next.reference(),duration_ms=started.elapsed().as_millis() as u64);
     }
     Ok(Batch {
         loaded,
