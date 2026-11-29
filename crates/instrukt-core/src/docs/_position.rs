@@ -163,7 +163,7 @@ pub struct GeneralIndex {
 }
 
 /// `docs/domain/<x>/index.yaml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DomainIndex {
     /// The one line saying what the domain is about.
@@ -178,6 +178,24 @@ pub struct DomainIndex {
     pub expanded: Vec<SnippetId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listed: Vec<SnippetId>,
+    /// The domain's independent skill selection input.
+    #[serde(default = "default_skill")]
+    pub skill: bool,
+}
+
+fn default_skill() -> bool {
+    true
+}
+
+impl Default for DomainIndex {
+    fn default() -> Self {
+        Self {
+            description: None,
+            expanded: Vec::new(),
+            listed: Vec::new(),
+            skill: default_skill(),
+        }
+    }
 }
 
 /// `docs/project/index.yaml`.
@@ -436,7 +454,7 @@ mod tests {
             ),
             (
                 DomainIndex::editor_schema(),
-                vec!["description", "expanded", "listed"],
+                vec!["description", "expanded", "listed", "skill"],
             ),
             (ProjectIndex::editor_schema(), vec!["expanded", "listed"]),
         ] {
