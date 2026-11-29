@@ -997,7 +997,10 @@ impl OpenWorkSessions for Work {
     ) -> Result<Vec<SessionRef>, WorkInterfaceError> {
         // The local record alone: no provider is asked and nothing is written,
         // so a project whose code is not on GitHub is answered too.
-        Ok(_store::Store::new(self.home(), &project.slug).open_work_sessions()?)
+        Ok(
+            _store::Store::new(&self.home().for_inspection(), &project.slug)
+                .open_work_sessions()?,
+        )
     }
 }
 

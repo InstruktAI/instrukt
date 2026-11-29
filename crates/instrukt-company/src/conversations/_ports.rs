@@ -45,6 +45,32 @@ fn company_error(error: impl std::fmt::Display) -> instrukt_runner::interfaces::
 }
 
 impl instrukt_runner::interfaces::CompanyPorts for Ports {
+    fn history_scope(
+        &self,
+        home: &Home,
+    ) -> Result<instrukt_runner::interfaces::HistoryScope, instrukt_runner::interfaces::CompanyError>
+    {
+        super::_cold_history::scope(home).map_err(company_error)
+    }
+    fn cold_membership(
+        &self,
+        home: &Home,
+    ) -> Result<
+        Arc<dyn instrukt_runner::interfaces::ColdMembership>,
+        instrukt_runner::interfaces::CompanyError,
+    > {
+        super::_cold_history::membership(home).map_err(company_error)
+    }
+
+    fn hosted_history_homes(
+        &self,
+        home: &Home,
+    ) -> Result<
+        Vec<instrukt_runner::interfaces::HostedHistoryHome>,
+        instrukt_runner::interfaces::CompanyError,
+    > {
+        super::_cold_history::hosted(home).map_err(company_error)
+    }
     fn admitted_proposal(
         &self,
         home: &Home,

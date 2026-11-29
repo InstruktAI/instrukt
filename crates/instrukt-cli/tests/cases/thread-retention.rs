@@ -89,10 +89,15 @@ fn long_quiet_finished_threads_leave_the_thread_list_on_their_own() {
     t3.next_thread_id("lead-open");
     let open = t3.developer_starts_in(&root);
     claimed(&mut crew, "open", &open);
+    t3.next_thread_id("lead-creator");
+    let creator = t3.developer_starts_in(&root);
+    crew.project.env.set_env("T3CODE_THREAD_ID", &creator);
+    crew.project
+        .create("creator-only", "change", "Preserve the recorded creator.");
     let plain = t3.developer_starts_in(&root);
     let pinned = t3.developer_starts_in(&root);
     let recent = t3.developer_starts_in(&root);
-    for thread in [&standing, &open, &plain, &pinned, &recent] {
+    for thread in [&standing, &open, &creator, &plain, &pinned, &recent] {
         t3.settle_at(thread, LONG_AGO);
     }
     t3.pin_at(&pinned, LONG_AGO);
@@ -104,7 +109,7 @@ fn long_quiet_finished_threads_leave_the_thread_list_on_their_own() {
     assert_eq!(t3_readiness::archived(&crew.project.env), [plain]);
     let mut listed = t3.listed(&root);
     listed.sort();
-    let mut kept = vec![standing, open, pinned, recent];
+    let mut kept = vec![standing, open, creator, pinned, recent];
     kept.sort();
     assert_eq!(listed, kept);
 }
