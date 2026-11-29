@@ -177,9 +177,9 @@ or promote whatever commit now occupies the integration branch.
    integration worktree after composition and folding: `instrukt docs render`
    and `instrukt docs render --check`. Commit the mechanical rendering through
    `instrukt repo commit` under its reproduction basis
-   (`general/policy/commits`). The candidate reproduction and full-tree check
-   remain `project/instrukt/spec/feature/workflow/integration-gate`; they grant
-   no reproduction coverage to skills/catalog changes. CI owns those outputs.
+   (`general/policy/commits`). Preserve the candidate's owning reproduction and
+   full-tree checks. Reproducing an entrypoint grants no coverage to skill or
+   catalog changes; those outputs retain their authorized CI writer.
    A finding admits no candidate: return affected content to its owner and
    preserve the previous output until repaired. Company identity, proposal
    authority and exact-head review retain their existing owners.

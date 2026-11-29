@@ -425,7 +425,7 @@ The committed-entrypoint configured-value restriction above still applies.
 An unready or invalid ordinary company source preserves the existing root
 entrypoint; it is not absence authorizing deletion. The old flat index,
 company-only parser and fixed company passage are retired with this consumer
-activation, once their authored replacements serve all callers. Publication's
+activation, once company-project instructions serve the local callers. Publication's
 entrypoint operation is used by hooks, local rendering and integration;
 none of those callers renders skills or the catalog. The runner starts from
 the committed entrypoint without rendering it.
@@ -836,9 +836,9 @@ And no agent runtime loads it
   (`project/instrukt/spec/feature/publication/editor-schemas`): an editor
   there is pointed at that schema by hand.
 <!-- change:domain-skill-publication -->
-- Company local discovery/prose uses its explicit source addresses; home
-  publication and installed skill files are separate outputs. Company sources
-  use ordinary project editor schemas, not a company-only index schema.
+- Company local discovery and prose reading use the ordinary company-project
+  publication and existing source paths. Installed skill files are a separate
+  CI output. Company sources use ordinary project editor schemas.
 <!-- /planned-change:domain-skill-publication -->
 - No entrypoint is rendered from an `AGENTS.master.md`. A project whose
   purpose is still in a master commits a root `AGENTS.md` without it at its
@@ -850,10 +850,9 @@ And no agent runtime loads it
   copy of `AGENTS.md` alone, without the repository, a listed document is out
   of its reach.
 <!-- change:domain-skill-publication -->
-- Company on-demand material requires the committed company checkout and a
-  compatible pinned binary for the generated explicit source address. The
-  source query reports missing input or digest mismatch rather than substituting
-  another publication.
+- Listed company-project material stays on demand through the ordinary
+  published reader or its available checkout path. The local entrypoint
+  promises no access to the CI skill's embedded base or packaged files.
 <!-- /planned-change:domain-skill-publication -->
 - A start in a company home renders nothing and takes no docs lock, so it
   never waits on a sync that is publishing; it reads the `AGENTS.md` the

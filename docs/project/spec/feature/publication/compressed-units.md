@@ -234,10 +234,11 @@ never stands in for its source.
 Publication's authored release reading asset supplies Navigation and Notation
 text across final output kinds; the source home, selected regions and final
 placement are `project/instrukt/spec/feature/publication/domain-plugin`.
-The notation and unit-state decisions stay with this spec. The company
-composition and its output-specific source addresses are
-`project/instrukt/spec/domain/publication`; reading the embedded base's prose
-uses the explicit docs query rather than a fictional company checkout path.
+The notation and unit-state decisions stay with this spec. The CI company
+skill uses its internal packaged prose map; normal company entrypoints use
+only company-project sources and ordinary local locations under
+`project/instrukt/spec/domain/publication`. The common reading asset is not
+company-base content.
 <!-- /planned:domain-skill-publication -->
 ### Inspecting units
 
@@ -253,12 +254,11 @@ with the binary is enough. It writes nothing.
   belongs, and the digest of its current delivered prose, which is the
   source digest a renewed unit declares.
 <!-- change:domain-skill-publication -->
-- It names each company-owned source whose unit is stale or missing with its
+- It names each ordinary source whose unit is stale or missing with its
   canonical id, source file, unit destination and current delivered-prose digest,
-  which a renewed unit declares. Other ordinary positions retain the same
-  inspection. Release-base inventory is reported as read-only supplier data,
-  never as company-repository unit work
-  (`project/instrukt/spec/domain/publication`).
+  which a renewed unit declares. Local company inspection uses company-project
+  sources only; it neither lists nor inspects the embedded base. Explicit CI
+  skill inputs follow `project/instrukt/spec/domain/publication`.
 <!-- /planned-change:domain-skill-publication -->
 
 - It names each orphaned unit, and each finding of the Structural rules above

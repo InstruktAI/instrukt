@@ -17,11 +17,13 @@ its ordinary sources validate. There is no automatic semantic converter.
    index and optional schema, with its committed company identity. Keep shared
    base instructions in the rendering release and preserve settings/secrets.
    Review this semantic conversion in the owning company repository.
-3. Validate ordinary sources and check the root entrypoint with that pinned
-   binary before replacing output. Generated local addresses use the release
-   base expectation; a mismatched binary refuses rather than selecting a
-   substitute. No home publication or CI skill files are needed for the
-   explicit source read.
+3. Validate ordinary company-project sources and check the root entrypoint
+   with the pinned binary before replacing output. Normal company generation,
+   instructions, publication, reads and unit inspection use those project
+   sources through their ordinary paths. The embedded base is only a CI
+   company-skill input and an explicit skill-target validation input; it is
+   absent from normal baselines and discovery. CI validates the complete
+   company-skill target before replacing its skill output.
 4. Replace former local/integrator plugin calls with entrypoint rendering and
    checking. Adopt the released shared CI publisher for skill/catalog output;
    configure its App and ruleset under the bounded exception in

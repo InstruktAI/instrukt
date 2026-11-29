@@ -11,7 +11,7 @@ visibility: 'public'
 <!-- planned-change:domain-skill-publication -->
 - A repository has at most one generated instruction file: the `AGENTS.md` at its root, rendered from the repository's entry `index.yaml` — `docs/project/index.yaml` in a project, `docs/index.yaml` in a company home. It is committed with the repository, rendered at each commit from the repository's committed content alone, and opens with a line naming it as generated and where a change goes. That file is instrukt's own: each rendering writes it whole, whatever it held. No `AGENTS.md` below the root is generated. One there, or one at the root of a repository without its entry index, is removed only while its first line is exactly a line instrukt writes, or wrote when it rendered from a master.
 <!-- change:domain-skill-publication -->
-- A repository has at most one generated instruction file, its committed root `AGENTS.md`. Ordinary projects select it through their project index; company composition and release sources follow `project/instrukt/spec/feature/publication/agent-entrypoints`. Source findings retain the prior entrypoint. Generated-file identity and below-root removal follow that same owner; author sources rather than editing the output.
+- A repository has at most one generated instruction file: the `AGENTS.md` at its root, rendered from the repository's entry `index.yaml` — the ordinary `docs/project/index.yaml` for project and company-owned knowledge. It is committed with the repository, rendered at each commit from the repository's committed content alone, and opens with a line naming it as generated and where a change goes. That file is instrukt's own: each rendering writes it whole, whatever it held. No `AGENTS.md` below the root is generated. One there, or one at the root of a repository without its entry index, is removed only while its first line is exactly a line instrukt writes, or wrote when it rendered from a master. The position model is `general/spec/snippet-authoring-schema`.
 <!-- /planned-change:domain-skill-publication -->
 - The project's root `AGENTS.md` is the rendering of `docs/project/index.yaml`: its `expanded` snippets in full with their closure, then its `listed` snippets as one line each, then the project's procedures carrying an `activation_trigger`. What the project includes is decided only by `docs/project/index.yaml`. The project's purpose is a snippet like any other, by convention the first `expanded` entry.
 
@@ -25,12 +25,12 @@ visibility: 'public'
 <!-- planned-change:domain-skill-publication -->
 - A company's knowledge stands alone: its index and its documents reference only the company's own documents, never `general`, a domain or any other body. The index selects which documents the rendering holds in full and which it names by one line. The passage that frames a company rendering is fixed by instrukt and is no part of the index. The company's agents receive `general` through their baseline and instrukt's own procedure through their role.
 <!-- change:domain-skill-publication -->
-- A company's declared authored body and its reference boundary follow `general/policy/referencing-doc-snippets`. Authored company-specific instructions come from the release base; generic reading/navigation text is a separate publication asset. Neither is authored as a complete instructional Rust literal or duplicated into company-owned starters.
+- Published skill bodies and their reference boundaries follow `general/policy/referencing-doc-snippets`. Each output uses its own declared source selection; one output's body supplies no implicit input to another rendering.
 <!-- /planned-change:domain-skill-publication -->
 <!-- planned-change:domain-skill-publication -->
 - A company's repository also carries the company's skill, in `skills/<key>/` at the repository's root, `<key>` being the company's key: the selection its `docs/index.yaml` makes, held as a skill outside any vendor's folder for people and agents who work for the company without a checkout, and carried to Claude as the company's plugin. It is generated output and no instruction file: no agent runtime loads it as one from a checkout, and it reaches its readers by being installed from the repository. It is rendered with the company's repository when the repository is created and whenever a caller asks for it, never at a commit, and the plugin's version is raised exactly when its rendering changes. The folder is instrukt's own: each rendering writes it whole, whatever it held. Never edit it; author the company's documents and the index that selects them.
 <!-- change:domain-skill-publication -->
-- A company's repository carries its generated installed skill under the unified publication contract `project/instrukt/spec/feature/publication/domain-plugin`. CI is its sole output writer; generation, hooks and integration write entrypoints only. Author company project knowledge and its index; never edit generated skill output.
+- Generated skill files follow the same authored-source/output distinction as entrypoints. Change their source documents and indexes; route publication through the writer authorized by `general/policy/commits`.
 <!-- /planned-change:domain-skill-publication -->
 - The plugin catalog of a company's repository, `.claude-plugin/marketplace.json`, is the repository's and not instrukt's. A rendering of the company's skill sets the company plugin's entry there, which is that plugin's whole definition, and leaves every other entry and every other part of the file as it was. Where the repository holds no catalog, the rendering creates one listing the company's plugin alone.
 
@@ -63,14 +63,18 @@ A user-scope instruction file lists its `listed` snippets and its triggered proc
 <!-- planned-change:domain-skill-publication -->
 - A company's knowledge is consumed by the company's own agents, wherever its repository is checked out; a reference into doctrine published elsewhere would bind it to a computer that publishes that doctrine, and the agents already carry `general` in their baseline.
 <!-- change:domain-skill-publication -->
-- A company's declared body has to serve both checkout readers and installed-skill readers. The explicit release-base boundary supplies shared company knowledge without depending on an ambient doctrine installation.
+- An installed output must serve its readers without assuming a checkout, local instruction file or ambient documentation store. Using the output's declared body avoids silently coupling it to a different reader environment.
 <!-- /planned-change:domain-skill-publication -->
 <!-- planned-change:domain-skill-publication -->
 - A fixed company passage tells every company's agents the same thing about where the knowledge lives and how a change reaches them, whatever the company wrote. A passage a repository could replace would let one edit misdirect the agents that maintain that repository's knowledge.
 <!-- change:domain-skill-publication -->
-- Release-owned authored company instructions keep source/discovery and maintenance guidance consistent without turning runtime strings into a competing documentation owner.
+- Authored instructional sources keep knowledge reviewable at its source; competing runtime prose or copied manuals obscure which source maintainers should change.
 <!-- /planned-change:domain-skill-publication -->
+<!-- planned-change:domain-skill-publication -->
 - A person or an agent working for a company through Claude without a checkout has no `AGENTS.md` to load. A plugin rendered from the same index brings them the same knowledge, and leaves the index the one place where that selection is decided.
+<!-- change:domain-skill-publication -->
+
+<!-- /planned-change:domain-skill-publication -->
 - An installation takes a new copy of a plugin by its version. A version that changes without the rendering makes every installation fetch again; a rendering that changes without the version reaches none. The version is raised against the plugin one working tree holds, so rendered at each commit, two branches that are later merged would carry one version for different content.
 - A plugin catalog lists plugins other tooling maintains and carries the repository's own name and owner. Changing only the company's entry leaves the rest as its owners made it.
 - One generated entrypoint per repository serves every agent runtime. A per-runtime companion is a second generated file that can drift from the first, and for a runtime with an instruction file of its own, such a file in a directory or above it would otherwise stop `AGENTS.md` from loading at all; the both-files setting, honoured only in user settings, removes that shadowing without asking any repository to give up its own file.
@@ -102,7 +106,7 @@ without trading away fidelity.
 <!-- planned-change:domain-skill-publication -->
 - `instrukt docs plugin --check` names each file of a company's plugin that is behind the company's documents; a file of the plugin edited by hand is replaced at the next rendering.
 <!-- change:domain-skill-publication -->
-- The unified publication check compares skill output without writing; stale or hand-edited generated files are replaced by the next successful CI rendering (`project/instrukt/spec/domain/publication`).
+- Use the owning publisher's read-only check to compare generated skill output. A hand edit changes no source and is replaced by the next authorized rendering.
 <!-- /planned-change:domain-skill-publication -->
 - Rules written by hand into a generated entrypoint — a committed `AGENTS.md` or a user-scope file — are a defect: the next rendering overwrites them; relocate them to a snippet.
 
