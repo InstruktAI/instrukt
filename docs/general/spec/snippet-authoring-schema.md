@@ -66,11 +66,19 @@ tags; an agent finds a domain through its `index.yaml` `description`.
 Each position carries at most one `index.yaml`, at its root. It selects what
 the position's rendering carries; depth below that comes from required reads.
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 | Position                     | Allowed keys                        |
 | ---------------------------- | ----------------------------------- |
 | `docs/general/index.yaml`    | `expanded`, `listed`, `agents`      |
 | `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed` |
 | `docs/project/index.yaml`    | `expanded`, `listed`                |
+<!-- change:unify-company-docs-to-taxonomy -->
+| Position | Allowed keys |
+| --- | --- |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `skill` |
+| `docs/project/index.yaml` | `expanded`, `listed` |
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 - `expanded` — snippet ids rendered in full, each with its closure: its
   transitive required reads, each once.
