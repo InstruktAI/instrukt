@@ -235,30 +235,8 @@ fn render_extraction(
 /// Like the existing hook worker, it inherits application roots and gets its own
 /// process group. A reaper waits if this short-lived parent remains running.
 pub(super) fn arrange(ctx: &Ctx) -> anyhow::Result<()> {
-    use std::{
-        os::unix::process::CommandExt as _,
-        process::{Command, Stdio},
-    };
     if !history::enabled(&ctx.home)? {
         return Ok(());
     }
-    let executable = std::env::current_exe()?;
-    let mut command = Command::new(&executable);
-    instrukt_core::git::strip_repository_env(&mut command)
-        .args(["history", "maintain"])
-        .env("INSTRUKT_HOME", ctx.home.root())
-        .current_dir(&ctx.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = command.spawn()?;
-    std::thread::Builder::new()
-        .name("history-maintenance-reaper".into())
-        .spawn(move || match child.wait() {
-            Ok(status) if status.success() => {}
-            Ok(status) => tracing::warn!(event="history_maintenance_process_failed",%status),
-            Err(error) => tracing::warn!(event="history_maintenance_process_unobserved",%error),
-        })?;
-    Ok(())
+    super::runner::start_maintenance(ctx, &["history", "maintain"], "history")
 }

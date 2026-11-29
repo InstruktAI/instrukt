@@ -200,12 +200,13 @@ def sync_inputs(updated: Thread | None = None) -> None:
                 connection.execute("INSERT OR IGNORE INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,status) VALUES (?,'thread',?,'thread.create','accepted')",(thread['commandId'],thread['threadId']))
             runs=set()
             for index,message in enumerate(thread['messages']):
-                if message['role']!='user': continue
-                identity=message.get('id') or ('fake:'+thread['threadId']+':input:'+str(index))
+                if message['role'] not in ['user','assistant']: continue
+                identity=message.get('id') or ('fake:'+thread['threadId']+(':'+'input' if message['role']=='user' else ':assistant')+':'+str(index))
                 run=message.get('runId')
-                at='2026-11-06T10:00:00Z'
+                at=message.get('updatedAt') or message.get('createdAt') or '2026-11-06T10:00:00Z'
                 payload=dict(message,id=identity,threadId=thread['threadId'],streaming=False,createdAt=at,updatedAt=at)
-                upsert('orchestration_v2_projection_messages',dict(message_id=identity,thread_id=thread['threadId'],role='user',run_id=run,node_id=None,streaming=0,created_at=at,updated_at=at,payload_json=json.dumps(payload)))
+                upsert('orchestration_v2_projection_messages',dict(message_id=identity,thread_id=thread['threadId'],role=message['role'],run_id=run,node_id=None,streaming=0,created_at=at,updated_at=at,payload_json=json.dumps(payload)))
+                if message['role']!='user': continue
                 if run and run not in runs:
                     runs.add(run)
                     if separate_completion and (run!=thread.get('activeRunId') or thread['status']=='idle'):
@@ -943,11 +944,31 @@ impl FakeT3 {
         let db = self.store();
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);",
         )
         .unwrap();
+        let messages = db
+            .prepare("SELECT name FROM pragma_table_info('orchestration_v2_projection_messages')")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for (column, kind) in [
+            ("streaming", "INTEGER"),
+            ("created_at", "TEXT"),
+            ("updated_at", "TEXT"),
+        ] {
+            if !messages.iter().any(|found| found == column) {
+                db.execute_batch(&format!(
+                    "ALTER TABLE orchestration_v2_projection_messages ADD COLUMN {column} {kind}"
+                ))
+                .unwrap();
+            }
+        }
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('orchestration_v2_projection_runs')")
             .unwrap()
@@ -1018,6 +1039,29 @@ impl FakeT3 {
             "'$.settledOverride','settled','$.settledAt',?2,'$.updatedAt',?2",
             &at,
         );
+    }
+    /// Structured human provenance and a correlated finished reply, projected
+    /// by the same fake producer as native sends and thread reads.
+    pub fn human_dialogue_at(&self, id: &str, question: &str, answer: &str, at: &str) {
+        let id = self.native_id(id);
+        let thread = self.read(&id);
+        let input = thread["messages"]
+            .as_array()
+            .and_then(|messages| messages.first())
+            .and_then(|message| message["id"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("fake:{id}:input:0"));
+        let run = thread["latestRunId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("human-run:{id}"));
+        self.change(&id,"messages",serde_json::json!([
+            {"id":input,"role":"user","text":question,"runId":run,"createdBy":"user","creationSource":"web","createdAt":at,"updatedAt":at},
+            {"id":format!("human-reply:{id}"),"role":"assistant","text":answer,"runId":run,"createdBy":"agent","creationSource":"provider","createdAt":at,"updatedAt":at}
+        ]));
+        self.change(&id, "createdAt", at.into());
+        self.settle_at(&id, at);
+        self.store().execute("UPDATE orchestration_v2_projection_threads SET created_at=?2,payload_json=json_set(payload_json,'$.createdAt',?2) WHERE thread_id=?1",[id.as_str(),at]).unwrap();
     }
     /// A person pins thread `id` at `at`.
     pub fn pin_at(&self, id: &str, at: &str) {

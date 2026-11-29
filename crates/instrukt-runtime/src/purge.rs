@@ -123,7 +123,17 @@ pub enum PurgeObservation {
 #[serde(tag = "state", content = "evidence", rename_all = "snake_case")]
 pub enum PurgeInventory {
     Unsupported(PurgeUnsupported),
-    Threads(Vec<SessionRef>),
+    Threads(Vec<InventoryThread>),
+}
+
+/// Inventory membership includes retained deleted sources. Only present roots
+/// are candidates; the final observation still establishes every prerequisite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryThread {
+    pub session: SessionRef,
+    pub present: bool,
+    pub finished_at: Option<Timestamp>,
+    pub latest_activity: Option<Timestamp>,
 }
 
 /// Durable caller-owned intent; retries and reconciliation retain this identity.

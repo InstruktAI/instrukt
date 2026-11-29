@@ -6,8 +6,8 @@ use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params, t
 use instrukt_core::{config::Env, home::Home, ids::SessionRef};
 use instrukt_runtime::cold_text::ColdTextSource;
 use instrukt_runtime::purge::{
-    Cleanup, ExecutionRevision, LossKind, LossMember, LossSet, ParentDependency, PurgeCommand,
-    PurgeObservation, PurgeOutcome, PurgeUnsupported, RealizationId,
+    Cleanup, ExecutionRevision, InventoryThread, LossKind, LossMember, LossSet, ParentDependency,
+    PurgeCommand, PurgeObservation, PurgeOutcome, PurgeUnsupported, RealizationId,
 };
 use instrukt_runtime::{RuntimeError, cold_text::SourceError};
 use jiff::Timestamp;
@@ -114,7 +114,7 @@ pub(super) fn admitted_inventory(
     home: &Home,
     env: &Env,
     roots: &[instrukt_runtime::Thread],
-) -> Result<Vec<SessionRef>, RuntimeError> {
+) -> Result<Vec<InventoryThread>, RuntimeError> {
     let deadline = Instant::now() + READ_BOUND;
     let location = T3Home::discover(home, env);
     let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
@@ -174,10 +174,117 @@ pub(super) fn admitted_inventory(
         }
         admitted.extend(more);
     }
+    let activity = inventory_activity(&snapshot, &admitted, deadline).map_err(failed)?;
     admitted
         .into_iter()
-        .map(|id| SessionRef::parse(&format!("t3:{id}")).map_err(failed))
+        .map(|id| {
+            let thread = threads
+                .get(&id)
+                .ok_or_else(|| failed("missing admitted native thread"))?;
+            let opened = _t3_conversations::opened_at(&thread.payload)
+                .map_err(|_| failed("invalid native opening activity"))?;
+            let latest_activity = Some(
+                [Some(thread.updated), activity.get(&id).copied(), opened]
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .ok_or_else(|| failed("missing native activity"))?,
+            );
+            let finished_at = if thread.payload["settledOverride"] == "settled" {
+                thread.payload["settledAt"]
+                    .as_str()
+                    .and_then(|at| at.parse().ok())
+            } else {
+                None
+            };
+            Ok(InventoryThread {
+                session: SessionRef::parse(&format!("t3:{id}")).map_err(failed)?,
+                present: !thread.deleted,
+                finished_at,
+                latest_activity,
+            })
+        })
         .collect()
+}
+
+/// Ordering metadata from the same consumed timestamps as full observation,
+/// read in one bounded scan per table without loading execution payloads.
+fn inventory_activity(
+    db: &Connection,
+    admitted: &BTreeSet<String>,
+    deadline: Instant,
+) -> Result<BTreeMap<String, Timestamp>, SourceError> {
+    let mut activity = BTreeMap::new();
+    let tables = CONTENT_TABLES
+        .iter()
+        .map(|table| (*table, vec!["thread_id"], ""))
+        .chain([
+            ("orchestration_v2_projection_threads", vec!["thread_id"], ""),
+            (
+                "orchestration_events",
+                vec!["stream_id"],
+                " WHERE application_event_version=2 AND aggregate_kind='thread'",
+            ),
+            ("orchestration_v2_effect_outbox", vec!["thread_id"], ""),
+            (
+                "orchestration_v2_projection_context_transfers",
+                vec!["source_thread_id", "target_thread_id"],
+                "",
+            ),
+        ]);
+    for (table, ids, filter) in tables {
+        let definition = db.prepare(&format!("SELECT * FROM {table} LIMIT 0"))?;
+        let times = definition
+            .column_names()
+            .filter(|name| {
+                matches!(
+                    *name,
+                    "created_at" | "updated_at" | "completed_at" | "occurred_at"
+                )
+            })
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        drop(definition);
+        if times.is_empty() {
+            continue;
+        }
+        let fields = ids
+            .iter()
+            .copied()
+            .chain(times.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut statement = db.prepare(&format!("SELECT {fields} FROM {table}{filter}"))?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if Instant::now() >= deadline {
+                return Err(shape("native inventory activity exceeded its read bound"));
+            }
+            let mut latest = None;
+            for index in ids.len()..ids.len() + times.len() {
+                if let ValueRef::Text(raw) = row.get_ref(index)? {
+                    let at: Timestamp = std::str::from_utf8(raw)
+                        .ok()
+                        .and_then(|text| text.parse().ok())
+                        .ok_or_else(|| shape("invalid native activity timestamp"))?;
+                    latest = Some(latest.map_or(at, |old: Timestamp| old.max(at)));
+                }
+            }
+            if let Some(at) = latest {
+                for index in 0..ids.len() {
+                    if let Some(id) = row.get::<_, Option<String>>(index)?
+                        && admitted.contains(&id)
+                    {
+                        activity
+                            .entry(id)
+                            .and_modify(|old: &mut Timestamp| *old = (*old).max(at))
+                            .or_insert(at);
+                    }
+                }
+            }
+        }
+    }
+    Ok(activity)
 }
 
 fn source(thread: &Thread) -> Option<&str> {

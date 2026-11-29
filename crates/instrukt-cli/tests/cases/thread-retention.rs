@@ -1,5 +1,5 @@
 //! `project/instrukt/spec/feature/runner/thread-retention`: the runner
-//! archives long-quiet finished threads of registered projects and keeps
+//! considers capture-verified purge of registered projects and keeps
 //! pinned, standing and open-work threads.
 #![allow(clippy::unwrap_used, reason = "isolated CLI setup")]
 
@@ -14,7 +14,7 @@ use instrukt_runner::transport::EVENT_STREAM;
 /// When the runner next runs its maintenance.
 const NOW: &str = "2026-12-01T00:00:00Z";
 /// Longer ago than the window, as of [`NOW`].
-const LONG_AGO: &str = "2026-11-07T00:00:00Z";
+const LONG_AGO: &str = "2026-05-01T00:00:00Z";
 /// Within the window, as of [`NOW`].
 const RECENTLY: &str = "2026-11-28T00:00:00Z";
 
@@ -27,7 +27,7 @@ fn retaining() -> (Crew, RedisServer) {
     std::fs::write(
         crew.project.env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', archive_finished_after: 7d}}\nmodules: {{events: true}}\nredis:\n  cluster:\n    url: '{}'\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', archive_finished_after: 90d}}\nmodules: {{events: true}}\nredis:\n  cluster:\n    url: '{}'\n",
             crew.project.github.url(),
             redis.url
         ),
@@ -76,7 +76,7 @@ fn claimed(crew: &mut Crew, slug: &str, thread: &str) {
 
 // spec: project/instrukt/spec/feature/runner/thread-retention UC-TR1
 #[test]
-fn long_quiet_finished_threads_leave_the_thread_list_on_their_own() {
+fn finished_dialogue_is_deleted_only_after_current_capture() {
     let (mut crew, redis) = retaining();
     let t3 = FakeT3::create(&crew.project.env);
     t3.migrate_projection();
@@ -103,13 +103,94 @@ fn long_quiet_finished_threads_leave_the_thread_list_on_their_own() {
     t3.pin_at(&pinned, LONG_AGO);
     t3.opened_at(&recent, RECENTLY);
 
+    t3.human_dialogue_at(
+        &plain,
+        "Retentiongoldtoken human request.",
+        "Retentiongoldtoken agent reply.",
+        LONG_AGO,
+    );
     crew.project.env.set_env("INSTRUKT_NOW", NOW);
     crew.project.env.run(&root, ["tick"]).success();
-
-    assert_eq!(t3_readiness::archived(&crew.project.env), [plain]);
+    let mut deferred = None;
+    crate::common::wait_until(
+        "retention's honest unavailable extraction outcome",
+        std::time::Duration::from_secs(20),
+        || {
+            let result = crew
+                .project
+                .env
+                .run(&root, ["events", "status", "--json"])
+                .success();
+            let status: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let retention = &status["thread_retention"];
+            if retention["last_pass"]["at"] != NOW {
+                return false;
+            }
+            deferred = Some(retention.clone());
+            true
+        },
+    );
+    let status = deferred.unwrap();
+    assert_eq!(
+        status["last_pass"]["outcomes"],
+        serde_json::json!([{"outcome":{"state":"deferred","cause":"extraction_unavailable"}}])
+    );
+    assert_eq!(status["outstanding"], serde_json::json!([]));
+    // This composition has no extraction owner. Capture, work and standing
+    // records are real, but no test hook can turn them into extraction proof.
+    let result = crew
+        .project
+        .env
+        .run(&root, ["history", "extract", "--json"])
+        .success();
+    let mut receipt: serde_json::Value =
+        serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let id = receipt["receipt"].as_str().unwrap().to_owned();
+    crate::common::wait_until(
+        "the retained human dialogue",
+        std::time::Duration::from_secs(20),
+        || {
+            if receipt["state"] == "completed" {
+                return true;
+            }
+            assert_eq!(receipt["state"], "pending");
+            let result = crew
+                .project
+                .env
+                .run(&root, ["history", "extraction", &id, "--json"])
+                .success();
+            receipt = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            receipt["state"] == "completed"
+        },
+    );
+    let result = crew
+        .project
+        .env
+        .run(&root, ["history", "search", "Retentiongoldtoken", "--json"])
+        .success();
+    let found: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        found["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value["conversation"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec![plain.as_str()]
+    );
+    // A changed dialogue and post-finish activity cannot be lost either.
+    t3.human_dialogue_at(
+        &plain,
+        "Renewedgoldtoken human request.",
+        "Renewedgoldtoken reply.",
+        RECENTLY,
+    );
+    crew.project.env.run(&root, ["tick"]).success();
+    assert!(t3_readiness::archived(&crew.project.env).is_empty());
     let mut listed = t3.listed(&root);
     listed.sort();
-    let mut kept = vec![standing, open, creator, pinned, recent];
+    let mut kept = vec![standing, open, creator, plain, pinned, recent];
     kept.sort();
     assert_eq!(listed, kept);
 }

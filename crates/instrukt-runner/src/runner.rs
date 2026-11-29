@@ -285,13 +285,8 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default());
     }
-    // Thread retention runs after the locks are released too, on the
-    // runner's clock as it reads when the pass starts.
-    if let Some(pass) =
-        crate::thread_retention::Pass::prepare(cx.home, cx.env, &admitted, cx.wiring)
-    {
-        pass.run(clock(), &mut crate::thread_retention::Reported::default());
-    }
+    // The CLI arranges finite retention work in a private process; a tick
+    // cannot leave a thread behind when its caller process exits.
     woke?;
     Ok(TickOutcome::Done)
 }

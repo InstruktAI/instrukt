@@ -369,6 +369,14 @@ impl Home {
         self.state_dir().join("history-requests.lock")
     }
 
+    /// Fixed-command retention intents and their independent writer lock.
+    pub fn thread_retention_db_file(&self) -> PathBuf {
+        self.state_dir().join("thread-retention.db")
+    }
+    pub fn thread_retention_lock_file(&self) -> PathBuf {
+        self.state_dir().join("thread-retention.lock")
+    }
+
     /// `~/.instrukt/state/review.lock` — the write-isolation unit of the
     /// review evidence store, taken only by the commands that write it
     /// (`project/instrukt/spec/feature/work/github-apps`, Review evidence
