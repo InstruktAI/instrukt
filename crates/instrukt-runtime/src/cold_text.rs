@@ -1,6 +1,5 @@
 //! Non-live cold conversation text mirror contract (used only by history ingestion).
 use std::path::PathBuf;
-use std::time::Duration;
 
 use instrukt_core::ids::{InputId, RunId, SessionId};
 use jiff::Timestamp;
@@ -236,29 +235,14 @@ pub enum SourceError {
     Sql(#[from] instrukt_core::state_db::rusqlite::Error),
     #[error("cold text source JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("cold text source notifications: {0}")]
-    Watch(#[from] notify::Error),
     #[error("cold text source incompatible: {0}")]
     Shape(&'static str),
-}
-
-/// What one wait on a cold text source's notifications ended with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceWake {
-    Timeout,
-    Changed,
-    ReadAgain,
-}
-
-pub trait ColdTextNotifications: Send {
-    fn wait(&mut self, timeout: Duration) -> Result<SourceWake, SourceError>;
 }
 
 /// Optional non-live cold conversation text mirror used solely by history ingestion.
 pub trait ColdTextSource: Send {
     fn identity(&self) -> &str;
     fn text_since(&self, position: Option<&SourcePosition>) -> Result<TextChanges, SourceError>;
-    fn subscribe(&self) -> Result<Box<dyn ColdTextNotifications>, SourceError>;
     /// Translates retained native records without reading the source store.
     fn legacy_provenance(&self, _record: &Value) -> Result<MessageProvenance, SourceError> {
         Ok(MessageProvenance::default())

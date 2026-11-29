@@ -14,9 +14,9 @@ use instrukt_core::state_db::rusqlite::{
     Connection, OpenFlags, OptionalExtension, params, types::ValueRef,
 };
 use instrukt_runtime::cold_text::{
-    Authorship, ColdTextNotifications, ColdTextSource, CompleteDialogue, ConversationOwnRecord,
-    ConversationText, DialogueRevision, MessageProvenance, MessageText, Role, SourceError,
-    SourceIncarnation, SourcePosition, TextChanges,
+    Authorship, ColdTextSource, CompleteDialogue, ConversationOwnRecord, ConversationText,
+    DialogueRevision, MessageProvenance, MessageText, Role, SourceError, SourceIncarnation,
+    SourcePosition, TextChanges,
 };
 use instrukt_runtime::purge::ConversationProvenance;
 use serde::{Deserialize, Serialize};
@@ -904,10 +904,6 @@ impl ColdTextSource for T3Conversations {
             return Err(source_error("source was replaced during the read"));
         }
         Ok(changes)
-    }
-
-    fn subscribe(&self) -> Result<Box<dyn ColdTextNotifications>, SourceError> {
-        crate::_t3_notifications::subscribe(&self.path)
     }
 
     fn legacy_provenance(&self, record: &Value) -> Result<MessageProvenance, SourceError> {

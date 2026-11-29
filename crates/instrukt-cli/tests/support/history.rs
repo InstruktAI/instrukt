@@ -822,8 +822,8 @@ impl Runner {
         self.0.try_wait().unwrap().is_none().then(|| self.0.id())
     }
 }
-pub fn runner(env: &TestEnv) -> Runner {
-    let mut child = env
+pub fn local_runner(env: &TestEnv) -> Runner {
+    let child = env
         .command(
             std::path::Path::new(env!("CARGO_BIN_EXE_instrukt")),
             env.home(),
@@ -833,6 +833,12 @@ pub fn runner(env: &TestEnv) -> Runner {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    Runner(child)
+}
+
+pub fn runner(env: &TestEnv) -> Runner {
+    let mut runner = local_runner(env);
+    let child = &mut runner.0;
     // The query worker publishes readiness only after opening its request queue.
     let config: Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
@@ -861,7 +867,7 @@ pub fn runner(env: &TestEnv) -> Runner {
         );
         false
     });
-    Runner(child)
+    runner
 }
 
 /// Joins the computer of `env` to the cluster Redis at `url`, keeping its

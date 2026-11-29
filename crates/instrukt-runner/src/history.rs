@@ -5,11 +5,16 @@ mod _earlier;
 mod _fleet;
 mod _maintenance;
 mod _projection;
+mod _requests;
 mod _selection;
 mod _store;
-mod _watch;
+mod _worker;
 
 pub use _capture::{Capture, CoveredCapture, SelectionRevision, capture};
+pub use _maintenance::{Maintenance, maintain};
+pub use _requests::{
+    ExtractionOutcome, ExtractionStatus, Receipt, acknowledge, extraction, request,
+};
 
 use instrukt_core::{
     config::{Current, Env},
@@ -31,6 +36,14 @@ pub enum HistoryError {
         "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
     )]
     MaintenanceRequired,
+    #[error("history maintenance yielded with committed progress; resume owner maintenance")]
+    Pending,
+    #[error("invalid extraction receipt; use the receipt returned by `instrukt history extract`")]
+    InvalidReceipt,
+    #[error(
+        "extraction receipt is no longer retained; run `instrukt history extract` for a new request"
+    )]
+    RetiredReceipt,
     #[error(transparent)]
     Db(#[from] instrukt_core::state_db::StateDbError),
     #[error(transparent)]
@@ -70,7 +83,7 @@ impl HistoryError {
             Self::Disabled => {
                 "the history module is off; switch it on with `modules.history: true` in instrukt.yaml".into()
             }
-            Self::MaintenanceRequired => self.to_string().into(),
+            Self::MaintenanceRequired | Self::InvalidReceipt | Self::RetiredReceipt => self.to_string().into(),
             Self::Store(StoreError::Newer { .. }) | Self::Db(StateDbError::Newer { .. }) => format!(
                 "history storage is newer than this instrukt knows; upgrade with `{}`",
                 instrukt_core::INSTALLER_COMMAND
@@ -87,9 +100,6 @@ impl HistoryError {
             }
             Self::Runtime(crate::sessions::SessionsError::NoActiveRuntime) => {
                 "choose a runtime before extracting conversation history".into()
-            }
-            Self::ConversationSource(crate::runtime::cold_text::SourceError::Watch(_)) => {
-                "history source notifications are unavailable; inspect this computer's history logs".into()
             }
             _ => {
                 "history source or operation is unavailable or incompatible; inspect this computer's history logs".into()
@@ -149,7 +159,7 @@ pub struct SearchResult {
     pub failures: Vec<Failure>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Extraction {
     pub loaded: usize,
     pub position: Value,
@@ -159,54 +169,6 @@ pub struct Extraction {
 pub struct Sources {
     pub runtimes: crate::runtime::RuntimeRegistry,
     pub company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
-}
-
-/// Catch up through the runtime's text read into the history store, under
-/// the history lock alone; the state database's writer lock spans no
-/// runtime I/O.
-pub fn extract(home: &Home, env: &Env, sources: &Sources) -> Result<Extraction, HistoryError> {
-    let source = source(home, env, &sources.runtimes)?;
-    let membership = sources
-        .company
-        .cold_membership(home)
-        .map_err(|error| HistoryError::Source(error.to_string()))?;
-    if membership.home() != home.root() {
-        return Err(HistoryError::Source(
-            "company membership belongs to another home".into(),
-        ));
-    }
-    let mut db = _db::open(home)?;
-    _selection::migrate(
-        &_selection::Context {
-            home,
-            env,
-            runtimes: &sources.runtimes,
-            membership: membership.as_ref(),
-        },
-        &mut db,
-    )?;
-    let mut position = _projection::position(
-        &db,
-        source.identity(),
-        &SelectionRevision::current(membership.revision()),
-    )?;
-    let mut report = Extraction::default();
-    loop {
-        let batch = _maintenance::ingest(
-            home,
-            &mut db,
-            source.as_ref(),
-            position.as_ref(),
-            membership.as_ref(),
-        )?;
-        report.loaded += batch.loaded;
-        report.position = serde_json::to_value(&batch.position)?;
-        position = Some(batch.position);
-        if !batch.has_more {
-            break;
-        }
-    }
-    Ok(report)
 }
 
 /// Every participating computer catches up before searching its own retained store.
@@ -270,22 +232,17 @@ pub fn search(
 
 pub(super) fn local_search(
     home: &Home,
-    env: &Env,
-    sources: &Sources,
+    _env: &Env,
+    _sources: &Sources,
     query: &str,
     limit: usize,
 ) -> Result<SearchResult, HistoryError> {
     let computer = instrukt_core::machine::machine_id(home)?.to_string();
-    let caught_up = extract(home, env, sources);
     let mut matches = _store::search(home, query, limit)?;
     for found in &mut matches {
         found.store_computer = computer.clone();
     }
-    let failures = caught_up
-        .err()
-        .map(|error| Failure::new(computer, Operation::CatchUp, &error))
-        .into_iter()
-        .collect();
+    let failures = Vec::new();
     Ok(SearchResult { matches, failures })
 }
 
@@ -329,7 +286,7 @@ pub fn enabled(home: &Home) -> Result<bool, HistoryError> {
 /// Owns independent source and query readers for the long-lived runner.
 #[derive(Default)]
 pub(crate) struct Readers {
-    extraction: Option<_watch::Worker>,
+    extraction: Option<_worker::Worker>,
     search: Option<crate::computer_fleet::Responder>,
     /// The cluster transport settings the search worker was started on.
     search_transport: Option<serde_yaml_ng::Value>,
@@ -344,6 +301,7 @@ impl Readers {
         env: &Env,
         current: &Current,
         wiring: &crate::interfaces::RunnerWiring,
+        clock: std::sync::Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
     ) {
         let admitted = current.get();
         match admitted.history_enabled() {
@@ -374,7 +332,7 @@ impl Readers {
             company: std::sync::Arc::clone(company),
         };
         let runtimes = &sources.runtimes;
-        if self.extraction.as_ref().is_some_and(_watch::Worker::ended) {
+        if self.extraction.as_ref().is_some_and(_worker::Worker::ended) {
             tracing::warn!(
                 event = "history_worker_restarted",
                 worker = "history-extraction"
@@ -410,7 +368,7 @@ impl Readers {
                 })
         });
         if self.extraction.is_none() && supported {
-            match _watch::Worker::start(home, env, current.clone(), sources.clone()) {
+            match _worker::Worker::start(home, env, current.clone(), sources.clone(), clock) {
                 Ok(worker) => self.extraction = Some(worker),
                 Err(error) => {
                     tracing::error!(event = "history_worker_unstarted", worker = "history-extraction", %error)

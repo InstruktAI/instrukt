@@ -533,7 +533,7 @@ pub fn run(
                 );
             }
         }
-        history.refresh(cx.home, cx.env, &current, cx.wiring);
+        history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         let considered = considered(&admitted);
         let events_enabled = admitted.module_anywhere(Module::Events).unwrap_or(false);

@@ -32,7 +32,19 @@ fn extracted(env: &TestEnv) -> u64 {
     let out = env
         .run(env.home(), ["history", "extract", "--json"])
         .success();
-    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let mut report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let receipt = report["receipt"].as_str().unwrap().to_owned();
+    common::wait_until("requested cold extraction", Duration::from_secs(30), || {
+        if report["state"] == "completed" {
+            return true;
+        }
+        assert_eq!(report["state"], "pending", "{report}");
+        let result = env
+            .run(env.home(), ["history", "extraction", &receipt, "--json"])
+            .success();
+        report = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        report["state"] == "completed"
+    });
     report["loaded"].as_u64().unwrap()
 }
 
@@ -113,72 +125,186 @@ fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_prove
 
 // spec: project/instrukt/spec/feature/runner/history UC-HI1
 #[test]
-fn extracted_conversations_survive_restart_and_source_deletion() {
+fn human_dialogue_survives_source_removal_and_disable() {
+    use instrukt_core::state_db::rusqlite::{Connection, params};
     let env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
-    // Other conversations beside the scenario's own, one still streaming.
-    let elsewhere = source.elsewhere(40, "Elsewheretoken chatter.");
-    let gate = source.gate();
-    // A conversation changes after discovery; its fresh read snapshot
-    // includes the edit without making the catch-up incomplete.
-    gate.hold();
-    let searching = env
-        .instrukt_process(env.home())
-        .args(["history", "search", "Elsewheretoken", "--json"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    gate.admit();
-    gate.held();
-    source.message(
-        "elsewhere-0000",
-        "elsewhere-0000-message",
-        "Elsewheretoken changed.",
-        "2026-11-08T09:30:00.000Z",
-        false,
-    );
-    gate.open();
-    let searched = searching.wait_with_output().unwrap();
-    assert!(searched.status.success());
-    let complete: Value = serde_json::from_slice(&searched.stdout).unwrap();
-    assert_eq!(complete["matches"].as_array().unwrap().len(), 40);
-    assert_eq!(complete["failures"].as_array().unwrap().len(), 0);
-    // An unchanged catch-up retains the same conversations.
-    let settled = search(&env, "Elsewheretoken");
-    assert_eq!(settled["matches"].as_array().unwrap().len(), 40);
-    assert_eq!(settled["failures"].as_array().unwrap().len(), 0);
-    env.run(env.home(), ["history", "extract", "--json"])
-        .success();
-    let first = search(&env, "jewels");
-    assert_eq!(first["matches"].as_array().unwrap().len(), 2);
-    // The streaming answer, once finished, is extracted too.
-    drop(elsewhere);
-    assert_eq!(
-        search(&env, "Elsewheretoken")["matches"]
+    source.native_records();
+    source.background_reports();
+    let native = Connection::open(&source.file).unwrap();
+    for (id, role, text, actor, origin) in [
+        (
+            "autonomous-input",
+            "user",
+            "Automationtoken request.",
+            "agent",
+            "mcp",
+        ),
+        (
+            "autonomous-reply",
+            "assistant",
+            "Automationtoken reply.",
+            "agent",
+            "provider",
+        ),
+    ] {
+        let payload = serde_json::json!({"id":id,"threadId":"child","role":role,"text":text,"createdBy":actor,"creationSource":origin,"runId":"autonomous-run","createdAt":"2026-11-08T11:00:00.000Z","updatedAt":"2026-11-08T11:00:00.000Z","streaming":false});
+        native.execute("INSERT INTO orchestration_v2_projection_messages VALUES(?1,'child',?2,0,'2026-11-08T11:00:00.000Z','2026-11-08T11:00:00.000Z',?3)",params![id,role,payload.to_string()]).unwrap();
+    }
+    assert!(
+        search(&env, "Useritemtoken")["matches"]
             .as_array()
             .unwrap()
-            .len(),
-        41
+            .is_empty()
     );
-    // A current state database without history tables, and no history store:
-    // creating the store, catching up and searching take no writer lock.
-    remove_history_store(&env);
-    {
-        let _writer = instrukt_core::fsx::LockGuard::acquire(
-            &env.instrukt_home().join("state/writer.lock"),
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        assert_eq!(
-            search(&env, "jewels")["matches"].as_array().unwrap().len(),
-            2
+    assert!(!env.instrukt_home().join("state/history.db").exists());
+    let first_runner = fixture::local_runner(&env);
+    let mut retained = None;
+    common::wait_until(
+        "periodic cold capture from the actual runner",
+        Duration::from_secs(30),
+        || {
+            let output = env.run(env.home(), ["history", "search", "Useritemtoken", "--json"]);
+            if !output.get_output().status.success() {
+                return false;
+            }
+            let found: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+            if found["matches"].as_array().unwrap().is_empty() {
+                return false;
+            }
+            retained = Some(found);
+            true
+        },
+    );
+    let retained = retained.unwrap();
+    drop(first_runner);
+    let source_id = retained["matches"][0]["source"].as_str().unwrap();
+    assert_eq!(
+        retained["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["conversation"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["child"]
+    );
+    for excluded in [
+        "Automationtoken",
+        "Toolitemtoken",
+        "Reasonitemtoken",
+        "Subagenttoken",
+        "Terminalonlytoken",
+        "Diffonlytoken",
+        "Htmlonlytoken",
+        "Delegatedresulttoken",
+    ] {
+        assert!(
+            search(&env, excluded)["matches"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{excluded}"
         );
     }
-    source.remove_threads();
-    let retained = search(&env, "jewels");
-    assert_eq!(retained["matches"].as_array().unwrap().len(), 2);
-    insta::assert_json_snapshot!("extracted-history", stable_sources(retained));
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(env.instrukt_home().join("state/history.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let runner = fixture::local_runner(&env);
+    let mut payload:Value=serde_json::from_str(&native.query_row("SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id='native-user-message'",[],|r|r.get::<_,String>(0)).unwrap()).unwrap();
+    payload["text"] = Value::String("Updatedhumantoken request.".into());
+    native.execute("UPDATE orchestration_v2_projection_messages SET payload_json=?1 WHERE message_id='native-user-message'",[payload.to_string()]).unwrap();
+    let started = std::time::Instant::now();
+    let result = env
+        .run(env.home(), ["history", "extract", "--json"])
+        .success();
+    let pending: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(pending["state"], "pending");
+    assert!(started.elapsed() < Duration::from_secs(8));
+    let receipt = pending["receipt"].as_str().unwrap();
+    let result = env
+        .run(env.home(), ["history", "extract", "--json"])
+        .success();
+    let coalesced: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(coalesced, pending);
+    let result = env
+        .run(env.home(), ["history", "extraction", receipt, "--json"])
+        .success();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap(),
+        pending
+    );
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    drop(lock);
+    let mut completed = None;
+    common::wait_until(
+        "the blocked maintenance receipt to complete",
+        Duration::from_secs(30),
+        || {
+            let result = env
+                .run(env.home(), ["history", "extraction", receipt, "--json"])
+                .success();
+            let value: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            if value["state"] == "pending" {
+                return false;
+            }
+            assert_eq!(value["state"], "completed", "{value}");
+            completed = Some(value);
+            true
+        },
+    );
+    let completed = completed.unwrap();
+    drop(runner);
+    let result = env
+        .run(env.home(), ["history", "extraction", receipt, "--json"])
+        .success();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap(),
+        completed
+    );
+    drop(native);
+    source.remove();
+    assert_eq!(
+        search(&env, "Updatedhumantoken")["matches"][0]["conversation"],
+        "child"
+    );
+    let result = env
+        .run(env.home(), ["history", "show", source_id, "child"])
+        .success();
+    let document: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        document["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["native-assistant-message", "native-user-message"]
+    );
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    let mut disabled: Value = serde_yaml_ng::from_str(&original).unwrap();
+    disabled["modules"]["history"] = Value::Bool(false);
+    std::fs::write(&config, serde_yaml_ng::to_string(&disabled).unwrap()).unwrap();
+    for args in [
+        vec!["history", "search", "Updatedhumantoken"],
+        vec!["history", "extract"],
+        vec!["history", "extraction", receipt],
+    ] {
+        let failure = env.run(env.home(), args).failure();
+        assert_eq!(
+            String::from_utf8_lossy(&failure.get_output().stderr),
+            "instrukt: the history module is off; switch it on with `modules.history: true` in instrukt.yaml\n"
+        );
+    }
+    std::fs::write(&config, original).unwrap();
+    assert_eq!(
+        search(&env, "Updatedhumantoken")["matches"][0]["conversation"],
+        "child"
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/history UC-HI1
