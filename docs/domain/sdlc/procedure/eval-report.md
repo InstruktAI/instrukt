@@ -23,8 +23,8 @@ those outcomes to the process-document set and models used.
    `--since <date>` when a range was requested, `--computer <id>` once per
    computer when the human asked about particular computers, and
    `--out <path>` when a destination is needed. Without `--computer` the report
-   covers this computer and every computer of the fleet. The default
-   destination is the project's `.instrukt/scratchpad/eval/index.html`. A report covering
+   covers this computer and every computer of the fleet. The command's help
+   names the default checkout-local output destination. A report covering
    other computers can take up to two minutes while it waits for their answers:
    run it with a command timeout of at least three minutes, and do not stop or
    rerun it while it waits.

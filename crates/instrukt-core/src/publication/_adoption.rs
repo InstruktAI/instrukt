@@ -105,7 +105,9 @@ pub fn preview_claims(
                     path: domains.clone(),
                     source,
                 })?;
-                if holds_files(&entry.path())? {
+                if super::_source::ordinary_entry(root, &entry.path())
+                    && holds_files(&entry.path())?
+                {
                     names.push(entry.file_name().to_string_lossy().into_owned());
                 }
             }

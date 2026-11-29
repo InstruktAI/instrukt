@@ -4,10 +4,13 @@ expression: run.out
 ---
 docs/domain/acme/index.yaml: index-key-not-allowed: agents
 docs/domain/acme/index.yaml: index-shape-invalid: compression: - baseline is not a compression scope
+docs/domain/acme/index.yaml: index-shape-invalid: skill: not a boolean
 docs/domain/acme/index.yaml: index-description-missing: description
 docs/domain/acme/index.yaml: index-id-foreign: expanded: general/policy/top is not of docs/domain/acme/
 docs/domain/acme/policy/index.yaml: index-nested
+docs/domain/invalid-skill/index.yaml: index-shape-invalid: skill: not a boolean
 docs/general/index.yaml: index-key-not-allowed: bundles
+docs/general/index.yaml: index-key-not-allowed: skill
 docs/general/index.yaml: index-shape-invalid: compression: invalid is not a compression scope
 docs/general/index.yaml: index-shape-invalid: listed: not an id is not a snippet id
 docs/general/index.yaml: index-id-unresolved: expanded: general/policy/absent
@@ -16,6 +19,7 @@ docs/general/index.yaml: index-id-foreign: expanded: acme/policy/rules is not of
 docs/general/index.yaml: index-agent-invalid: agents: 1invalid (provider names require 1–64 ASCII characters: a leading letter, then letters, digits, underscores or hyphens)
 docs/general/index.yaml: index-listed-in-expanded: listed: general/principle/root is already in the closure of expanded general/policy/top
 docs/project/index.yaml: index-key-not-allowed: description
+docs/project/index.yaml: index-key-not-allowed: skill
 docs/project/index.yaml: index-shape-invalid: compression: broad is not a compression scope
 docs/project/index.yaml: index-shape-invalid: expanded: not a list of ids
 notice: docs/domain/acme/policy/rules.md: unreferenced-snippet: acme/policy/rules
