@@ -731,7 +731,7 @@ fn ordinary_source(path: &str) -> bool {
         })
 }
 
-fn ordinary_entry(root: &Path, path: &Path) -> bool {
+pub(super) fn ordinary_entry(root: &Path, path: &Path) -> bool {
     ordinary_source(
         &path
             .strip_prefix(root)
