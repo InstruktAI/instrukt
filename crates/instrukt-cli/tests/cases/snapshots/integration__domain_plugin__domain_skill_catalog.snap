@@ -1,0 +1,25 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+expression: "serde_json::to_string_pretty(&catalog).unwrap()"
+---
+{
+  "name": "demo",
+  "owner": {
+    "name": "acme"
+  },
+  "plugins": [
+    {
+      "name": "shop",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/shop"
+      ],
+      "version": "0.1.0",
+      "description": "How the shop takes and fulfils orders.",
+      "author": {
+        "name": "acme"
+      }
+    }
+  ]
+}

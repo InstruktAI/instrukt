@@ -40,6 +40,10 @@ use crate::docs::{
 use crate::ids::ProjectSlug;
 
 mod _catalog;
+mod _skills;
+
+pub use _skills::{SkillDrift, SkillFinding, SkillPlan};
+pub(super) use _skills::{plan as plan_skills, skill_folder};
 
 pub(super) use _catalog::earlier_manifest;
 use _catalog::{Catalog, catalog_entry, held_version, new_catalog, read_catalog};
@@ -663,8 +667,8 @@ fn assess<'t>(
         match read_catalog(tree) {
             Ok(None) => Catalog::Missing,
             Ok(Some((document, bytes))) => Catalog::Read(document, bytes),
-            Err(finding) => {
-                findings.push(finding);
+            Err(reason) => {
+                findings.push(PluginFinding::CatalogUnreadable { reason });
                 Catalog::Unknown
             }
         }
@@ -672,11 +676,11 @@ fn assess<'t>(
     let held = match &catalog {
         Catalog::Missing => Held::Absent,
         Catalog::Unknown => Held::Unknown,
-        Catalog::Read(document, _) => match held_version(tree, document, key) {
+        Catalog::Read(document, _) => match held_version(tree, document, key.as_str()) {
             Ok(None) => Held::Absent,
             Ok(Some(version)) => Held::Version(version),
-            Err(finding) => {
-                findings.push(finding);
+            Err(version) => {
+                findings.push(PluginFinding::EntryVersion { version });
                 Held::Unknown
             }
         },

@@ -1,17 +1,17 @@
 ---
 source: crates/instrukt-cli/tests/cases/company-plugin.rs
-expression: "repo.read(\"plugins/acme/skills/acme/references/teams/suppliers.md\")"
+expression: "repo.read(&format!(\"{PROJECT}/concept/suppliers.md\"))"
 ---
----
-description: >-
-  Who supplies Acme's frames,
-  and on what terms.
----
-
-# Suppliers
-
-The people who order frames are in [People](../../SKILL.md).
+# Suppliers — Concept
 
 ## Required reads
 
-- contracts.md
+- [project/company-acme/concept/contracts](contracts.md)
+
+## What
+
+Frames come from two workshops.
+
+## Why
+
+So everyone works from it.

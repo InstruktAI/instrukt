@@ -57,7 +57,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["bugs", "suppressions" | "list"] => TodoRead,
         ["bugs", "report"] => BugReport,
         ["bugs", "suppress" | "unsuppress"] => TodoWrite,
-        ["docs", "fold" | "render" | "plugin"] => DocsWrite,
+        ["docs", "fold" | "render" | "plugin" | "skills"] => DocsWrite,
         [
             "docs",
             "index" | "get" | "schema" | "validate" | "units" | "budget",
@@ -139,7 +139,8 @@ pub fn company_init(matches: &ArgMatches) -> bool {
 pub fn repository_local(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
+        ["docs", "render" | "plugin" | "skills" | "units" | "budget"]
+            | ["hooks", "run" | "worker" | "status"]
     )
 }
 
@@ -156,7 +157,7 @@ pub fn state_inspection(matches: &ArgMatches) -> bool {
 pub fn untraced(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units" | "budget"] | ["workspace", ..]
+        ["docs", "render" | "plugin" | "skills" | "units" | "budget"] | ["workspace", ..]
     )
 }
 
