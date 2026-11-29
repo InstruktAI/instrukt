@@ -145,7 +145,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
         .transpose()
         .map_err(|e| inspection_error("conversations", e))?
         .unwrap_or(serde_json::Value::Null);
-    Ok(serde_json::json!({
+    let mut status = serde_json::json!({
         "runner": runner,
         "workers": workers,
         "skipped_wake": skipped_wake,
@@ -156,7 +156,23 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
         "set_aside": set_aside,
         "undeliverable_verdict_notices": undeliverable_verdict_notices,
         "conversations": conversations,
-    }))
+    });
+    match crate::thread_retention::status(request.home) {
+        Ok(retention)
+            if retention.enabled == Some(true)
+                || retention.retained.last_pass.is_some()
+                || !retention.retained.outstanding.is_empty() =>
+        {
+            status["thread_retention"] = serde_json::to_value(retention)
+                .map_err(|error| inspection_error("thread retention", error))?;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(event="thread_retention_status_unavailable",%error);
+            status["thread_retention"] = serde_json::json!({"state":"unavailable","detail":"retention state is unavailable; inspect this computer's retention logs"});
+        }
+    }
+    Ok(status)
 }
 
 pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {

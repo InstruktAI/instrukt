@@ -907,6 +907,65 @@ pub trait EvaluationAnswers: Send + Sync {
     fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
 }
 
+/// Exact execution coverage requested from the independent extraction owner.
+/// This carries identities and opaque revisions, never execution payloads.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecutionCoverage {
+    pub home: std::path::PathBuf,
+    pub source: String,
+    pub incarnation: crate::runtime::cold_text::SourceIncarnation,
+    pub members: std::collections::BTreeMap<
+        instrukt_core::ids::SessionRef,
+        crate::runtime::purge::ExecutionRevision,
+    >,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractionFacts {
+    Retained,
+    ExaminedEmpty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum BehavioralCompletion {
+    Completed {
+        coverage: ExecutionCoverage,
+        reference: String,
+        facts: ExtractionFacts,
+    },
+    Pending,
+    Unavailable,
+    Disabled,
+    Unsupported,
+    Failed {
+        detail: String,
+    },
+}
+
+/// Read-only owner query. Completed means durable, revision-specific work,
+/// including an explicit examined-empty result; absence never means completion.
+/// The owner returns within its bounded local inspection and starts no work.
+pub trait BehavioralExtraction: Send + Sync {
+    fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion;
+}
+
+#[derive(Clone, Default)]
+pub enum BehavioralExtractionPort {
+    #[default]
+    Unavailable,
+    Owner(Arc<dyn BehavioralExtraction>),
+}
+impl BehavioralExtractionPort {
+    pub fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion {
+        match self {
+            Self::Unavailable => BehavioralCompletion::Unavailable,
+            Self::Owner(owner) => owner.completion(request),
+        }
+    }
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
@@ -915,6 +974,8 @@ pub trait EvaluationAnswers: Send + Sync {
 /// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
+    /// Independent behavioral extraction; this build installs no collector.
+    pub behavioral_extraction: BehavioralExtractionPort,
     /// Compiled runtime adapters registered at the CLI composition root.
     pub runtimes: crate::runtime::RuntimeRegistry,
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,

@@ -52,13 +52,44 @@ pub fn run_run(args: RunArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 }
 
 #[derive(Debug, clap::Args)]
-pub struct TickArgs {}
+pub struct TickArgs {
+    #[arg(long, hide = true)]
+    retention_maintenance: bool,
+}
 
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
-pub fn run_tick(_args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    if args.retention_maintenance {
+        let candidate = instrukt_core::config::Admitted::load(&ctx.home)?;
+        let env = wiring::environment(ctx)?;
+        let wiring = wiring::runner_wiring(ctx)?;
+        if let Some(pass) = instrukt_runner::thread_retention::Pass::prepare(
+            &ctx.home,
+            &env,
+            &candidate.generation,
+            &wiring,
+        ) {
+            pass.run(
+                ctx.clock.now(),
+                &mut instrukt_runner::thread_retention::Reported::default(),
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     require_runner_modules(ctx, "tick")?;
     super::history::arrange(ctx)?;
+    if instrukt_core::config::Admitted::load(&ctx.home)?
+        .generation
+        .thread_retention()
+        .is_some()
+    {
+        start_maintenance(
+            ctx,
+            &["tick", "--retention-maintenance"],
+            "thread-retention",
+        )?;
+    }
     let env = crate::wiring::environment(ctx)?;
     let tz = TimeZone::system();
     let wiring = wiring::runner_wiring(ctx)?;
@@ -380,4 +411,36 @@ fn executable() -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe().context("cannot locate the instrukt binary")?;
     std::fs::canonicalize(&exe)
         .with_context(|| format!("cannot resolve the instrukt binary {}", exe.display()))
+}
+
+/// Finite owner work follows the established hook-worker process pattern;
+/// the foreground caller and unrelated commands wait on no maintenance lock.
+pub(super) fn start_maintenance(
+    ctx: &Ctx,
+    arguments: &[&str],
+    owner: &'static str,
+) -> anyhow::Result<()> {
+    use std::{
+        os::unix::process::CommandExt as _,
+        process::{Command, Stdio},
+    };
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(&executable);
+    instrukt_core::git::strip_repository_env(&mut command)
+        .args(arguments)
+        .env("INSTRUKT_HOME", ctx.home.root())
+        .current_dir(&ctx.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn()?;
+    std::thread::Builder::new()
+        .name(format!("{owner}-maintenance-reaper"))
+        .spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(event="maintenance_process_failed",owner,%status),
+            Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
+        })?;
+    Ok(())
 }

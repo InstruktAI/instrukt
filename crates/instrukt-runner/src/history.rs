@@ -12,7 +12,7 @@ mod _selection;
 mod _store;
 mod _worker;
 
-pub use _capture::{Capture, CoveredCapture, SelectionRevision, capture};
+pub use _capture::{Capture, CoveredCapture, SelectionRevision, capture, capture_many};
 pub use _maintenance::{Maintenance, maintain};
 pub use _requests::{
     ExtractionOutcome, ExtractionStatus, Receipt, acknowledge, extraction, request,
