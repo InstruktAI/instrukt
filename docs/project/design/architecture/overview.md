@@ -408,6 +408,9 @@ through publication's source interface; no runtime distribution service or
 new crate dependency participates. Repository adoption requests publication's
 agent material through the same consumer operation it uses for the company
 skeleton (`project/instrukt/spec/domain/repository`).
+Configuration's prepared new-home overview is separate release source data
+under `project/instrukt/spec/domain/configuration`; generation activation
+consumes it without changing existing company-owned facts.
 <!-- /planned:unify-company-docs-to-taxonomy -->
 
 ### Read

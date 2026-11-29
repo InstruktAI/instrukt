@@ -270,13 +270,12 @@ index or schema file, and never a finding of validation.
   no rendering, which is a notice.
 
 <!-- planned:unify-company-docs-to-taxonomy -->
-The domain-index model also admits an optional `skill` boolean, whose typed
-default is `true`. General and project indexes admit no such key. Parsing,
-structural validation and the generated domain-index editor schema consume
-the same docs-owned field contract; a non-boolean value is an index finding.
-This field carries publication's selection input, not a docs decision to
-export, remove or compose a skill. Those decisions belong to
-`project/instrukt/spec/domain/publication`.
+The domain skill-selection field follows
+`project/instrukt/spec/feature/docs/position-index`. Its admission and default
+belong to the one typed docs model consumed by parsing, structural validation
+and editor-schema derivation. Publication consumes that value and owns its
+export, removal and composition effects
+(`project/instrukt/spec/domain/publication`).
 <!-- /planned:unify-company-docs-to-taxonomy -->
 
 #### Position schema (aggregate)

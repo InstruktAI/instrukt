@@ -274,6 +274,26 @@ JSON.
   source of the key and the name a company plugin rendering takes
   (`project/instrukt/spec/domain/publication`).
 
+<!-- planned:unify-company-docs-to-taxonomy -->
+### Prepared company overview source
+
+Configuration supplies the company-owned starter overview defined by
+`project/instrukt/spec/feature/configuration/company-homes` as read-only
+release data. Its authored Markdown is
+`docs/_assets/company-home/company.md`, outside the shared company-base
+domain. The asset follows the ordinary snippet format of the project source
+it prepares; it contains no shared reading, routing or maintenance manual.
+It needs no source-time company identity substitution.
+This is source preparation for new homes. Existing company facts remain
+owned and authored in their company's repository.
+
+The release carries these authored bytes without placing them into a
+company repository. The consumer that activates generation determines their
+ordinary project-source placement and index selection through repository's
+adoption operation. Supplying this source changes no generation decision,
+serving home, settings, proposal admission or current skeleton output.
+<!-- /planned:unify-company-docs-to-taxonomy -->
+
 ### Domain events emitted
 
 None. This context emits no events.

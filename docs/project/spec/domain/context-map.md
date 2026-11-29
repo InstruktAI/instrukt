@@ -249,6 +249,9 @@ module dependency (`project/instrukt/spec/domain/publication`,
 `project/instrukt/spec/domain/distribution`). Runtime composition remains a
 publication-consumer responsibility under
 `project/instrukt/design/architecture/overview`.
+Configuration supplies the prepared new-home overview through this same
+release-data boundary (`project/instrukt/spec/domain/configuration`);
+repository consumes it only through the generation activation contract.
 <!-- /planned:unify-company-docs-to-taxonomy -->
 
 ## Governing designs and decisions

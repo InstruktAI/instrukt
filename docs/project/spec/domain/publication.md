@@ -350,8 +350,6 @@ text, calls a model or judges whether a unit means what its source means.
 - **Implementation roots** — `crates/instrukt-core/` (publication);
   `crates/instrukt-cli/` (command surface).
 
-Rendering a company's knowledge at integration extends this boundary:
-
 <!-- planned:unify-company-docs-to-taxonomy -->
 The release-source boundary also belongs to publication: it owns the
 company-base inventory and authored usage metadata and exposes
@@ -359,6 +357,8 @@ company-base inventory and authored usage metadata and exposes
 distribution packages the binary that carries it. The release value's model
 is defined under Canonical fields.
 <!-- /planned:unify-company-docs-to-taxonomy -->
+
+Rendering a company's knowledge at integration extends this boundary:
 
 - **Owns** — the one operation that renders a tree's agent material: a
   function of the tree and the rendering instrukt release that writes into
@@ -427,8 +427,10 @@ Compressed units extend each part of that boundary:
   supplied path-and-byte inventory. This bundle digest identifies the bundle,
   not a verdict on a compressed unit's currency.
 - **Published interface:** publication exposes one read-only
-  `CompanyBaseSource` to its rendering consumers. Its file inventory is
-  suitable for docs' ordinary corpus and index readers. The interface
+  `CompanyBaseSource` independently of company classification, rendering and
+  generation. Its source files use docs-owned `SourceFile` values, consumed
+  by the ordinary `Corpus::from_sources` reader without a published home;
+  its parsed index uses docs-owned `DomainIndex`. The interface
   supplies no baseline promotion, destination paths, final location map,
   reference admission verdict or output mutation; those remain rendering
   decisions under this context's consumer contracts.
@@ -448,14 +450,18 @@ Compressed units extend each part of that boundary:
 
 ##### Authored company usage metadata
 
-The base carries `plugin_description` and `skill_description` as authored
-text in `docs/domain/company-base/_publication/company.yaml`. Their declared
+The base carries `plugin_description` and `skill_description` as typed authored
+text values in `docs/domain/company-base/_publication/company.yaml`. Their declared
 identity slot is `{{company_name}}`, supplied by configuration's committed
 company identity.
 Substitution is confined to these declared metadata values. The source API
 returns the text and the slot contract; a consumer supplies identity
 data and serializes its output format. Description wording has no Rust copy.
 The metadata is not a snippet, index entry or additional knowledge layer.
+
+Metadata decoding is structural and reads no company or machine
+configuration. Source loading does not call a renderer, select a company,
+write output or install the base into a home.
 
 The release source's index is read through docs' ordinary domain-index
 model, including the field admission in
