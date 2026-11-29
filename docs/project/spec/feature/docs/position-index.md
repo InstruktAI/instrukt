@@ -78,6 +78,7 @@ The latter is publication's composition
 contract (`project/instrukt/spec/feature/publication/domain-plugin`).
 <!-- /planned:domain-skill-publication -->
 
+<!-- planned-change:domain-skill-publication -->
 ### The company index
 
 A company home's `docs/index.yaml` is no position's index. What makes a
@@ -89,6 +90,13 @@ stated here. `instrukt docs validate` asks publication whether a
 neither reads nor reports one that is. Any other `docs/index.yaml`, in a
 project among them, sits at no position's root and is the finding below,
 reported from its path.
+<!-- change:domain-skill-publication -->
+### Company-owned project index
+
+Company-owned knowledge uses `docs/project/index.yaml` with the ordinary project
+selection and validation rules above. `docs/index.yaml` is no alternate company
+entry index and supplies no validation exemption.
+<!-- /planned-change:domain-skill-publication -->
 
 ### Findings
 
