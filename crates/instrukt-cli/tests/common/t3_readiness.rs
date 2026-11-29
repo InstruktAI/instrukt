@@ -1,4 +1,5 @@
 //! T3's local WebSocket endpoint, owned by the temporary test machine.
+mod _retention;
 use super::TestEnv;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -212,6 +213,7 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
     if request["tag"] == "orchestration.launchThread"
         || request["tag"] == "orchestration.getThreadProjection"
+        || request["tag"] == "orchestration.getThreadFamily"
     {
         let exit = if request["tag"] == "orchestration.launchThread" {
             {
@@ -229,7 +231,11 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
             }
         } else {
             let id = request["payload"]["threadId"].as_str().unwrap();
-            get_thread_projection(dir, id)
+            if request["tag"] == "orchestration.getThreadFamily" {
+                _retention::family(dir, id)
+            } else {
+                get_thread_projection(dir, id)
+            }
         };
         if request["tag"] == "orchestration.launchThread"
             && dir.parent().unwrap().join("t3-state/silent-start").exists()
@@ -490,6 +496,15 @@ fn archive(dir: &Path, payload: &Value) -> Value {
 
 fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
     use std::io::Write as _;
+    if matches!(
+        payload["type"].as_str(),
+        Some("thread.visit" | "thread.pin" | "thread.settle")
+    ) {
+        return _retention::metadata(dir, payload);
+    }
+    if payload["type"] == "thread.delete" {
+        return _retention::delete(dir, payload);
+    }
     if payload["type"] == "thread.archive" {
         return archive(dir, payload);
     }
