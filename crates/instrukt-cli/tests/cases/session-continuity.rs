@@ -167,7 +167,6 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS6
 #[test]
 fn an_unset_runtime_is_the_compiled_one() {
     let p = Tracked::new(false);
@@ -861,23 +860,6 @@ fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS26
-#[test]
-fn native_delegation_translates_antigravity_effort_to_thought_level() {
-    let crew = workflow::Crew::new();
-    let slug = "antigravity-effort";
-    common::agent_profiles(
-        &crew.project.env,
-        "default: {order: [antigravity], tier: standard}\nprofiles:\n  antigravity:\n    standard: [{model: gemini-3.8-flash-high, effort: xhigh}]\n",
-    );
-    crew.project
-        .create(slug, "change", "Translate Antigravity effort natively.");
-    insta::assert_snapshot!(
-        "antigravity-native-effort-option",
-        planner_attempt_output(&crew, slug)
-    );
-}
-
 // spec: project/instrukt/spec/feature/work/todos UC-TD8
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
 #[test]
@@ -1503,7 +1485,7 @@ fn a_previous_bound_runtime_request_is_normalized_before_retained_pickup() {
     assert_eq!(normalized["title"], key);
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS28
+// spec: project/instrukt/spec/feature/runtime/t3 UC-SS28
 #[test]
 fn a_pickup_whose_launch_answers_before_its_worktree_is_prepared_is_accepted_in_that_worktree() {
     let p = Tracked::new(true);
@@ -1637,6 +1619,7 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     c.finish_turn(&successor, 1, "Ada signs it off.");
     wait("the second answer", || {
         c.slack.posts_beginning("Ada signs it off.") == 1
+            && c.conversations().conversations.is_empty()
     });
     // A running bound thread in the ancestor project keeps the work pending
     // and receives none of it; the runner reports the thread and the

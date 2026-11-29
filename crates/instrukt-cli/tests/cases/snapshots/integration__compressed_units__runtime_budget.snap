@@ -1,0 +1,52 @@
+---
+source: crates/instrukt-cli/tests/cases/compressed-units.rs
+expression: "format!(\"FIT\\n{fit}\\nOVER\\n{over}\\nFINDING\\n{finding}\\nNONE\\n{none}\")"
+---
+FIT
+{
+  "passed": true,
+  "entrypoints": [
+    {
+      "runtime": "antigravity",
+      "bytes": 737,
+      "cap": 24000,
+      "over_budget": false
+    }
+  ],
+  "findings": []
+}
+
+OVER
+{
+  "passed": false,
+  "entrypoints": [
+    {
+      "runtime": "antigravity",
+      "bytes": 33763,
+      "cap": 24000,
+      "over_budget": true
+    }
+  ],
+  "findings": []
+}
+
+FINDING
+{
+  "passed": false,
+  "entrypoints": [],
+  "findings": [
+    {
+      "runtime": "antigravity",
+      "path": "docs/_compressed/general/policy/large.md",
+      "finding": "unreadable",
+      "detail": "cannot be read as a unit: it opens with no frontmatter"
+    }
+  ]
+}
+
+NONE
+{
+  "passed": true,
+  "entrypoints": [],
+  "findings": []
+}

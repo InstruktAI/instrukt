@@ -34,7 +34,7 @@ visibility: 'public'
 <!-- /planned-change:domain-skill-publication -->
 - The plugin catalog of a company's repository, `.claude-plugin/marketplace.json`, is the repository's and not instrukt's. A rendering of the company's skill sets the company plugin's entry there, which is that plugin's whole definition, and leaves every other entry and every other part of the file as it was. Where the repository holds no catalog, the rendering creates one listing the company's plugin alone.
 
-- No rendering of instrukt's has a master. An `index.yaml` is the only authored source of a rendering, and it carries selection only: all knowledge lives in documentation under `docs/`, and developer-experience prose lives in the README. An `AGENTS.master.md` kept at a repository's root or in a subfolder as the source of the `AGENTS.md` beside it is a former master: instrukt renders nothing from it and never removes it. Knowledge agents need that sits only in a former master moves into documentation the entry index selects, or to the README, and the former master is deleted once nothing reads it as a source. The file's name decides nothing by itself: a document under `docs/` that the entry index selects is documentation, whatever it is called, is rendered as such, and is never moved, renamed or deleted on account of its name.
+- No rendering of instrukt's has a master. An `index.yaml` selects a rendering and, for a documentation position, its compression scope: all knowledge lives in documentation under `docs/`, and developer-experience prose lives in the README. An `AGENTS.master.md` kept at a repository's root or in a subfolder as the source of the `AGENTS.md` beside it is a former master: instrukt renders nothing from it and never removes it. Knowledge agents need that sits only in a former master moves into documentation the entry index selects, or to the README, and the former master is deleted once nothing reads it as a source. The file's name decides nothing by itself: a document under `docs/` that the entry index selects is documentation, whatever it is called, is rendered as such, and is never moved, renamed or deleted on account of its name.
 
 - The sync that writes the global agent files merges into each agent runtime's user settings exactly the keys that make that agent load its entrypoints, and touches no other key.
 
@@ -44,7 +44,15 @@ visibility: 'public'
 - Deployed runtime directories (`~/.{agent}/`) are also build outputs — never create or edit files there directly. Always author in source. This applies to every agent runtime, current and future: its runtime directory is always a deployment target, never a source.
 - The generated documentation index is written by publication and the generated `AGENTS.md` by instrukt at each commit; do not hand-edit them. Author the documentation and the `index.yaml` they are rendered from.
 
-Every rendering that holds a snippet or a company document in full — each user-scope instruction file, a repository's root `AGENTS.md`, and the skill of a company's plugin — holds that source's current compressed unit in its place, under the source's name, and the source's prose wherever its unit is stale or missing, deciding per source; a rendering that holds a unit carries the notation's legend once. A source's unit is committed in the repository that holds the source, under `docs/_compressed/` at the source's path relative to `docs/` (`general/spec/snippet-authoring-schema`), outside every position and named by no index. `instrukt docs get` and the domain read always return prose.
+Instruction-file renderings and local domain-baseline reads consume compressed
+units according to their positions' scope and unit-state contracts
+(`general/spec/snippet-authoring-schema`). Each held unit stands under its
+source's name; actual unit presence yields one notation legend for the whole
+rendering. The rendered position's opt-out holds the entire output in prose
+with no legend. Direct `instrukt docs get <id>` and closure reads return prose.
+Position scope and unit placement follow `general/spec/snippet-authoring-schema`;
+unit authoring and fidelity review follow
+`general/procedure/compressed-unit-authoring`.
 
 A user-scope instruction file lists its `listed` snippets and its triggered procedures under headings that carry the read command once. One that holds a unit names, near its top, the uncompressed copy publication keeps of it in the home — the same rendering with every source in prose, under a name no agent runtime loads — and how to read any snippet in full.
 
@@ -75,7 +83,12 @@ A user-scope instruction file lists its `listed` snippets and its triggered proc
 
 - Reading authored input from a directory the platform also writes makes a file's provenance unreadable from its location: an author cannot tell their own work from generated output, and a regenerating deploy is free to overwrite something a human wrote. Keeping the source root out of every delivery location is what makes that class of loss unrepresentable rather than merely avoided by convention.
 
-Agent runtimes cut or demote an instruction file past a size limit, dropping its last rules without saying so; holding each source as its current unit lets every runtime receive the whole selection. Deciding per source by the digest the unit was written from means a changed source reaches agents at once in prose, a unit that no longer matches its source never reaches one, and one change stales one unit. Units committed beside their sources make every checkout render the same bytes offline, and the uncompressed copy lets a person read exactly what agents were given.
+A compressed unit reduces the space a selection consumes without changing its
+rules. Per-source digest checks make changed prose reach agents immediately
+and keep stale units out. Units committed beside their sources make checkout
+rendering reproducible; the uncompressed copy lets people inspect the prose
+behind the same selection. Separate budget checks expose runtime-cap overruns
+without trading away fidelity.
 
 ## Scope
 

@@ -5,15 +5,10 @@ pub use _capacity::observe as observe_capacity;
 
 const QUOTA_DEFAULT_SECONDS: i64 = 3600;
 use crate::interfaces::{AgentPreference, Tier};
+pub use instrukt_core::config::AgentPreference as AgentChoice;
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::ProfileName;
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentChoice {
-    pub agent: ProfileName,
-    pub tier: Option<Tier>,
-}
 
 pub fn role_order(
     config: &Configuration,
@@ -152,7 +147,7 @@ pub fn mark_availability(
                 tx.execute(
                     "UPDATE agent_execution_capacity SET status_until=NULL,reason=NULL
                      WHERE runtime=?1 AND instance=?2 AND model=?3",
-                    params![runtime.name(), instance.as_str(), model],
+                    params![runtime.name, instance.as_str(), model],
                 )
                 .map_err(state::sql(&state::db_path(tx)))?;
             }

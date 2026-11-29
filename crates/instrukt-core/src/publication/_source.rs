@@ -155,6 +155,31 @@ pub(super) struct Committed {
     links: BTreeSet<String>,
 }
 
+pub(super) struct ReadIssue {
+    pub path: String,
+    pub reason: String,
+}
+
+enum ReadIssues<'a> {
+    Refuse,
+    Collect(&'a mut Vec<ReadIssue>),
+}
+
+impl ReadIssues<'_> {
+    fn note(&mut self, path: &str, error: PublicationError) -> Result<(), PublicationError> {
+        match self {
+            Self::Refuse => Err(error),
+            Self::Collect(issues) => {
+                issues.push(ReadIssue {
+                    path: path.to_owned(),
+                    reason: error.to_string(),
+                });
+                Ok(())
+            }
+        }
+    }
+}
+
 impl Committed {
     /// Reads the files of `commit` in the repository at `repo`.
     pub(super) fn read(repo: &Path, commit: &CommitSha) -> Result<Self, PublicationError> {
@@ -256,7 +281,7 @@ impl Committed {
     /// `AGENTS.override.md` read whether ignored or not; elsewhere every
     /// file below `root`.
     pub(super) fn working_tree(root: &Path) -> Result<Self, PublicationError> {
-        Self::working_tree_with(root, None)
+        Self::working_tree_with(root, None, &mut ReadIssues::Refuse, is_read)
     }
 
     /// The files of the working tree whose root is `root`, as
@@ -270,14 +295,51 @@ impl Committed {
         root: &Path,
         places: Places<'_>,
     ) -> Result<Self, PublicationError> {
-        Self::working_tree_with(root, Some(places))
+        Self::working_tree_with(root, Some(places), &mut ReadIssues::Refuse, is_read)
+    }
+
+    /// A checkout view that also records ignored links on every budget input
+    /// surface, without following any of them.
+    pub(super) fn working_tree_confined_docs(
+        root: &Path,
+    ) -> Result<(Self, Vec<ReadIssue>), PublicationError> {
+        let above = links_at_or_above(root, "docs/general")?;
+        if above.is_empty() && !root.join("docs/general").is_dir() {
+            return Ok((Self::default(), Vec::new()));
+        }
+        let mut failures = Vec::new();
+        let mut issues = ReadIssues::Collect(&mut failures);
+        let mut view = Self::working_tree_with(root, None, &mut issues, is_budget_read)?;
+        for relative in [
+            CONFIG_FILE_NAME,
+            "docs",
+            "docs/general",
+            "docs/domain",
+            super::_units::PLACE,
+        ] {
+            match links_at_or_above(root, relative) {
+                Ok(above) => {
+                    if above.is_empty() {
+                        match links_inside(root, relative) {
+                            Ok(links) => view.links.extend(links),
+                            Err(error) => issues.note(relative, error)?,
+                        }
+                    }
+                    view.links.extend(above);
+                }
+                Err(error) => issues.note(relative, error)?,
+            }
+        }
+        Ok((view, failures))
     }
 
     fn working_tree_with(
         root: &Path,
         places: Option<Places<'_>>,
+        issues: &mut ReadIssues<'_>,
+        source: fn(&str) -> bool,
     ) -> Result<Self, PublicationError> {
-        let read = |path: &str| is_read(path) || places.is_some_and(|places| places.holds(path));
+        let read = |path: &str| source(path) || places.is_some_and(|places| places.holds(path));
         let mut paths: BTreeSet<String> = BTreeSet::new();
         if git::worktree_root(root)?.is_some() {
             let listed = |args: &[&str]| -> Result<Vec<String>, PublicationError> {
@@ -305,10 +367,25 @@ impl Committed {
                 .into_iter()
                 .filter_entry(|e| e.file_name() != ".git")
             {
-                let entry = entry.map_err(|err| PublicationError::Io {
-                    path: err.path().unwrap_or(root).to_path_buf(),
-                    source: err.into(),
-                })?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        let path = error.path().unwrap_or(root).to_path_buf();
+                        let relative = path
+                            .strip_prefix(root)
+                            .unwrap_or(&path)
+                            .display()
+                            .to_string();
+                        issues.note(
+                            &relative,
+                            PublicationError::Io {
+                                path,
+                                source: error.into(),
+                            },
+                        )?;
+                        continue;
+                    }
+                };
                 if let Ok(rel) = entry.path().strip_prefix(root)
                     && let Some(rel) = rel.to_str()
                 {
@@ -333,9 +410,16 @@ impl Committed {
                 }
                 continue;
             }
-            if let Some(link) = linked_folder(root, &path)? {
-                links.insert(link);
-                continue;
+            match linked_folder(root, &path) {
+                Ok(Some(link)) => {
+                    links.insert(link);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    issues.note(&path, error)?;
+                    continue;
+                }
             }
             let full = root.join(safe_relative(&path)?);
             match std::fs::symlink_metadata(&full) {
@@ -346,19 +430,32 @@ impl Committed {
                 }
                 Ok(_) => continue,
                 Err(err) if gone(&err) => continue,
-                Err(source) => return Err(PublicationError::Io { path: full, source }),
+                Err(source) => {
+                    issues.note(&path, PublicationError::Io { path: full, source })?;
+                    continue;
+                }
             }
-            let bytes = std::fs::read(&full)
-                .map_err(|source| PublicationError::Io { path: full, source })?;
-            files.insert(path, bytes);
+            match std::fs::read(&full) {
+                Ok(bytes) => {
+                    files.insert(path, bytes);
+                }
+                Err(source) => issues.note(&path, PublicationError::Io { path: full, source })?,
+            }
         }
         // The place for units is read only where no link stands at, above
         // or inside it, whether git ignores the link or not.
-        let units_above = links_at_or_above(root, super::_units::PLACE)?;
-        if units_above.is_empty() {
-            links.extend(links_inside(root, super::_units::PLACE)?);
+        match links_at_or_above(root, super::_units::PLACE) {
+            Ok(above) => {
+                if above.is_empty() {
+                    match links_inside(root, super::_units::PLACE) {
+                        Ok(found) => links.extend(found),
+                        Err(error) => issues.note(super::_units::PLACE, error)?,
+                    }
+                }
+                links.extend(above);
+            }
+            Err(error) => issues.note(super::_units::PLACE, error)?,
         }
-        links.extend(units_above);
         if let Some(places) = places {
             for file in places.files {
                 links.extend(links_at_or_above(root, file)?);
@@ -520,6 +617,14 @@ fn links_at_or_above(root: &Path, place: &str) -> Result<Vec<String>, Publicatio
 /// Each symbolic link anywhere inside the folder `folder` below `root`, by
 /// its repository-relative path; none when the folder is absent or is
 /// itself no folder.
+fn is_budget_read(path: &str) -> bool {
+    path == CONFIG_FILE_NAME
+        || path.starts_with("docs/general/")
+        || path.starts_with("docs/domain/")
+        || path.starts_with("docs/_compressed/general/")
+        || path.starts_with("docs/_compressed/domain/")
+}
+
 fn links_inside(root: &Path, folder: &str) -> Result<Vec<String>, PublicationError> {
     let dir = root.join(safe_relative(folder)?);
     match std::fs::symlink_metadata(&dir) {
