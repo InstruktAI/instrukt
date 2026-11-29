@@ -27,6 +27,7 @@ pub(in crate::history) struct Context<'a> {
     pub env: &'a Env,
     pub runtimes: &'a RuntimeRegistry,
     pub membership: &'a dyn ColdMembership,
+    pub budget: &'a crate::history::_maintenance::Budget,
 }
 
 pub(in crate::history) fn migrate(
@@ -49,6 +50,7 @@ pub(in crate::history) fn migrate(
         _ => None,
     };
     loop {
+        context.budget.check()?;
         let mut batch = Vec::new();
         let mut bytes = 0;
         {
@@ -83,7 +85,7 @@ pub(in crate::history) fn migrate(
         }
         let last = batch.last().map(|(key, _)| *key);
         let done = last.is_none();
-        db.write(|tx|->Result<(),HistoryError>{
+        db.write(|tx| -> Result<(),HistoryError> {
             for (key,change) in batch {
                 if let Some((excluded,replacements))=change {
                     _store::prune(tx,key,_store::Pruning {excluded:&excluded,replacements:&replacements,remove_empty:true})?;
@@ -120,6 +122,7 @@ fn pruning(
         env,
         runtimes,
         membership,
+        ..
     } = context;
     let Retained {
         key,

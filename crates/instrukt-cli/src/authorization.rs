@@ -72,7 +72,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ] => TodoWrite,
         ["company", "reply" | "status"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
-        ["history", "search" | "show"] => HistoryRead,
+        ["history", "search" | "show" | "extraction" | "maintain"] => HistoryRead,
         ["history", "extract"] => HistoryRead,
         ["events", "bind"] => StandingBind,
         ["events", "raise"] => AttentionRaise,
@@ -192,7 +192,7 @@ pub fn strict_inspection(matches: &ArgMatches) -> bool {
     let (path, leaf) = command_path(matches);
     matches!(
         path.as_slice(),
-        ["events", "status" | "dead-letters"] | ["ticks", "status"] | ["status"]
+        ["events", "status" | "dead-letters"] | ["ticks", "status"] | ["status"] | ["history", _]
     ) || (path == ["install"] && leaf.get_flag("check"))
 }
 /// The owning project a work read names with `--project`: the project whose
@@ -235,7 +235,7 @@ pub fn read_only(matches: &ArgMatches) -> bool {
             | ["ticks", "status"]
             | ["backup", "list"]
             | ["sessions", "list"]
-            | ["history", "search" | "show"]
+            | ["history", "search" | "show" | "extraction"]
             | ["todo", "list" | "show"]
             | ["review", "show"]
             | ["todo", "artifacts", "list" | "read" | "diff"]

@@ -10,11 +10,19 @@ pub struct HistoryArgs {
 }
 #[derive(Debug, clap::Subcommand)]
 enum Command {
-    /// Catch up from T3's durable local state.
+    /// Request cold maintenance; return completion or a durable pending receipt.
     Extract {
         #[arg(long)]
         json: bool,
     },
+    /// Read an extraction receipt without starting maintenance or writing history.
+    Extraction {
+        receipt: String,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true)]
+    Maintain,
     /// Search locally and on explicitly participating cluster computer ids.
     Search {
         query: String,
@@ -35,9 +43,14 @@ enum Command {
     },
 }
 pub fn run(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let config = instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?;
+    let enabled = if matches!(args.command, Command::Maintain) {
+        history::enabled(&ctx.home)?
+    } else {
+        instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?
+            .module_enabled(instrukt_core::config::Module::History)?
+    };
     anyhow::ensure!(
-        config.module_enabled(instrukt_core::config::Module::History)?,
+        enabled,
         "the history module is off; switch it on with `modules.history: true` in instrukt.yaml"
     );
     execute(args, ctx).map_err(|error| {
@@ -57,16 +70,30 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     };
     match args.command {
         Command::Extract { json } => {
-            let result = history::extract(&ctx.home, &env, &sources)?;
-            let computer = instrukt_core::machine::machine_id(&ctx.home)?;
-            if json {
-                ctx.out.json(&serde_json::json!({"computer":computer,"loaded":result.loaded,"position":result.position}))?;
-            } else {
-                ctx.out.line(&format!(
-                    "{}: loaded {} conversations; source position {}",
-                    computer, result.loaded, result.position
-                ))?;
+            let receipt = history::request(&ctx.home.for_writing(), &env, &sources)?;
+            arrange(ctx)?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            let result = loop {
+                let outcome = history::extraction(&ctx.home, &receipt)?;
+                if outcome.status.terminal() || std::time::Instant::now() >= deadline {
+                    break outcome;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            if result.status.terminal() {
+                history::acknowledge(&ctx.home.for_writing(), &receipt)?;
             }
+            return render_extraction(ctx, &result, json);
+        }
+        Command::Extraction { receipt, json } => {
+            let receipt = history::Receipt::parse(&receipt)?;
+            let result = history::extraction(&ctx.home, &receipt)?;
+            return render_extraction(ctx, &result, json);
+        }
+        Command::Maintain => {
+            while history::maintain(&ctx.home.for_writing(), &env, &sources, ctx.clock.now())?
+                == history::Maintenance::Pending
+            {}
         }
         Command::Search {
             query,
@@ -130,4 +157,67 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             .json(&history::show(&ctx.home, &source, &conversation)?)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn render_extraction(
+    ctx: &mut Ctx,
+    result: &history::ExtractionOutcome,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
+    if json {
+        ctx.out.json(result)?;
+    } else {
+        match &result.status {
+            history::ExtractionStatus::Pending => ctx.out.line(&format!(
+                "pending extraction {}; inspect with `instrukt history extraction {}`",
+                result.receipt, result.receipt
+            ))?,
+            history::ExtractionStatus::Completed { report } => ctx.out.line(&format!(
+                "extraction {} completed: loaded {} conversations",
+                result.receipt, report.loaded
+            ))?,
+            history::ExtractionStatus::Failed { detail } => ctx
+                .out
+                .line(&format!("extraction {} failed: {}", result.receipt, detail))?,
+        }
+    }
+    if matches!(result.status, history::ExtractionStatus::Failed { .. }) {
+        Ok(crate::output::could_not(
+            "history extraction failed; inspect the receipt and this computer's history logs",
+        ))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+/// A private, finite maintenance process can outlive this caller's bounded wait.
+/// Like the existing hook worker, it inherits application roots and gets its own
+/// process group. A reaper waits if this short-lived parent remains running.
+pub(super) fn arrange(ctx: &Ctx) -> anyhow::Result<()> {
+    use std::{
+        os::unix::process::CommandExt as _,
+        process::{Command, Stdio},
+    };
+    if !history::enabled(&ctx.home)? {
+        return Ok(());
+    }
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(&executable);
+    instrukt_core::git::strip_repository_env(&mut command)
+        .args(["history", "maintain"])
+        .env("INSTRUKT_HOME", ctx.home.root())
+        .current_dir(&ctx.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn()?;
+    std::thread::Builder::new()
+        .name("history-maintenance-reaper".into())
+        .spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(event="history_maintenance_process_failed",%status),
+            Err(error) => tracing::warn!(event="history_maintenance_process_unobserved",%error),
+        })?;
+    Ok(())
 }

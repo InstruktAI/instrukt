@@ -58,6 +58,7 @@ pub struct TickArgs {}
 /// while `instrukt run` holds the runner lock.
 pub fn run_tick(_args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     require_runner_modules(ctx, "tick")?;
+    super::history::arrange(ctx)?;
     let env = crate::wiring::environment(ctx)?;
     let tz = TimeZone::system();
     let wiring = wiring::runner_wiring(ctx)?;

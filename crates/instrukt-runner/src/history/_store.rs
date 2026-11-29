@@ -74,6 +74,14 @@ pub(super) fn search(home: &Home, query: &str, limit: usize) -> Result<Vec<Match
     let Some(db) = _db::read(home)? else {
         return Ok(Vec::new());
     };
+    search_in(&db, query, limit)
+}
+
+pub(super) fn search_in(
+    db: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<Match>, HistoryError> {
     let mut stmt = db.prepare("SELECT c.computer,c.source,c.native_id,c.title,c.parent,c.aliases,snippet(history_fts,1,'','', '…',24),c.limitations FROM history_fts JOIN history_conversations c ON c.id=history_fts.rowid WHERE history_fts MATCH ?1 ORDER BY rank,c.source,c.native_id LIMIT ?2")?;
     let rows = stmt.query_map(params![query, limit as u64], |r| {
         Ok((
@@ -110,6 +118,14 @@ pub(super) fn show(home: &Home, source: &str, conversation: &str) -> Result<Valu
     let Some(db) = _db::read(home)? else {
         return Err(HistoryError::Source("conversation not retained".into()));
     };
+    show_in(&db, source, conversation)
+}
+
+pub(super) fn show_in(
+    db: &Connection,
+    source: &str,
+    conversation: &str,
+) -> Result<Value, HistoryError> {
     let mut statement=db.prepare("SELECT id,native_id,document FROM history_conversations WHERE source=?1 AND (native_id=?2 OR EXISTS(SELECT 1 FROM json_each(aliases) WHERE value=?2)) ORDER BY native_id=?2 DESC LIMIT 2")?;
     let found = statement
         .query_map(params![source, conversation], |r| {
@@ -128,7 +144,7 @@ pub(super) fn show(home: &Home, source: &str, conversation: &str) -> Result<Valu
             "archive alias is ambiguous; use a retained conversation id".into(),
         ));
     }
-    document_of(&db, *key, serde_json::from_str(document)?)
+    document_of(db, *key, serde_json::from_str(document)?)
 }
 
 /// `document`, the stored document of conversation `key`, with each of its
