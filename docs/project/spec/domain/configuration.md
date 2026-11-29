@@ -194,10 +194,11 @@ Adding a company extends this boundary
 ### Destructive-retention configuration
 
 Configuration owns the global-only `runner.purge_finished_after` setting,
-its off state, selected-runtime admission and one-way conversion. It supplies
-one shared admitted window for all dialogue categories. The selected runtime
-declaration supplies its supported-window constraint; T3's declaration owns
-the settled hot-window value. Category-specific settings are not part of the
+the deliberate retention policy, its off state, admission and one-way
+conversion. Its typed policy declaration owns the settled T3 duration and
+permitted-window validation, supplying one shared admitted window for all
+dialogue categories. Runtime declarations supply native purge-capability facts,
+not retention-duration policy. Category-specific settings are not part of the
 shape. Configuration validates compiled purge support; runtime independently
 checks the installed realization under
 `project/instrukt/spec/domain/runtime` before mutation.
@@ -388,7 +389,7 @@ This context emits no events.
 <!-- change:cold-history-and-thread-purge -->
 - **Runtime** — published language: configuration consumes each compiled
   runtime's `RuntimeDeclaration` (name, native and workflow capabilities,
-  purge support and window constraints for retention admission, and shipped instruction
+  purge support for retention admission, and shipped instruction
   catalog) installed once at CLI startup, plus environment-only caller-identity
   lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
 <!-- /planned-change:cold-history-and-thread-purge -->

@@ -37,10 +37,10 @@ is owned by `project/instrukt/spec/feature/runner/module-installation`.
 
 `runner.purge_finished_after` is global-only and off until explicitly enabled.
 It supplies one shared finished-and-quiet window for human-dialogue and
-background-only threads. Its value must satisfy the selected runtime
-declaration's supported-window constraint; the concrete runtime declaration
-owns the settled window value. Category-specific windows are not admitted.
-The setting's ownership and one-way conversion are
+background-only threads. Configuration admits its value under its own
+retention-policy declaration; runtime declarations supply native capability
+facts. Category-specific windows are not admitted. The policy's ownership,
+permitted-window validation and the setting's one-way conversion are
 `project/instrukt/spec/domain/configuration`, Destructive-retention
 configuration. Retention eligibility and capture/extraction decisions belong
 to `project/instrukt/spec/feature/runner/thread-retention`.
@@ -558,8 +558,8 @@ finding of the machine layer like any other.
   capability (`project/instrukt/spec/domain/runtime`). A write enabling that
   setting, or selecting such a runtime while enabled, is refused with the same
   finding;
-- a purge window outside the selected runtime declaration's supported-window
-  constraint, naming the setting and constraint; or
+- a purge window outside configuration's permitted-window policy, naming the
+  setting and policy; or
 - the retired `runner.archive_finished_after` key in a current-shape document,
   directing the operator to the explicit destructive-retention setting.
 
@@ -743,7 +743,7 @@ And the configuration is unchanged
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
 | `runner.autostart` | boolean or map of kind to boolean | `false` (manual); in a map, an omitted kind is `false`. |
-| `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying the selected runtime declaration's supported-window constraint | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
+| `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
 | `blueprint.engine` | shipped adapter name (either layer) or command string (global layer only; in the project layer a finding, ignored like project-layer `runner.runtime`) | the shipped adapter |
