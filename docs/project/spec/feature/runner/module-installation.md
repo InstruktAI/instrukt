@@ -39,22 +39,33 @@ retained facts are findings with the `instrukt install` door. An unreadable or
 invalid project's desired state is never proof that its shared resources are
 unused; withdrawal waits for a complete demand read.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 | Effective demand | Infrastructure and prerequisites |
 | --- | --- |
 | Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, Redis or receiver installation. Documentation/configuration remain usable without a runtime. |
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, Redis, receiver, or runtime solely for backup. |
 | Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, Redis or receiver solely for blueprint. |
-<!-- planned-change:cold-history-and-thread-purge -->
 | History enabled (default) | Cluster Redis checked for merged-search request/reply, independently of events. Local history commands require no Redis. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
-<!-- change:cold-history-and-thread-purge -->
-| History enabled | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. Local capture, requests, lookup and host-side company search require no Redis. Only optional operator-node merged search checks private operator Redis; company history supplies no shared search-transport demand. No event consumers or receiver solely for history. |
-<!-- /planned-change:cold-history-and-thread-purge -->
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
 | Events enabled, no sources | Shared wake-up unless off; private local Redis setup or verified operator local Redis; cluster transport check; retained consumer coverage prepared before producers. No receiver. |
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: cluster Redis reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+<!-- change:cold-history-and-thread-purge -->
+| Effective demand | Infrastructure and prerequisites |
+| --- | --- |
+| Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, Redis or receiver installation. Documentation/configuration remain usable without a runtime. |
+| Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, Redis, receiver, or runtime solely for backup. |
+| Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, Redis or receiver solely for blueprint. |
+| History enabled | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. Local capture, requests, lookup and host-side company search require no Redis. Only optional operator-node merged search checks private operator Redis; company history supplies no shared search-transport demand. No event consumers or receiver solely for history. |
+| A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
+| Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
+| Events enabled, no sources | Shared wake-up unless off; private local Redis setup or verified operator local Redis; cluster transport check; retained consumer coverage prepared before producers. No receiver. |
+| Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
+| A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: cluster Redis reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
+| The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 <!-- planned-change:cold-history-and-thread-purge -->
 The local database is created/migrated on commands that need it under its own
