@@ -14,6 +14,7 @@ macro_rules! actions {
 }
 actions! {
     DocsRead => "docs-read", DocsWrite => "docs-write",
+    WorkspaceRead => "workspace-read", WorkspaceWrite => "workspace-write",
     TodoRead => "todo-read", TodoWrite => "todo-write", BugReport => "bug-report",
     ArtifactRead => "artifact-read", ArtifactWrite => "artifact-write", Stamp => "stamp",
     TodoOrchestration => "todo-orchestration", AssignmentWrite => "assignment-write", Integration => "integration",

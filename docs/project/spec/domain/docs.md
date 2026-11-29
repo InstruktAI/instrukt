@@ -284,6 +284,13 @@ index or schema file, and never a finding of validation.
 - **Lifecycle:** authored with the position; absent for a domain that chooses
   no rendering, which is a notice.
 
+The domain skill-selection field follows
+`project/instrukt/spec/feature/docs/position-index`. Its admission and default
+belong to the one typed docs model consumed by parsing, structural validation
+and editor-schema derivation. Publication consumes that value and owns its
+export, removal and composition effects
+(`project/instrukt/spec/domain/publication`).
+
 #### Position schema (aggregate)
 
 - **Root:** the `schema.yaml` at a position's root.
@@ -296,6 +303,18 @@ index or schema file, and never a finding of validation.
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; once present in a project, the
   project's own and never rewritten by instrukt.
+
+### Ordinary company source values
+
+Company project knowledge and the company-base domain use the ordinary
+source values: repository-relative files, path-derived snippet identities,
+typed position indexes, position schemas and current-contract views. A
+publication consumer supplies those files to the ordinary corpus reader;
+company identity adds no alternate identity, index or frontmatter model to
+that source interface. The release's read-only base inventory is supplied by
+`project/instrukt/spec/domain/publication`.
+Its ordinary-publication admission boundary belongs to that source supplier;
+source-format validation does not grant publication or baseline inclusion.
 
 ### Published subscription declarations
 

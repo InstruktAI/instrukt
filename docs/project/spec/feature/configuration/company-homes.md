@@ -127,6 +127,19 @@ can promote to Tier 2 (isolated container) under
   is not declared, or names no organisation, is refused, naming the key and the
   prerequisite; no repository and no home is created.
 
+### Ordinary company source preparation
+
+The company-owned overview prepared for an ordinary project source follows
+`project/instrukt/spec/domain/docs`. Its baseline selection belongs to that
+project source; shared reading, routing and knowledge-maintenance
+instructions come from the authored base defined in
+`project/instrukt/spec/feature/publication/company-plugin`.
+
+Preparing those sources changes no generation decision, serving home or
+current knowledge format. Generation activates the ordinary company source
+through publication's company-output consumer contract; it uses the same
+shared base and seeds no independently maintained copy of its instructions.
+
 ### What stays out of the repository
 
 The home also holds what belongs to one computer and is never committed: the
