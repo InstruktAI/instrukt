@@ -61,8 +61,15 @@ Repository generation supplies ordinary company project sources to publication's
 entrypoint operation. Local commits and workflow reproduction call that same
 operation against their own tree views. Home sync validates and publishes the
 company-owned project position through the normal owner-scoped transaction;
-docs discovery and reads consume that published position. Embedded base data is
-a company-composition input, not another company's project publication.
+ordinary docs discovery and reads consume that published position. Local
+company entrypoints also supply explicit company-source read addresses:
+publication captures the committed project and running release's base as ordinary
+source values, then docs discovers and reads them through its normal reader.
+This path reaches on-demand knowledge and prerequisite/full-prose reads before
+any home publication and without CI skill files. It creates no new source layer,
+publication claim or mutable source copy. The owning query and address contracts
+are `project/instrukt/spec/domain/docs` and
+`project/instrukt/spec/domain/publication`.
 
 ### Knowledge proposals
 

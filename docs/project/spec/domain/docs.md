@@ -352,6 +352,54 @@ its completeness is intelligence-reviewed
 interpolation contracts continue outside standalone admission.
 <!-- /planned:domain-skill-publication -->
 
+<!-- planned:domain-skill-publication -->
+### Local company source reads
+
+Docs models retrieval source explicitly: the normal published source or a
+supplied company source. The latter contains exactly the committed ordinary
+project source of the current company repository and the running release's
+company-base source values. The CLI obtains this snapshot through publication's
+read-only capture interface and passes docs-owned values to the same corpus,
+reference/closure and prose-read pipeline. Docs neither calls a renderer nor
+constructs a second company reader or validator.
+
+The explicit source form is `instrukt docs get --company-source <id>`,
+with the existing single-root `--closure` form, and
+`instrukt docs index --company-source` for that body's discovery.
+The source mode uses the current repository's committed identity and HEAD,
+not arbitrary checkout paths or an inferred company name. It is incompatible
+with a pending target or another project/domain source selector. Default
+published reads retain their existing home/index contract; this mode supplies
+no implicit working-tree fallback to them.
+
+Source selection and loading require no published home/index, local company-base
+claim, instrukt-source checkout, extraction or installation. The query selects
+delivered admitted documents and their prerequisites through the shared docs
+owner, and reads full prose regardless of available units. Listed knowledge
+and its prerequisites remain on demand; discovery alone expands none of them.
+A requested prerequisite resolves through the same captured two-source graph.
+Only the usual authored configured-value directives request ordinary read-time
+interpolation, with its existing explicit refusal semantics; source acquisition
+itself loads no machine values or session. Committed entrypoints retain their
+separate configured-value restriction.
+
+Generated addresses include `--base-digest <digest>`, an expectation against
+the source API's existing computed bundle digest. A mismatch refuses the read
+before output and identifies the running release/source; it fetches no older
+version and selects no published substitute. A direct explicit-source query
+without an expectation reads the running binary's source and identifies its
+release and digest. No new authored version or snapshot store is created.
+
+A query names its actual repository revision and release-source provenance.
+An embedded source header identifies release data and its canonical ID, not a
+fictional file in the company checkout. Missing identity/index/source, failed
+admission, unknown IDs, confinement failure or digest mismatch is reported
+without writing or removing output. Company-source retrieval uses the existing
+docs-read action and object checks. Its startup reaches source acquisition
+without requiring prior publication, writing application state or applying a
+source-mode-specific permission bypass.
+<!-- /planned:domain-skill-publication -->
+
 ### Domain events emitted
 
 None. This context emits no events.
