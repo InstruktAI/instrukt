@@ -207,6 +207,7 @@ same content with the same instrukt release write the same bytes.
   (`project/instrukt/spec/feature/repository/hook-sections`). A finding
   leaves that file as it is in the commit and is reported in the hook-run
   outcome; the commit proceeds.
+<!-- planned-change:domain-skill-publication -->
 - **`instrukt docs render`** renders every entrypoint of the repository from
   its working tree and writes them; it stages nothing.
   `instrukt docs render --check` writes nothing and exits non-zero naming each
@@ -217,6 +218,15 @@ same content with the same instrukt release write the same bytes.
   for the repository's whole agent material as one operation: in a company's
   repository, its entrypoints and the company's plugin
   (`project/instrukt/spec/feature/publication/company-plugin`).
+<!-- change:domain-skill-publication -->
+- **`instrukt docs render`** renders the repository's entrypoints from its
+  working tree and writes them; it stages nothing. `instrukt docs render
+  --check` writes nothing and exits non-zero naming each entrypoint whose file
+  differs from its rendering, each missing one, and each finding. Neither
+  needs a home, a publication or a configuration: a fresh clone and the binary
+  are enough. Skill outputs are separate CI publication material under
+  `project/instrukt/spec/feature/publication/domain-plugin`.
+<!-- /planned-change:domain-skill-publication -->
 - **Never by sync or checkout.** A sync writes no entrypoint, and no hook
   renders one after a checkout
   (`project/instrukt/spec/feature/repository/hook-sections`).

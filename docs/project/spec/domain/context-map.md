@@ -70,6 +70,7 @@ Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
 not permission for an upstream module to depend on its consumer.
 
+<!-- planned-change:domain-skill-publication -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
@@ -92,11 +93,7 @@ not permission for an upstream module to depend on its consumer.
 | work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
 | work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
 | docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
-<!-- planned-change:domain-skill-publication -->
 | publication → docs | Customer / Supplier | Home corpus and owner-patched global index consumed by retrieval; whether a repository's `docs/index.yaml` is its company index, consumed by validation |
-<!-- change:domain-skill-publication -->
-| publication → docs | Customer / Supplier | Published corpus/index/commit for ordinary retrieval; explicit immutable release-base values only for CI skill-target validation |
-<!-- /planned-change:domain-skill-publication -->
 | publication → work | Customer / Supplier | Eval fingerprint recorded per published commit, copied into stamps |
 | publication → repository | Customer / Supplier | Sync and committed-entrypoint rendering invoked by repository hook sections |
 | blueprint → repository | Customer / Supplier | Graph generation invoked by hooks for a push or pull advancing main; CLI wires the core-declared interface |
@@ -118,6 +115,52 @@ not permission for an upstream module to depend on its consumer.
 | repository → publication | Customer / Supplier | Hook-section state read by `instrukt status` |
 | publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
 | configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
+<!-- change:domain-skill-publication -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
+| configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
+| blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
+| configuration → blueprint | Customer / Supplier | Module switch and engine selection |
+| configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
+| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
+| company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
+| runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
+| runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
+| runtime → runner | Customer / Supplier | Universal live adapter spine (`start`/`start_or_wake` primitives, `send`, `read_state`, `caller_identity`, `execution_root`, `list`), structured active/recent turn observations with zero live runtime-database reads, and declared optional progressive capabilities (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
+| runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, plus idempotent start and send primitives |
+| runtime → work | Customer / Supplier | Runtime session references stored on todos and review evidence without translating native runtime mechanics |
+| runtime → workflow | Customer / Supplier | Runtime capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/feature/runtime/adapter`) |
+| runner → company | Customer / Supplier | Keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner, implemented by company and wired by the CLI; a connector's direct message to one person, which MCP sign-in sends its links through |
+| work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the conversation tables |
+| work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
+| work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
+| docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
+| publication → docs | Customer / Supplier | Published corpus/index/commit for ordinary retrieval; explicit immutable release-base values only for CI skill-target validation |
+| publication → work | Customer / Supplier | Eval fingerprint recorded per published commit, copied into stamps |
+| publication → repository | Customer / Supplier | Sync and committed-entrypoint rendering invoked by repository hook sections |
+| blueprint → repository | Customer / Supplier | Graph generation invoked by hooks for a push or pull advancing main; CLI wires the core-declared interface |
+| docs → specs | Customer / Supplier | Feature-spec use-case inventory and pending markers |
+| specs → blueprint | Customer / Supplier | Use-case inventory and test bindings joined to the graph for traces (trace is blueprint's) |
+| configuration → specs | Customer / Supplier | Project slug identifying the repository inventory |
+| workflow → docs | Customer / Supplier | Declared flavor roles validated through a core interface when todos is enabled |
+| work → docs | Customer / Supplier | Existence of todo slugs named by pending docs, only with todos enabled |
+| work → repository | Customer / Supplier | Todo existence through a core-declared interface wired by the CLI when todos is enabled |
+| work → workflow | Customer / Supplier | Artifacts, stamps and facts from which state is derived |
+| workflow → runner | Customer / Supplier; Published language | Computed state, transitions and finalize-ready event used for dispatch |
+| work → runner | Customer / Supplier | Work reads and command-contract writes: claims and reflection flushes, last-fired stamps, automatic holds, expired-record purge and per-role session bindings |
+| runner → work | Customer / Supplier | Event-log append used when the finalize-ready stamp records `workflow.finalized` |
+| docs → runner | Customer / Supplier | Procedures and their event subscriptions |
+| publication → workflow | Customer / Supplier | Published flavor manifest (`workflow.yaml`: orchestrator, requires, roles) from the selected domain's `docs/domain/<x>/workflow/` |
+| publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
+| repository → workflow | Customer / Supplier | Candidate integration branch and exact-commit main advancement |
+| runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` and `runner.dependency_failing` supply their respective failed-check evidence |
+| repository → publication | Customer / Supplier | Hook-section state read by `instrukt status` |
+| publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
+| configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
+<!-- /planned-change:domain-skill-publication -->
 
 Automatic review adds these crossings; their composition is the review gate in
 `project/instrukt/design/architecture/overview`.

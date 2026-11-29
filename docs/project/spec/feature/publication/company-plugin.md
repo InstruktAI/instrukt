@@ -1,5 +1,5 @@
 ---
-description: Company plugin — a company's repository carries the company's knowledge as a Claude plugin, rendered by instrukt on request from the documents its `docs/index.yaml` selects and listed in the repository's plugin catalog; the plugin carries everything it names, its version is raised exactly when its rendering changes, and a check and a validation write nothing.
+description: Company plugin — a company's knowledge reaches people and agents as a standalone plugin listed in its repository's catalog, with content-change versions and read-only checking and validation.
 ---
 # Company Plugin — Spec
 

@@ -136,6 +136,7 @@ among them, is refused it whatever its class, naming the operator's door,
 and nothing is created
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 
+<!-- planned-change:domain-skill-publication -->
 `instrukt docs units` and `instrukt docs budget` belong to the Documentation
 family as `docs-read`, beside the read forms of the renderings: `docs render
 --check`, `docs render --plugin --check`, `docs plugin --check` and `docs plugin
@@ -144,6 +145,15 @@ check is read-only, repository-local and untraced; its offline input and output
 contract is publication's
 (`project/instrukt/spec/feature/publication/compressed-units`).
 `docs render --plugin`, like `docs render` and `docs plugin`, is `docs-write`.
+<!-- change:domain-skill-publication -->
+`instrukt docs units`, `instrukt docs budget` and `instrukt docs render --check`
+belong to the Documentation family as `docs-read`. Their object is the checkout
+the caller stands in. The budget check is read-only, repository-local and
+untraced; its offline input and output contract is publication's
+(`project/instrukt/spec/feature/publication/compressed-units`). Writing
+`instrukt docs render` is `docs-write`. Skill plumbing follows Publication
+commands below.
+<!-- /planned-change:domain-skill-publication -->
 
 Scope is always authored as `own` or `any`. `any` reaches every object the
 action addresses and adds no exemption to that object's invariants. `own`

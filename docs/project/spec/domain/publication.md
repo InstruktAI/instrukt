@@ -1043,6 +1043,7 @@ and whose declared source digest equals its source's delivered prose (in-scope
 or out-of-scope, including `listed` and `everything` units). A rendering-rule
 finding is established by one rendering:
 
+<!-- planned-change:domain-skill-publication -->
 | Finding | Kind | When |
 | --- | --- | --- |
 | unreadable | content | the unit is not valid UTF-8, its frontmatter is not a mapping, carries a key other than `source_sha256` and `model`, or lacks either or holds a malformed one, or it cannot be read for any reason but absence |
@@ -1050,12 +1051,19 @@ finding is established by one rendering:
 | reserved folder | content | a position holds a folder named `_compressed` |
 | forbidden directive | content | the unit carries `@exec` or `@include` |
 | configured values | content | the unit's `@config` directives, as a multiset of paths, differ from its source's |
-<!-- planned-change:domain-skill-publication -->
 | references | content | the unit carries a reference its source does not: a reference link, a required read, an `@` reference the docs context finds in text outside code (`project/instrukt/spec/domain/docs`), or, in a company's knowledge, a company document reference in the forms that knowledge admits |
-<!-- change:domain-skill-publication -->
-| references | content | the unit carries a structured documentation reference its source does not, under the docs-owned reference grammar (`project/instrukt/spec/domain/docs`); company identity supplies no separate inline-reference scanner |
-<!-- /planned-change:domain-skill-publication -->
 | rendering rule | rendering | the unit, as that rendering holds it, breaks a rule the rendering applies to its source: in a company's knowledge, the standalone and visibility rules; in a global agent file, a reference left for an agent program |
+<!-- change:domain-skill-publication -->
+| Finding | Kind | When |
+| --- | --- | --- |
+| unreadable | content | the unit is not valid UTF-8, its frontmatter is not a mapping, carries a key other than `source_sha256` and `model`, or lacks either or holds a malformed one, or it cannot be read for any reason but absence |
+| link | content | a symbolic link at, above or inside the place the unit is read from: `docs/_compressed/` in a repository, a position's `_compressed/` in the home |
+| reserved folder | content | a position holds a folder named `_compressed` |
+| forbidden directive | content | the unit carries `@exec` or `@include` |
+| configured values | content | the unit's `@config` directives, as a multiset of paths, differ from its source's |
+| references | content | the unit carries a structured documentation reference its source does not, under the docs-owned reference grammar (`project/instrukt/spec/domain/docs`); company identity supplies no separate inline-reference scanner |
+| rendering rule | rendering | the unit, as that rendering holds it, breaks a rule the rendering applies to its source: in a company's knowledge, the standalone and visibility rules; in a global agent file, a reference left for an agent program |
+<!-- /planned-change:domain-skill-publication -->
 
 What each reader does with a finding:
 
@@ -1115,6 +1123,10 @@ runs it.
 This context emits no events.
 
 ## Use cases
+
+<!-- planned:domain-skill-publication -->
+- **domain-plugin** — `project/instrukt/spec/feature/publication/domain-plugin` — an operator publishes selected domain knowledge as a standalone skill with generic configured text and manages its catalog entry and opt-out cleanup alongside other skills.
+<!-- /planned:domain-skill-publication -->
 
 - **project-publication** — `project/instrukt/spec/feature/publication/project-publication` — a project's committed positions reach the agents on this computer, side by side with other projects' docs, without either taking the other's.
 - **agent-entrypoints** — `project/instrukt/spec/feature/publication/agent-entrypoints` — a repository's committed `AGENTS.md` gives any agent that checks it out what the project selected, a company home's gives the company's own knowledge, and the `docs/general/` owner gives every configured agent runtime a rendered global file, written whole over whatever the destination held.
