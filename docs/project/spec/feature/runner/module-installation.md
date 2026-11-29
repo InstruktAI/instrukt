@@ -66,7 +66,7 @@ intact: deliberate todo pickup still has reflection and timing responsibilities.
 
 A session starts in its execution root only where the selected runtime holds a
 project rooted exactly at that root
-(`project/instrukt/spec/feature/runner/session-continuity`, `execution_root`).
+(`project/instrukt/spec/feature/runtime/adapter`, `execution_root`).
 Every execution root whose sessions start on this computer demands one, under
 one rule whatever the root is:
 
@@ -88,7 +88,7 @@ one rule whatever the root is:
   converges or checks only the rows of its module.
 - Installing ahead is not a precondition for work: a launch that finds its root
   without a runtime project adds it itself
-  (`project/instrukt/spec/feature/runner/session-continuity`).
+  (`project/instrukt/spec/feature/runtime/adapter`).
 
 ### Installation and inspection commands
 
@@ -653,6 +653,7 @@ Then the owned backup timer is withdrawn while local state, credentials and remo
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/task-timing](task-timing.md)
 - [project/instrukt/spec/feature/runner/work-dispatch](work-dispatch.md)
 - [project/instrukt/spec/feature/runner/event-transport](event-transport.md)

@@ -1,10 +1,11 @@
-//! `instrukt company reply`: queue an explicit reply from an active company
-//! conversation session into the durable `conversation_answers` outbox.
+//! `instrukt company reply` and `instrukt company status`: explicit frontstage
+//! reply outbox and optional curated active-turn progress updates for company
+//! conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
-use instrukt_company::conversations::queue_reply;
+use instrukt_company::conversations::{queue_explicit_reply, set_turn_status};
 use instrukt_core::config::Configuration;
 
 #[derive(Debug, clap::Args)]
@@ -16,7 +17,7 @@ pub struct CompanyArgs {
 #[derive(Debug, clap::Subcommand)]
 enum Command {
     /// Queue an explicit reply to a company conversation through the durable
-    /// answer outbox.
+    /// explicit reply outbox.
     Reply {
         /// Provider conversation ID to reply to. Optional when the connector
         /// uses `session_scope: conversation` (defaults to the bound
@@ -30,18 +31,35 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Publish a short curated progress update for the active addressed turn.
+    Status {
+        /// Provider conversation ID. Optional when the connector uses
+        /// `session_scope: conversation`; required under `session_scope: company`
+        /// and must match the currently active addressed turn's conversation.
+        #[arg(long, value_name = "CONVERSATION")]
+        conversation: Option<String>,
+        /// Single-line curated status text (at most 256 UTF-8 bytes).
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        text: String,
+        /// Emit the updated status summary as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let env = wiring::environment(ctx)?;
+    let config = Configuration::load_global(&ctx.home.for_inspection())?;
+    let runtime = config.runner_runtime()?;
+    let session = config.caller(&env)?;
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
     match args.command {
         Command::Reply {
             conversation,
             text,
             json,
         } => {
-            let env = wiring::environment(ctx)?;
-            let config = Configuration::load_global(&ctx.home.for_inspection())?;
-            let Some(session) = config.caller(&env)? else {
+            let Some(session) = session else {
                 anyhow::bail!(
                     "`instrukt company reply` requires a recognized active company conversation session"
                 );
@@ -53,13 +71,48 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             } else {
                 text
             };
-            let queued = queue_reply(&ctx.home, &session, conversation.as_deref(), &body)?;
+            let queued = queue_explicit_reply(
+                &ctx.home,
+                &session,
+                adapter.as_ref(),
+                conversation.as_deref(),
+                &body,
+                ctx.clock.now(),
+            )?;
             if json {
                 ctx.out.json(&queued)?;
             } else {
                 ctx.out.line(&format!(
                     "Queued reply for {} ({}, {} piece(s), turn {}).",
                     queued.conversation, queued.connector, queued.pieces, queued.turn
+                ))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Status {
+            conversation,
+            text,
+            json,
+        } => {
+            let Some(session) = session else {
+                anyhow::bail!(
+                    "`instrukt company status` requires a recognized active company conversation session"
+                );
+            };
+            let summary = set_turn_status(
+                &ctx.home,
+                &session,
+                adapter.as_ref(),
+                conversation.as_deref(),
+                &text,
+                ctx.clock.now(),
+            )?;
+            if json {
+                ctx.out.json(&summary)?;
+            } else {
+                ctx.out.line(&format!(
+                    "Updated status for {} ({}): {}",
+                    summary.conversation, summary.connector, summary.text
                 ))?;
             }
             Ok(ExitCode::SUCCESS)

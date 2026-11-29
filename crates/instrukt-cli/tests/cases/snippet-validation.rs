@@ -66,7 +66,7 @@ fn project(env: &TestEnv) -> Repo {
 
 /// A documentation tree that keeps the whole contract: a domain and the
 /// project, required reads of every valid form (an id, a bare domain), a
-/// domain index, a baseline, a third-party doc and every pending carrier.
+/// domain index, a baseline and every pending carrier.
 /// Every delivered snippet is named by an index or a required read, so the
 /// run carries no notice.
 fn valid_tree(repo: &Repo) {
@@ -150,12 +150,6 @@ fn valid_tree(repo: &Repo) {
     .write(
         "docs/project/baseline.md",
         "@docs/project/design/shape.md\n",
-    )
-    .write(
-        "docs/third-party/tool/usage.md",
-        "---\ndescription: How to use the tool.\n---\n\n# Tool usage\n\n## Sources\n\n\
-             - https://tool.example/docs\n- [Guide](https://tool.example/guide)\n- /tool/docs\n\
-             - <https://tool.example/reference>\n",
     )
     .write(
         "docs/project/adr/0049-choice.md",
@@ -352,11 +346,6 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         )
         // Workflow flavor
         .write("docs/domain/acme/workflow/workflow.yaml", "roles: not-a-list\n")
-        // Third-party
-        .write(
-            "docs/third-party/tool/broken.md",
-            "---\nvisibility: public\ntype: spec\ntrue: unexpected\n---\n\n# Broken\n\n## Sources\n\n- somewhere on the web\n",
-        )
         // Directives
         .write(
             "docs/domain/acme/concept/runs.md",
@@ -693,15 +682,27 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
         "expanded: [general/policy/top, general/spec/coming, general/policy/absent, acme/policy/rules]\n\
          listed: [general/principle/root, not an id]\n\
          agents:\n  claude: [general/policy/top]\n  cursor: [general/policy/top]\n  1invalid: [general/policy/top]\n\
-         bundles: [x]\n",
+         bundles: [x]\ncompression: invalid\nskill: true\n",
     )
     .write(
         "docs/domain/acme/index.yaml",
-        "agents: {}\nexpanded: [general/policy/top]\nlisted: [acme/procedure/listen]\n",
+        "agents: {}\nexpanded: [general/policy/top]\nlisted: [acme/procedure/listen]\ncompression: [baseline]\nskill: null\n",
     )
     .write(
         "docs/project/index.yaml",
-        "description: The project.\nexpanded: project/demo/design/shape\n",
+        "description: The project.\nexpanded: project/demo/design/shape\ncompression: broad\nskill: false\n",
+    )
+    .write(
+        "docs/domain/enabled/index.yaml",
+        "description: Enabled domain.\nskill: true\n",
+    )
+    .write(
+        "docs/domain/disabled/index.yaml",
+        "description: Disabled domain.\nskill: false\n",
+    )
+    .write(
+        "docs/domain/invalid-skill/index.yaml",
+        "description: Invalid selection.\nskill: [false]\n",
     )
     .write("docs/domain/acme/policy/index.yaml", "listed: []\n");
     let run = validate(&env, &repo, &[]);

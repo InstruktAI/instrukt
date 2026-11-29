@@ -36,7 +36,10 @@ approved intent enlarges the horizon and is invalid
 not reallocate ownership); a genuine intent gap is reported as an investigation
 lead, never encoded as a blocking demand.
 
-Lanes run in parallel, each in its own native subagent, under `sdlc/procedure/lifecycle/review`. Each lane produces findings with severity levels.
+Investigator assignment, grouping and dispatch follow
+`sdlc/procedure/lifecycle/review`. Each lane retains its own applicability,
+proof obligations and reported findings or clean-pass evidence when it shares
+an investigator.
 
 A project-scope testing ruling (for example a test moratorium) supersedes the
 tests lane and every per-criterion named-test demand in Scope verification for
@@ -583,6 +586,20 @@ pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because
 delivery touches it.
 
+**Skill-body boundary check.** When the diff changes a body selected for skill
+publication, its selection, or its export/reference-handling contract, apply
+the self-contained reference boundary in
+`general/policy/referencing-doc-snippets`. Inspect the complete declared authored
+body, its selected documents and their transitive prerequisites, as well as the
+intended skill content. Confirm that documentation references remain within the
+body's own skill and judge whether its instructions provide the specialised knowledge
+needed to execute the work. An outside reference or prerequisite, or a
+rendering that conceals a missing instruction, is
+**Important**. Report the affected body and closure evidence. For a body
+excluded from skill publication, record this additional check as `N/A` and
+retain the ordinary local reference checks. Structural checks cover declared
+references; prose completeness is reviewer judgment in this lane.
+
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
 outcome or necessary invariant at its actual owner, together with affected
@@ -690,6 +707,13 @@ The concrete rule belongs in the applicable language policy and the generic
 surface references that owner. Judge the meaning; do not build or rely on a
 keyword scanner.
 
+**Snippet command check.** For every changed snippet region (`docs/**`), verify
+that CLI commands sit inside backticks or fenced code blocks
+(`general/spec/snippet-authoring-schema`). For changed regions in shared
+doctrine (`docs/general/`, `docs/domain/**`), additionally verify compliance
+with the shared-doctrine command rules in
+`general/policy/snippet-value-contract`.
+
 For each changed snippet body, flag the Narration anti-pattern in its four forms
 (`general/policy/snippet-value-contract` owns the full definition; do not re-derive it here):
 
@@ -722,9 +746,9 @@ own trigger below, additionally flag the coherence anti-patterns
    on another computer" variant whose `Then` clauses, read without actor and
    surface words, assert outcomes another context's spec decides
    (`general/policy/snippet-value-contract`: an outcome another context decides is
-   cited, not restated). Open the
-   owning context's spec — live, and pending via
-   `instrukt docs get <id> --target <slug>`; an owner that is pending still
+   cited, not restated). Read the
+   owning context's spec — both live and, when pending, its
+   `--target <slug>` view; an owner that is pending still
    exists — and apply the test: delete each `Then` clause the owner decides;
    what remains is this context's rule or nothing. The closure is removal (a
    live id retires per `sdlc/procedure/feature-spec-authoring`; a pending
@@ -804,6 +828,10 @@ Severity guidance:
 - A language-specific directive introduced in a generic snippet → **Important**;
   **Critical** when it conflicts with the applicable language owner or directs
   implementation through the wrong language mechanism.
+- A CLI command written outside backticks or fenced code blocks in any changed
+  snippet (`docs/**`) → **Important**.
+- A shared-doctrine command rule violation (`general/policy/snippet-value-contract`)
+  introduced in `docs/general/` or `docs/domain/**` → **Important**.
 - Pre-existing narration in a region this change did not touch → **drop the
   observation; it is not a finding** (the sweep owns it, not this review).
 
@@ -906,6 +934,13 @@ exception for when delivery is already correct and only the trailing record is
 wrong about it, not a general softening of root-cause rigor.
 
 ## Rationale
+
+Separate investigators protect focused attention. Related questions can share
+an investigation without repeating its source discovery: error handling and
+logging overlap in failure propagation and diagnostic evidence, while logging
+also covers ordinary operations. Grouping gives up a separate investigator for
+each constituent lane; bounded shared reasoning and distinct lane evidence
+preserve inspectable coverage without claiming the same independent attention.
 
 The lanes were embedded in the build-review procedure and re-described in the
 plan reviewer, so two reviewers shared one copy and a third forked it — the lane

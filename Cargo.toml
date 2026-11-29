@@ -4,6 +4,8 @@ members = [
     "crates/instrukt-cli",
     "crates/instrukt-core",
     "crates/instrukt-blueprint",
+    "crates/instrukt-runtime",
+    "crates/instrukt-runtime-t3",
     "crates/instrukt-runner",
     "crates/instrukt-todos",
     "crates/instrukt-connector",
@@ -27,6 +29,8 @@ ring = "=0.17.14"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 instrukt-core = { path = "crates/instrukt-core", version = "0.1.0" }
 instrukt-blueprint = { path = "crates/instrukt-blueprint", version = "0.1.0" }
+instrukt-runtime = { path = "crates/instrukt-runtime", version = "0.1.0" }
+instrukt-runtime-t3 = { path = "crates/instrukt-runtime-t3", version = "0.1.0" }
 instrukt-runner = { path = "crates/instrukt-runner", version = "0.1.0" }
 instrukt-todos = { path = "crates/instrukt-todos", version = "0.1.0" }
 instrukt-connector = { path = "crates/instrukt-connector", version = "0.1.0" }
@@ -52,6 +56,7 @@ tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 hex = "0.4"
+include_dir = { version = "0.7.4", default-features = false }
 hmac = "=0.12.1"
 httpdate = "=1.0.3"
 form_urlencoded = "=1.2.3"

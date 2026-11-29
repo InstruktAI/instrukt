@@ -1935,6 +1935,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "include_dir"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "923d117408f1e49d914f1a379a309cffe4f18c05cf4e3d12e613a15fc81bd0dd"
+dependencies = [
+ "include_dir_macros",
+]
+
+[[package]]
+name = "include_dir_macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cab85a7ed0bd5f0e76d93846e0147172bed2e2d3f859bcc33a8d9699cad1a75"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2040,6 +2059,8 @@ dependencies = [
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",
+ "instrukt-runtime",
+ "instrukt-runtime-t3",
  "instrukt-todos",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
@@ -2075,6 +2096,7 @@ dependencies = [
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",
+ "instrukt-runtime",
  "jiff 0.2.39",
  "serde",
  "serde_json",
@@ -2125,8 +2147,10 @@ name = "instrukt-core"
 version = "0.1.0"
 dependencies = [
  "age",
+ "backon",
  "dotenvy",
  "hex",
+ "include_dir",
  "indexmap",
  "insta",
  "instrukt-connector",
@@ -2184,6 +2208,7 @@ dependencies = [
  "instrukt-blueprint",
  "instrukt-core",
  "instrukt-outside",
+ "instrukt-runtime",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
  "notify",
@@ -2215,6 +2240,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "instrukt-runtime"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "instrukt-core",
+ "jiff 0.2.39",
+ "notify",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "instrukt-runtime-t3"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "instrukt-core",
+ "instrukt-outside",
+ "instrukt-runtime",
+ "jiff 0.2.39",
+ "notify",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tracing",
+ "tungstenite 0.28.0",
+ "url",
+]
+
+[[package]]
 name = "instrukt-todos"
 version = "0.1.0"
 dependencies = [
@@ -2224,6 +2284,7 @@ dependencies = [
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",
+ "instrukt-runtime",
  "jiff 0.2.39",
  "octocrab",
  "proptest",

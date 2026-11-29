@@ -87,6 +87,42 @@ fn focused_help_and_execution_use_the_recorded_binding() {
         String::from_utf8_lossy(&company.get_output().stderr)
     );
     assert!(!env.instrukt_home().join("companies/acme").exists());
+    let before = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let read = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["workspace", "list", "--global"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        "focused-workspace-read",
+        String::from_utf8_lossy(&read.get_output().stdout)
+    );
+    let refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args([
+            "workspace",
+            "init",
+            "design",
+            "--project",
+            "demo",
+            "--title",
+            "Design",
+            "--summary",
+            "Prepare the design",
+        ])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "focused-workspace-write-refused",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    assert!(
+        before.changed().is_empty(),
+        "workspace admission changed {:?}",
+        before.changed()
+    );
 }
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
@@ -698,6 +734,63 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     "
     );
 
+    let before_workspace =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["workspace", "list", "--global"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "company-workspace-refusal",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    assert!(
+        before_workspace.changed().is_empty(),
+        "company refusal changed {:?}",
+        before_workspace.changed()
+    );
+
+    // `instrukt company status` is admitted under `company-reply:own` for
+    // `company-agent` (passing capability admission and reaching the
+    // conversation-session check) and refused by capability admission for a
+    // role lacking `company-reply` (such as `builder`).
+    let status_admitted = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company")
+        .args(["company", "status", "--text", "Checking records..."])
+        .assert()
+        .failure();
+    let status_admitted_err = String::from_utf8_lossy(&status_admitted.get_output().stderr);
+    {
+        let db = state_db(&env);
+        db.execute(
+            "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+             VALUES ('builder-resp','sdlc/procedure/lifecycle/work/build','platform',1,'builder-key',?1,?2,'{}','t3:builder-sess')",
+            instrukt_core::state_db::rusqlite::params![
+                env.home().to_string_lossy(),
+                r#"{"role":"builder"}"#,
+            ],
+        )
+        .unwrap();
+    }
+    let status_denied = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "builder-sess")
+        .args(["company", "status", "--text", "Unauthorized update"])
+        .assert()
+        .failure();
+    let status_denied_err = String::from_utf8_lossy(&status_denied.get_output().stderr);
+    insta::assert_snapshot!(
+        "company-status-admission",
+        format!(
+            "{}\n{}",
+            status_admitted_err.trim(),
+            status_denied_err.trim()
+        )
+    );
+
     // An agents.yaml edited before `report` existed keeps working: its
     // company agent holds what that file gives it, and no `bug-report`.
     let file = env.instrukt_home().join("agents.yaml");
@@ -710,12 +803,13 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     let without = help(&["--help"]);
     insta::assert_snapshot!(
         without.lines().skip_while(|line| !line.starts_with("Role:")).collect::<Vec<_>>().join("\n"),
-        @r"
+        @"
     Role: company-agent · class: standing. Scope comes from assignment assistance. Object claims, phase
     and writer constraints apply.
-    Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, todo-read:any,
-    artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any,
-    eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own
+    Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any,
+    todo-read:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any,
+    code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own,
+    company-reply:own
     "
     );
 }

@@ -84,9 +84,12 @@ removes a key, any other value replaces.
 the derived `runtime.session_id` and selected `runtime.<operation>`.
 
 **Selected runtime**
-: The compiled adapter chosen by global `runner.runtime`, initially `t3`.
-Absent, it is the one runtime compiled into this instrukt; an unknown name is a
-finding. No runtime is detected from installed tools or the caller's environment.
+: The compiled runtime adapter chosen by global `runner.runtime`, validated
+against the runtime declarations (`RuntimeDeclaration`) installed once by the
+CLI at startup (`project/instrukt/spec/domain/runtime`). Absent, it is the
+default compiled runtime registered by the CLI; an unknown name or absent
+runtime registration fails closed as a finding or error. No runtime is detected
+from installed tools or the caller's environment.
 
 **Caller identity**
 : The selected adapter's recognition of the current native session. It may
@@ -117,7 +120,9 @@ be absent outside that runtime and does not change runtime selection.
   as stored references and redacting non-reference credentials); validation of
   the runtime choice, agent-action instruction entries and derived caller identity.
   Code owns the action catalog and operation mappings (including machine-wide
-  backup actions and company-session refusal,
+  backup actions, `workspace-read`/`workspace-write` workspace actions with
+  global `any`-only scoping, and company-session refusal on backup, company
+  init, and workspace commands,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`);
   configuration owns the composed grants, with admission consuming owner-supplied
   assignment facts.
@@ -139,12 +144,22 @@ be absent outside that runtime and does not change runtime selection.
   `patch` addressing the agents file with `--agents`;
   the migration operation every entry path invokes before refusal or skip; the
   configuration schema type the editor schema of `instrukt.yaml` is generated
-  from (`project/instrukt/spec/feature/publication/editor-schemas`); the runtime selection and adapter caller-identity lookup used by
-  commit composition.
-- **Allowed dependencies** — the company context's connector declarations, as
-  published data; configuration depends on no other context's behavior.
-  It declares the caller-identity lookup interface; CLI wiring supplies the
-  selected adapter's environment-only recognition without importing runner.
+  from (`project/instrukt/spec/feature/publication/editor-schemas`); a
+  read-only offline defaults-only project-layer configuration view constructed
+  from checkout project-layer bytes (global layer absent, in-memory forward
+  schema upcycle only, no machine-local layer, home handle, secrets, or
+  admitted runner state; an absent project layer yields shipped defaults alone,
+  while an unreadable document, non-mapping, company settings document,
+  unknown or newer `schema_version`, or project-layer schema finding is
+  refused), consumed by publication's offline runtime entrypoint budget check;
+  the runtime selection and adapter caller-identity lookup used by commit
+  composition.
+- **Allowed dependencies** — the company context's connector declarations and
+  the runtime context's `RuntimeDeclaration` catalog (`project/instrukt/spec/domain/runtime`),
+  each installed once at CLI startup as published data; configuration depends
+  on no other context's behavior. It declares the caller-identity lookup
+  interface; CLI wiring supplies the selected adapter's environment-only
+  recognition without importing `runner` or any concrete runtime adapter crate.
 - **Implementation roots** — the configuration module of the `instrukt-core`
   crate; its module layout is set by the architecture design.
 
@@ -184,6 +199,28 @@ Adding a company extends this boundary
   other context's behavior.
 
 ## Canonical fields
+
+### Workspace admission and entry
+
+Workspace operations use the existing action catalog, effective grants and
+owner-supplied assignment lookup. The CLI adapter passes workspace's resolved
+scope as the target; configuration compares project identity with the recorded
+assignment and applies the capability contract in
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+Company-assigned callers are checked before the role-class shortcut. An
+explicit scope reads no unrelated checkout layer; implicit project identity
+comes from the configuration owner's inspection API.
+
+The workspace command family enters with side-effect-free owned-configuration
+and state inspection. Reads retain that mode through completion, including
+diagnostics, with no file logger, configuration conversion, lock creation or
+database write. Refused admission retains it as well. Admitted mutations
+transition only the home to writing and converge machine-owned configuration
+through its owner before taking the workspace lock; they do not converge the
+invoking checkout's layer or open a writing work-record session. The CLI
+startup adapter owns this ordering; workspace owns no configuration migration
+or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
+`sdlc/policy/domain-ownership`).
 
 Role-keyed model selection lives in `~/.instrukt/agents.yaml`, with `default`,
 `roles` and typed provider-instance `profiles`, under
@@ -274,6 +311,24 @@ JSON.
   source of the key and the name a company plugin rendering takes
   (`project/instrukt/spec/domain/publication`).
 
+### Prepared company overview source
+
+Configuration supplies the company-owned starter overview defined by
+`project/instrukt/spec/feature/configuration/company-homes` as read-only
+release data. Its authored Markdown is
+`docs/_assets/company-home/company.md`, outside the shared company-base
+domain. The asset follows the ordinary snippet format of the project source
+it prepares; it contains no shared reading, routing or maintenance manual.
+It needs no source-time company identity substitution.
+This is source preparation for new homes. Existing company facts remain
+owned and authored in their company's repository.
+
+The release carries these authored bytes without placing them into a
+company repository. The consumer that activates generation determines their
+ordinary project-source placement and index selection through repository's
+adoption operation. Supplying this source changes no generation decision,
+serving home, settings, proposal admission or current skeleton output.
+
 ### Domain events emitted
 
 None. This context emits no events.
@@ -307,11 +362,17 @@ This context emits no events.
 - **Docs** — customer / supplier: configuration supplies read-time
   interpolation through the CLI.
 - **Publication** — customer / supplier: configuration supplies the project
-  slug, runtime choice and the configuration schema type the editor schema of
-  `instrukt.yaml` is generated from. Publication also invokes configuration’s
-  migration operation; it is a callable contract, not a configuration key. What a
-  project publishes follows from its `docs/general/` and `docs/domain/<x>/`
-  positions, never from a configuration key.
+  slug, runtime choice, the configuration schema type the editor schema of
+  `instrukt.yaml` is generated from, and a read-only offline defaults-only
+  project-layer configuration view constructed from checkout project-layer
+  bytes (global layer absent, in-memory forward schema upcycle only, no
+  machine-local layer, home handle, or admitted runner state, failing closed on
+  unreadable, company-settings, or invalid/newer-schema documents) for
+  publication's offline runtime entrypoint budget check (`instrukt docs
+  budget`). Publication also invokes configuration’s migration operation; it is
+  a callable contract, not a configuration key. What a project publishes
+  follows from its `docs/general/` and `docs/domain/<x>/` positions, never from
+  a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug
@@ -345,9 +406,21 @@ This context emits no events.
   (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
   symlink confinement across company settings documents before conversion.
 
+- **Workspace** — customer / supplier: configuration supplies the invoking
+  repository's declared project slug for implicit default project scope
+  resolution, and owns `workspace-read`/`workspace-write` capability admission
+  and company-assigned session refusal
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+
+- **Runtime** — published language: configuration consumes each compiled
+  runtime's `RuntimeDeclaration` (name, native and workflow capabilities,
+  archive support for thread-retention validation, and shipped instruction
+  catalog) installed once at CLI startup, plus environment-only caller-identity
+  lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
+
 These are context relationships; module switches determine enablement, not
 semantic ownership. Configuration is the supplier in each relationship except
-the connector declarations, which it consumes.
+the connector declarations and runtime declarations, which it consumes.
 
 ## Known caveats
 

@@ -40,7 +40,8 @@ This repository authors new tests under the opt-in doctrine in
 ### Checks and release
 
 The T3 release-contract suite is a bounded external-system check under
-`project/instrukt/spec/feature/runner/t3-contract`. Its dedicated CI jobs run
+`project/instrukt/spec/feature/runtime/t3-contract` (pinned at
+`crates/instrukt-runtime-t3/t3.version`). Its dedicated CI jobs run
 the real headless release and verify the existing T3 fake on the exercised
 surfaces, with provider-dependent exclusions reported explicitly. CLI-facing
 checks use the real binaries; adapter-only checks use existing public interfaces
@@ -63,12 +64,18 @@ complete situation and outcomes (`sdlc/policy/testing`, rule 8).
   and the colocated unit tests for
   everything a crate is built from and everything its unit tests read: its
   sources and manifests, the files compiled into the program, the unit tests'
-  snapshots, and the two inputs that live outside the crates' folders: the
+  snapshots, and the inputs that live outside the crates' folders: the
   shared test support under `tests/support/`, which is compiled into unit
   tests, and the workflow flavor under `docs/domain/sdlc/workflow/`, which the
-  `instrukt-todos` unit tests run against. No commit runs the functional
+  `instrukt-todos` unit tests run against, and the release-authored source
+  assets consumed by `instrukt-core` under
+  `project/instrukt/spec/domain/publication` and
+  `project/instrukt/spec/domain/configuration`. The Rust check patterns and
+  `scripts/rust-crates.py` reader map include those source assets; the CI
+  classification includes them as Rust inputs too. No commit runs the functional
   tests. These are project tooling, not quality hooks installed by instrukt in
   adopting repositories.
+
 - A commit's checks take under ten seconds once what the commit changed is
   built. The budget counts running the validators, the linter and the unit
   tests; it does not count the compiler rebuilding changed crates. That

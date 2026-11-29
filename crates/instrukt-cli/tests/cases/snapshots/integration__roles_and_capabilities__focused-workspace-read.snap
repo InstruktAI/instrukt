@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "String::from_utf8_lossy(&read.get_output().stdout)"
+---
+scope: global
+tags:
+  (none)
+workspaces:
+  (none)
