@@ -750,13 +750,20 @@ fn golden_v33_database_upgrades_cleanly_to_v34_preserving_conversations_and_refu
         binding.session_scope,
         instrukt_core::config::SessionScope::Conversation
     );
-    assert_eq!(
-        binding.reply_mode,
-        instrukt_core::config::ReplyMode::TurnOutput
-    );
 
     // Existing refusals survive verbatim and `not_admin` is now accepted.
     let raw = Connection::open(&file).unwrap();
+    let needs_rollover: i64 = raw
+        .query_row(
+            "SELECT needs_explicit_rollover FROM connected_conversations WHERE session='t3:legacy-conv'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        needs_rollover, 1,
+        "legacy v33 turn_output live binding must be flagged for explicit-frontstage rollover"
+    );
     let version: u32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();

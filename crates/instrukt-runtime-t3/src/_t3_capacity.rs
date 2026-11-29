@@ -1,7 +1,7 @@
 //! Translation of T3's normalized run failures; native diagnostic text is opaque.
-use super::{CapacityOutcome, CapacityResult};
-use crate::sessions::SessionsError;
+use crate::_projection::RunStatus;
 use instrukt_core::ids::{ProviderInstanceId, SessionRef};
+use instrukt_runtime::{CapacityOutcome, CapacityResult, RuntimeError};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -16,17 +16,6 @@ struct Projection {
 #[derive(Deserialize)]
 struct Identity {
     id: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum RunStatus {
-    Queued,
-    Cancelled,
-    Completed,
-    Failed,
-    #[serde(other)]
-    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -52,7 +41,8 @@ struct Run {
     ordinal: u64,
     provider_instance_id: ProviderInstanceId,
     model_selection: Selection,
-    status: RunStatus,
+    #[serde(deserialize_with = "capacity_run_status")]
+    status: Option<RunStatus>,
     started_at: Option<Timestamp>,
     completed_at: Option<Timestamp>,
 }
@@ -81,14 +71,24 @@ struct Failure {
     reset_at: Option<Timestamp>,
 }
 
-fn invalid() -> SessionsError {
-    SessionsError::Refused("T3 execution capacity: invalid normalized run evidence".into())
+// Capacity observation ignores run statuses with no normalized terminal result.
+fn capacity_run_status<'de, D>(deserializer: D) -> Result<Option<RunStatus>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let status = String::deserialize(deserializer)?;
+    let spelling = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&status);
+    Ok(RunStatus::deserialize(spelling).ok())
+}
+
+fn invalid() -> RuntimeError {
+    RuntimeError::Refused("T3 execution capacity: invalid normalized run evidence".into())
 }
 
 pub(super) fn outcome(
     value: serde_json::Value,
     session: &SessionRef,
-) -> Result<Option<CapacityOutcome>, SessionsError> {
+) -> Result<Option<CapacityOutcome>, RuntimeError> {
     let projection: Projection = serde_json::from_value(value).map_err(|_| invalid())?;
     if projection.thread.id != session.id.as_str() {
         return Err(invalid());
@@ -97,8 +97,8 @@ pub(super) fn outcome(
         .runs
         .into_iter()
         .filter(|run| {
-            run.status != RunStatus::Queued
-                && !(run.status == RunStatus::Cancelled && run.started_at.is_none())
+            run.status != Some(RunStatus::Queued)
+                && !(run.status == Some(RunStatus::Cancelled) && run.started_at.is_none())
         })
         .max_by(|left, right| {
             match (left.completed_at, right.completed_at) {
@@ -119,13 +119,13 @@ pub(super) fn outcome(
         return Err(invalid());
     }
     let (at, result) = match run.status {
-        RunStatus::Completed if run.completed_at.is_some() => {
+        Some(RunStatus::Completed) if run.completed_at.is_some() => {
             let Some(started) = run.started_at else {
                 return Ok(None);
             };
             (started, CapacityResult::Succeeded)
         }
-        RunStatus::Failed => {
+        Some(RunStatus::Failed) => {
             let Some(error) = projection
                 .turn_items
                 .into_iter()

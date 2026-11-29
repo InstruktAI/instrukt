@@ -18,7 +18,7 @@ pub fn observe(
     let Some(outcome) = adapter.capacity_outcome(session)? else {
         return Ok(());
     };
-    record(home, adapter.runtime().name(), &outcome)
+    record(home, adapter.runtime_name(), &outcome)
 }
 
 fn restriction(
@@ -79,7 +79,7 @@ pub(super) fn marks(home: &Home) -> Result<Vec<Mark>, SessionsError> {
         let mut query = conn.prepare(
             "SELECT instance,model,status_until,reason FROM agent_execution_capacity WHERE runtime=?1 AND status_until IS NOT NULL",
         ).map_err(state::sql(path))?;
-        query.query_map([runtime.name()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        query.query_map([runtime.name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
             .and_then(Iterator::collect::<Result<Vec<_>, _>>).map_err(state::sql(path))
     })?.unwrap_or_default();
     Ok(rows

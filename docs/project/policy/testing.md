@@ -40,7 +40,8 @@ This repository authors new tests under the opt-in doctrine in
 ### Checks and release
 
 The T3 release-contract suite is a bounded external-system check under
-`project/instrukt/spec/feature/runner/t3-contract`. Its dedicated CI jobs run
+`project/instrukt/spec/feature/runtime/t3-contract` (pinned at
+`crates/instrukt-runtime-t3/t3.version`). Its dedicated CI jobs run
 the real headless release and verify the existing T3 fake on the exercised
 surfaces, with provider-dependent exclusions reported explicitly. CLI-facing
 checks use the real binaries; adapter-only checks use existing public interfaces
