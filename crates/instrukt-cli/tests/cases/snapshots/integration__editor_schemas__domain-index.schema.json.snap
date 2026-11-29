@@ -25,6 +25,11 @@ expression: "String::from_utf8(bytes).unwrap()"
       "items": {
         "$ref": "#/$defs/SnippetId"
       }
+    },
+    "skill": {
+      "type": "boolean",
+      "description": "The domain's independent skill selection input.",
+      "default": true
     }
   },
   "required": [

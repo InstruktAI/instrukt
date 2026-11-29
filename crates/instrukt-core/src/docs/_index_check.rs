@@ -30,7 +30,7 @@ use crate::publication::CompressionScope;
 fn allowed_keys(position: &Position) -> &'static [&'static str] {
     match position {
         Position::General => &["expanded", "listed", "agents", "compression"],
-        Position::Domain(_) => &["description", "expanded", "listed", "compression"],
+        Position::Domain(_) => &["description", "expanded", "listed", "compression", "skill"],
         Position::Project => &["expanded", "listed", "compression"],
     }
 }
@@ -357,6 +357,14 @@ impl Index<'_, '_> {
                 }
                 "expanded" => expanded = self.ids("expanded", value, snippets),
                 "listed" => listed = self.ids("listed", value, snippets),
+                "skill" => {
+                    if !value.is_bool() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            "skill: not a boolean".to_owned(),
+                        );
+                    }
+                }
                 _ => self.agents(value, snippets),
             }
         }
