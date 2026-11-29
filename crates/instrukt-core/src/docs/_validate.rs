@@ -55,20 +55,36 @@ pub struct Validation {
     pub notices: Vec<Notice>,
 }
 
+impl Validation {
+    /// Merge an explicit source target's findings under this validation's scope.
+    pub fn include_findings(
+        &mut self,
+        request: &ValidationRequest<'_>,
+        mut findings: Vec<Finding>,
+    ) -> Result<(), DocsError> {
+        let scope = scope_of(request.repo_root, request.paths)?;
+        if !scope.is_empty() {
+            findings.retain(|finding| {
+                std::iter::once(&finding.path)
+                    .chain(&finding.involves)
+                    .any(|path| scope.iter().any(|s| path.starts_with(s)))
+            });
+        }
+        self.findings.extend(findings);
+        self.findings
+            .sort_by(|a, b| (&a.path, a.code, &a.value).cmp(&(&b.path, b.code, &b.value)));
+        self.findings.dedup();
+        Ok(())
+    }
+}
+
 /// Validates the documentation of `request.repo_root`'s working tree and
 /// returns every finding and notice. Changes nothing.
 pub fn validate(request: &ValidationRequest<'_>) -> Result<Validation, DocsError> {
     let started = Instant::now();
     let scope = scope_of(request.repo_root, request.paths)?;
     let config = Configuration::load(request.home, Some(request.repo_root))?;
-    // A company's documents are its knowledge, not snippets: in its
-    // repository nothing under `docs/` is read or judged here.
-    let (mut findings, mut notices) =
-        if crate::publication::is_company_repository(request.repo_root)? {
-            (Vec::new(), Vec::new())
-        } else {
-            documentation(request, &config)?
-        };
+    let (mut findings, mut notices) = documentation(request, &config)?;
     for module in config.requires()? {
         if !config.module_enabled(module)? {
             findings.push(Finding::new(
@@ -378,7 +394,7 @@ fn check_version(
     }
 }
 
-fn check_structure(
+pub(super) fn check_structure(
     taxonomy: Taxonomy,
     effective: &EffectiveSchema,
     version: &Version,

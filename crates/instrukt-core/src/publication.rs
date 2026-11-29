@@ -34,6 +34,7 @@ mod _patch;
 pub(crate) use _patch::target_entries;
 mod _plugin;
 mod _render;
+mod _skill_inputs;
 mod _source;
 mod _sync;
 mod _tree;
@@ -63,6 +64,7 @@ pub use _plugin::{PluginDrift, PluginFinding, PluginPlan, PluginVersion};
 pub use _render::{
     GENERATED_LINE, PlannedFile, RenderFinding, RenderFindingKind, RenderPlan, is_rendering,
 };
+pub use _skill_inputs::{SkillInputs, standalone_inputs};
 pub use _sync::{
     EnsuredLink, GlobalDestination, LinkState, Refusal, SyncError, SyncFinding, SyncOutcome,
     SyncReport, SyncRequest, sync,

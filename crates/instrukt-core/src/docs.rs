@@ -91,6 +91,7 @@ mod _render;
 mod _retrieval;
 mod _schema;
 mod _selection;
+mod _standalone;
 pub(crate) use _selection::responsibilities;
 mod _text;
 mod _transfer;
@@ -128,6 +129,10 @@ pub use _schema::{
 pub use _selection::{
     Entry, InFull, Listing, Named, Selection, closure_command, demote_headings,
     domain_reference_line, heading, reference_line,
+};
+pub use _standalone::{
+    StandaloneBody, StandaloneDocument, StandalonePosition, StandaloneRequest, StandaloneSelection,
+    admit_standalone,
 };
 pub use _text::Directive;
 pub use _transfer::{TransferOutcome, transfer_pending};

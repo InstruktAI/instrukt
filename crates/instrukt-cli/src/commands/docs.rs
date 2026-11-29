@@ -676,12 +676,25 @@ fn validate(args: ValidateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if args.no_todo_lookup {
         wiring.todo_existence = None;
     }
-    let validation = docs::validate(&ValidationRequest {
+    let request = ValidationRequest {
         repo_root: &root,
         home: &ctx.home,
         paths: &paths,
         wiring: &wiring,
-    })?;
+    };
+    let mut validation = docs::validate(&request)?;
+    let inputs = publication::standalone_inputs(&root)?;
+    let values = instrukt_core::config::SkillValues::shipped()?;
+    let mut skill_findings = inputs.findings;
+    for body in &inputs.bodies {
+        if let Err(findings) = docs::admit_standalone(&docs::StandaloneRequest {
+            body,
+            values: &values,
+        }) {
+            skill_findings.extend(findings);
+        }
+    }
+    validation.include_findings(&request, skill_findings)?;
     let findings = &validation.findings;
     if args.json {
         // The findings are the JSON list; notices go to stderr, apart.

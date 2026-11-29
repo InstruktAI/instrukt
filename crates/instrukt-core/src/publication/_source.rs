@@ -181,6 +181,24 @@ impl ReadIssues<'_> {
 }
 
 impl Committed {
+    /// Skill inputs plus output state, with ignored source links still confined.
+    pub(super) fn working_tree_skills(root: &Path) -> Result<Self, PublicationError> {
+        let mut tree = Self::working_tree_places(
+            root,
+            Places {
+                folder: "skills",
+                files: &[super::_plugin::CATALOG],
+            },
+        )?;
+        for boundary in [CONFIG_FILE_NAME, "docs"] {
+            let above = links_at_or_above(root, boundary)?;
+            if above.is_empty() {
+                tree.links.extend(links_inside(root, boundary)?);
+            }
+            tree.links.extend(above);
+        }
+        Ok(tree)
+    }
     /// Reads the files of `commit` in the repository at `repo`.
     pub(super) fn read(repo: &Path, commit: &CommitSha) -> Result<Self, PublicationError> {
         let listing = git::run_bytes(
