@@ -14,8 +14,8 @@ use crate::docs::{
 };
 use crate::ids::{DomainName, IdError};
 
-const ROOT: &str = env!("INSTRUKT_COMPANY_BASE_ROOT");
-const UNIT_ROOT: &str = env!("INSTRUKT_COMPANY_BASE_UNITS");
+pub(super) const ROOT: &str = env!("INSTRUKT_COMPANY_BASE_ROOT");
+pub(super) const UNIT_ROOT: &str = env!("INSTRUKT_COMPANY_BASE_UNITS");
 static BASE: Dir<'static> = include_dir!("$INSTRUKT_COMPANY_BASE_DIRECTORY");
 #[cfg(company_base_units)]
 static UNITS: Dir<'static> = include_dir!("$INSTRUKT_COMPANY_BASE_UNIT_DIRECTORY");
