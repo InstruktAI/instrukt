@@ -56,7 +56,10 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["bugs", "report"] => BugReport,
         ["bugs", "suppress" | "unsuppress"] => TodoWrite,
         ["docs", "fold" | "render" | "plugin"] => DocsWrite,
-        ["docs", "index" | "get" | "schema" | "validate" | "units"] => DocsRead,
+        [
+            "docs",
+            "index" | "get" | "schema" | "validate" | "units" | "budget",
+        ] => DocsRead,
         ["todo", "list" | "show"] => TodoRead,
         ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
         ["todo", "artifacts", "write"] => ArtifactWrite,
@@ -126,17 +129,13 @@ pub fn company_init(matches: &ArgMatches) -> bool {
     path == ["init"] && leaf.try_get_raw("company").ok().flatten().is_some()
 }
 
-/// The commands that work on the repository the caller stands in and need
-/// nothing else of the computer: `docs render [--plugin] [--check]`, `docs plugin
-/// [--check | --validate]`, `docs units`, `hooks run`, the
-/// detached `hooks worker` a run starts, and `hooks status`. They load no
-/// project layer and skip the layer notices, so a root document that cannot
-/// be read still has its runs recorded and shown; whether the caller is in
-/// its project comes from what the working tree's root document is.
+/// Commands that operate on checkout facts without admitting live
+/// configuration or emitting layer notices. Each owns its checkout inputs,
+/// which may include project-layer bytes.
 pub fn repository_local(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units"] | ["hooks", "run" | "worker" | "status"]
+        ["docs", "render" | "plugin" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
     )
 }
 
@@ -148,13 +147,12 @@ pub fn state_inspection(matches: &ArgMatches) -> bool {
     action(&command_path(matches).0) == Some(Action::DocsRead)
 }
 
-/// The commands that write no log: `docs render [--plugin] [--check]`, `docs plugin
-/// [--check | --validate]` and `docs units`, so a check writes nothing
-/// anywhere and errors go to stderr alone.
+/// Commands whose report is their entire output: no command log is created,
+/// and errors go to stderr alone.
 pub fn untraced(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units"]
+        ["docs", "render" | "plugin" | "units" | "budget"]
     )
 }
 
@@ -226,7 +224,10 @@ pub fn read_only(matches: &ArgMatches) -> bool {
         ["status"]
             | ["bugs", "suppressions" | "list"]
             | ["config", "get" | "show" | "validate" | "schema"]
-            | ["docs", "get" | "index" | "schema" | "validate" | "units"]
+            | [
+                "docs",
+                "get" | "index" | "schema" | "validate" | "units" | "budget"
+            ]
             | ["events", "list" | "schema" | "status" | "dead-letters"]
             | ["agents", "list" | "availability"]
             | ["hooks", "status"]

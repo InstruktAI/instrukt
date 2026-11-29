@@ -7,7 +7,8 @@
 //! `docs/general/`, each `docs/domain/<x>/` and `docs/project/`. Each is claimed
 //! in the ownership record in the selected home's publication state.
 //!
-//! Three operations. [`inspect_units`] reports the state of a repository's
+//! [`check_budget`] measures checkout global entrypoints against declared caps
+//! without publication or writes. [`inspect_units`] reports the state of a repository's
 //! compressed units from its working tree alone. [`render_repository`] renders a repository's committed
 //! entrypoints from one view of it and nothing from the computer, as a
 //! [`RenderPlan`] its caller applies ([`write_rendering`] for the working

@@ -357,7 +357,8 @@ fn strip_required_reads(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{RenderContext, Values, render_unit_body};
+    use crate::config::OfflineDefaults;
 
     #[test]
     fn offline_bodies_collect_every_refusal_including_runtime_root() {
