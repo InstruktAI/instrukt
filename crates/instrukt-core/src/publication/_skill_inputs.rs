@@ -6,7 +6,7 @@ use super::_source::Committed;
 use super::{PublicationError, company_base_source};
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::docs::{Finding, FindingCode, Position, StandaloneBody, StandalonePosition};
-use crate::ids::DomainName;
+use crate::ids::{DomainName, ProjectSlug};
 
 /// Complete enabled bodies and present opt-outs from one repository view.
 #[derive(Debug, Default)]
@@ -47,7 +47,7 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
         {
             continue;
         }
-        match layer(tree, position) {
+        match layer(tree, position, None) {
             Ok(layer) => {
                 if let crate::docs::PositionIndex::Domain(index) = &layer.index {
                     if index.skill {
@@ -79,6 +79,7 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
                 })?);
             let base = StandalonePosition::parse(
                 position,
+                None,
                 Some(base.index_text()),
                 None,
                 base.sources().to_vec(),
@@ -87,7 +88,7 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
                 position.schema = base.schema().cloned();
                 position
             });
-            match (base, layer(tree, Position::Project)) {
+            match (base, layer(tree, Position::Project, Some(&slug))) {
                 (Ok(base), Ok(project)) => inputs.bodies.push(StandaloneBody::Company {
                     base,
                     project: Box::new(project),
@@ -117,7 +118,11 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
     Ok(inputs)
 }
 
-fn layer(tree: &Committed, position: Position) -> Result<StandalonePosition, Vec<Finding>> {
+fn layer(
+    tree: &Committed,
+    position: Position,
+    project: Option<&ProjectSlug>,
+) -> Result<StandalonePosition, Vec<Finding>> {
     let prefix = format!("{}/", position.dir());
     let text = |name: &str| {
         tree.file(&format!("{prefix}{name}"))
@@ -142,5 +147,5 @@ fn layer(tree: &Committed, position: Position) -> Result<StandalonePosition, Vec
         .into_iter()
         .filter(|s| s.path.starts_with(&prefix))
         .collect();
-    StandalonePosition::parse(position, index, schema, sources)
+    StandalonePosition::parse(position, project, index, schema, sources)
 }

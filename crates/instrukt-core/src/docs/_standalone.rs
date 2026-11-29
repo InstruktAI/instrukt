@@ -25,8 +25,10 @@ pub struct StandalonePosition {
 
 impl StandalonePosition {
     /// Decode owner types from supplied source bytes, with no filesystem fallback.
+    /// `project` is the slug owning a project position's identities.
     pub fn parse(
         position: Position,
+        project: Option<&ProjectSlug>,
         index: Option<&str>,
         schema: Option<&str>,
         sources: Vec<SourceFile>,
@@ -41,11 +43,17 @@ impl StandalonePosition {
         };
         let index_text = index.to_owned();
         let index = PositionIndex::parse(&position, index).map_err(|err| {
-            vec![Finding::new(
-                &path,
-                FindingCode::IndexInvalid,
-                Some(err.to_string()),
-            )]
+            // The index owner explains an undecodable index in detail; its
+            // findings are the same ones ordinary validation reports.
+            let corpus = Corpus::from_sources(project.cloned(), None, sources.iter().cloned());
+            match super::position_index_findings(&corpus, &position, index, &BTreeMap::new()) {
+                Ok(found) if !found.is_empty() => found,
+                _ => vec![Finding::new(
+                    &path,
+                    FindingCode::IndexInvalid,
+                    Some(err.to_string()),
+                )],
+            }
         })?;
         let schema = schema
             .map(PositionSchema::parse)

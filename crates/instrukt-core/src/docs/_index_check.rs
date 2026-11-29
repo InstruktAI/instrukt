@@ -9,9 +9,8 @@
 //! `general`'s included), the agent CLIs `agents` maps, and the listed
 //! ids the expanded ones already bring in. An `index.yaml` anywhere but a
 //! position's root is a finding, reported from its path without reading it;
-//! a domain without one is a notice. Whether an `index.yaml` is a
-//! company's index, which validation leaves alone, is publication's answer
-//! ([`crate::publication::is_company_index`]), asked before the file is read.
+//! a domain without one is a notice. A company repository's indexes follow
+//! the same rules: its own knowledge sits at the ordinary project position.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -226,10 +225,6 @@ pub(super) fn check(
 ) -> Result<(), DocsError> {
     let mut indexed = BTreeSet::new();
     for (rel, path) in index_files(repo_root)? {
-        // A company's index is publication's to read and judge.
-        if crate::publication::is_company_index(repo_root, &rel)? {
-            continue;
-        }
         let Some(position) = position_of(&rel) else {
             out.push(Finding::new(&rel, FindingCode::IndexNested, None));
             continue;
