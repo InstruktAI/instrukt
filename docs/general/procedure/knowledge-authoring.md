@@ -11,7 +11,11 @@ parameters:
 ## Required reads
 
 - [general/procedure/doc-snippet-authoring](doc-snippet-authoring.md)
+<!-- planned-change:project-third-party-and-global-research -->
 - [general/procedure/scratchpad-workspace](scratchpad-workspace.md)
+<!-- change:project-third-party-and-global-research -->
+- [general/procedure/living-workspace](living-workspace.md)
+<!-- /planned-change:project-third-party-and-global-research -->
 - [general/policy/command-contract-read](../policy/command-contract-read.md)
 
 ## Goal
@@ -27,6 +31,7 @@ express.
 
 ## Steps
 
+<!-- planned-change:project-third-party-and-global-research -->
 1. If a topic was given as the argument, start there; otherwise ask the human
    what area to document.
 2. Extract and organize the knowledge conversationally. Keep forming content
@@ -38,10 +43,27 @@ express.
    doc-snippet-authoring procedure and author the batch.
 5. Report the uncommitted batch and offer to commit it. Authoring release is
    not commit authority.
+<!-- change:project-third-party-and-global-research -->
+1. If a topic was given as the argument, start there; otherwise ask the human
+   what area to document.
+2. Extract and organize the knowledge conversationally. Keep forming content
+   in an indexed living workspace, never a session-private directory; do
+   not edit Git-tracked documentation while the knowledge is still forming.
+3. Show the proposed snippet set and continue the conversation until every
+   active participant agrees it is complete.
+4. After the human releases that agreed set for authoring, execute the
+   doc-snippet-authoring procedure and author the batch.
+5. Report the uncommitted batch and offer to commit it. Authoring release is
+   not commit authority.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ## Outputs
 
+<!-- planned-change:project-third-party-and-global-research -->
 - An uncommitted snippet batch and the scratchpad workspace that formed it.
+<!-- change:project-third-party-and-global-research -->
+- An uncommitted snippet batch and the living workspace that formed it.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ## Recovery
 

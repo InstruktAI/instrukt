@@ -52,6 +52,7 @@ needs it.
    agent — which no drawing does. Prefer `LR` over `TD` when a chain of
    decisions runs long, or the result sprawls vertically.
 
+<!-- planned-change:project-third-party-and-global-research -->
 4. **Deliver it rendered, in the form that fits its life in the session.** Read
    from the conversation whether the material is settled or still moving:
    - _One-off_ — the answer to a question asked once and done: a
@@ -65,6 +66,21 @@ needs it.
      folder serves it, so the human can open it from the surface they work
      in, where the runtime makes local servers reachable; revising the page
      and refreshing shows the change.
+<!-- change:project-third-party-and-global-research -->
+4. **Deliver it rendered, in the form that fits its life in the session.** Read
+   from the conversation whether the material is settled or still moving:
+   - _One-off_ — the answer to a question asked once and done: a
+     self-contained HTML page as an inline visual reply, where the runtime
+     offers one.
+   - _Living_ — material that is still converging, that the human returns to,
+     or that this session or a handoff will extend (a design taking shape, an
+     overview, a report): a page in the activity's living workspace
+     (`general/procedure/living-workspace`). Its `index.html` links the
+     workspace's pages, and a static web server started on the workspace
+     folder serves it, so the human can open it from the surface they work
+     in, where the runtime makes local servers reachable; revising the page
+     and refreshing shows the change.
+<!-- /planned-change:project-third-party-and-global-research -->
 
    The source from step 3 stays where it lives; the rendered page is what the
    human reads. Hand them something that opens, never a file path on a machine
@@ -83,19 +99,33 @@ needs it.
    source and re-renders. Never wait for the human to draw, and never assume
    they will learn a tool to be understood.
 
+<!-- planned-change:project-third-party-and-global-research -->
 7. **Promote nothing by default.** A picture is an aid, not a contract. Durable
    material follows the documentation rules of whatever owns it; Mermaid source
    travels inside that snippet, and exploratory renders stay in the scratchpad.
+<!-- change:project-third-party-and-global-research -->
+7. **Promote nothing by default.** A picture is an aid, not a contract. Durable
+   material follows the documentation rules of whatever owns it; Mermaid source
+   travels inside that snippet, and exploratory renders stay in the living workspace.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ## Outputs
 
+<!-- planned-change:project-third-party-and-global-research -->
 - A picture in the cheapest sufficient form, delivered rendered: inline for a
   one-off answer, a served scratchpad page for living material.
 - Its source stored where the work lives — in the owning snippet, or in the
   activity's scratchpad workspace.
+<!-- change:project-third-party-and-global-research -->
+- A picture in the cheapest sufficient form, delivered rendered: inline for a
+  one-off answer, a served workspace page for living material.
+- Its source stored where the work lives — in the owning snippet, or in the
+  activity's living workspace.
+<!-- /planned-change:project-third-party-and-global-research -->
 
 ## Recovery
 
+<!-- planned-change:project-third-party-and-global-research -->
 - **Mermaid fails to parse.** Simplify the labels before changing tools:
   parentheses, `+`, and `--` inside message text are the usual culprits.
 - **Hand-placed elements keep colliding and coordinates need tuning.** That is a
@@ -108,3 +138,19 @@ needs it.
   revised. Move it to a page in the scratchpad workspace and serve it.
 - **A canvas server was started without the test passing.** Stop it, deliver the
   Mermaid, and keep the scratchpad clean.
+
+<!-- change:project-third-party-and-global-research -->
+- **Mermaid fails to parse.** Simplify the labels before changing tools:
+  parentheses, `+`, and `--` inside message text are the usual culprits.
+- **Hand-placed elements keep colliding and coordinates need tuning.** That is a
+  layout engine's job — the form was chosen wrong. Move to Mermaid.
+- **Mermaid subgraphs will not express containment or adjacency.** The
+  arrangement is the content; re-run step 5's test before reaching for a canvas.
+- **The human received source instead of a picture** (a raw table, Mermaid
+  text, a path). Render it and deliver it under step 4.
+- **Living material was delivered as an inline reply** and keeps being
+  revised. Move it to a page in the living workspace and serve it.
+- **A canvas server was started without the test passing.** Stop it, deliver the
+  Mermaid, and keep the workspace clean.
+
+<!-- /planned-change:project-third-party-and-global-research -->
