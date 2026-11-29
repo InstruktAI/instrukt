@@ -20,6 +20,106 @@ its rendering changes.
 
 ## Canonical fields
 
+### Authored company base
+
+This is a read-only source supply for CI company-skill publication, separate
+from the runtime rendering operations below. Its embedded source interface,
+complete optional asset inventory and authored metadata home are defined by
+`project/instrukt/spec/domain/publication`.
+
+`docs/domain/company-base/` in instrukt is the canonical authored home of
+shared company instructions. Its ordinary domain index selects four initial
+snippets by their path-derived identities; no overview convention or floating
+project spec selects another body.
+
+| Snippet id | Type | Loading |
+| --- | --- | --- |
+| `company-base/procedure/read-knowledge` | procedure | `expanded` |
+| `company-base/procedure/route-work` | procedure | `expanded` |
+| `company-base/procedure/maintain-knowledge` | procedure | `listed`, on demand |
+| `company-base/spec/authoring-format` | spec | Required read of maintain-knowledge, no separate index entry |
+
+Within that company skill, the index marks only the expanded closures as
+baseline knowledge. The
+maintenance procedure's activation cue names adding, correcting or retiring
+company knowledge. Its listed line makes that work discoverable; carrying it
+and its authoring-format
+prerequisite does not expand them into the baseline. The read-knowledge and
+route-work procedures do not require the maintenance manual.
+
+The base's company-specific content is partitioned as follows:
+
+- **Read knowledge.** Identifies company knowledge as company-owned sources
+  under the repository's ordinary project position and its index. Identifies
+  the company's home as the serving checkout, conventionally
+  `~/.instrukt/companies/<slug>/`, with `<slug>` the company's key, kept on
+  the reviewed default branch. It gives compact company source orientation.
+- **Route work.** Directs readers to the company's own documented live
+  services, agents and messaging channels, their purposes and who may reach
+  them. For live-service or software-building requests, it helps the person
+  frame the request and follows those routing and access rules. It directs
+  a person to a documented agent only when that agent handles the work and
+  admits them; otherwise it follows the documented route or states that no
+  live agent is documented for the work. Reading the skill grants no tool
+  access, authority to invoke or relay to live agents, or authority to push
+  company software directly.
+- **Maintain knowledge.** Gives the complete knowledge-change workflow to
+  an agent with repository access, including a cloud agent with no instrukt
+  or general doctrine: ground the correction in its source, edit the
+  company-owned documents and their index on a branch in a separate worktree
+  or clone, conventionally `company-<slug>`, and keep the serving checkout on
+  the reviewed default branch. Open a pull request, obtain review from
+  someone other than its author, and merge through the repository's review
+  path so the reviewed knowledge reaches company agents. Run `instrukt docs
+  validate` when instrukt is available; after pushing or opening the pull
+  request, inspect GitHub Actions results and fix failures before treating
+  the edit as ready for review or merge. Edit sources: `AGENTS.md` and
+  `skills/` are generated outputs. Settings, credentials, secrets and ignored
+  local state are not knowledge documents.
+- **Authoring format.** Supplies the compact authoring specification needed
+  by that workflow: taxonomy folders, path-derived ids, non-empty
+  `description` frontmatter, an H1 ending in the taxonomy's type suffix,
+  present-tense current company knowledge with history left in git, index
+  selection, and internal reference and prerequisite discipline. It is
+  self-contained within the base, with no required read of general or
+  another outside collection. Its source-model lineage is
+  `general/spec/snippet-authoring-schema` and
+  `general/procedure/doc-snippet-authoring`; these platform citations are not
+  dependencies to copy into the published instructions.
+
+Ordinary source admission follows `project/instrukt/spec/domain/publication`;
+the base is absent from normal publication and normal baselines. The base
+index declares `skill: false` under the ordinary domain-index
+field contract (`project/instrukt/spec/feature/docs/position-index`). The base
+is not independently offered as a skill. That export selection does not
+disable the mandatory company/base composition owned by the publication
+consumer.
+
+The release supplies identifiable committed base snippets, index and authored
+company usage metadata. The metadata supplies the plugin/catalog description
+and skill description, including the cue to use the company's knowledge for
+work for or about that company. Committed company identity supplies the name
+substituted into this authored wording. The metadata belongs with the shared
+source, adds no fifth instructional snippet and changes no position-index
+schema. Renderer code owns structural labels, paths, substitution and format
+serialization. The source supply contains no Rust-authored instructional
+copy or alternate prose fallback; activation of the authored text and removal
+of current runtime literals belong to the publication consumer.
+
+The company's repository owns its project knowledge; the shared instructions
+remain instrukt-owned source data. A moving source checkout or arbitrary home
+publication is no source of base bytes. The source supply changes no current
+company skeleton, rendering, validation, publication or proposal admission.
+Those consumers use their current contracts until the publication consumer
+activates the ordinary source model and removes the legacy dependencies in
+one cutover. The skeleton contract is
+`project/instrukt/spec/feature/configuration/company-homes`.
+
+Generic document navigation, notation explanations and full-prose reading
+instructions belong to the separate publication consumer; they are outside
+the company-specific read-knowledge procedure. The compression contract is
+`project/instrukt/spec/feature/publication/compressed-units`.
+
 ### What the plugin holds
 
 The company's skill is the folder `skills/<key>/` at the repository's root,

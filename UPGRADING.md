@@ -2,6 +2,88 @@
 
 ## 0.1.0
 
+### Living workspaces and the plain-git clone cache
+
+After installing the release that supplies `instrukt workspace`, durable
+research, brainstorms, designs and handoffs use its global or project scope.
+They live in the Instrukt home across checkout removal. External source clones
+use `~/.instrukt/cache/git/<host>/<owner>/<repo>/`; plain git manages them,
+and home backup excludes that cache. Home backup includes living workspaces
+instead of legacy `git/` and `explore/` research roots. Existing material is
+not relocated automatically.
+
+Relocate existing material in this order:
+
+1. Inventory your old project scratchpads and home `explore/` and `git/`
+   directories. Separate authored notes from reproducible repository clones,
+   and keep a verified copy of the notes before moving anything. Leave
+   tracked project files and work's task-execution directories alone.
+2. Read `instrukt workspace --help`, choose project scope for project-bound
+   work or global scope for cross-project work, and list existing workspaces.
+   Join the relevant workspace or initialize one with a title and summary.
+   Copy only authored documents into its reported directory using native file
+   tools; preserve its CLI-owned metadata and reconcile its entry map with
+   existing content. Use `instrukt workspace update` for metadata changes.
+3. For each clone, verify repository identity and local changes before moving
+   it to the fixed cache location. Preserve an occupied destination and resolve
+   the duplicate with its owner. Use `git worktree move` for a linked worktree;
+   an ordinary clone may be moved as a whole after checking its worktree list.
+   Notes and research files beside a clone belong in the selected workspace.
+4. Verify the relocated notes and the next backup's workspace inclusion before
+   removing their old copies. Preserve any unresolved files for their owner.
+   Backup of an earlier generation remains available under its existing
+   retention contract.
+5. Update links to generated eval HTML: `instrukt eval report` now defaults to
+   `.instrukt/eval/index.html`. Regenerate the report there; an explicit
+   `--out` still selects its destination.
+
+Shipped capability bundles gain workspace read/write grants. Existing explicit
+bundle overrides keep their meaning: inspect effective grants and add the
+workspace actions at the intended scope if an overridden bundle needs them.
+Company-assigned sessions remain refused all workspace commands.
+
+### Thin live runtime boundary and universal explicit company frontstage
+
+Live runtime operations now run exclusively over the runtime adapter's live
+control/read surface (authenticated `orchestration.getThreadProjection` on T3)
+with zero live operational reads of T3's internal `statev2.sqlite`. Only
+offline cold history extraction (`instrukt history`) and thread archival
+retention (`thread-retention`) remain on T3's internal database.
+
+- **Automatic forward migrations:**
+  - `company.yaml` migrates automatically from `schema_version: 6` to `7`,
+    retiring `connectors.<name>.reply_mode` (both `turn_output` and `explicit`
+    entries are stripped cleanly; new declarations setting `reply_mode` are
+    refused as an unknown key).
+  - `state/instrukt.db` migrates automatically from schema `v43` or `v44` to `v45`,
+    retaining execution-derived quota capacity from accepted `v44` installations,
+    dropping legacy `connected_conversations.{source_identity, position_json, reply_mode}`
+    and `conversation_messages.turn_update`, adding live turn-correlation
+    columns (`observed_run_id`, `turn_started_at`, `terminal_error_queued_at`),
+    `conversation_answers.source_message`, and marking pre-upgrade
+    `turn_output` bindings with `connected_conversations.needs_explicit_rollover = 1`.
+    The forward step also accepts the prepared frontstage `v44` layout,
+    adding its missing execution-capacity table without resetting company state.
+- **Universal explicit frontstage and curated status:**
+  - Every company connector and role now replies exclusively via
+    `instrukt company reply [--conversation <id>] --text <text>` (persisted in
+    write-isolated `state/company-replies.db` under `state/company-replies.lock`,
+    never waiting on `state/writer.lock`).
+  - Agents working on an active addressed company turn may optionally publish
+    short single-line progress updates (`<= 256` UTF-8 bytes) via
+    `instrukt company status [--conversation <id>] --text <text>` (persisted in
+    single-writer `state/company-turn-status/<digest>.json`).
+  - Unrecovered failed turns after bounded retries (`FAILED_RETRY_MAX_ATTEMPTS = 3`)
+    and confirmed addressed turns that finish idle without queuing an explicit
+    reply settle atomically with a standard sanitized member-facing error reply
+    and an operator status/anomaly record.
+- **Automatic demand-driven rollover for pre-upgrade `turn_output` sessions:**
+  - Pre-upgrade bindings flagged with `needs_explicit_rollover = 1` continue
+    draining any in-flight turn and roll over automatically on demand when
+    unanswered or newly arrived messages are ready, retiring the old generation
+    into `runtime_generations` and opening a successor session with fresh
+    explicit-frontstage instructions. No manual session reset is required.
+
 ### Ephemeral project working directories move under `.instrukt/`
 
 All instrukt-owned ephemeral project working directories now live under the
@@ -9,8 +91,7 @@ single gitignored `.instrukt/` namespace instead of top-level repository
 folders:
 
 - task workspaces: `.instrukt/workspace/<slug>/`
-- project scratchpads and default `instrukt eval report` output:
-  `.instrukt/scratchpad/` (`.instrukt/scratchpad/eval/index.html`)
+- generated `instrukt eval report` output: `.instrukt/eval/index.html`
 - persistent integration worktree: `.instrukt/trees/_integration/`
 
 Adopting repositories require only `.instrukt/` in `.gitignore`, which
@@ -32,10 +113,9 @@ whether an integration worktree exists):
 3. Relocate existing task workspaces so recurring tasks retain checkpoints and
    ranked lists:
    `mkdir -p .instrukt/workspace && mv workspace/* .instrukt/workspace/ && rmdir workspace`.
-4. Relocate any active shared scratchpads:
-   `mkdir -p .instrukt/scratchpad && mv scratchpad/* .instrukt/scratchpad/ && rmdir scratchpad`
-   (or remove disposable `scratchpad/eval/index.html` and `rmdir` the empty
-   directories).
+4. Relocate active research and shared working material using the living
+   workspace steps above. Regenerate disposable eval HTML at its current
+   output destination.
 5. Once every checkout on the machine has moved its root directories, remove
    any manual `/workspace/`, `/scratchpad/`, or `/trees/` lines added to
    `.gitignore`, keeping `.instrukt/`.

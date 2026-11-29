@@ -51,9 +51,8 @@ IDs reports each of them.
 
   | Filter | Effect |
   | --- | --- |
-  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets and third-party docs drop out; an unknown domain fails non-zero, naming the valid domains |
+  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets drop out; an unknown domain fails non-zero, naming the valid domains |
   | `--areas <t,…>` | only these taxonomy types |
-  | `--third-party` | adds the third-party docs section |
   | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`) |
   | `--project <slug>` | lists only that project's snippets |
 
@@ -71,10 +70,9 @@ IDs reports each of them.
   for a pending snippet and `(superseded by: <slugs>)` for a live snippet with
   pending material. Entries are ordered by taxonomy (principle, concept,
   policy, procedure, design, spec, adr), then scope, then id.
-- **Shape:** a header naming the available filters, the entries, the
-  third-party section when requested, a closing line directing the caller to
-  `instrukt docs get` with the ids of interest, and a note explaining the
-  pending suffixes and the `--target` view.
+- **Shape:** a header naming the available filters, the entries, a closing
+  line directing the caller to `instrukt docs get` with the ids of interest,
+  and a note explaining the pending suffixes and the `--target` view.
 
 ### Pending documentation source
 
@@ -90,11 +88,10 @@ IDs reports each of them.
 - Each rendered snippet is a header block (id, type, domain, scope,
   description, source) followed by its body. `source` is the absolute path of
   the snippet's file in the checkout it was published from (for a project
-  snippet, its file in its project): the file to edit to change it. A
-  third-party doc's header names its source file the same way. The output header lists the required
-  reads that were not loaded and must have been read at least once: a snippet
-  read by its id, a bare-domain read by its domain name with
-  `instrukt docs get --domain <x>`.
+  snippet, its file in its project): the file to edit to change it. The output
+  header lists the required reads that were not loaded and must have been read
+  at least once: a snippet read by its id, a bare-domain read by its domain
+  name with `instrukt docs get --domain <x>`.
 - Required reads are resolved transitively, by id. A project snippet's
   required reads follow its own project's snippets and published snippets
   only.
@@ -103,20 +100,29 @@ IDs reports each of them.
 - A withheld snippet's required reads are not named.
 - A live snippet with pending material, read without `--target`, is followed
   by a notice naming the owning slugs and how to read their view.
-- A third-party id renders its body; required-read resolution does not apply.
+
+### Supported documentation
+
+Listing and reading serve general, domain and project snippets. A dedicated
+third-party document collection is not a discovery or read source. The
+collection-only `--third-party` selector is not offered or accepted. A former
+collection id does not resolve to a curated document and follows ordinary unknown-id
+handling. Generic snippet listing, project selection on `index`, reads,
+closures, configured-value interpolation and pending documentation retain
+their contracts.
 
 ### Closure
 
 `--closure` takes exactly one snippet id, delivered, and no `--target`. A
-closure request naming several ids, or a third-party doc, is refused with an
-error saying a closure is read for exactly one snippet. It renders the
-snippet, every transitive required read once, and, for each bare-domain read,
-that domain's `expanded` set with its own closure, listing the included ids in
+closure request naming several ids is refused with an error saying a closure
+is read for exactly one snippet. It renders the snippet, every transitive
+required read once, and, for each bare-domain read, that domain's `expanded`
+set with its own closure, listing the included ids in
 its header; a domain read is listed by its domain name. Transitive reads are
 listed depth-first in declaration order, each once, at its first occurrence.
 For a procedure carrying root frontmatter (`role`, `subscriptions` or
-`activation_trigger`), a required read that is pending,
-resolves to no readable published snippet, or names a domain without an
+`activation_trigger`), a required read that is pending, resolves to no readable
+published snippet, or names a domain without an
 `index.yaml` refuses the closure, naming it. For any other snippet such a read
 is left out. Triggered-procedure listing lines direct to this form.
 
@@ -144,6 +150,13 @@ the current contract.
   `instrukt docs index --domain <x>`, and exits zero.
 - An unknown domain, or a reserved name other than `general`, fails non-zero,
   naming the valid domains.
+
+Each baseline snippet in the domain read's `expanded` closure is held through
+publication's compressed-unit rendering contract
+(`project/instrukt/spec/feature/publication/compressed-units`), and its held
+body passes the read pipeline below so configured values resolve for the
+caller. Direct snippet reads (`instrukt docs get <id>` and `--closure`) return
+full prose.
 
 ### Listing lines
 
@@ -294,6 +307,28 @@ When an agent acting for the developer reads a snippet, its closure or its domai
 Then references are shown as plain ids and required reads resolve by id, each once
 And the rendered agent instructions carry the same plain-id references
 And other Markdown links and code examples remain as authored
+```
+
+### UC-DR10: An agent reading a compressed domain baseline resolves session values and reads full prose on demand
+
+```gherkin
+Given a published domain whose baseline carries a compressed unit asking for a configured value
+And two agents acting for the same developer run in different sessions on one machine
+When each agent reads that domain on demand
+Then each receives the compressed baseline with the configured value resolved for its own session
+When either agent reads that snippet directly by name
+Then it receives the snippet's full prose
+```
+
+### UC-DR13: An agent reads current documentation without a retired collection
+
+```gherkin
+Given a developer's computer previously published a curated third-party collection alongside general, domain and project snippets
+And the supported collection retirement has completed
+When an agent acting for the developer lists documentation and reads the snippets it selects
+Then the listings and reads serve the supported snippets without curated collection entries or bodies
+When the agent requests a former collection identity or its collection-only selector
+Then the request is refused through ordinary unsupported-input handling
 ```
 
 ## Known caveats

@@ -100,6 +100,15 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     reader would need "the overview minus a few", split the overview into the
     parts readers need separately and require the parts that apply; never
     subtract.
+    For a body selected for skill publication, establish its self-contained
+    reference boundary before adding prerequisites or citations
+    (`general/policy/referencing-doc-snippets`). Read the selected source
+    documents and their transitive prerequisites within that declared body.
+    Retain its complete specialised instructions when correcting an outside
+    dependency.
+    Assess the complete authored body, including each declared layer, as well
+    as the rendered selection: importing an outside document, or merely
+    removing its link, does not establish the body's own complete instructions.
 6.  Run `instrukt docs schema <folder>` for the target folder and author the
     sections it names for the snippet's type, starting from its skeleton.
 7.  Organize content inside those valid sections. Use subordinate headings such as `###` when they improve readability; do not flatten useful structure just to avoid internal headings.
@@ -261,7 +270,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     Handling too large to stay a step in the entry procedure becomes a
     sub-procedure: a procedure in the group folder the entry procedure heads,
     carrying none of the root frontmatter. The entry procedure's route instructs
-    its agent to load the sub-procedure with `instrukt docs get <id>` when that
+    its agent to read the sub-procedure by ID when that
     route is taken, and never lists it in Required reads, which are inlined into
     every activation. Shared handling that other procedures use as well, such as
     the event-handling instructions, stays a Required read. One agent then holds
@@ -295,18 +304,17 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     integration onto the default branch (`general/policy/commits`,
     `general/policy/documentation-discipline`).
 
-**Compressed units of the sources you change.** A source an entrypoint
-rendering holds in full may have a compressed unit under `docs/_compressed/`
-(`general/spec/snippet-authoring-schema`). Changing the source leaves that
-unit stale: the renderings then hold the source in its prose until the unit
-is renewed, and nothing refuses the change. Renewing the unit in the same
-change is optional; when you do, follow
-`general/procedure/compressed-unit-authoring`, and otherwise the
-repository's post-merge automation renews it. A change that deletes or moves
-a source removes or moves its unit with it, and one that takes a `general`,
-project or company source out of every entrypoint selection of its
-repository removes its unit; a domain snippet's unit stays while the snippet
-exists. `instrukt docs units` names every unit left orphaned.
+**Compressed units of the sources you change.** A source selected by its
+position's compression scope may have a unit under the placement contract in
+`general/spec/snippet-authoring-schema`. Changing the source leaves its unit
+stale, so rendering holds that source in prose until renewal. Renewal in the
+same change is optional and follows
+`general/procedure/compressed-unit-authoring`; otherwise the repository's
+post-merge automation renews it. A deletion or move removes or moves the unit
+with its source. A scope or selection change removes a unit whose source is no
+longer in scope, domain sources included. The legacy company adapter uses its
+expanded documents and their required reads rather than a position setting.
+`instrukt docs units` names leftover orphaned units.
 
 ## Outputs
 

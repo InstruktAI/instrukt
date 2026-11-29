@@ -192,8 +192,8 @@ coordination:
      reading of the return, with the recommendation and what follows from each
      choice (`general/principle/stewardship`);
    - on a company connector, post that advice with `instrukt company reply`
-     into the conversation the work came from; a turn another agent started
-     posts nothing by itself;
+     into the conversation the work came from; every company connector turn
+     posts exclusively via explicit frontstage commands;
    - the people concerned may settle it among themselves. When your person
      brings back the agreed outcome — keep, change, merge into another todo,
      or retire the work, for instance in favour of an existing solution —
@@ -210,8 +210,10 @@ coordination:
    shared surface the coordinator returned crosses.
 
 6. **Deliver deliberate, human-register replies.** Answer on the active
-   session's reply surface in concise human register calibrated to the listener
-   (`general/principle/calibration`):
+   session's reply surface (exclusively `instrukt company reply` on a company
+   connector, with optional `instrukt company status` progress updates while
+   working on an active addressed turn) in concise human register calibrated to
+   the listener (`general/principle/calibration`):
    - state what was checked, the selected lane and next move, current status,
      and any decision owned by the human;
    - keep human-facing summaries free of raw tool traces, command diagnostics,

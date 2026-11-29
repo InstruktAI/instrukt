@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 67
 expression: help
 ---
 Context engineering for coding agents
@@ -13,6 +12,7 @@ Commands:
   agents     Configured profiles and expiring profile/model availability
   config     Read, edit, initialize and validate `instrukt.yaml`
   docs       Validate, list and read documentation snippets
+  workspace  Create, discover and continue scoped living workspaces
   hooks      Install, remove, inspect and run instrukt's git hook sections
   specs      Use-case coverage, reservation and trace
   blueprint  Structural graph queries (blueprint module)
@@ -30,6 +30,6 @@ Options:
 
 Role: build-reviewer · class: focused. Scope comes from assignment handler. Object claims, phase and
 writer constraints apply.
-Usual capabilities: role: build-reviewer; class: focused; grants: docs-read:any, todo-read:any,
-artifact-read:any, artifact-write:own, stamp:own, agents-read:any, config-read:any,
+Usual capabilities: role: build-reviewer; class: focused; grants: docs-read:any, workspace-read:any,
+todo-read:any, artifact-read:any, artifact-write:own, stamp:own, agents-read:any, config-read:any,
 repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any

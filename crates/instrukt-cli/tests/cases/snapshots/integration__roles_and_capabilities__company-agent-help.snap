@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 660
 expression: "help(&[\"--help\"])"
 ---
 Context engineering for coding agents
@@ -13,10 +12,11 @@ Commands:
   agents     Configured profiles and expiring profile/model availability
   mcp        Reach the MCP servers declared for this caller: list them, list one's tools, call a
              tool
-  company    Queue explicit replies to company conversations
+  company    Queue explicit replies and active-turn progress updates for company conversations
   secrets    Store or generate protected machine-local secrets
   config     Read, edit, initialize and validate `instrukt.yaml`
   docs       Validate, list and read documentation snippets
+  workspace  Create, discover and continue scoped living workspaces
   sync       Publish the current project's committed docs into the home
   init       Adopt instrukt in the current git repository
   hooks      Install, remove, inspect and run instrukt's git hook sections
@@ -44,7 +44,7 @@ Options:
 
 Role: company-agent · class: standing. Scope comes from assignment assistance. Object claims, phase
 and writer constraints apply.
-Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, todo-read:any,
-bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any,
-code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own,
-company-reply:own
+Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any,
+todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any,
+repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any,
+mcp-access:own, company-reply:own
