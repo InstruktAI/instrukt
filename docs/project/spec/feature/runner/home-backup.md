@@ -53,14 +53,13 @@ regenerable, ephemeral, and git-governed trees.
 | --- | --- |
 | Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including the work/runner state database, retained history, review stores, requested-review store, connector read-back store, and any future stores added there). |
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
-| Global research and exploration notes | Durable research notes under `git/` (such as `index.md`, `history.md`, and repo-scoped non-checkout notes) and `explore/` (cross-project exploration reports), included when present and skipped cleanly when absent. |
+| Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
 | Company home local state | Under `companies/<name>/`, after `configuration`'s owned-shape forward conversion brings any pre-migration settings document to `company.yaml` (`project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). |
 
 Excluded unconditionally from every snapshot:
 
 - `cache/` (explicitly including `cache/git/`, the fixed cache for re-cloneable
-  external repositories) and any raw git working-tree checkout directory
-  containing `.git` under `git/`;
+  external repositories);
 - published and rendered documentation rebuilt by sync (`docs/`, `rendered/`,
   `state/index.yaml`, `state/publication/`);
 - regenerable and ephemeral state (`state/blueprint/`, `state/configuration/`,
@@ -79,7 +78,7 @@ Excluded unconditionally from every snapshot:
 
 **Path confinement:** Snapshot collection confines every collected file and
 SQLite store to real paths inside its owning root (the instrukt home for
-machine state and research, and each company's own folder under
+machine state and living workspaces, and each company's own folder under
 `companies/<name>/` for company files). Escaping or unresolvable symlinks are
 never dereferenced and are refused fail-closed; symlinks are never archived as
 symlink entries (`sdlc/policy/security-awareness`).
@@ -254,10 +253,10 @@ symlink entries (`sdlc/policy/security-awareness`).
 
 ```gherkin
 Given an operator has configured encrypted offsite home backup on their computer
-And the computer's instrukt home holds active SQLite stores, machine settings and secrets, durable operational state, global research and exploration notes, a company home with local state beside its git-tracked checkout, and excluded caches, locks, raw git checkouts and stray recovery files
+And the computer's instrukt home holds active SQLite stores, machine settings and secrets, durable operational state, living workspaces, a company home with local state beside its git-tracked checkout, and excluded caches, locks and stray recovery files
 When the operator runs a home backup
 Then every SQLite store in machine state and company homes is snapshotted consistently and verified before archiving
-And the archive includes the irreplaceable machine state, research notes and company home local state confined to each owning root while omitting caches, locks, live database sidecars, recovery copies, published docs, raw git checkouts and git-tracked company repository trees
+And the archive includes the irreplaceable machine state, living workspaces and company home local state confined to each owning root while omitting caches, locks, live database sidecars, recovery copies, published docs and git-tracked company repository trees
 And the encrypted archive is verified in remote staging, promoted to this computer's namespace, marked validated and cleaned from staging
 And the archive cannot be read without the matching private decryption key
 And local backup bookkeeping records the completed generation

@@ -13,6 +13,8 @@ use jiff::Timestamp;
 
 use crate::context::Ctx;
 
+const DEFAULT_REPORT_PATH: &str = ".instrukt/eval/index.html";
+
 #[derive(Debug, clap::Args)]
 pub struct EvalArgs {
     #[command(subcommand)]
@@ -32,9 +34,7 @@ struct ReportArgs {
     /// UTC) or an RFC 3339 date-time.
     #[arg(long, value_parser = since)]
     since: Option<Timestamp>,
-    /// Where to write the HTML; defaults to the project's
-    /// `.instrukt/scratchpad/eval/index.html`.
-    #[arg(long)]
+    #[arg(long, help = format!("Where to write the HTML; defaults to the project's `{DEFAULT_REPORT_PATH}`."))]
     out: Option<PathBuf>,
     /// Narrow the report to this computer, by its instrukt computer
     /// identity; repeatable. Without it the report covers this computer and
@@ -93,7 +93,7 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let out = match args.out {
         Some(path) if path.is_absolute() => path,
         Some(path) => ctx.cwd.join(path),
-        None => root.join(".instrukt/scratchpad/eval/index.html"),
+        None => root.join(DEFAULT_REPORT_PATH),
     };
     write(&out, &eval::render_html(&report))?;
     tracing::info!(
