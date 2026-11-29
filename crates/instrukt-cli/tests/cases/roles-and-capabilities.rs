@@ -87,6 +87,42 @@ fn focused_help_and_execution_use_the_recorded_binding() {
         String::from_utf8_lossy(&company.get_output().stderr)
     );
     assert!(!env.instrukt_home().join("companies/acme").exists());
+    let before = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let read = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["workspace", "list", "--global"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        "focused-workspace-read",
+        String::from_utf8_lossy(&read.get_output().stdout)
+    );
+    let refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args([
+            "workspace",
+            "init",
+            "design",
+            "--project",
+            "demo",
+            "--title",
+            "Design",
+            "--summary",
+            "Prepare the design",
+        ])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "focused-workspace-write-refused",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    assert!(
+        before.changed().is_empty(),
+        "workspace admission changed {:?}",
+        before.changed()
+    );
 }
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
@@ -698,6 +734,24 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     "
     );
 
+    let before_workspace =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["workspace", "list", "--global"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "company-workspace-refusal",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    assert!(
+        before_workspace.changed().is_empty(),
+        "company refusal changed {:?}",
+        before_workspace.changed()
+    );
+
     // An agents.yaml edited before `report` existed keeps working: its
     // company agent holds what that file gives it, and no `bug-report`.
     let file = env.instrukt_home().join("agents.yaml");
@@ -710,12 +764,13 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     let without = help(&["--help"]);
     insta::assert_snapshot!(
         without.lines().skip_while(|line| !line.starts_with("Role:")).collect::<Vec<_>>().join("\n"),
-        @r"
+        @"
     Role: company-agent · class: standing. Scope comes from assignment assistance. Object claims, phase
     and writer constraints apply.
-    Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, todo-read:any,
-    artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any,
-    eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own
+    Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any,
+    todo-read:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any,
+    code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own,
+    company-reply:own
     "
     );
 }

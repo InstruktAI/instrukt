@@ -26,7 +26,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
     agents, backup, blueprint, bugs, company, config, docs, eval, events, history, mcp, repository,
-    review, runner, secrets, specs, sync, todo, webhooks,
+    review, runner, secrets, specs, sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
 
@@ -59,6 +59,8 @@ enum Command {
     Config(config::ConfigArgs),
     /// Validate, list and read documentation snippets.
     Docs(docs::DocsArgs),
+    /// Create, discover and continue scoped living workspaces.
+    Workspace(workspace::WorkspaceArgs),
     /// Publish the current project's committed docs into the home.
     Sync(sync::SyncArgs),
     /// Adopt instrukt in the current git repository.
@@ -141,6 +143,9 @@ fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    if matches!(&cli.command, Command::Workspace(_)) {
+        diagnostics::file_free();
+    }
     // A machine configuration that cannot be loaded stops every command;
     // `config validate --global` names the file's own problem.
     if let Some(code) = unloadable_machine_layer(&matches) {
@@ -217,9 +222,19 @@ fn run() -> ExitCode {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
     };
+    let workspace_scope = match &cli.command {
+        Command::Workspace(args) => match args.resolve_scope(&ctx.cwd) {
+            Ok(scope) => Some(scope),
+            Err(error) => return report(&error),
+        },
+        _ => None,
+    };
     if authorization::read_only(&matches)
         && !authorization::repository_local(&matches)
-        && !matches!(&cli.command, Command::Install(_) | Command::Backup(_))
+        && !matches!(
+            &cli.command,
+            Command::Install(_) | Command::Backup(_) | Command::Workspace(_)
+        )
     {
         let notice_result = (|| -> anyhow::Result<()> {
             let mut layers = vec![instrukt_core::config::Layer::Global];
@@ -268,7 +283,11 @@ fn run() -> ExitCode {
     }
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
-    match authorization::check(&ctx, &matches) {
+    let admission = match &workspace_scope {
+        Some(scope) => authorization::check_workspace(&ctx, &matches, scope),
+        None => authorization::check(&ctx, &matches),
+    };
+    match admission {
         Ok(()) => {}
         Err(error)
             if authorization::strict_inspection(&matches)
@@ -277,6 +296,16 @@ fn run() -> ExitCode {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
         }
         Err(error) => return report(&error),
+    }
+    if matches!(&cli.command, Command::Workspace(args) if args.writes()) {
+        ctx.home = ctx.home.for_writing();
+        if let Err(error) = (|| -> anyhow::Result<()> {
+            instrukt_core::config::Agents::converge_file(&ctx.home)?;
+            instrukt_core::config::Configuration::load(&ctx.home, None)?;
+            init_tracing(&cli.command)
+        })() {
+            return report(&error);
+        }
     }
     if deferred_patch || company_init {
         ctx.home = ctx.home.for_writing();
@@ -301,6 +330,10 @@ fn run() -> ExitCode {
         Command::Secrets(args) => secrets::run(args, &mut ctx),
         Command::Config(args) => config::run(args, &mut ctx),
         Command::Docs(args) => docs::run(args, &mut ctx),
+        Command::Workspace(args) => workspace_scope
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("workspace scope was not resolved"))
+            .and_then(|scope| workspace::run(args, scope, &mut ctx)),
         Command::Sync(args) => sync::run(args, &mut ctx),
         Command::Init(args) => repository::run_init(args, &mut ctx),
         Command::Hooks(args) => repository::run_hooks(args, &mut ctx),
@@ -389,6 +422,7 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Secrets(_) => "secrets",
         Command::Config(_) => "config",
         Command::Docs(_) => "docs",
+        Command::Workspace(_) => "workspace",
         Command::Sync(_) => "sync",
         Command::Init(_) => "init",
         Command::Hooks(_) => "hooks",
