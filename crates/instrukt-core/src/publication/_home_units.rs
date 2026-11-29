@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::_units::{self, Decision, Fallback};
+use super::_units::{self, Decision, Fallback, UnitFinding};
 use super::{CompressionScope, PublicationError};
 use crate::docs::{self, Corpus, INDEX_FILE, Lens, Position, PositionIndex, SourceFile, View};
 use crate::home::Home;
@@ -33,6 +33,12 @@ struct PublishedPosition {
     index: Option<PositionIndex>,
     corpus: Corpus,
     selected: BTreeSet<SnippetId>,
+}
+
+pub(crate) enum DomainUnit {
+    Held(String),
+    Prose,
+    Fallback(Vec<UnitFinding>),
 }
 
 pub(crate) struct HomeUnitResolver<'a> {
@@ -149,5 +155,22 @@ impl<'a> HomeUnitResolver<'a> {
             _units::read_home(self.home, &domain, &format!("{rel}.md")),
             &source,
         ))
+    }
+    pub(crate) fn read(
+        &self,
+        rendered: &DomainName,
+        id: &SnippetId,
+    ) -> Result<DomainUnit, PublicationError> {
+        if self
+            .index(rendered)?
+            .is_some_and(|index| index.compression() == CompressionScope::Off)
+        {
+            return Ok(DomainUnit::Prose);
+        }
+        Ok(match self.decision(id)? {
+            Decision::Unit(unit) => DomainUnit::Held(_units::frame(id.as_str(), &unit.body)),
+            Decision::Prose(Fallback::Findings(findings)) => DomainUnit::Fallback(findings),
+            Decision::Prose(Fallback::Missing | Fallback::Stale(_)) => DomainUnit::Prose,
+        })
     }
 }

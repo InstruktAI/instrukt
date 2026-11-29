@@ -251,6 +251,49 @@ fn a_maintainer_controls_each_position_scope_offline() {
     );
 }
 
+// spec: project/instrukt/spec/feature/publication/compressed-units UC-CU6
+#[test]
+fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
+    let env = TestEnv::new();
+    let repo = env.git_repo("demo");
+    let alpha = requiring(&policy("Alpha", "Do alpha."), "acme/policy/beta");
+    let beta = policy("Beta", "Do beta.");
+    repo.write("instrukt.yaml", LAYER)
+        .write(
+            "docs/domain/acme/index.yaml",
+            "description: Acme.\ncompression: baseline\nexpanded: [acme/policy/alpha]\n",
+        )
+        .write("docs/domain/acme/policy/alpha.md", &alpha)
+        .write("docs/domain/acme/policy/beta.md", &beta)
+        .write(
+            "docs/_compressed/domain/acme/policy/alpha.md",
+            &unit(&prose_digest(&alpha), "- MUST do alpha\n"),
+        );
+    repo.commit("domain baseline");
+    env.run(repo.path(), ["sync"]).success();
+    let compressed = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    let compressed = shown(
+        &env,
+        &String::from_utf8_lossy(&compressed.get_output().stdout),
+    );
+    repo.write(
+        "docs/domain/acme/index.yaml",
+        "description: Acme.\ncompression: off\nexpanded: [acme/policy/alpha]\n",
+    );
+    repo.commit("disable domain compression");
+    env.run(repo.path(), ["sync"]).success();
+    let prose = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    let prose = shown(&env, &String::from_utf8_lossy(&prose.get_output().stdout));
+    insta::assert_snapshot!(
+        "domain_baseline",
+        format!("COMPRESSED\n{compressed}\nOFF\n{prose}")
+    );
+}
+
 /// A general principle titled `title`.
 fn principle(title: &str) -> String {
     format!(

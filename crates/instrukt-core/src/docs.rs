@@ -227,6 +227,8 @@ use crate::publication::PublicationStateError;
 #[derive(Debug, thiserror::Error)]
 pub enum DocsError {
     #[error(transparent)]
+    UnitResolution(Box<crate::publication::PublicationError>),
+    #[error(transparent)]
     StateDb(#[from] crate::state_db::StateDbError),
     #[error(transparent)]
     Config(#[from] ConfigError),

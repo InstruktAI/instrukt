@@ -1,0 +1,85 @@
+---
+source: crates/instrukt-cli/tests/cases/compressed-units.rs
+expression: "format!(\"COMPRESSED\\n{compressed}\\nOFF\\n{prose}\")"
+---
+COMPRESSED
+# instrukt docs get --domain acme
+
+Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
+
+# Acme
+
+## Beta — Policy
+
+### Rules
+
+Do beta.
+
+### Rationale
+
+Beta: why.
+
+### Scope
+
+All.
+
+### Enforcement
+
+Review.
+
+### Exceptions
+
+None.
+
+## acme/policy/alpha
+
+- MUST do alpha
+
+OFF
+# instrukt docs get --domain acme
+
+# Acme
+
+## Beta — Policy
+
+### Rules
+
+Do beta.
+
+### Rationale
+
+Beta: why.
+
+### Scope
+
+All.
+
+### Enforcement
+
+Review.
+
+### Exceptions
+
+None.
+
+## Alpha — Policy
+
+### Rules
+
+Do alpha.
+
+### Rationale
+
+Alpha: why.
+
+### Scope
+
+All.
+
+### Enforcement
+
+Review.
+
+### Exceptions
+
+None.
