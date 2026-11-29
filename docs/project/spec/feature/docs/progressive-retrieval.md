@@ -231,7 +231,6 @@ commit publication last published for it, `index` and `get` print a warning
 naming both commits alongside their normal output. They publish nothing.
 
 ## Use cases
-<!-- planned-change:domain-skill-publication -->
 ### UC-DR1: An agent loads the documentation a task needs
 
 ```gherkin
@@ -242,19 +241,7 @@ Then it receives each selected snippet's current text
 And it is told, by id, which required reads it has not yet loaded
 And nothing it did not ask for is loaded
 ```
-<!-- change:domain-skill-publication -->
-### UC-DR1: An agent loads the documentation a task needs
 
-```gherkin
-Given an agent acting for a developer works in a project that has published its documentation
-When it lists the documentation filtered to the areas and domains its task concerns
-And it reads the snippets it selects
-Then it receives each selected snippet's current text
-And it is told, by id, which required reads it has not yet loaded
-And nothing it did not ask for is loaded
-```
-<!-- /planned-change:domain-skill-publication -->
-<!-- planned-change:domain-skill-publication -->
 ### UC-DR2: An agent reads a snippet with everything it requires
 
 ```gherkin
@@ -268,21 +255,7 @@ And for a supporting procedure or any other snippet such a read is left out and 
 But when it asks for a closure of several items at once
 Then the read is refused and says a closure is read for exactly one snippet
 ```
-<!-- change:domain-skill-publication -->
-### UC-DR2: An agent reads a snippet with everything it requires
 
-```gherkin
-Given an agent acting for a developer needs a snippet whose required reads name other snippets by id and domains by name
-When it reads that snippet as a closure, whether a procedure it is directed to run, a design or an overview
-Then it receives the snippet, each of its transitive required reads once, and what the domains they name show in full, in one read
-And the snippets' text names no path on the author's computer; only the source lines in the headers name where each snippet is authored
-But when a required read of a procedure that carries root frontmatter is still pending or cannot be read
-Then the read is refused and names the required read that blocked it
-And for a supporting procedure or any other snippet such a read is left out and named
-But when it asks for a closure of several items at once
-Then the read is refused and says a closure is read for exactly one snippet
-```
-<!-- /planned-change:domain-skill-publication -->
 ### UC-DR3: An agent reads instructions that carry values from its own session
 
 ```gherkin

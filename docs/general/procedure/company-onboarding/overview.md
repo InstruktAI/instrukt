@@ -145,8 +145,8 @@ onboarded company runs step 11, then step 7, then step 10.
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
    Record the company's purpose, work, people, documented service routes and
-   access rules there. Shared company instructions remain release-owned; author
-   no company copy. Apply `general/policy/snippet-value-contract`, validate the
+   access rules there. Author company-owned facts and instructions for the
+   local project selection; do not copy shared manuals into it. Apply `general/policy/snippet-value-contract`, validate the
    documents, render/check the root entrypoint and commit the reviewed source.
    For an existing flat company corpus, retain its current outputs while its
    owner prepares and independently reviews the ordinary sources and compatible

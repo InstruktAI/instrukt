@@ -105,12 +105,10 @@ What each rendering carries — the global agent files, `instrukt docs get
 <!-- planned:domain-skill-publication -->
 ### Company source position
 
-Company-owned knowledge uses the ordinary project taxonomy, identities, index
-and optional schema. The release-base composition and local source-reading
-forms follow `project/instrukt/spec/domain/docs` and
-`project/instrukt/spec/feature/publication/agent-entrypoints`. This creates no
-company-only snippet/index grammar. The domain-only skill field remains the
-owning position-index contract; company inclusion is publication's decision.
+Company-owned knowledge follows the ordinary project position above: taxonomy,
+path-derived identities, its index and optional schema. There is no separate
+company snippet or index grammar. The position model does not select a
+published skill's body (`general/policy/referencing-doc-snippets`).
 <!-- /planned:domain-skill-publication -->
 ### `schema.yaml` and section shape
 
@@ -292,8 +290,7 @@ without a compression setting on `docs/index.yaml`, retaining each document's
 own path below the units folder.
 <!-- change:domain-skill-publication -->
 Company-owned sources follow the ordinary project position and unit paths.
-Release-base units remain source-supplied assets consumed by publication;
-they are not independently maintained company copies.
+There is no separate company unit-path family.
 <!-- /planned-change:domain-skill-publication -->
 A unit's frontmatter carries exactly `source_sha256`, the digest
 `instrukt docs units` names for its source, and `model`, its authoring model.
