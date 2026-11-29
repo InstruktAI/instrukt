@@ -133,9 +133,9 @@ impl Membership<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::docs::SourceFile;
-    use crate::ids::DomainName;
+    use super::CompressionScope;
+    use crate::docs::{Corpus, Lens, Position, PositionIndex, SourceFile};
+    use crate::ids::{DomainName, SnippetId};
 
     #[test]
     fn baseline_traversal_stops_before_foreign_read_edges() {
