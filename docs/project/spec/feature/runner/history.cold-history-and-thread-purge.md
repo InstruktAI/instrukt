@@ -115,6 +115,19 @@ storage.
 
 ### Extraction requests and outcomes
 
+| Command | User-visible result |
+| --- | --- |
+| `instrukt history extract [--json]` | Records or reuses an outstanding extraction request. Within the command's bounded wait it returns completion, failure, or a durable receipt for pending work. The result distinguishes request acceptance from completed capture. |
+| `instrukt history extraction <receipt> [--json]` | Reads that request's pending, completed or failed outcome without starting maintenance or acquiring a writer lock. |
+| `instrukt history search <query> [--json]` | Searches compatible local retained dialogue without source reads or catch-up. |
+| `instrukt history search <query> --computer <id> [--computer <id> ...] [--json]` | Adds explicitly selected operator nodes through their private transport. |
+| `instrukt history search <query> --hosted-companies [--json]` | Searches the company's host catalog read-only with company attribution and individual failures. It is mutually exclusive with `--computer` and unavailable as a company-tenant cross-home query. |
+| `instrukt history show <source> <conversation>` | Reads retained dialogue by native identity or legacy alias without requiring its source. |
+
+Help describes these scope and completion boundaries. JSON and text results
+identify receipts and distinguish unavailable owner maintenance from empty
+search results; failed or partial operations return unsuccessful completion.
+
 Explicit extraction records an idempotent request for the history maintenance
 executor. The caller receives completion or failure within its wait, or a
 durable receipt through which it can read the eventual outcome. Receipt

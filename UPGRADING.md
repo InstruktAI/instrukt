@@ -2,13 +2,84 @@
 
 ## 0.1.0
 
+<!-- planned:cold-history-and-thread-purge -->
+### Cold dialogue and destructive runtime retention
+
+This release separates retained dialogue from temporary runtime detail and
+requires explicit enablement for destructive retention.
+
+1. Before upgrading each operator or company environment, take a consistent
+   backup of its Instrukt home, including retained history and any unfinished
+   legacy transfer. Use the existing home-backup or SQLite online-backup
+   procedure; copying a live database file alone is insufficient. Keep runtime
+   retention off while checking the upgrade.
+2. Install the delivered Instrukt build. Configuration converts the earlier
+   archive preference forward to destructive retention off and preserves
+   unrelated settings. An earlier enabled archive preference emits an
+   explicit-enablement diagnostic. A current configuration rejects the retired
+   archive key. Use `instrukt config schema` and
+   `instrukt config validate --global` for the current setting contract owned
+   by `project/instrukt/spec/feature/configuration/layered-configuration`.
+3. Run `instrukt install` and `instrukt install --check` in each environment
+   to reconcile periodic history demand. History-only installations use the
+   shared wake-up; with ticks off the operator must continue supplying wakes.
+   No company history search responder or shared history bus is required.
+4. Request owner maintenance with `instrukt history extract --json`. If it
+   returns a receipt, read it with `instrukt history extraction <receipt>
+   --json`. Maintenance alone migrates and compacts history. On a large store
+   it can take substantial time; compatible reads remain read-only, and a store
+   needing maintenance reports that door instead of migrating during search.
+   The migration removes positively established automated-only history and
+   preserves legacy imports and unknown provenance. Dialogue capture and
+   migration are distinct from runtime deletion.
+5. Check retained dialogue through `instrukt history search` and
+   `instrukt history show`. Host administrators use `--hosted-companies` for
+   company-attributed read-only search. An unavailable company is reported
+   individually. Optional `--computer` search is confined to the operator's
+   private nodes. Company containers do not join that transport.
+6. Before explicitly enabling `runner.purge_finished_after`, independently
+   evaluate the selected T3 release through the existing isolated contract
+   suite. The verified pin is `crates/instrukt-runtime-t3/t3.version`;
+   `project/instrukt/spec/feature/runtime/t3-contract` owns the check. The
+   installed CLI's version and inspected source do not prove running-server
+   compatibility. An incompatible realization leaves retention unsupported;
+   never bypass it by modifying native SQLite tables. Configure only the
+   policy admitted by configuration's typed retention declaration. There is
+   one shared window across thread categories.
+
+Enabling retention authorizes native deletion, not sidebar archiving. Latest
+durable dialogue capture and the separate behavioral extractor's matching
+completion are independent conditions. Missing or incomplete extraction keeps
+runtime content; it does not require installing the collector to finish this
+upgrade. The collector and activity/evaluation stores belong to the separate
+behavioral-extraction delivery. Protected work and insufficient observations
+continue to defer deletion. Acceptance, deletion and content cleanup are
+reported separately; database-file shrinkage can lag native cleanup.
+
+To contain an issue, set destructive retention off; this prevents new deletion
+commands but does not undo accepted native effects. Preserve unresolved
+retention intents for reconciliation with the same command identities. A
+rollback to an older binary can require restoring the consistent pre-upgrade
+Instrukt backup: older builds may refuse forward-migrated stores. Do not run
+the old writer against the new stores or overwrite them while maintenance is
+active. Native deletion is irreversible through Instrukt; restoring cold text
+does not restore runtime execution. Native provider transcript homes and their
+retention settings remain outside this upgrade, and the backup protocol is
+unchanged.
+<!-- /planned:cold-history-and-thread-purge -->
+
 ### Thin live runtime boundary and universal explicit company frontstage
 
 Live runtime operations now run exclusively over the runtime adapter's live
 control/read surface (authenticated `orchestration.getThreadProjection` on T3)
 with zero live operational reads of T3's internal `statev2.sqlite`. Only
+<!-- planned-change:cold-history-and-thread-purge -->
 offline cold history extraction (`instrukt history`) and thread archival
 retention (`thread-retention`) remain on T3's internal database.
+<!-- change:cold-history-and-thread-purge -->
+non-live cold-source and purge observations remain read-only users of T3's
+internal database. Native deletion and cleanup use runtime commands.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 - **Automatic forward migrations:**
   - `company.yaml` migrates automatically from `schema_version: 6` to `7`,
@@ -794,6 +865,7 @@ order:
    a company home; point an editor there at it by hand. The domain index
    schema now requires `description`, as validation already did.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 ### History keeps only what was said
 
 History now retains, of each conversation, its identity, title, parent,
@@ -826,6 +898,14 @@ build, while the store is still in its earlier shape, with SQLite's online
 backup, which is safe while instrukt uses the store:
 
     sqlite3 ~/.instrukt/state/history.db ".backup '/path/to/history-before-upgrade.db'"
+<!-- change:cold-history-and-thread-purge -->
+### History keeps only human dialogue
+
+Follow the Cold dialogue and destructive runtime retention steps above before
+owner maintenance removes positively established automated-only history.
+Search and lookup no longer catch up, migrate or compact stores. Unknown and
+legacy imported human history keeps its identity, dialogue and searchability.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Worktree reclamation: declared regenerable output
 

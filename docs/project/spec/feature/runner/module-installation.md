@@ -44,7 +44,11 @@ unused; withdrawal waits for a complete demand read.
 | Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, Redis or receiver installation. Documentation/configuration remain usable without a runtime. |
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, Redis, receiver, or runtime solely for backup. |
 | Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, Redis or receiver solely for blueprint. |
+<!-- planned-change:cold-history-and-thread-purge -->
 | History enabled (default) | Cluster Redis checked for merged-search request/reply, independently of events. Local history commands require no Redis. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
+<!-- change:cold-history-and-thread-purge -->
+| History enabled | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. Local capture, requests, lookup and host-side company search require no Redis. Only optional operator-node merged search checks private operator Redis; company history supplies no shared search-transport demand. No event consumers or receiver solely for history. |
+<!-- /planned-change:cold-history-and-thread-purge -->
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
 | Events enabled, no sources | Shared wake-up unless off; private local Redis setup or verified operator local Redis; cluster transport check; retained consumer coverage prepared before producers. No receiver. |
@@ -52,8 +56,15 @@ unused; withdrawal waits for a complete demand read.
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: cluster Redis reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 
+<!-- planned-change:cold-history-and-thread-purge -->
 The local database is created/migrated on commands that need it under its own
-contract. Todos may record finalize-ready events locally while events are off;
+contract.
+<!-- change:cold-history-and-thread-purge -->
+Database creation and migration follow each store owner's contract. History
+readers do not perform owner maintenance
+(`project/instrukt/spec/feature/runner/history`).
+<!-- /planned-change:cold-history-and-thread-purge -->
+Todos may record finalize-ready events locally while events are off;
 this creates no Redis dependency or event activation. Blueprint's hook behavior
 adds no wake-up/Redis/receiver demand.
 
@@ -140,10 +151,18 @@ is not admitted: reclaiming that output from its idle worktrees is withheld
 for that project on this computer, while a delivered todo's worktree is still
 released (`project/instrukt/spec/feature/configuration/layered-configuration`).
 
+<!-- planned-change:cold-history-and-thread-purge -->
 They report in the same way a retention window the selected runtime cannot
 carry: thread retention is withheld on this computer while the runner's other
 work runs (`project/instrukt/spec/feature/configuration/layered-configuration`).
 The window adds no wake-up demand.
+<!-- change:cold-history-and-thread-purge -->
+They report withheld retention using configuration's admission findings
+(`project/instrukt/spec/feature/configuration/layered-configuration`). Retention
+adds no wake-up demand. Installed purge compatibility is runtime's decision
+(`project/instrukt/spec/feature/runtime/t3`); installation does not exercise
+destructive operations to establish it.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 They report in the same way a global `backup` declaration that configuration
 withholds due to validation or secret-resolution findings
@@ -264,8 +283,17 @@ service and is never stopped by withdrawal.
 
 ### Local and cluster Redis
 
-Each module contributes its own Redis demand. History checks cluster-only
+Each module contributes its own Redis demand.
+<!-- planned-change:cold-history-and-thread-purge -->
+History checks cluster-only
 request/reply permissions (lists, transactions, expiry and readiness keys).
+<!-- change:cold-history-and-thread-purge -->
+Operator-node merged history search checks its configured private transport's
+request/reply permissions. History in a company environment opens no shared
+history-search transport, starts no history responder on it and contributes no
+Redis demand. Other modules retain their independently owned transport demand
+(`project/instrukt/spec/feature/runner/history`).
+<!-- /planned-change:cold-history-and-thread-purge -->
 When history uses an existing instrukt-owned Redis as its cluster endpoint,
 installation retains and maintains that service and its shared ACL even with
 events off; it prepares no event consumers solely for history. The private
@@ -279,10 +307,20 @@ both; past the bound the check reports what Redis answers. Read-only inspection 
 files or services. An unused local
 event Redis is withdrawn when history points at an external cluster.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 Where `redis.cluster.url` is configured and the computer has any demand —
 history, events, an MCP server with sign-in, the minute wake-up or the runner
 service — installation and `install --check` also check the fleet query's
 permissions on the cluster user (`project/instrukt/spec/domain/runner`): setting
+<!-- change:cold-history-and-thread-purge -->
+Where `redis.cluster.url` is configured and the computer has fleet-query
+demand — operator-node history search, events, an MCP server with sign-in,
+the minute wake-up or the runner service — installation and `install --check`
+also check the fleet query's permissions on the cluster user
+(`project/instrukt/spec/domain/runner`). In a company environment, a history-only
+wake-up does not create fleet-query demand; independently enabled modules
+keep their own requirements. Setting
+<!-- /planned-change:cold-history-and-thread-purge -->
 this computer's entry on the fleet membership record and reading the record,
 and the evaluation kind's request/reply (lists, transactions and expiry). A
 computer whose only runner is the minute `instrukt tick` is checked like one
@@ -471,6 +509,7 @@ Then one shared minute wake-up is registered unless ticks are off
 And no Redis or receiver is installed solely for todos
 ```
 
+<!-- planned-change:cold-history-and-thread-purge -->
 ### UC-MI3: Enable event responses without an inbound listener
 
 ```gherkin
@@ -483,6 +522,22 @@ But when only history is enabled
 Then installation checks cluster Redis without requiring events or preparing event consumers
 And no wake-up or receiver is installed solely for history
 ```
+<!-- change:cold-history-and-thread-purge -->
+### UC-MI3: Enable background maintenance without an inbound listener
+
+```gherkin
+Given a developer enables events with no webhook sources or an empty source map
+When installation converges
+Then local or explicit fallback Redis and cluster capabilities are checked with retained readers prepared
+And the shared wake-up follows tick policy
+And no receiver is installed
+But when only history is enabled
+Then installation supplies its shared periodic wake-up unless ticks are off
+And only optional operator-node merged search demands its private transport
+And company history demands no shared search bus or history responder
+And no event consumer or receiver is installed solely for history
+```
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### UC-MI4: Receive project webhooks only on the designated ingress
 

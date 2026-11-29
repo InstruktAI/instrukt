@@ -37,6 +37,15 @@ entries, a digest mismatch, unavailable assets, and execution failures fail the
 check visibly. The downloaded executable is the sole T3 used by this check; an
 installed executable never substitutes for it.
 
+<!-- planned:cold-history-and-thread-purge -->
+Purge support is qualified by the consumed native contract in
+`project/instrukt/spec/feature/runtime/t3`. A stable candidate is evaluated
+through this same isolated release suite before the verified pin changes.
+The result identifies the actual disposable server and release, not merely an
+installed CLI. Source inspection is a candidate-selection input, not a passing
+compatibility result or permission to change a running installation.
+<!-- /planned:cold-history-and-thread-purge -->
+
 ### Native launch, live projection, and project-table agreement
 
 The consumed live native boundary includes `GET /api/projects`,
@@ -68,6 +77,9 @@ the owners of the required behavior.
 | Server persistence migrations, `apps/server/src/persistence/Migrations.ts` and `apps/server/src/persistence/Migrations/`, and their projection writer, `apps/server/src/orchestration-v2/ProjectionStore.ts` | Strictly non-live read-only reads: cold text extraction (`project/instrukt/spec/feature/runner/history`) and thread-retention projection confirmation (`project/instrukt/spec/feature/runner/thread-retention`). No live operational path consumes these tables. |
 | WebSocket contracts/handlers, native `ThreadLaunchService`, and project HTTP snapshot | Fixed native launch/replay, queued command dispatch, live thread projection observation (`orchestration.getThreadProjection`), captured project/model/modes, and existing-worktree placement in `project/instrukt/spec/feature/runtime/t3`. |
 | CLI entry and commands, `apps/server/scripts/cli.ts` and `apps/server/src/cli/` | Unattended runtime operations and evidence in `project/instrukt/spec/feature/runtime/t3`. |
+<!-- planned:cold-history-and-thread-purge -->
+| Native deletion planning, `ThreadDeletion.ts`, `Orchestrator.ts`, `EffectWorker.ts`, `ProjectionMaintenance.ts`, command receipts and fork-transfer projections | Observation, fixed-command submission/reconciliation and cleanup evidence under `project/instrukt/spec/feature/runtime/t3`. The check exercises native management operations; it never deletes native database rows itself. |
+<!-- /planned:cold-history-and-thread-purge -->
 
 ### Isolation and real evidence
 
@@ -100,7 +112,12 @@ interfaces and real CLI boundaries, without widening implementation visibility:
 | Discovery and readiness | The real runtime descriptor, short-lived read-scoped token issue/revoke, and negotiated `server.getConfig` response pass production readiness acquisition and shape validation. Unready provider facts remain unready; no successful provider login or quota observation is invented. Revocation is checked, including denial of reuse of the revoked credential. The same response's provider instances decode into configured agent runtimes and their homes (`project/instrukt/spec/feature/publication/agent-entrypoints`). |
 | Thread identity and state | Provider-free thread creation supplies real list, show, and `orchestration.getThreadProjection` responses. The adapter decodes identity, title/key, project, status, native activity, settled/archive, and available workspace metadata; the tested fixture determines expected values. Unknown-thread responses retain failure meaning. |
 | Accepted input and idempotent dispatch | Authenticated WebSocket `orchestration.dispatchCommand` with a retained command ID and native CLI queue delivery are checked against a deferred run for queued acceptance, replay without a duplicate, native `createdBy:"user"` stamp, and live message/run observation via `orchestration.getThreadProjection` — verifying that the production live adapter completes without reading `statev2.sqlite`. |
+<!-- planned-change:cold-history-and-thread-purge -->
 | Non-live cold text source and thread retention | The cold text source opens the real migrated database read-only and validates the thread and message tables it consumes; `instrukt history extract` retains the fixture thread with its user messages and nothing else, and an unchanged second extraction loads nothing. Thread retention decodes finished, quiet, pinned, and latest-activity facts, validates its projection tables, and checks `orchestration.dispatchCommand` with `thread.archive` (including refusal of a second archive). |
+<!-- change:cold-history-and-thread-purge -->
+| Non-live cold dialogue | The production cold source reads the real migrated store read-only. Native management/deferred-input operations supply message-level provenance and input/run correlation. The check verifies their neutral translation and stable complete-conversation revisions; the real history request/outcome surface retains only qualifying dialogue. Repeating an unchanged completed extraction produces no new capture work. Provider-free observations do not prove provider-produced assistant completion or UI human interaction. |
+| Guarded thread purge | Through the production adapter, the check observes the native loss set, revalidates changed observations, dispatches `thread.delete` with a retained command identity and reconciles that identity across restart. It distinguishes acceptance, deletion and cleanup using the native marker plus actual content absence, including native dependency deferral. Side-chat cascades and deleted fork-source release receive real checks where management operations can construct them. An unconstructible surface is reported as unexercised, never credited from a fabricated schema or the fake. The deletion path uses no provider execution or person's runtime. |
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 Each disposable server start waits for the runtime descriptor to report that
 server's assigned port before connecting, including after a restart.
@@ -198,6 +215,7 @@ delivery. Successful checks wake no T3 watcher.
 
 ## Use cases
 
+<!-- planned-change:cold-history-and-thread-purge -->
 ### UC-TC1: A maintainer checks the T3 dependency without supervising an agent
 
 ```gherkin
@@ -210,8 +228,34 @@ And it reports compatibility or failure with the affected operation identified
 And it names every capability it could not exercise
 And it leaves the maintainer's runtime and home untouched
 ```
+<!-- change:cold-history-and-thread-purge -->
+### UC-TC1: A maintainer checks the T3 dependency without supervising an agent
+
+```gherkin
+Given an instrukt maintainer has a T3 release to evaluate
+And no model account or personal runtime is available to the check
+When the compatibility check evaluates that release
+Then it exercises the supported integration against the real release in disposable state
+And it checks that the emulated integration agrees on the exercised behavior
+And it reports compatibility or failure with the affected operation identified
+And it names every capability it could not exercise
+And it leaves the maintainer's runtime and home untouched
+```
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ## Known caveats
+
+<!-- planned:cold-history-and-thread-purge -->
+- Provider-free deletion evidence covers only loss sets and cleanup states
+  actually produced by native management operations. Provider-created forks,
+  subagents, assistant streaming and execution-payload revision changes retain
+  explicit exclusions when not exercised. A passing fake comparison supplies
+  no missing real-native evidence.
+- Release-suite compatibility and installed-server capability admission are
+  distinct. The adapter checks the running realization through its owned
+  contract; neither this result nor a version string asserts compatibility of
+  a different running server.
+<!-- /planned:cold-history-and-thread-purge -->
 
 - This supplies warning, not a gate on T3's own updater. A nightly promoted
   within the hour can reach stable before its check finishes. Only the newest
