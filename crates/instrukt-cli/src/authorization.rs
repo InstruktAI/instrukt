@@ -58,7 +58,12 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["bugs", "report"] => BugReport,
         ["bugs", "suppress" | "unsuppress"] => TodoWrite,
         ["docs", "fold" | "render" | "plugin"] => DocsWrite,
-        ["docs", "index" | "get" | "schema" | "validate" | "units"] => DocsRead,
+        [
+            "docs",
+            "index" | "get" | "schema" | "validate" | "units" | "budget",
+        ] => DocsRead,
+        ["workspace", "show" | "list"] => WorkspaceRead,
+        ["workspace", "init" | "update" | "rm" | "restore"] => WorkspaceWrite,
         ["todo", "list" | "show"] => TodoRead,
         ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
         ["todo", "artifacts", "write"] => ArtifactWrite,
@@ -128,17 +133,13 @@ pub fn company_init(matches: &ArgMatches) -> bool {
     path == ["init"] && leaf.try_get_raw("company").ok().flatten().is_some()
 }
 
-/// The commands that work on the repository the caller stands in and need
-/// nothing else of the computer: `docs render [--plugin] [--check]`, `docs plugin
-/// [--check | --validate]`, `docs units`, `hooks run`, the
-/// detached `hooks worker` a run starts, and `hooks status`. They load no
-/// project layer and skip the layer notices, so a root document that cannot
-/// be read still has its runs recorded and shown; whether the caller is in
-/// its project comes from what the working tree's root document is.
+/// Commands that operate on checkout facts without admitting live
+/// configuration or emitting layer notices. Each owns its checkout inputs,
+/// which may include project-layer bytes.
 pub fn repository_local(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units"] | ["hooks", "run" | "worker" | "status"]
+        ["docs", "render" | "plugin" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
     )
 }
 
@@ -150,13 +151,12 @@ pub fn state_inspection(matches: &ArgMatches) -> bool {
     action(&command_path(matches).0) == Some(Action::DocsRead)
 }
 
-/// The commands that write no log: `docs render [--plugin] [--check]`, `docs plugin
-/// [--check | --validate]` and `docs units`, so a check writes nothing
-/// anywhere and errors go to stderr alone.
+/// Commands entering without a file logger. Workspace mutations initialize it
+/// after admission; workspace reads and documentation checks stay file-free.
 pub fn untraced(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units"]
+        ["docs", "render" | "plugin" | "units" | "budget"] | ["workspace", ..]
     )
 }
 
@@ -226,9 +226,13 @@ pub fn read_only(matches: &ArgMatches) -> bool {
     matches!(
         path.as_slice(),
         ["status"]
+            | ["workspace", "show" | "list"]
             | ["bugs", "suppressions" | "list"]
             | ["config", "get" | "show" | "validate" | "schema"]
-            | ["docs", "get" | "index" | "schema" | "validate" | "units"]
+            | [
+                "docs",
+                "get" | "index" | "schema" | "validate" | "units" | "budget"
+            ]
             | ["events", "list" | "schema" | "status" | "dead-letters"]
             | ["agents", "list" | "availability"]
             | ["hooks", "status"]
@@ -443,6 +447,34 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
             ));
         }
         return Err(PermissionRefused(refusal).into());
+    }
+    Ok(())
+}
+
+/// Workspace admission consumes the exact address execution will use.
+pub fn check_workspace(
+    ctx: &Ctx,
+    matches: &ArgMatches,
+    scope: &instrukt_core::workspace::Scope,
+) -> anyhow::Result<()> {
+    let (path, _) = command_path(matches);
+    let action =
+        action(&path).ok_or_else(|| anyhow::anyhow!("workspace command has no action mapping"))?;
+    let Some((assignment, grants)) = caller(ctx)? else {
+        return Ok(());
+    };
+    if let Some(company) = &assignment.company {
+        return Err(PermissionRefused(format!(
+            "living workspaces are the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt {}` is refused whatever its role, and nothing was changed; ask the operator to manage workspaces",
+            path.join(" ")
+        )).into());
+    }
+    let owned = matches!(scope, instrukt_core::workspace::Scope::Project(project) if assignment.project.as_ref() == Some(project));
+    if !grants.admits(action, owned) {
+        return Err(PermissionRefused(
+            grants.refusal(action, &format!("{} ({scope})", path.join(" "))),
+        )
+        .into());
     }
     Ok(())
 }

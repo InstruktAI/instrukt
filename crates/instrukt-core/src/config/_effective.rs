@@ -78,6 +78,51 @@ pub enum Notify {
     RuntimeDefault,
 }
 
+/// A defaults-only project view with no machine, home or write capability.
+#[derive(Debug, Clone)]
+pub struct OfflineDefaults {
+    value: Value,
+}
+
+impl OfflineDefaults {
+    /// Shipped defaults with an optional project layer, inspected in memory.
+    pub fn from_project_bytes(bytes: Option<&[u8]>) -> Result<Self, ConfigError> {
+        let project = bytes
+            .map(super::_layer::inspect_project_bytes)
+            .transpose()?;
+        Ok(Self {
+            value: effective_value(None, project.as_ref())?,
+        })
+    }
+
+    /// The same redacted, interpolated lookup as live configuration.
+    pub fn get(&self, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
+        lookup(&self.value, path, env)
+    }
+}
+
+/// Redaction and interpolation for every configuration read capability.
+fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
+    let mut value = value.clone();
+    super::_redis::redact(&mut value, "");
+    super::_webhooks::redact(&mut value);
+    super::_backup::redact(&mut value);
+    if let Some(apps) = value
+        .get_mut("github")
+        .and_then(|g| g.get_mut("apps"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for app in apps.values_mut() {
+            if let Some(key) = app.get_mut("private_key")
+                && !key.as_str().is_some_and(super::is_secret_reference)
+            {
+                *key = Value::String("<protected-file reference>".into());
+            }
+        }
+    }
+    Interpolator::new(&value, Mode::Expand(env)).get(path)
+}
+
 /// The configuration a caller reads: the global layer with the project
 /// layer applied over it inside a project, the global layer alone
 /// elsewhere. Keys a layer does not permit are not read from it; unset
@@ -252,24 +297,7 @@ impl Configuration {
     /// credentials are masked before expansion; typed accessors resolve them
     /// for I/O. `runtime.session_id` uses the selected adapter.
     pub fn get(&self, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
-        let mut value = self.value.clone();
-        super::_redis::redact(&mut value, "");
-        super::_webhooks::redact(&mut value);
-        super::_backup::redact(&mut value);
-        if let Some(apps) = value
-            .get_mut("github")
-            .and_then(|g| g.get_mut("apps"))
-            .and_then(Value::as_mapping_mut)
-        {
-            for app in apps.values_mut() {
-                if let Some(key) = app.get_mut("private_key")
-                    && !key.as_str().is_some_and(super::is_secret_reference)
-                {
-                    *key = Value::String("<protected-file reference>".into());
-                }
-            }
-        }
-        Interpolator::new(&value, Mode::Expand(env)).get(path)
+        lookup(&self.value, path, env)
     }
 
     /// Read machine-owned Redis settings, resolving credential references for I/O.
@@ -896,6 +924,39 @@ pub(crate) fn effective_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_project_reads_upcycle_the_layer_before_lookup() {
+        let defaults = OfflineDefaults::from_project_bytes(Some(
+            b"schema_version: 1\nproject: demo\nmodules: {todos: false}\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            defaults
+                .get(Some("modules.todos"), &Env::default())
+                .unwrap()
+                .as_bool(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn offline_project_reads_refuse_an_unknown_schema() {
+        assert!(matches!(
+            OfflineDefaults::from_project_bytes(Some(b"project: demo\n")),
+            Err(ConfigError::UnknownSchema { .. })
+        ));
+    }
+
+    #[test]
+    fn offline_project_reads_refuse_machine_owned_settings() {
+        assert!(matches!(
+            OfflineDefaults::from_project_bytes(Some(
+                b"schema_version: 6\nproject: demo\nagents: {order: [claude]}\n"
+            )),
+            Err(ConfigError::Invalid(_))
+        ));
+    }
 
     fn yaml(text: &str) -> Value {
         serde_yaml_ng::from_str(text).unwrap()

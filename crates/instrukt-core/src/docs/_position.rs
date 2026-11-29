@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{DomainName, SnippetId};
+use crate::publication::CompressionScope;
 
 /// The name `docs/general/` is addressed by wherever a domain name is
 /// accepted.
@@ -151,6 +152,8 @@ impl JsonSchema for AgentCli {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GeneralIndex {
+    #[serde(default)]
+    pub compression: CompressionScope,
     /// Rendered in full, each with its closure; `general` ids only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expanded: Vec<SnippetId>,
@@ -163,9 +166,11 @@ pub struct GeneralIndex {
 }
 
 /// `docs/domain/<x>/index.yaml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DomainIndex {
+    #[serde(default)]
+    pub compression: CompressionScope,
     /// The one line saying what the domain is about.
     // The editor schema requires it as text; parsing still reads an index
     // without one, which validation reports as `index-description-missing`.
@@ -178,12 +183,33 @@ pub struct DomainIndex {
     pub expanded: Vec<SnippetId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listed: Vec<SnippetId>,
+    /// The domain's independent skill selection input.
+    #[serde(default = "default_skill")]
+    pub skill: bool,
+}
+
+fn default_skill() -> bool {
+    true
+}
+
+impl Default for DomainIndex {
+    fn default() -> Self {
+        Self {
+            compression: CompressionScope::default(),
+            description: None,
+            expanded: Vec::new(),
+            listed: Vec::new(),
+            skill: default_skill(),
+        }
+    }
 }
 
 /// `docs/project/index.yaml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectIndex {
+    #[serde(default)]
+    pub compression: CompressionScope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expanded: Vec<SnippetId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -221,6 +247,15 @@ pub enum PositionIndex {
 }
 
 impl PositionIndex {
+    /// The compression policy supplied by publication for this position.
+    pub fn compression(&self) -> CompressionScope {
+        match self {
+            Self::General(index) => index.compression,
+            Self::Domain(index) => index.compression,
+            Self::Project(index) => index.compression,
+        }
+    }
+
     /// Parses the `index.yaml` of `position`. A key the position does not
     /// allow, a value of the wrong shape, a malformed id or a malformed
     /// provider name is an error. A file holding no document
@@ -432,13 +467,16 @@ mod tests {
         for (schema, wanted) in [
             (
                 GeneralIndex::editor_schema(),
-                vec!["agents", "expanded", "listed"],
+                vec!["agents", "compression", "expanded", "listed"],
             ),
             (
                 DomainIndex::editor_schema(),
-                vec!["description", "expanded", "listed"],
+                vec!["compression", "description", "expanded", "listed", "skill"],
             ),
-            (ProjectIndex::editor_schema(), vec!["expanded", "listed"]),
+            (
+                ProjectIndex::editor_schema(),
+                vec!["compression", "expanded", "listed"],
+            ),
         ] {
             let (mut names, open) = keys(&schema);
             names.sort();

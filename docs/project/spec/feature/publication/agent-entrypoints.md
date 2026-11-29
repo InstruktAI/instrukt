@@ -95,9 +95,8 @@ unresolved.
 
 Wherever this spec says a global agent file, a root `AGENTS.md` or a company
 home's `AGENTS.md` holds a snippet or a company document in full, that
-rendering holds the source's current compressed unit in its place, and the
-source's prose where its unit is stale or missing
-(`project/instrukt/spec/feature/publication/compressed-units`).
+rendering applies publication's compressed-unit scope and per-source
+substitution rules (`project/instrukt/spec/feature/publication/compressed-units`).
 
 ### Committed entrypoints
 
@@ -216,8 +215,7 @@ repository's own renderer, and commits to main only when what it rendered
 differs from what main holds; that workflow and its renderer belong to the
 shared workflows repository (`project/instrukt/policy/shared-workflows`).
 Where the company's standing integrator renders each candidate
-(`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
-candidate), that workflow is a second writer of the default branch beside the
+(`project/instrukt/spec/feature/workflow/integration-gate`), that workflow is a second writer of the default branch beside the
 integrator (`general/policy/commits`).
 
 ### Company home entrypoint
@@ -244,7 +242,7 @@ the home and leaves any other there as it is.
   - a root `instrukt.yaml` that is a project layer declaring
     `company_repository`: company rendering — the company's home, a clone of
     the company's repository, or its CI
-    (`project/instrukt/spec/feature/configuration/company-homes`, The home);
+    (`project/instrukt/spec/feature/configuration/company-homes`);
   - a root `instrukt.yaml` that declares `company` is a company's settings
     document not yet converted to `company.yaml`: company rendering — the
     company's home, where that file is present and ignored;
@@ -361,8 +359,7 @@ the home and leaves any other there as it is.
   home or in a clone of the repository; and `instrukt docs render --plugin`,
   which renders it with the company's plugin as one operation and which the
   company's integrator runs on each candidate
-  (`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
-  candidate). The block order above and the
+  (`project/instrukt/spec/feature/workflow/integration-gate`). The block order above and the
   same bytes in a home and in a clone hold for instrukt's rendering, and
   `instrukt docs render --check` compares the working file with that
   rendering. A company repository that carries the shared workflows
@@ -562,6 +559,11 @@ frontmatter of Cursor's rule file does, the generated line follows it.
 A compressed unit that keeps a reference left for an agent program never
 enters a global file: the file holds that source's prose in the unit's place,
 and the sync reports the finding naming the unit
+(`project/instrukt/spec/feature/publication/compressed-units`).
+
+Where a runtime vendor documents an instruction-file size cap, that cap is a
+constant of the publication implementation beside the runtime's destination
+and is checked by the runtime entrypoint budget check
 (`project/instrukt/spec/feature/publication/compressed-units`).
 
 #### The uncompressed copy
