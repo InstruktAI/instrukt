@@ -2,6 +2,7 @@
 mod _db;
 mod _earlier;
 mod _fleet;
+mod _maintenance;
 mod _projection;
 mod _store;
 mod _watch;
@@ -158,21 +159,11 @@ pub fn extract(
     let mut position = _projection::position(&db, source.identity())?;
     let mut report = Extraction::default();
     loop {
-        let started = std::time::Instant::now();
-        let crate::runtime::cold_text::TextChanges {
-            conversations,
-            position: next,
-            has_more,
-        } = source.text_since(position.as_ref())?;
-        let changed = position.as_ref() != Some(&next);
-        let loaded = _projection::apply(home, &mut db, source.identity(), conversations, &next)?;
-        if changed || loaded > 0 {
-            tracing::debug!(event="history_extract_completed",source=source.identity(),loaded,position=?next,duration_ms=started.elapsed().as_millis() as u64);
-        }
-        report.loaded += loaded;
-        report.position = serde_json::to_value(&next)?;
-        position = Some(next);
-        if !has_more {
+        let batch = _maintenance::ingest(home, &mut db, source.as_ref(), position.as_ref())?;
+        report.loaded += batch.loaded;
+        report.position = serde_json::to_value(&batch.position)?;
+        position = Some(batch.position);
+        if !batch.has_more {
             break;
         }
     }
