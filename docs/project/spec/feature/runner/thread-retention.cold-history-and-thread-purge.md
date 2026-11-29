@@ -1,0 +1,133 @@
+---
+description: Runtime-neutral deletion of finished, quiet threads under separate automated-work and captured-dialogue retention windows, with protected work kept.
+---
+# Thread Retention — Spec
+
+## What it is
+
+Thread retention releases the runtime storage occupied by finished work.
+The runner selects threads for deletion under the computer owner's admitted
+retention settings; the selected runtime performs deletion through its optional
+non-live purge capability and owns its lifecycle and storage cleanup
+(`project/instrukt/spec/feature/runtime/adapter`). Sidebar archiving is not the
+retention outcome.
+
+The search-layer distinction is
+`general/concept/conversation-search-layers`. Long-term dialogue capture is
+owned by `project/instrukt/spec/feature/runner/history`.
+
+## Canonical fields
+
+### Retention windows
+
+Pure automated work has a configurable short quiet window. Human–agent
+dialogue has a separately configurable longer hot window. Configuration owns
+the admitted settings, defaults, off state and conversion of earlier retention
+settings (`project/instrukt/spec/feature/configuration/layered-configuration`).
+An off window deletes no thread in its category. An enabled window requires
+the selected runtime's purge capability; unsupported capability is distinct
+from an unavailable runtime.
+
+### Eligibility shared by both windows
+
+The runner considers only threads returned by the selected runtime's retention
+inventory for registered projects on the computer. That inventory includes
+automated and child threads that the runtime exposes for those projects.
+Project/company listing is owned by the runtime and publication contracts;
+retention does not discover projects by searching foreign stores.
+
+A thread is eligible only when the runtime confirms it finished and quiet:
+not running, queued, snoozed, or waiting on a person's input or approval.
+Both the finishing time and most recent activity must be at least the
+applicable window old. Any post-finish activity restarts the quiet clock.
+Unknown finishing time, activity, quietness or dialogue classification leaves
+the thread undeleted.
+
+### Capture before dialogue deletion
+
+The runner deletes a human–agent thread only after history confirms durable
+capture of that thread's latest retained content. An earlier capture, an
+attempted extraction, or a scheduled batch is insufficient. Missing, failed,
+incomplete or stale capture keeps the runtime thread. Classification and
+source freshness come through the neutral runtime boundary; the runner
+interprets no vendor storage fields.
+
+Pure A2A, subagent and untouched automated threads require no cold capture.
+They are deleted only after the short window and while no live parent depends
+on them. A human-coached automated thread belongs to the dialogue category,
+not the capture-free category.
+
+### Protected threads
+
+Whatever its age or category, a thread is never deleted when:
+
+- a person pinned it;
+- a standing responsibility holds it through a current binding, standing runtime
+  binding or manual reservation; or
+- work associates it with a non-terminal todo, including that todo's recorded
+  creator session, role bindings and execution claim.
+
+Work owns which todos are non-terminal and their recorded session identities
+(`project/instrukt/spec/domain/work`). Standing binding ownership is
+`project/instrukt/spec/feature/runner/procedure-standing-agent`.
+Creator protection uses the neutral recorded session ID; it performs no prose
+parsing or relay resolution.
+
+The protection and capture conditions cover every thread affected by a native
+deletion, including any children the runtime deletes with a parent. A deletion
+whose affected set cannot meet the conditions is deferred. The adapter rechecks
+the relevant runtime observation before mutation; a changed observation keeps
+the thread for a later pass. The runner never finishes a thread to make it
+eligible for retention.
+
+### Bounded maintenance and failures
+
+Each pass attempts a bounded number of deletions, longest quiet first, leaving
+the backlog for later passes. Dispatch, event reactions and unrelated commands
+do not wait on maintenance. A tick that owns a pass returns its outcome within
+its wait; work that cannot fit that wait follows
+`sdlc/principle/architectural-defaults`.
+
+An unreadable standing or work protection answer withholds deletion; an
+unreadable project inventory withholds that project's deletion. A failed purge
+does not count as success. The runtime owns confirmation of deletion and
+native cleanup; request acceptance alone does not establish reclaimed disk
+space. Unavailability leaves the thread for retry. Unsupported capability and
+failed, deferred or completed outcomes remain distinguishable to the operator.
+
+Maintenance adds no agent session, message or event. Any retained bookkeeping
+has runner ownership and write isolation under `sdlc/policy/state-storage`;
+background writes share no work-record writer lock.
+
+## Use cases
+
+### UC-TR1: A developer releases finished runtime work while preserving dialogue
+
+```gherkin
+Given a developer enabled retention on their computer
+And their registered project has finished human–agent dialogue quiet beyond its hot window
+When maintenance considers that thread
+Then the runner selects it for deletion only after history confirms durable capture of its latest dialogue
+But the runner keeps it if capture is missing, stale or failed
+And the runner keeps it if it is pinned, held by a standing responsibility or associated with open work
+And renewed activity keeps it until the quiet window has elapsed again
+```
+
+## Known caveats
+
+- A runtime can expose fewer threads than its private store contains. Threads
+  outside its retention inventory are outside the sweep.
+- Company homes outside registered-project discovery remain outside this sweep;
+  company history capture does not authorize widening project discovery.
+- Deleted tool output, diffs, reasoning and pure A2A content have no cold copy.
+  The history capability preserves dialogue text, not a resumable runtime.
+- Native deletion and physical file compaction are different outcomes. Native
+  runtime cleanup can release content before its database file shrinks.
+
+## See Also
+
+- [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/domain/runtime](../../domain/runtime.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runner/history](history.md)
+- [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
