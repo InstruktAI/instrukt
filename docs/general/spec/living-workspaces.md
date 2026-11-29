@@ -19,7 +19,7 @@ canonical documentation carries the agreed contract
   workspace. Regular planning, reasoning, experiments and disposable probes
   stay in the agent's native environment. A workflow's required plans,
   diagnoses and review findings stay in its canonical artifact store, drafts
-  included (`general/policy/artifact-scope`).
+  included (`general/principle/session-lifecycle`).
 - **Choose one scope.** Project work belongs to that project's workspace
   scope; cross-project work belongs to global scope. Use the scope the
   assignment admits. A refused command returns to the dispatcher
@@ -46,7 +46,7 @@ canonical documentation carries the agreed contract
   `general/procedure/git-repo-ingestion`; a workspace may link the relevant
   source and revision without owning the checkout's lifecycle.
 - **Working material stays secret-free.** Shared files carry no credentials or
-  secrets (`general/principle/trust-and-guardrails`).
+  secrets (`general/policy/leadership`).
 
 ## Known caveats
 
