@@ -151,6 +151,13 @@ the current contract.
 - An unknown domain, or a reserved name other than `general`, fails non-zero,
   naming the valid domains.
 
+Each baseline snippet in the domain read's `expanded` closure is held through
+publication's compressed-unit rendering contract
+(`project/instrukt/spec/feature/publication/compressed-units`), and its held
+body passes the read pipeline below so configured values resolve for the
+caller. Direct snippet reads (`instrukt docs get <id>` and `--closure`) return
+full prose.
+
 ### Listing lines
 
 A listing line stands for one snippet and leads an agent to the command that
@@ -300,6 +307,17 @@ When an agent acting for the developer reads a snippet, its closure or its domai
 Then references are shown as plain ids and required reads resolve by id, each once
 And the rendered agent instructions carry the same plain-id references
 And other Markdown links and code examples remain as authored
+```
+
+### UC-DR10: An agent reading a compressed domain baseline resolves session values and reads full prose on demand
+
+```gherkin
+Given a published domain whose baseline carries a compressed unit asking for a configured value
+And two agents acting for the same developer run in different sessions on one machine
+When each agent reads that domain on demand
+Then each receives the compressed baseline with the configured value resolved for its own session
+When either agent reads that snippet directly by name
+Then it receives the snippet's full prose
 ```
 
 ### UC-DR13: An agent reads current documentation without a retired collection

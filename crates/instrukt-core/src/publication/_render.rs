@@ -37,7 +37,7 @@ use super::_source::{Committed, EntryIndex};
 use super::_units::{
     self, Decision, Fallback, LEGEND, RepositoryUnits, UnitFinding, UnitFindingKind,
 };
-use super::PublicationError;
+use super::{CompressionScope, HomeUnitResolver, PublicationError};
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::docs::{
     self, Corpus, DocsError, Entry, INDEX_FILE, InFull, Lens, Listing, Named, Notice, NoticeCode,
@@ -76,6 +76,29 @@ pub fn is_rendering(bytes: &[u8]) -> bool {
     [GENERATED_LINE, EARLIER_GENERATED_LINE]
         .iter()
         .any(|line| first == line.as_bytes())
+}
+
+/// The text written to the global file of the agent runtime `cli`: the
+/// generated line, then, for a file that holds a unit, the line naming its
+/// uncompressed `copy` and how to read a snippet in full followed by the
+/// units' legend, then `rendering`. Where the runtime's file format puts
+/// something of its own first, as Cursor's rule file does with its
+/// frontmatter, the generated line follows it.
+pub(super) fn global_file_text(cli: &str, rendering: &str, copy: Option<&Path>) -> String {
+    let opening = match copy {
+        Some(copy) => format!(
+            "{GENERATED_LINE}\nFull prose: `{}` (no runtime loads it); any snippet: `instrukt docs get <id>`.\n\n{LEGEND}\n\n",
+            copy.display()
+        ),
+        None => format!("{GENERATED_LINE}\n"),
+    };
+    if cli == "cursor" {
+        format!(
+            "---\ndescription: Instrukt doctrine\nglobs: \"\"\nalwaysApply: true\n---\n\n{opening}{rendering}"
+        )
+    } else {
+        format!("{opening}{rendering}")
+    }
 }
 
 /// What one sync's renderings read.
@@ -143,27 +166,73 @@ impl Expansion {
 }
 
 impl Renderer<'_> {
+    /// The global file, selected and framed through the shared source renderer.
+    pub(super) fn global_file(&self, cli: &str) -> Result<GlobalFile, PublicationError> {
+        let source = self.source();
+        self.rendering(&source).global_file(cli, self.indexes)
+    }
+
+    /// Where this renderer's snippets and domain indexes come from.
+    fn source(&self) -> Published<'_> {
+        Published {
+            home: self.home,
+            project: self.project,
+            tree: self.tree,
+            corpus: self.corpus,
+            owned: self.owned,
+            indexes: self.indexes,
+            values: self.values,
+            units: self.units,
+            index: self.index,
+            home_units: HomeUnitResolver::new(self.home, self.index),
+        }
+    }
+
+    /// The rendering this renderer's files go through, reading `source`.
+    fn rendering<'s>(&'s self, source: &'s Published<'s>) -> Rendering<'s> {
+        Rendering {
+            source,
+            project: Some(self.project),
+            index: self.index,
+        }
+    }
+}
+
+/// One rendering of a repository's selections, through one [`Source`]:
+/// selection, closure and headings, whatever the source.
+pub(super) struct Rendering<'r> {
+    pub(super) source: &'r dyn Source,
+    /// The project whose own snippets the root `AGENTS.md` lists.
+    pub(super) project: Option<&'r ProjectSlug>,
+    /// The entries listing lines, triggers and configured
+    /// responsibilities are read from.
+    pub(super) index: &'r GlobalIndex,
+}
+
+impl Rendering<'_> {
     /// The global agent file of `cli`: `general`'s section, one group per
     /// other published domain with an `index.yaml`, by name, then the
     /// CLI's `agents` snippets in full with their closure.
     /// The global file of `cli`, with the references it keeps for an agent
     /// program to resolve: a global file is written as rendered and each
     /// such reference is a finding of the sync, never a refusal.
-    pub(super) fn global_file(&self, cli: &str) -> Result<GlobalFile, PublicationError> {
-        let source = self.source();
-        let rendering = self.rendering(&source);
+    pub(super) fn global_file(
+        &self,
+        cli: &str,
+        indexes: &BTreeMap<DomainName, PositionIndex>,
+    ) -> Result<GlobalFile, PublicationError> {
         let file = "docs/general/index.yaml";
         let general =
             DomainName::parse(docs::GENERAL).map_err(|e| render_error(file, &e.to_string()))?;
-        let index = self.indexes.get(&general);
+        let index = indexes.get(&general);
         let mut expansion = Expansion::default();
         let mut listed = Vec::new();
         if let Some(index) = index {
-            rendering.expand(index.expanded(), file, &mut expansion)?;
-            listed = rendering.listings(index.listed(), file, &mut expansion)?;
+            self.expand(index.expanded(), file, &mut expansion)?;
+            listed = self.listings(index.listed(), file, &mut expansion)?;
         }
         let shown: BTreeSet<SnippetId> = expansion.shown(&listed).into_iter().cloned().collect();
-        let triggered = rendering.triggered(|e| global_of(e, &general), &shown);
+        let triggered = self.triggered(|e| global_of(e, &general), &shown);
         // A global file heads its listing lines with their command
         // (`project/instrukt/spec/feature/publication/agent-entrypoints`).
         let mut blocks = vec![
@@ -184,7 +253,7 @@ impl Renderer<'_> {
         ) {
             blocks.push(format!("{configured}\n"));
         }
-        for (domain, index) in self.indexes {
+        for (domain, index) in indexes {
             if domain == &general {
                 continue;
             }
@@ -216,7 +285,7 @@ impl Renderer<'_> {
             };
             for name in names {
                 if let Some(ids) = general_index.agents.get(*name) {
-                    rendering.expand(ids, file, &mut own)?;
+                    self.expand(ids, file, &mut own)?;
                 }
             }
             own_units = own.units;
@@ -246,43 +315,6 @@ impl Renderer<'_> {
         })
     }
 
-    /// Where this renderer's snippets and domain indexes come from.
-    fn source(&self) -> Published<'_> {
-        Published {
-            home: self.home,
-            project: self.project,
-            tree: self.tree,
-            corpus: self.corpus,
-            owned: self.owned,
-            indexes: self.indexes,
-            values: self.values,
-            units: self.units,
-            index: self.index,
-        }
-    }
-
-    /// The rendering this renderer's files go through, reading `source`.
-    fn rendering<'s>(&'s self, source: &'s Published<'s>) -> Rendering<'s> {
-        Rendering {
-            source,
-            project: Some(self.project),
-            index: self.index,
-        }
-    }
-}
-
-/// One rendering of a repository's selections, through one [`Source`]:
-/// selection, closure and headings, whatever the source.
-struct Rendering<'r> {
-    source: &'r dyn Source,
-    /// The project whose own snippets the root `AGENTS.md` lists.
-    project: Option<&'r ProjectSlug>,
-    /// The entries listing lines, triggers and configured
-    /// responsibilities are read from.
-    index: &'r GlobalIndex,
-}
-
-impl Rendering<'_> {
     /// The root `AGENTS.md`'s text below the generated line: the rendering
     /// of `docs/project/index.yaml` (`expanded`, `listed`, then the
     /// project's triggered procedures), then the configured
@@ -338,14 +370,16 @@ impl Rendering<'_> {
         into: &mut Expansion,
     ) -> Result<(), PublicationError> {
         for id in ids {
-            self.follow(
+            if let Err(error) = self.follow(
                 &Reference {
                     raw: id.as_str().to_owned(),
                     target: Some(RefTarget::Snippet(id.clone())),
                 },
                 file,
                 into,
-            )?;
+            ) {
+                self.source.problem(error)?;
+            }
         }
         Ok(())
     }
@@ -381,7 +415,9 @@ impl Rendering<'_> {
                     return Ok(());
                 };
                 for nested in &rendered.required_reads {
-                    self.follow(nested, &source, into)?;
+                    if let Err(error) = self.follow(nested, &source, into) {
+                        self.source.problem(error)?;
+                    }
                 }
                 let body = match self.source.unit(id)? {
                     UnitText::Held(framed) => {
@@ -441,9 +477,13 @@ impl Rendering<'_> {
                 }
                 continue;
             }
-            let entry = self
-                .entry(id)
-                .ok_or_else(|| render_error(file, &format!("`{id}` names no published snippet")))?;
+            let Some(entry) = self.entry(id) else {
+                self.source.problem(render_error(
+                    file,
+                    &format!("`{id}` names no published snippet"),
+                ))?;
+                continue;
+            };
             if entry.delivered_by.is_empty() {
                 listed.push(listing(entry));
             }
@@ -475,7 +515,13 @@ impl Rendering<'_> {
 }
 
 /// Where a rendering's snippets and domain indexes come from.
-trait Source {
+pub(super) trait Source {
+    /// A rendering failure: ordinary readers refuse; inspection can record it
+    /// and continue discovering independent findings.
+    fn problem(&self, error: PublicationError) -> Result<(), PublicationError> {
+        Err(error)
+    }
+
     /// Whether the rendering holds `id` in full; one it does not hold is
     /// named by its reference line.
     fn holds(&self, _id: &SnippetId) -> bool {
@@ -517,7 +563,7 @@ trait Source {
 
 /// How a rendering holds one snippet it holds in full.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum UnitText {
+pub(super) enum UnitText {
     /// As its unit, framed under its id and rendered.
     Held(String),
     /// In its prose: its unit is stale or missing, or units are not held.
@@ -532,6 +578,7 @@ enum UnitText {
 /// for every other, and every published position's `index.yaml` as this
 /// sync leaves the computer.
 struct Published<'a> {
+    home_units: HomeUnitResolver<'a>,
     home: &'a Home,
     project: &'a ProjectSlug,
     tree: &'a Committed,
@@ -546,11 +593,8 @@ struct Published<'a> {
 }
 
 impl Published<'_> {
-    /// The source `id` is, with the source digest the global index records
-    /// for it, and what stands where its unit belongs: from the committed
-    /// tree for a position the project publishes, from the home's published
-    /// tree, through no symbolic link, for every other; `None` when the
-    /// snippet is pending, has no recorded digest or cannot be read here.
+    /// An owned committed source with its recorded digest and cached unit;
+    /// pending sources and absent lineage cannot supply a current unit.
     fn unit_read(
         &self,
         id: &SnippetId,
@@ -584,28 +628,7 @@ impl Published<'_> {
             let read = RepositoryUnits::of(self.tree).read(&path);
             return Ok(Some((source, read)));
         }
-        let (Some(domain), Some(rel)) = (id.domain(), id.as_str().split_once('/')) else {
-            return Ok(None);
-        };
-        let path = self.home.docs_dir().join(format!("{}.md", id.as_str()));
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Ok(None);
-        };
-        let Some(origin) = docs::published_source(id) else {
-            return Ok(None);
-        };
-        let corpus =
-            Corpus::from_sources(None, Some(self.home), [SourceFile { path: origin, text }]);
-        let Some(snippet) = corpus.snippet(id) else {
-            return Ok(None);
-        };
-        let View::Visible { version, body } = snippet.view(Lens::Current) else {
-            return Ok(None);
-        };
-        let shown = path.display().to_string();
-        let source = _units::Source::recorded(id, &shown, version.body(), &body, None, digest);
-        let read = _units::read_home(self.home, &domain, &format!("{}.md", rel.1));
-        Ok(Some((source, read)))
+        Ok(None)
     }
 }
 
@@ -614,13 +637,43 @@ impl Source for Published<'_> {
     /// agent program, is held in prose and reported; a global file is
     /// written despite it.
     fn unit(&self, id: &SnippetId) -> Result<UnitText, PublicationError> {
-        if self.units == UnitRendering::Prose {
+        if self.units == UnitRendering::Prose
+            || self.indexes.iter().any(|(domain, index)| {
+                domain.as_str() == docs::GENERAL && index.compression() == CompressionScope::Off
+            })
+        {
             return Ok(UnitText::Prose);
         }
-        let Some((source, read)) = self.unit_read(id)? else {
-            return Ok(UnitText::Prose);
+        let own = id
+            .domain()
+            .is_none_or(|domain| self.owned.contains(&domain));
+        let decision = if own {
+            let Some(domain) = id.domain() else {
+                return Ok(UnitText::Prose);
+            };
+            let Some(index) = self.indexes.get(&domain) else {
+                return Ok(UnitText::Prose);
+            };
+            if !index
+                .compression()
+                .in_scope_ids(
+                    &Position::of_domain(&domain),
+                    index,
+                    self.corpus,
+                    Lens::Current,
+                )
+                .contains(id)
+            {
+                return Ok(UnitText::Prose);
+            }
+            let Some((source, read)) = self.unit_read(id)? else {
+                return Ok(UnitText::Prose);
+            };
+            _units::decide(read, &source)
+        } else {
+            self.home_units.decision(id)?
         };
-        match _units::decide(read, &source) {
+        match decision {
             Decision::Unit(unit) => {
                 let own = id.domain().is_none_or(|d| self.owned.contains(&d));
                 let cx = RenderContext {
@@ -630,13 +683,17 @@ impl Source for Published<'_> {
                 };
                 let rendered = docs::render_unit_body(&unit.body, &cx)
                     .map_err(|e| render_error(&unit.path, &e.to_string()))?;
-                if let Some(reference) = kept_references(&rendered.text).into_iter().next() {
-                    return Ok(UnitText::Fallback(vec![UnitFinding {
-                        path: unit.path,
+                let findings: Vec<_> = kept_references(&rendered.text)
+                    .into_iter()
+                    .map(|reference| UnitFinding {
+                        path: unit.path.clone(),
                         kind: UnitFindingKind::RenderingRule {
                             rule: format!("it keeps `{reference}` for an agent program to resolve"),
                         },
-                    }]));
+                    })
+                    .collect();
+                if !findings.is_empty() {
+                    return Ok(UnitText::Fallback(findings));
                 }
                 Ok(UnitText::Held(_units::frame(id.as_str(), &rendered.text)))
             }
@@ -719,6 +776,7 @@ impl Source for Published<'_> {
 /// from the tree alone. A document it would hold that carries an `@exec`
 /// or `@include` directive is refused, as validation reports it.
 struct Repository<'a> {
+    units: bool,
     project: Option<&'a ProjectSlug>,
     /// The tree it reads.
     tree: &'a Committed,
@@ -776,6 +834,25 @@ impl Source for Repository<'_> {
     /// A unit with findings is a finding of the rendering, which leaves the
     /// file as it is.
     fn unit(&self, id: &SnippetId) -> Result<UnitText, PublicationError> {
+        if !self.units {
+            return Ok(UnitText::Prose);
+        }
+        let position = id
+            .domain()
+            .as_ref()
+            .map(Position::of_domain)
+            .unwrap_or(Position::Project);
+        let Some(index) = super::_sync::committed_index(self.tree, &position)? else {
+            return Ok(UnitText::Prose);
+        };
+        if !index
+            .compression()
+            .in_scope_ids(&position, &index, self.corpus, Lens::Current)
+            .contains(id)
+        {
+            return Ok(UnitText::Prose);
+        }
+
         let Some(snippet) = self.corpus.snippet(id) else {
             return Ok(UnitText::Prose);
         };
@@ -1136,6 +1213,7 @@ fn render_project(
     };
     let held: BTreeSet<DomainName> = held.into_iter().collect();
     let source = Repository {
+        units: project_index.compression() != CompressionScope::Off,
         project,
         tree,
         corpus: &corpus,
@@ -1298,7 +1376,7 @@ pub(super) struct GlobalFile {
 
 /// The references the docs model sees in a rendered `text`, as
 /// `@<target>`; a reference inside code is none.
-fn kept_references(text: &str) -> Vec<String> {
+pub(super) fn kept_references(text: &str) -> Vec<String> {
     docs::visible_references(text)
         .into_iter()
         .map(|reference| format!("@{reference}"))
