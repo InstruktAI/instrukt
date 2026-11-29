@@ -857,7 +857,7 @@ pub fn websocket_dispatch(id: &str) -> Result<Value> {
     Ok(json!({"queued":true,"inputs_after_replay":count,"missing_provenance_rejected":true}))
 }
 
-/// The thread the thread-retention check archives.
+/// The thread the production purge contract removes.
 pub const RETENTION_THREAD: &str = "contract-retention";
 
 /// Brings the retention fixture thread to settled and opened on the real
@@ -1015,7 +1015,7 @@ pub fn retention(checkout: &Path) -> Result<Value> {
 /// Authenticated addressed-server identity; local descriptor/CLI versions
 /// never supply the qualification identity.
 pub fn authenticated_environment() -> Result<Value> {
-    let mut token = Token::scoped(&["server:config"])?;
+    let mut token = Token::issue(false)?;
     let config = rpc(&token.secret, "server.getConfig", json!({}))?;
     token.revoke()?;
     Ok(config["environment"].clone())
