@@ -136,10 +136,6 @@ of a company plugin's skill
 
 ### Runtime entrypoint budget check
 
-The budget check consumes ordinary source inputs admitted under
-`project/instrukt/spec/domain/publication`, including its company-only source
-boundary. Its measurements and source findings use that same admitted inventory.
-
 Publication provides a separate, read-only CLI check—independent of
 `instrukt docs units`, `instrukt docs validate` and `instrukt docs render`—that
 measures rendered global
@@ -272,10 +268,8 @@ Then inspection names no missing source for that position and reports any leftov
 
 ```gherkin
 Given a fresh clone of a maintainer's repository holding always-on doctrine with current compressed units, and no home or live runtime
-And the repository also keeps company-only release knowledge for separate company-skill publication
 When the maintainer or their CI pipeline runs the runtime entrypoint budget check while every capped runtime entrypoint fits within its declared size cap
 Then the check reports each checked runtime entrypoint's measured size against its cap, writes nothing, and succeeds
-And the company-only release knowledge does not change that normal entrypoint report
 When the always-on selection grows so that a capped runtime entrypoint exceeds its declared size cap even with current units in place
 Then unit inspection and entrypoint rendering still succeed
 And the runtime entrypoint budget check writes nothing and fails, naming the over-budget runtime entrypoint, its measured byte size, and its declared cap

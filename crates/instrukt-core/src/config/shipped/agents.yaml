@@ -33,7 +33,6 @@ roles:
 bundles:
   read:
     - {action: docs-read, scope: any}
-    - {action: workspace-read, scope: any}
     - {action: todo-read, scope: any}
     - {action: artifact-read, scope: any}
     - {action: config-read, scope: any}
@@ -44,7 +43,6 @@ bundles:
     - {action: repository-read, scope: any}
     - {action: installation-read, scope: any}
   worker:
-    - {action: workspace-write, scope: own}
     - {action: artifact-write, scope: own}
     - {action: stamp, scope: own}
     - {action: code-commit, scope: own}
@@ -81,8 +79,6 @@ bundles:
   all:
     - {action: docs-read, scope: any}
     - {action: docs-write, scope: any}
-    - {action: workspace-read, scope: any}
-    - {action: workspace-write, scope: any}
     - {action: todo-read, scope: any}
     - {action: todo-write, scope: any}
     - {action: bug-report, scope: any}

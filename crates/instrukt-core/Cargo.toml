@@ -12,7 +12,6 @@ age.workspace = true
 backon.workspace = true
 dotenvy.workspace = true
 hex.workspace = true
-include_dir.workspace = true
 instrukt-connector.workspace = true
 indexmap.workspace = true
 jiff.workspace = true

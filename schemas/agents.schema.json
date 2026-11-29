@@ -855,8 +855,6 @@
           "enum": [
             "docs-read",
             "docs-write",
-            "workspace-read",
-            "workspace-write",
             "todo-read",
             "todo-write",
             "bug-report",

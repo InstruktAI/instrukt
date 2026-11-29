@@ -79,16 +79,6 @@ beyond the skill the `skills` command installs.
 - **Lifecycle:** built and published by the release workflow on the tag's
   push; superseded, never edited, by the next release.
 
-The release binary carries publication's company-base source as compiled
-build data (`project/instrukt/spec/domain/publication`), together with
-configuration's prepared new-home overview source
-(`project/instrukt/spec/domain/configuration`). Building a release
-takes that source from the same committed checkout as the binary; installing
-its archive requires no accompanying documentation checkout, home
-publication, asset download or additional installation step. Distribution
-packages that binary through the ordinary release and checksum path.
-Each source owner retains its inventory and consumer interface.
-
 #### Installed binary
 
 - **Root entity:** `instrukt` in the install directory.

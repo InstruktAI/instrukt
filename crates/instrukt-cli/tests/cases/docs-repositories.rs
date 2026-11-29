@@ -13,7 +13,6 @@ use std::path::Path;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::repository::{Hook, SyncOutcome};
-use sha2::{Digest, Sha256};
 
 /// A computer whose `PATH` holds the built `instrukt`, as an installed one
 /// would: an adopted repository's hook sections and docs filter call it by
@@ -161,90 +160,13 @@ fn a_developer_gives_their_computer_its_doctrine() {
         home.join(".gemini/antigravity-cli/settings.json"),
     )
     .unwrap();
-    let remote = docs_repository(
-        &env,
-        "doctrine",
-        &["general", "sdlc", "company-base", "company-base-extra"],
-        "Test first.",
-    );
-    let author = env.clone_repo(&remote, "release-author");
-    let company_policy = author.read("docs/domain/company-base/policy/rules.md");
-    let digest = hex::encode(Sha256::digest(
-        company_policy.split_once("\n---\n").unwrap().1.as_bytes(),
-    ));
-    let company_index = "# yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json\n\
-        description: Company-only release knowledge.\nskill: false\n\
-        expanded: [company-base/policy/rules]\n";
-    let metadata = "plugin_description: Company knowledge.\nskill_description: Company work.\n";
-    let company_unit =
-        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n- MUST test first\n");
-    author
-        .write("docs/domain/company-base/index.yaml", company_index)
-        .write(
-            "docs/domain/company-base/_publication/company.yaml",
-            metadata,
-        )
-        .write(
-            "docs/_compressed/domain/company-base/policy/rules.md",
-            &company_unit,
-        )
-        .write(
-            "docs/domain/company-base-extra/index.yaml",
-            "description: The company-base-extra doctrine\nskill: false\n\
-             expanded: [company-base-extra/policy/rules]\n",
-        );
-    author.commit("keep release knowledge separate from ordinary doctrine");
-    author.git(["push", "--quiet", "origin", "main"]);
+    let remote = docs_repository(&env, "doctrine", &["general", "sdlc"], "Test first.");
     let app = consumer(&env);
 
     // When the developer clones and adopts the docs repository, the sync
     // succeeds.
     let (doctrine, synced) = adopt(&env, &remote, "doctrine");
     let synced = synced.success();
-
-    let published = env.instrukt_home().join("docs");
-    assert!(!published.join("company-base").exists());
-    assert!(
-        published
-            .join("company-base-extra/policy/rules.md")
-            .is_file()
-    );
-    assert!(
-        !env.instrukt_home()
-            .join("state/publication/claims/company-base.yaml")
-            .exists()
-    );
-    assert_eq!(
-        std::fs::read(doctrine.path().join("docs/domain/company-base/index.yaml")).unwrap(),
-        company_index.as_bytes()
-    );
-    assert_eq!(
-        std::fs::read(
-            doctrine
-                .path()
-                .join("docs/domain/company-base/policy/rules.md")
-        )
-        .unwrap(),
-        company_policy.as_bytes()
-    );
-    assert_eq!(
-        std::fs::read(
-            doctrine
-                .path()
-                .join("docs/domain/company-base/_publication/company.yaml")
-        )
-        .unwrap(),
-        metadata.as_bytes()
-    );
-    assert_eq!(
-        std::fs::read(
-            doctrine
-                .path()
-                .join("docs/_compressed/domain/company-base/policy/rules.md")
-        )
-        .unwrap(),
-        company_unit.as_bytes()
-    );
 
     // Its doctrine is published.
     let domains = env.run(app.path(), ["docs", "index"]).success();

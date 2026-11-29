@@ -24,7 +24,6 @@ mod _agents;
 mod _budget;
 pub use _budget::{BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, check_budget};
 mod _company;
-mod _company_base;
 mod _compression;
 mod _editor;
 mod _fingerprint;
@@ -51,7 +50,6 @@ pub use _adoption::{
 };
 pub use _agents::{InstructionOutcome, InstructionTarget, NonDelivery};
 pub use _company::{CompanyIndexKey, CompanyIndexProblem, CompanyReadProblem};
-pub use _company_base::{CompanyBaseError, CompanyBaseSource, CompanyUsage, company_base_source};
 pub use _compression::CompressionScope;
 pub use _editor::{
     EditorChange, EditorChangeKind, SCHEMAS_DIR, committed_modeline, editor_schema_describes,

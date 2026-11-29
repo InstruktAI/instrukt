@@ -1,8 +1,0 @@
-# yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
-description: Shared reading, routing and knowledge-authoring instructions for company knowledge using ordinary project sources.
-skill: false
-expanded:
-  - company-base/procedure/read-knowledge
-  - company-base/procedure/route-work
-listed:
-  - company-base/procedure/maintain-knowledge

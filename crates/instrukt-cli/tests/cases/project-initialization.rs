@@ -371,10 +371,6 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     repo.write("docs/domain/free/policy/free.md", &policy("Free"));
     repo.write("docs/domain/ops/policy/ops.md", &policy("Ops"));
     repo.write(
-        "docs/domain/company-base/policy/rules.md",
-        &policy("Company rules"),
-    );
-    repo.write(
         "docs/domain/project/policy/reserved.md",
         &policy("Reserved"),
     );

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::common::TestEnv;
 use crate::fixtures::s3::FakeS3;
@@ -177,65 +177,6 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         conn.execute_batch("CREATE TABLE k(v TEXT); INSERT INTO k VALUES ('dynamic');")
             .unwrap();
     }
-    fx.env
-        .run(
-            fx.env.home(),
-            [
-                "workspace",
-                "init",
-                "research",
-                "--global",
-                "--title",
-                "Research",
-                "--summary",
-                "Global research",
-            ],
-        )
-        .success();
-    fx.env
-        .run(
-            fx.env.home(),
-            [
-                "workspace",
-                "init",
-                "design",
-                "--project",
-                "demo",
-                "--title",
-                "Design",
-                "--summary",
-                "Project design",
-            ],
-        )
-        .success();
-    fx.env
-        .run(
-            fx.env.home(),
-            [
-                "workspace",
-                "init",
-                "retired",
-                "--global",
-                "--title",
-                "Retired research",
-                "--summary",
-                "Retained authored work",
-            ],
-        )
-        .success();
-    std::fs::write(
-        home.join("workspaces/global/retired/notes.md"),
-        "Authored research to retain.\n",
-    )
-    .unwrap();
-    fx.env
-        .run(fx.env.home(), ["workspace", "rm", "retired", "--global"])
-        .success();
-    std::fs::write(
-        home.join("workspaces/global/research/research.lock"),
-        "excluded supporting file\n",
-    )
-    .unwrap();
     std::fs::write(home.join("agents.yaml"), "profiles: {}\n").unwrap();
     std::fs::create_dir_all(home.join("state/eval-fingerprint")).unwrap();
     std::fs::write(home.join("state/eval-fingerprint/p.json"), "{}\n").unwrap();
@@ -246,20 +187,12 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     std::fs::create_dir_all(home.join("state/company-generation")).unwrap();
     std::fs::write(home.join("state/company-generation/acme.json"), "{}\n").unwrap();
 
-    let upstream = fx.env.git_repo("backup-upstream");
-    upstream
-        .write("README.md", "Upstream source.\n")
-        .commit("add upstream source");
-    let cached = home.join("cache/git/code.example/team/source");
-    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
-    fx.env.git(
-        fx.env.home(),
-        [
-            "clone",
-            upstream.path().to_str().unwrap(),
-            cached.to_str().unwrap(),
-        ],
-    );
+    // Research notes (included) vs raw git checkout under git/ (excluded).
+    std::fs::create_dir_all(home.join("git/raw-checkout/.git")).unwrap();
+    std::fs::write(home.join("git/index.md"), "# index\n").unwrap();
+    std::fs::write(home.join("git/raw-checkout/code.rs"), "fn main() {}\n").unwrap();
+    std::fs::create_dir_all(home.join("explore")).unwrap();
+    std::fs::write(home.join("explore/report.md"), "# report\n").unwrap();
 
     // Legacy company home (instrukt.yaml should forward-convert to company.yaml).
     let company = home.join("companies/acme");
@@ -337,7 +270,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     );
 
     let contents = decrypt_archive_contents(&ciphertext, &fx.identity).unwrap();
-    let entries: BTreeSet<PathBuf> = contents.keys().map(PathBuf::from).collect();
+    let entries: BTreeSet<String> = contents.keys().cloned().collect();
     for included in [
         "instrukt.yaml",
         "agents.yaml",
@@ -350,19 +283,14 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "state/agents-deployment.json",
         "state/known-issues/demo.json",
         "state/company-generation/acme.json",
-        "workspaces/global/research/.meta.yaml",
-        "workspaces/global/research/index.md",
-        "workspaces/project/demo/design/.meta.yaml",
-        "workspaces/project/demo/design/index.md",
-        "workspaces/.removed/global/retired/removal.yaml",
-        "workspaces/.removed/global/retired/content/.meta.yaml",
-        "workspaces/.removed/global/retired/content/notes.md",
+        "git/index.md",
+        "explore/report.md",
         "companies/acme/company.yaml",
         "companies/acme/secrets.env",
         "companies/acme/.instrukt/knowledge-proposals.db",
     ] {
         assert!(
-            entries.contains(Path::new(included)),
+            entries.contains(included),
             "expected `{included}` in archive: {entries:?}"
         );
     }
@@ -395,8 +323,6 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     }
     for excluded in [
         "cache/git/repo.bin",
-        "cache/git/code.example/team/source/README.md",
-        "workspaces/global/research/research.lock",
         "docs/general/rule.md",
         "rendered/AGENTS.md",
         "state/index.yaml",
@@ -406,11 +332,12 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "state/company-replies.lock",
         "state/company-turn-status/deadbeef.json",
         "locks/docs.lock",
+        "git/raw-checkout/code.rs",
         "companies/acme/tracked.md",
         "companies/acme/.instrukt/schemas/s.json",
     ] {
         assert!(
-            !entries.contains(Path::new(excluded)),
+            !entries.contains(excluded),
             "excluded `{excluded}` leaked into archive: {entries:?}"
         );
     }
@@ -695,13 +622,13 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
         .failure();
     assert!(!alt_declined.exists());
 
-    // 5. Alternate target succeeds while a workspace mutation lock is held,
+    // 5. Alternate target succeeds even while live-home writer.lock is held,
     //    and live-home restore refuses naming both doors.
     let alt_dir = fx.env.path("restored-alt");
     {
-        let workspace_lock = instrukt_core::home::Home::at_user_home(fx.env.home().to_path_buf())
-            .workspace_lock_file();
-        let _held = LockGuard::try_acquire(&workspace_lock).unwrap().unwrap();
+        let _held = LockGuard::try_acquire(&home.join("state/writer.lock"))
+            .unwrap()
+            .unwrap();
         fx.env
             .run(
                 fx.env.home(),
@@ -746,7 +673,7 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
             normalized_busy,
             @"
         instrukt: clock overridden to 2030-01-06T03:00:00Z
-        instrukt: cannot restore into live instrukt home while <home>/state/workspace.lock is held; stop instrukt services first, or pass `--into <dir>` to extract beside the live home for inspection or selective recovery
+        instrukt: cannot restore into live instrukt home while <home>/state/writer.lock is held; stop instrukt services first, or pass `--into <dir>` to extract beside the live home for inspection or selective recovery
         "
         );
     }

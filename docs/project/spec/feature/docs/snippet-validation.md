@@ -36,11 +36,6 @@ the renderings, sync and the separate `instrukt docs budget` command
 (`project/instrukt/spec/feature/publication/compressed-units`). Runtime size
 caps do not affect the outcome of snippet validation.
 
-Structural index validation consumes the field contract in
-`project/instrukt/spec/feature/docs/position-index`, including the domain-only
-boolean `skill` input. Admitting that field changes no company-repository
-classification or legacy validation exemption.
-
 ### Checks
 
 | Family | A finding when |

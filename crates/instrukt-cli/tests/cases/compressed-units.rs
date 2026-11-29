@@ -351,20 +351,6 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     assert!(report["findings"].as_array().unwrap().is_empty());
 
     let large = policy("Large", &"Apply the rule.\n".repeat(2500));
-    let company_policy = policy("Company", "Use company knowledge.");
-    repo.write("docs/domain/company-base/index.yaml", "skill: [false]\n")
-        .write("docs/domain/company-base/policy/rules.md", &company_policy)
-        .write(
-            "docs/_compressed/domain/company-base/policy/rules.md",
-            "not a unit\n",
-        );
-    let (company_code, company_fit) = inspect(&repo);
-    assert_eq!(company_code, code);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&company_fit).unwrap(),
-        report
-    );
-
     repo.write(
         "docs/general/index.yaml",
         "expanded: [general/policy/care, general/policy/large]\n",
