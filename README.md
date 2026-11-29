@@ -132,7 +132,25 @@ This repository publishes our own doctrine: `general` (working principles for ag
 
 When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when connected to a shared Redis.
+<!-- change:cold-history-and-thread-purge -->
+Cold history keeps human–agent dialogue for long-term search. Business chat
+stays in its own applications; current work, tool detail and automated
+coordination stay in the runtime. `instrukt history search "why did we drop the
+cache"` reads locally retained dialogue without refreshing the runtime.
+`instrukt history extract --json` requests a refresh and returns its completion
+or a receipt; `instrukt history extraction <receipt> --json` reads the outcome.
+Operator nodes can merge results over private operator Redis. Platform Admin
+uses `instrukt history search <query> --hosted-companies` to read separate
+company stores from the host, with company attribution and individual failures.
+Company history joins no shared search bus.
+
+Runtime retention requires explicit destructive enablement and current capture
+for human dialogue. [Thread retention](docs/project/spec/feature/runner/thread-retention.md)
+owns its eligibility and protection rules; [the upgrade guide](UPGRADING.md)
+explains conversion, preservation and compatibility requirements.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 Turn on `blueprint` and instrukt maintains a structural graph of your codebase as `main` advances:
 
