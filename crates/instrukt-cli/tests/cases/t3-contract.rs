@@ -156,6 +156,10 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         if let Ok(bytes) = fs::read(env.path("release.json")) {
             manifest["release"] = serde_json::from_slice(&bytes).expect("actual release evidence");
         }
+        manifest["worker_failures"] = json!({
+            "real": real_result.as_ref().err().map(|error| format!("{error:#}")),
+            "overlay": overlay_result.as_ref().err().map(|error| format!("{error:#}"))
+        });
         match (real_result, overlay_result) {
             (Ok(()), Ok(())) => {}
             (Err(real_err), Ok(())) => {
@@ -175,6 +179,8 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         }
         let real: Value =
             serde_json::from_slice(&fs::read(env.path("real.json")).unwrap()).unwrap();
+        // Keep native evidence even if a later fake comparison fails.
+        manifest["retention"] = real["retention"].clone();
         let overlay_links: Value =
             serde_json::from_slice(&fs::read(overlay_env.path("overlay.json")).unwrap()).unwrap();
         let mut fake_env = TestEnv::new();
