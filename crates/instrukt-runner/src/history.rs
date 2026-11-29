@@ -1,11 +1,15 @@
 //! Retains source conversations locally and answers searches with explicit source failures.
+mod _capture;
 mod _db;
 mod _earlier;
 mod _fleet;
 mod _maintenance;
 mod _projection;
+mod _selection;
 mod _store;
 mod _watch;
+
+pub use _capture::{Capture, CoveredCapture, SelectionRevision, capture};
 
 use instrukt_core::{
     config::{Current, Env},
@@ -23,6 +27,10 @@ pub enum HistoryError {
         "the history module is off; switch it on with `modules.history: true` in instrukt.yaml"
     )]
     Disabled,
+    #[error(
+        "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+    )]
+    MaintenanceRequired,
     #[error(transparent)]
     Db(#[from] instrukt_core::state_db::StateDbError),
     #[error(transparent)]
@@ -62,6 +70,7 @@ impl HistoryError {
             Self::Disabled => {
                 "the history module is off; switch it on with `modules.history: true` in instrukt.yaml".into()
             }
+            Self::MaintenanceRequired => self.to_string().into(),
             Self::Store(StoreError::Newer { .. }) | Self::Db(StateDbError::Newer { .. }) => format!(
                 "history storage is newer than this instrukt knows; upgrade with `{}`",
                 instrukt_core::INSTALLER_COMMAND
@@ -146,20 +155,50 @@ pub struct Extraction {
     pub position: Value,
 }
 
+#[derive(Clone)]
+pub struct Sources {
+    pub runtimes: crate::runtime::RuntimeRegistry,
+    pub company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
+}
+
 /// Catch up through the runtime's text read into the history store, under
 /// the history lock alone; the state database's writer lock spans no
 /// runtime I/O.
-pub fn extract(
-    home: &Home,
-    env: &Env,
-    runtimes: &crate::runtime::RuntimeRegistry,
-) -> Result<Extraction, HistoryError> {
-    let source = source(home, env, runtimes)?;
+pub fn extract(home: &Home, env: &Env, sources: &Sources) -> Result<Extraction, HistoryError> {
+    let source = source(home, env, &sources.runtimes)?;
+    let membership = sources
+        .company
+        .cold_membership(home)
+        .map_err(|error| HistoryError::Source(error.to_string()))?;
+    if membership.home() != home.root() {
+        return Err(HistoryError::Source(
+            "company membership belongs to another home".into(),
+        ));
+    }
     let mut db = _db::open(home)?;
-    let mut position = _projection::position(&db, source.identity())?;
+    _selection::migrate(
+        &_selection::Context {
+            home,
+            env,
+            runtimes: &sources.runtimes,
+            membership: membership.as_ref(),
+        },
+        &mut db,
+    )?;
+    let mut position = _projection::position(
+        &db,
+        source.identity(),
+        &SelectionRevision::current(membership.revision()),
+    )?;
     let mut report = Extraction::default();
     loop {
-        let batch = _maintenance::ingest(home, &mut db, source.as_ref(), position.as_ref())?;
+        let batch = _maintenance::ingest(
+            home,
+            &mut db,
+            source.as_ref(),
+            position.as_ref(),
+            membership.as_ref(),
+        )?;
         report.loaded += batch.loaded;
         report.position = serde_json::to_value(&batch.position)?;
         position = Some(batch.position);
@@ -181,7 +220,7 @@ pub struct Search<'a> {
 pub fn search(
     home: &Home,
     env: &Env,
-    runtimes: &crate::runtime::RuntimeRegistry,
+    sources: &Sources,
     request: &Search<'_>,
 ) -> Result<SearchResult, HistoryError> {
     let Search {
@@ -195,7 +234,7 @@ pub fn search(
             "a nonempty FTS5 query and limit between 1 and 1000 are required".into(),
         ));
     }
-    let mut result = local_search(home, env, runtimes, query, limit)?;
+    let mut result = local_search(home, env, sources, query, limit)?;
     if !computers.is_empty() {
         match _fleet::merge(home, env, request) {
             Ok(mut remote) => {
@@ -232,12 +271,12 @@ pub fn search(
 pub(super) fn local_search(
     home: &Home,
     env: &Env,
-    runtimes: &crate::runtime::RuntimeRegistry,
+    sources: &Sources,
     query: &str,
     limit: usize,
 ) -> Result<SearchResult, HistoryError> {
     let computer = instrukt_core::machine::machine_id(home)?.to_string();
-    let caught_up = extract(home, env, runtimes);
+    let caught_up = extract(home, env, sources);
     let mut matches = _store::search(home, query, limit)?;
     for found in &mut matches {
         found.store_computer = computer.clone();
@@ -304,7 +343,7 @@ impl Readers {
         home: &Home,
         env: &Env,
         current: &Current,
-        runtimes: &crate::runtime::RuntimeRegistry,
+        wiring: &crate::interfaces::RunnerWiring,
     ) {
         let admitted = current.get();
         match admitted.history_enabled() {
@@ -323,6 +362,18 @@ impl Readers {
                 return;
             }
         }
+        let Some(company) = &wiring.company else {
+            tracing::warn!(
+                event = "history_owner_unavailable",
+                cause = "company history owner is not wired"
+            );
+            return;
+        };
+        let sources = Sources {
+            runtimes: wiring.runtimes.clone(),
+            company: std::sync::Arc::clone(company),
+        };
+        let runtimes = &sources.runtimes;
         if self.extraction.as_ref().is_some_and(_watch::Worker::ended) {
             tracing::warn!(
                 event = "history_worker_restarted",
@@ -359,7 +410,7 @@ impl Readers {
                 })
         });
         if self.extraction.is_none() && supported {
-            match _watch::Worker::start(home, env, current.clone(), runtimes.clone()) {
+            match _watch::Worker::start(home, env, current.clone(), sources.clone()) {
                 Ok(worker) => self.extraction = Some(worker),
                 Err(error) => {
                     tracing::error!(event = "history_worker_unstarted", worker = "history-extraction", %error)
@@ -376,7 +427,7 @@ impl Readers {
                         home,
                         env,
                         current.clone(),
-                        runtimes.clone(),
+                        sources.clone(),
                         &transport,
                     ) {
                         Ok(worker) => {

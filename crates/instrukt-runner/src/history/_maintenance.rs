@@ -15,6 +15,7 @@ pub(super) fn ingest(
     db: &mut StoreDb,
     source: &dyn ColdTextSource,
     position: Option<&SourcePosition>,
+    membership: &dyn crate::interfaces::ColdMembership,
 ) -> Result<Batch, HistoryError> {
     let started = std::time::Instant::now();
     let TextChanges {
@@ -23,7 +24,14 @@ pub(super) fn ingest(
         has_more,
     } = source.text_since(position)?;
     let changed = position != Some(&next);
-    let loaded = _projection::apply(home, db, source.identity(), conversations, &next)?;
+    let loaded = _projection::apply(
+        home,
+        db,
+        source.identity(),
+        conversations,
+        &next,
+        membership,
+    )?;
     if changed || loaded > 0 {
         tracing::debug!(event="history_extract_completed",source=source.identity(),loaded,position=?next,duration_ms=started.elapsed().as_millis() as u64);
     }

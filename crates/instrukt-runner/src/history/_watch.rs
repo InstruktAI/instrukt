@@ -1,6 +1,7 @@
 //! Hosts an adapter's source notifications in the existing runner.
+use super::Sources;
 use super::{HistoryError, extract};
-use crate::runtime::{RuntimeRegistry, cold_text::SourceWake};
+use crate::runtime::cold_text::SourceWake;
 use instrukt_core::{
     config::{Current, Env},
     home::Home,
@@ -34,7 +35,7 @@ impl Worker {
         home: &Home,
         env: &Env,
         current: Current,
-        runtimes: RuntimeRegistry,
+        sources: Sources,
     ) -> Result<Self, HistoryError> {
         let home = home.clone();
         let env = env.clone();
@@ -49,7 +50,7 @@ impl Worker {
                         &home,
                         &env,
                         &current,
-                        &runtimes,
+                        &sources,
                         &stopping,
                         &mut health,
                         &mut delay,
@@ -155,13 +156,14 @@ fn serve(
     home: &Home,
     env: &Env,
     current: &Current,
-    runtimes: &RuntimeRegistry,
+    sources: &Sources,
     stopping: &mpsc::Receiver<()>,
     health: &mut Health,
     delay: &mut Duration,
 ) -> Result<(), HistoryError> {
     let runtime = current.get().global().runner_runtime()?;
-    let adapter = runtimes
+    let adapter = sources
+        .runtimes
         .adapter(runtime.name(), env)
         .map_err(crate::sessions::SessionsError::from)?;
     let source = adapter
@@ -177,7 +179,7 @@ fn serve(
         if !requested {
             following = Following::changed(Instant::now());
         }
-        extract(home, env, runtimes)?;
+        extract(home, env, sources)?;
         health.extracted(home);
         *delay = Duration::from_secs(1);
         if requested {

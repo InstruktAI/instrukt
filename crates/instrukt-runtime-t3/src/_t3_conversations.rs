@@ -913,6 +913,15 @@ impl ColdTextSource for T3Conversations {
     fn legacy_provenance(&self, record: &Value) -> Result<MessageProvenance, SourceError> {
         provenance(record)
     }
+
+    fn legacy_origin(&self, record: &Value) -> instrukt_runtime::cold_text::LegacyOrigin {
+        use instrukt_runtime::cold_text::LegacyOrigin;
+        match record["historyOrigin"].as_str() {
+            Some("native") => LegacyOrigin::Native,
+            Some("v1_import") => LegacyOrigin::Imported,
+            _ => LegacyOrigin::Unknown,
+        }
+    }
 }
 
 /// Normalize retained native message records, omitting operational deliveries.
