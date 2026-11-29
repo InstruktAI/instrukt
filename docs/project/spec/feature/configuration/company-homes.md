@@ -44,7 +44,7 @@ can promote to Tier 2 (isolated container) under
 <!-- planned-change:domain-skill-publication -->
 | Company knowledge | The company's documents in the home's `docs/` folder, and the index `docs/index.yaml` that selects from them | Optional. What every agent working for the company starts with, rendered into the home's committed `AGENTS.md` and, on request, into the company's skill, which also holds a document's `visibility` to its rules. It references only the company's own documents (`project/instrukt/spec/feature/publication/agent-entrypoints`, `project/instrukt/spec/feature/publication/company-plugin`), and it is never published to the computer's documentation (`project/instrukt/spec/feature/publication/project-publication`). |
 <!-- change:domain-skill-publication -->
-| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; company output consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
+| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
 <!-- /planned-change:domain-skill-publication -->
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
 
@@ -363,8 +363,8 @@ And nothing of the repository on GitHub is changed
   and the assignment it is given.
 <!-- change:domain-skill-publication -->
 - A company agent starts with the committed entrypoint and its assignment.
-  Ordinary project publication and explicit company-source retrieval follow
-  their publication/docs owners; company settings and secrets remain local.
+  Ordinary company-owned project publication and reads follow their
+  publication/docs owners without company-base; settings and secrets remain local.
 <!-- /planned-change:domain-skill-publication -->
 - instrukt reads a company home as it stands. A company's repository is
   created, and its home checked out, when the company is added (Generation);

@@ -214,8 +214,9 @@ the same activated company model supplied by publication
 (`project/instrukt/spec/feature/publication/domain-plugin`). Source foundation
 availability by itself changes no live candidate-reproduction path.
 
-Every company candidate carries the root `AGENTS.md` rendered from its ordinary
-company sources and the release base. The integrator renders and checks that
+Every company candidate carries the root `AGENTS.md` rendered only from its
+company-owned ordinary project sources. Company-base is not included in local
+candidate entrypoints or their reproduction. The integrator renders and checks that
 entrypoint before candidate verification. Skills and catalog publication remain
 the reviewed CI writer's responsibility under `general/policy/commits`; the
 integrator neither renders nor requires a new skill rendering in its candidate.

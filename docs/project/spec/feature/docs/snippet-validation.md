@@ -85,9 +85,9 @@ position selected unconditionally by publication
 (`project/instrukt/spec/feature/publication/company-plugin`).
 
 A skill-enabled body supplies a complete standalone installed skill. An
-ordinary domain's admitted authored body is its own domain position. A company
-skill's admitted body is exactly the release-supplied company-base and the
-company-owned project position selected by publication
+ordinary domain's admitted authored body is its own domain position. A CI
+company-skill target's admitted body is exactly the release-supplied company-base
+and company-owned project position selected by publication
 (`project/instrukt/spec/feature/publication/domain-plugin`). References do not
 add positions. This narrow company composition changes no ordinary domain's
 boundary or local-only domain reference rules.

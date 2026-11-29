@@ -100,18 +100,7 @@ IDs reports each of them.
 - A withheld snippet's required reads are not named.
 - A live snippet with pending material, read without `--target`, is followed
   by a notice naming the owning slugs and how to read their view.
-<!-- planned:domain-skill-publication -->
-### Explicit company source
 
-`instrukt docs index --company-source` discovers the current repository's
-committed company body. `instrukt docs get --company-source <id>` reads its
-prose, with the existing single-root `--closure` form. Generated addresses
-also carry `--base-digest <digest>`. Source selection, provenance, admissibility,
-selector conflicts, expectation refusal and startup/authorization are owned by
-`project/instrukt/spec/domain/docs`, Local company source reads. This explicit
-mode is independent of the normal published index and creates no home copy.
-Default published commands above retain their source contract.
-<!-- /planned:domain-skill-publication -->
 ### Supported documentation
 
 Listing and reading serve general, domain and project snippets. A dedicated

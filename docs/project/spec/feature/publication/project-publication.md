@@ -54,9 +54,10 @@ everything a forced one did.
 - **Company project knowledge.** Company-owned ordinary project sources
   publish under their committed project identity through the same owner-scoped
   transaction. Company identity supplies no publication exemption. The release
-  base remains read-only release data, not an independently claimed home
-  position or company-owned copy. Explicit company-source reads are separate
-  from this published store (`project/instrukt/spec/domain/docs`).
+  base is a read-only input to the CI company skill, never a normally published
+  or advertised home position or company-owned copy. Ordinary company-project
+  discovery and reading retain their docs-owned behavior without the base
+  (`project/instrukt/spec/domain/docs`).
 <!-- /planned-change:domain-skill-publication -->
 ### Convergence
 

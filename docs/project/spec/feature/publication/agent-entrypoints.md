@@ -17,8 +17,8 @@ company home's `AGENTS.md` is the selection its `docs/index.yaml` makes from
 the company's own documents.
 <!-- change:domain-skill-publication -->
 a
-company home's `AGENTS.md` composes the mandatory release base and its ordinary
-project selection under Company home entrypoint.
+company home's `AGENTS.md` renders only its company-owned ordinary project
+selection under Company home entrypoint, without company-base.
 <!-- /planned-change:domain-skill-publication -->
  No instruction file below a repository's root is
 rendered.
@@ -407,19 +407,19 @@ is no finding.
 ### Company home entrypoint
 
 Committed company identity selects the company rendering through configuration.
-The entry index is the ordinary project index; company source grammar and
-validation follow `project/instrukt/spec/domain/docs`. The release's authored
-company base is mandatory, followed by company-project selection under
-`project/instrukt/spec/feature/publication/domain-plugin`. This composition
-changes no ordinary non-company entrypoint selection.
+The entry index is the ordinary project index; company-owned source grammar and
+validation follow `project/instrukt/spec/domain/docs`. The local company
+entrypoint contains the company's own selected project knowledge, without the
+release base, its description or its on-demand documents. Company-base belongs
+only to the CI-delivered company skill under
+`project/instrukt/spec/feature/publication/domain-plugin`.
 
-The company entrypoint uses publication's final company selection and authored
-framing, with actual local read addresses from
-`project/instrukt/spec/feature/docs/progressive-retrieval`. Listed and triggered
-knowledge stays on demand. Every compressed source's prose and prerequisites
-remain accessible through those addresses with the embedded-base expectation;
-no skill files or prior home publication are assumed. Generic reading text is
-consumed from the release asset, never a competing instructional Rust literal.
+The entrypoint uses the authored generic framing and actual ordinary
+company-project source/retrieval locations available to that output. Listed
+and triggered company-owned knowledge stays on demand. It gains no embedded-base
+query, digest-address expectation or base-dependent local prose requirement.
+Generic reading text remains the release asset rather than a competing
+instructional Rust literal.
 
 The committed-entrypoint configured-value restriction above still applies.
 An unready or invalid ordinary company source preserves the existing root
@@ -714,9 +714,9 @@ Then the rendering reports the index and the entry, and the committed instructio
 ```gherkin
 Given an operator keeps a company's knowledge as ordinary project snippets in its home, which is the company's repository, with an index that selects some in full and lists others
 When the operator commits through instrukt's hook
-Then the commit carries one instruction file holding the authored company base and selected company knowledge, and one line naming each listed document with its description
+Then the commit carries one instruction file holding the selected company-owned project knowledge, and one line naming each listed company document with its description
 And an agent started in the home once the home holds that commit, and an agent that checks the repository out elsewhere, each start with it
-But when the operator's change selects doctrine outside the declared company body
+But when the operator's change selects doctrine outside the company-owned project entrypoint selection
 Then the rendering reports the index and the entry, and the committed instruction file is not changed
 ```
 <!-- /planned-change:domain-skill-publication -->

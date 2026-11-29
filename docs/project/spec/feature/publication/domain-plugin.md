@@ -43,7 +43,7 @@ versioning (`project/instrukt/spec/feature/publication/company-plugin`).
   which writes committed positions into `~/.instrukt/docs/`; neither changes
   nor depends on the other.
 
-### Declared company body and release inputs
+### CI company-skill body and release inputs
 
 A company skill combines exactly two source positions: the product's authored
 `docs/domain/company-base/` and that company's `docs/project/`. The rendering
@@ -54,15 +54,26 @@ content preserving canonical company-base identities and source paths. These byt
 that renders them. Neither an ambient published home, a mutable source checkout
 nor references select another version or add a third layer.
 
+Company-base is included only in the CI-delivered company skill. It is not
+normally published, advertised or discovered, and neither its description nor
+its content enters global, repository or local company baselines. Local company
+entrypoints select company-owned ordinary project knowledge without the base.
+Its taxonomy/index and embedded bytes are authored build/source data; source
+validation alone does not make that data a normal knowledge publication.
+The company source owner supplies this single inclusion boundary. Ordinary
+domains with standalone skill export disabled retain their normal documentation
+behavior; the domain export toggle is not a visibility policy.
+
 The company-base index and instructions are the authored source contract of
 `project/instrukt/spec/feature/publication/company-plugin`. Publication reads
 that index rather than embedding its document list or copying its instructions
-into each company. The base's standalone domain `skill` setting controls only
-its independent skill, not its mandatory inclusion in company output. A company
-project index cannot omit the base or disable company publication.
+into each company. Its canonical source index keeps independent standalone
+skill export off. That export setting cannot disable base inclusion in the CI
+company skill or serve as a normal documentation visibility switch. A company
+project index cannot omit the skill base or disable company skill publication.
 
-The same selection routine renders the base expanded closure first and the
-company-project expanded closure second, prerequisites before dependents and
+For the CI company skill, the selection routine renders the base expanded
+closure first and the company-project expanded closure second, prerequisites before dependents and
 in declared order. Documents are deduplicated by their full canonical identity,
 including project slug for project snippets. Only expanded closures enter the
 baseline. Listed and triggered knowledge and its admitted prerequisites remain
@@ -70,7 +81,7 @@ on demand unless an expanded closure itself requires them. Merely carrying
 listed maintain-knowledge and its authoring-format required read does not
 promote either to baseline.
 
-The final company project index controls the combined rendering. Its compression
+The company project index controls the combined CI company-skill rendering. Its compression
 `off` decision makes both layers prose; otherwise publication consumes each
 source position's eligibility, unit state and framing decision under
 `project/instrukt/spec/feature/publication/compressed-units`. There is no
@@ -92,12 +103,14 @@ the single typed domain-only skill boolean and corresponding structural/schema
 contract (`project/instrukt/spec/domain/docs`). Source availability changes no
 live company consumer by itself.
 
-Publication activates the ordinary company source model and the composed
-renderer in one coordinated cutover. Company generation uses the ordinary
+Publication activates the ordinary company source model and CI company-skill
+composition in one coordinated cutover. Company generation uses the ordinary
 project source/index, committed entrypoints and company documentation
 validation/discovery/reads/publication use that model, and unit/plugin planning
-and candidate reproduction consume the same replacement. Local generation and
-integration render entrypoints only; CI remains the sole skill-output writer.
+and candidate reproduction consume the ordinary company-project replacement.
+Local generation and integration render company-project entrypoints only,
+without the release base. The base participates only in the CI skill's declared
+body and its skill validation; CI remains the sole skill-output writer.
 Knowledge-proposal source-format admission follows the owning company contract
 (`project/instrukt/spec/feature/company/conversations`), and candidate admission
 follows `project/instrukt/spec/feature/workflow/integration-gate`.
