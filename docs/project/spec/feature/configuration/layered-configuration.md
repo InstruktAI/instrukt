@@ -32,6 +32,26 @@ explicit project value overrides the global value. Operational enablement is
 owned by `project/instrukt/spec/feature/runner/history`; infrastructure demand
 is owned by `project/instrukt/spec/feature/runner/module-installation`.
 
+<!-- planned:cold-history-and-thread-purge -->
+### Destructive runtime retention
+
+`runner.purge_finished_after` is global-only and off until explicitly enabled.
+It supplies one shared finished-and-quiet window for human-dialogue and
+background-only threads. Its value must satisfy the selected runtime
+declaration's supported-window constraint; the concrete runtime declaration
+owns the settled window value. Category-specific windows are not admitted.
+The setting's ownership and one-way conversion are
+`project/instrukt/spec/domain/configuration`, Destructive-retention
+configuration. Retention eligibility and capture/extraction decisions belong
+to `project/instrukt/spec/feature/runner/thread-retention`.
+
+An enabled setting requires compiled guarded-purge support, distinct from
+archive support. Configuration admission does not certify an installed server;
+`project/instrukt/spec/domain/runtime` owns that separate compatibility check.
+History enablement remains independent. No maintenance cadence, capture status
+or behavioral-extraction completion is a retention configuration value.
+<!-- /planned:cold-history-and-thread-purge -->
+
 ### Event enablement
 
 The effective `modules.events` switch is authoritative. Subscriptions remain in
@@ -166,6 +186,7 @@ capability the global layer admits runs unchanged.
 
 ### Layer rules
 
+<!-- planned-change:cold-history-and-thread-purge -->
 | Key | Layer | Meaning owned by |
 | --- | --- | --- |
 | `schema_version` | each document | configuration |
@@ -200,6 +221,42 @@ capability the global layer admits runs unchanged.
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
 | `approvals.prd`, `approvals.task` (`human` or `peer`, each default `human`) | project only | workflow |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+<!-- change:cold-history-and-thread-purge -->
+| Key | Layer | Meaning owned by |
+| --- | --- | --- |
+| `schema_version` | each document | configuration |
+| `agents.<name>.git_author` | global only | commit composition |
+| `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
+| `modules: {blueprint, todos, events, history}` (booleans; history defaults on, others off; core has no switch) | both (project overrides global) | each module |
+| `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
+| `events.watch: [{remote, ref}]` | project only | runner |
+| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
+| `company` | company home only; equals the home folder's name | configuration |
+| `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
+| `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
+| `connectors.<name>` (optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
+| `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
+| `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
+| `issuer` (`enabled` boolean, optional `signing_key` `${NAME}` reference into the company home's `secrets.env`) | company home only; lightweight built-in per-company OIDC issuer for MCP Enterprise-Managed Authorization (`jwt-bearer`) | runner MCP access |
+| `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
+| `redis.cluster`, `redis.local` | global only; `url`, optional `username`/`password` references and connection limits/timeouts | runner transport |
+| `ticks` | global only | the runner |
+| `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
+| `runner.notify` | global only | the runner |
+| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
+| `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
+| `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
+| `runner.autostart` (boolean or map `{<kind>: bool}`) | both; the project overrides | runner |
+| `project` | project only | docs and publication |
+| `requires` (modules the flavor needs) | project only | publication |
+| `board` (GitHub project `<owner>/<number>`; automatically set up and repaired with views) | project only | the `todos` module |
+| `github.apps` (App/bot public identities and protected private-key references), `github.project_app` (fallback App reference) | global only | work GitHub boundary; configuration stores and validates declarations |
+| `github.approvers` (GitHub logins) | project only | work |
+| `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
+| `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
+| `approvals.prd`, `approvals.task` (`human` or `peer`, each default `human`) | project only | workflow |
+| `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
@@ -448,6 +505,7 @@ with `--global` answers from the global layer alone. Writes address one layer
 `instrukt config validate` checks the project layer, or the global layer with
 `--global`. Findings:
 
+<!-- planned-change:cold-history-and-thread-purge -->
 - a key in a layer that does not permit it, naming the key and its layer;
 - a value of the wrong type or outside its allowed values;
 - a missing `schema_version`;
@@ -477,6 +535,42 @@ admitted with the window off, the finding is reported with the others, and
 everything else the layer admits runs unchanged. Every other finding at
 `runner.archive_finished_after`, a value outside its shape among them, is a
 finding of the machine layer like any other.
+<!-- change:cold-history-and-thread-purge -->
+- a key in a layer that does not permit it, naming the key and its layer;
+- a value of the wrong type or outside its allowed values;
+- a missing `schema_version`;
+- `ingress.reactions` set while `ingress.computer` is not;
+- a feature switched on whose required capabilities the chosen adapter's
+  `RuntimeDeclaration` lacks, or switched on while `runner.runtime` names no
+  compiled adapter, naming each missing capability and the selected runtime
+  (`project/instrukt/spec/feature/runtime/adapter`). A write that would switch
+  such a feature on is refused with the same naming. Events on a computer that
+  is the ingress and not the reacting computer need no runtime: receiving and
+  publishing need no agent;
+- in a project, `modules.todos` on in the effective configuration while the
+  project's code is not on GitHub, saying in plain words that todos need the
+  project's code on GitHub
+  (`project/instrukt/spec/feature/work/github-record`). A write to the
+  project layer that would switch todos on there is refused with the same
+  reason.
+- `runner.purge_finished_after` enabled while the selected runtime's compiled
+  declaration lacks guarded purge support, naming the runtime and missing
+  capability (`project/instrukt/spec/domain/runtime`). A write enabling that
+  setting, or selecting such a runtime while enabled, is refused with the same
+  finding;
+- a purge window outside the selected runtime declaration's supported-window
+  constraint, naming the setting and constraint; or
+- the retired `runner.archive_finished_after` key in a current-shape document,
+  directing the operator to the explicit destructive-retention setting.
+
+The compiled-capability finding withholds only thread retention: wherever the
+machine layer is admitted, a layer whose only findings are that capability
+finding is admitted with purge off, the finding is reported, and everything
+else runs unchanged. Other findings at `runner.purge_finished_after`, including
+an invalid duration or disallowed window, remain ordinary machine-layer
+findings. An unavailable or incompatible installed realization is a runtime
+operation result, not a claim that configuration validation proved purge safe.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 Every finding names the document and key; the exit status is non-zero when
 there is at least one finding. Validation judges the document as written;
@@ -521,6 +615,18 @@ as an invalid `backup` declaration withholding only home backup).
   6 to schema version 7 by stripping `reply_mode` from every entry under
   `connectors.<name>` while preserving all other connector settings; version 7
   validation rejects `reply_mode` as an unknown field.
+
+<!-- planned:cold-history-and-thread-purge -->
+The global schema's forward conversion consumes and removes the retired
+`runner.archive_finished_after` key. Both absent/off and previously enabled
+archive windows convert to purge off. A previously enabled archive window
+produces an upgrade diagnostic directing the operator to configure destructive
+retention explicitly; a visibility preference does not authorize deletion.
+All unrelated settings are preserved. Conversion follows the existing owned
+configuration write rules and changes neither per-thread state nor runtime
+content. Only the global schema advances for this setting change; project and
+company documents retain their own versions.
+<!-- /planned:cold-history-and-thread-purge -->
 
 ### Environment
 
@@ -581,6 +687,7 @@ Then the declaration is reported as not permitted in a project
 And reading the runtime choice inside that project still answers the machine's own
 ```
 
+<!-- planned-change:cold-history-and-thread-purge -->
 ### UC-CL3: A developer keeps working after upgrading instrukt
 
 ```gherkin
@@ -590,6 +697,19 @@ Then their configuration is brought to the current schema with every setting kep
 And the commands that read it work as before
 And validating the project's configuration passes while noting that its committed file is still to be converted
 ```
+<!-- change:cold-history-and-thread-purge -->
+### UC-CL3: A developer keeps working after upgrading instrukt
+
+```gherkin
+Given a developer's machine and project configuration were written by an older instrukt
+When they upgrade instrukt and read or validate configuration or run a scheduled tick
+Then their configuration is brought to the current schema with every supported setting kept
+And the commands that read supported settings work as before
+And validating the project's configuration passes while noting that its committed file is still to be converted
+But an earlier archive preference does not enable destructive retention
+And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
+```
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one
 
@@ -602,6 +722,7 @@ And the configuration is unchanged
 
 ### Configuration value shapes
 
+<!-- planned-change:cold-history-and-thread-purge -->
 | Key | Type / allowed values | Default |
 | --- | --- | --- |
 | `ticks` | `on` or `off` | `on` (installation registers one wake-up only with enabled project demand; `off` selects operator scheduling). |
@@ -614,6 +735,20 @@ And the configuration is unchanged
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
 | `blueprint.engine` | shipped adapter name (either layer) or command string (global layer only; in the project layer a finding, ignored like project-layer `runner.runtime`) | the shipped adapter |
 | `schema_version` | schema version number written by init | current schema version; the first is `1`. |
+<!-- change:cold-history-and-thread-purge -->
+| Key | Type / allowed values | Default |
+| --- | --- | --- |
+| `ticks` | `on` or `off` | `on` (installation registers one wake-up only with enabled project demand; `off` selects operator scheduling). |
+| `backup` | global-only mapping with required `endpoint` (`https` URL, or loopback `http`, without credentials), `region`, `bucket`, `access_key_id` and `secret_access_key` (`${NAME}` references resolving to non-blank values in `~/.instrukt/secrets.env`), `age_recipient` (public `age` recipient); optional `prefix`, `keep` (positive integer), `time` (`HH:MM` 24-hour local time) | absent (unconfigured); when present, `keep` defaults to `14`, `prefix` defaults to empty, and `time` follows the published global schema default (`instrukt config schema --global`). |
+| `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
+| `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
+| `runner.autostart` | boolean or map of kind to boolean | `false` (manual); in a map, an omitted kind is `false`. |
+| `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying the selected runtime declaration's supported-window constraint | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
+| `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
+| `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
+| `blueprint.engine` | shipped adapter name (either layer) or command string (global layer only; in the project layer a finding, ignored like project-layer `runner.runtime`) | the shipped adapter |
+| `schema_version` | schema version number written by init | current schema version; the first is `1`. |
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### UC-CL5: Configure external state in its owning source
 

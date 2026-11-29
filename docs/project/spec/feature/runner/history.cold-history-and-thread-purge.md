@@ -42,9 +42,9 @@ between computers requires no conversation-transfer mechanism.
 
 ### Operations and adapter boundary
 
-History exposes explicit extraction, local or merged search, and
-retained-document lookup by native identity or archive alias. A retained
-document is the conversation's document as its source gave it, rebuilt from
+History exposes explicit extraction requests and their outcomes, local or
+merged search, and retained-document lookup by native identity or archive
+alias. A retained document is the conversation's document as its source gave it, rebuilt from
 what the store holds. A runtime conversation's document holds
 the source's record of the conversation as `thread` and the conversation's
 messages as `messages`, each the source's record of the message with its text
@@ -113,14 +113,33 @@ communication for evaluation. Behavioral extraction has its own retention
 handoff and does not make background-only threads eligible for cold dialogue
 storage.
 
+### Extraction requests and outcomes
+
+Explicit extraction records an idempotent request for the history maintenance
+executor. The caller receives completion or failure within its wait, or a
+durable receipt through which it can read the eventual outcome. Receipt
+acceptance means the request is recorded, not that dialogue has been captured.
+A pending, failed or incomplete request never counts as current capture.
+
+The command can arrange execution when no long-lived runner exists. It does
+not write retained history, perform migration or compaction, or acquire the
+history writer lock while waiting. Request recording has separate write
+isolation from history maintenance; outcome reads are read-only. Request,
+receipt and outcome ownership and retirement are
+`project/instrukt/spec/domain/runner`, Cold dialogue maintenance and Cold
+maintenance state. The module-off check precedes request recording and access
+to history data or its source.
+
 ### Freshness and participation
 
 Automatic extraction is a quiet periodic read-only batch pull from the
 runtime's durable cold source. Live dispatch, input handling and runtime
 notifications neither trigger extraction nor wait for it. History establishes
-no live database or WAL watch. Explicit extraction remains available. Search
-and lookup can read retained content when its source is unavailable; their
-results describe cold history, not a live transcript. Extraction failures remain
+no live database or WAL watch. Explicit requests reach the same maintenance
+executor as periodic work. The executor alone writes retained dialogue, source
+positions, capture confirmations, migration and reclamation progress. Search
+and lookup can read compatible retained content when its source is unavailable;
+their results describe cold history, not a live transcript. Extraction failures remain
 visible separately from retained matches.
 Automatic batch failures remain visible and are retried without stopping the
 runner's other work. Periodic extraction and any bookkeeping use the history
@@ -196,12 +215,14 @@ The history lock `state/history.lock` is the store's write-isolation unit
 (`sdlc/policy/state-storage`). Every history write runs while its process holds
 it: a catch-up section, bringing a store of an earlier schema version
 forward, reclaiming the space that freed, or moving earlier
-history in. A reader of a store that is at the current schema version and
-records the move complete takes no lock. An owner-side reader that finds an
-earlier schema version, or the move not recorded complete, takes the write path, and with it
-the lock, before it reads. Host-side company search uses only the read-only
-path and reports an owner-side upgrade or move that remains required.
-Work's writes never wait on the history lock. Once
+history in. Only the history maintenance executor holds that lock and writes
+this store. Search, lookup, capture queries and receipt/outcome reads acquire
+no history writer lock, create no history store or sidecars, and perform no
+migration, reclamation or legacy move, including on a copied image. A store
+that needs migration or an unfinished move is reported with its owner-maintenance
+recovery door. The same read-only rule applies locally and to host-side company
+search. Work's writes and foreground extraction requests never wait on the
+history lock. Once
 the store records that earlier history has been moved in, no history read or
 write opens the state database or takes its writer lock. Moving earlier
 history in is the only history operation that does, as described below.
@@ -246,8 +267,8 @@ store also records how far moving earlier history in has progressed and whether
 space a migration freed is still to be reclaimed.
 
 A store at an earlier schema version is brought to the current one in place
-when it is opened for writing, in one transaction under the history lock,
-before anything else is written. Every conversation retained by the
+by the maintenance executor before it writes, in one transaction under the
+history lock, before anything else is written. Every conversation retained by the
 dialogue-selection migration keeps its key,
 its source and native identity, its computer, title, parent, archive aliases
 and limitations. Its document and its messages come from what the earlier
@@ -290,10 +311,10 @@ database, applied to this store, and recorded done once the rewrite has
 committed. A store opened for writing while reclaiming is still recorded
 pending reclaims before anything else is written.
 
-Earlier builds kept history in the state database. Opening the history store
-for writing completes the move of that history before anything else is
-written, and an owner-side reader that finds the move not recorded complete
-takes that path before it reads. The move holds the history lock throughout and proceeds by
+Earlier builds kept history in the state database. The maintenance executor
+completes the move of that history before anything else is written. A reader
+that finds the move incomplete reports the required owner maintenance instead
+of performing it. The move holds the history lock throughout and proceeds by
 what the state database holds:
 
 - **No state database exists.** It is created at its current schema, which
@@ -337,7 +358,8 @@ no longer retains. While history
 is off nothing moves, and the rows stay in the state database until history is
 switched on.
 
-Search and lookup read what the store holds of a conversation: its source
+Search and lookup read a compatible store without entering the writer path.
+They read what the store holds of a conversation: its source
 identity, native id, archive aliases, title, texts and document. Neither needs
 the source that delivered it, so a conversation of a source instrukt no longer
 reads, an imported conversation among them, stays searchable and readable.
@@ -403,16 +425,14 @@ And the search changes no company's store and needs no shared company search bus
 - Native provider transcript storage, retention settings and cleanup remain
   outside history. History consumes only the runtime's durable cold text
   source; it parses no provider's native transcript files.
-- Owner-side migration and compaction are writes, distinct from read-only host
-  search. A host reader encountering a store that needs either reports that
-  condition and leaves the company's owner to perform it.
-
-- Owner-side migration, legacy-history moves and reclamation can keep the
-  history writer occupied until they complete; other writers fail visibly
-  when their bounded lock wait ends. Current-schema reads whose move is
-  complete take no history lock. The legacy move alone takes work's writer
-  lock for its state-database steps; background periodic pulls and purge
-  bookkeeping never use that lock (`sdlc/policy/state-storage`).
+- Migration, legacy-history moves and reclamation run only in history
+  maintenance. A reader encountering incompatible state or an unfinished move
+  reports the owner-maintenance door without upgrading any image. Explicit
+  requests can remain pending while maintenance is occupied; their callers
+  receive durable receipts without taking the history lock. Compatible reads
+  take no history writer lock. The legacy move alone takes work's writer lock
+  for its existing state-database steps; periodic pulls and purge bookkeeping
+  never use that lock (`sdlc/policy/state-storage`).
 
 ## See Also
 
