@@ -71,15 +71,22 @@ assigned to regular checkouts and company homes under
 Paths in this table belong to `pingdotgg/t3code`; the instrukt identities name
 the owners of the required behavior.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 | Upstream surface | Instrukt contracts to check |
 | --- | --- |
 | Contracts package, `packages/contracts/` | Runtime operations, response shapes, and capability evidence in `project/instrukt/spec/feature/runtime/adapter` and `project/instrukt/spec/feature/runtime/t3`. |
 | Server persistence migrations, `apps/server/src/persistence/Migrations.ts` and `apps/server/src/persistence/Migrations/`, and their projection writer, `apps/server/src/orchestration-v2/ProjectionStore.ts` | Strictly non-live read-only reads: cold text extraction (`project/instrukt/spec/feature/runner/history`) and thread-retention projection confirmation (`project/instrukt/spec/feature/runner/thread-retention`). No live operational path consumes these tables. |
 | WebSocket contracts/handlers, native `ThreadLaunchService`, and project HTTP snapshot | Fixed native launch/replay, queued command dispatch, live thread projection observation (`orchestration.getThreadProjection`), captured project/model/modes, and existing-worktree placement in `project/instrukt/spec/feature/runtime/t3`. |
 | CLI entry and commands, `apps/server/scripts/cli.ts` and `apps/server/src/cli/` | Unattended runtime operations and evidence in `project/instrukt/spec/feature/runtime/t3`. |
-<!-- planned:cold-history-and-thread-purge -->
+<!-- change:cold-history-and-thread-purge -->
+| Upstream surface | Instrukt contracts to check |
+| --- | --- |
+| Contracts package, `packages/contracts/` | Runtime operations, response shapes, and capability evidence in `project/instrukt/spec/feature/runtime/adapter` and `project/instrukt/spec/feature/runtime/t3`. |
+| Server persistence migrations, `apps/server/src/persistence/Migrations.ts` and `apps/server/src/persistence/Migrations/`, and their projection writer, `apps/server/src/orchestration-v2/ProjectionStore.ts` | Strictly non-live read-only reads: cold text extraction (`project/instrukt/spec/feature/runner/history`) and thread-retention projection confirmation (`project/instrukt/spec/feature/runner/thread-retention`). No live operational path consumes these tables. |
+| WebSocket contracts/handlers, native `ThreadLaunchService`, and project HTTP snapshot | Fixed native launch/replay, queued command dispatch, live thread projection observation (`orchestration.getThreadProjection`), captured project/model/modes, and existing-worktree placement in `project/instrukt/spec/feature/runtime/t3`. |
+| CLI entry and commands, `apps/server/scripts/cli.ts` and `apps/server/src/cli/` | Unattended runtime operations and evidence in `project/instrukt/spec/feature/runtime/t3`. |
 | Native deletion planning, `ThreadDeletion.ts`, `Orchestrator.ts`, `EffectWorker.ts`, `ProjectionMaintenance.ts`, command receipts and fork-transfer projections | Observation, fixed-command submission/reconciliation and cleanup evidence under `project/instrukt/spec/feature/runtime/t3`. The check exercises native management operations; it never deletes native database rows itself. |
-<!-- /planned:cold-history-and-thread-purge -->
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Isolation and real evidence
 
@@ -106,15 +113,21 @@ never migrates or patches T3's database.
 The check exercises the following evidence through the existing public adapter
 interfaces and real CLI boundaries, without widening implementation visibility:
 
+<!-- planned-change:cold-history-and-thread-purge -->
 | Evidence | Required check |
 | --- | --- |
 | CLI grammar | Help accepts the consumed start/title, provider/model, worktree/branch, send, list/project/JSON, show/message-window, and session issue/revoke options. Grammar evidence is distinct from successful model execution. |
 | Discovery and readiness | The real runtime descriptor, short-lived read-scoped token issue/revoke, and negotiated `server.getConfig` response pass production readiness acquisition and shape validation. Unready provider facts remain unready; no successful provider login or quota observation is invented. Revocation is checked, including denial of reuse of the revoked credential. The same response's provider instances decode into configured agent runtimes and their homes (`project/instrukt/spec/feature/publication/agent-entrypoints`). |
 | Thread identity and state | Provider-free thread creation supplies real list, show, and `orchestration.getThreadProjection` responses. The adapter decodes identity, title/key, project, status, native activity, settled/archive, and available workspace metadata; the tested fixture determines expected values. Unknown-thread responses retain failure meaning. |
 | Accepted input and idempotent dispatch | Authenticated WebSocket `orchestration.dispatchCommand` with a retained command ID and native CLI queue delivery are checked against a deferred run for queued acceptance, replay without a duplicate, native `createdBy:"user"` stamp, and live message/run observation via `orchestration.getThreadProjection` — verifying that the production live adapter completes without reading `statev2.sqlite`. |
-<!-- planned-change:cold-history-and-thread-purge -->
 | Non-live cold text source and thread retention | The cold text source opens the real migrated database read-only and validates the thread and message tables it consumes; `instrukt history extract` retains the fixture thread with its user messages and nothing else, and an unchanged second extraction loads nothing. Thread retention decodes finished, quiet, pinned, and latest-activity facts, validates its projection tables, and checks `orchestration.dispatchCommand` with `thread.archive` (including refusal of a second archive). |
 <!-- change:cold-history-and-thread-purge -->
+| Evidence | Required check |
+| --- | --- |
+| CLI grammar | Help accepts the consumed start/title, provider/model, worktree/branch, send, list/project/JSON, show/message-window, and session issue/revoke options. Grammar evidence is distinct from successful model execution. |
+| Discovery and readiness | The real runtime descriptor, short-lived read-scoped token issue/revoke, and negotiated `server.getConfig` response pass production readiness acquisition and shape validation. Unready provider facts remain unready; no successful provider login or quota observation is invented. Revocation is checked, including denial of reuse of the revoked credential. The same response's provider instances decode into configured agent runtimes and their homes (`project/instrukt/spec/feature/publication/agent-entrypoints`). |
+| Thread identity and state | Provider-free thread creation supplies real list, show, and `orchestration.getThreadProjection` responses. The adapter decodes identity, title/key, project, status, native activity, settled/archive, and available workspace metadata; the tested fixture determines expected values. Unknown-thread responses retain failure meaning. |
+| Accepted input and idempotent dispatch | Authenticated WebSocket `orchestration.dispatchCommand` with a retained command ID and native CLI queue delivery are checked against a deferred run for queued acceptance, replay without a duplicate, native `createdBy:"user"` stamp, and live message/run observation via `orchestration.getThreadProjection` — verifying that the production live adapter completes without reading `statev2.sqlite`. |
 | Non-live cold dialogue | The production cold source reads the real migrated store read-only. Native management/deferred-input operations supply message-level provenance and input/run correlation. The check verifies their neutral translation and stable complete-conversation revisions; the real history request/outcome surface retains only qualifying dialogue. Repeating an unchanged completed extraction produces no new capture work. Provider-free observations do not prove provider-produced assistant completion or UI human interaction. |
 | Guarded thread purge | Through the production adapter, the check observes the native loss set, revalidates changed observations, dispatches `thread.delete` with a retained command identity and reconciles that identity across restart. It distinguishes acceptance, deletion and cleanup using the native marker plus actual content absence, including native dependency deferral. Side-chat cascades and deleted fork-source release receive real checks where management operations can construct them. An unconstructible surface is reported as unexercised, never credited from a fabricated schema or the fake. The deletion path uses no provider execution or person's runtime. |
 <!-- /planned-change:cold-history-and-thread-purge -->
