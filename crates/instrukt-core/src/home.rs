@@ -465,11 +465,6 @@ impl Home {
         self.state_dir().join(WORKSPACE_LOCK_FILE_NAME)
     }
 
-    /// `~/.instrukt/git/` — ingested external repositories.
-    pub fn git_dir(&self) -> PathBuf {
-        self.root.join("git")
-    }
-
     /// `~/.instrukt/locks/` — home-wide lock files (the docs lock, the
     /// runner lock is kept in the runner's state directory).
     pub fn locks_dir(&self) -> PathBuf {
@@ -524,7 +519,6 @@ mod tests {
             home.backup_state_file(),
             home.backup_lock_file(),
             home.backup_staleness_notified_file(),
-            home.git_dir(),
             home.locks_dir(),
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());

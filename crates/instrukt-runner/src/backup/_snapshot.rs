@@ -104,28 +104,19 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
         collect_state_dir(&resolved_state, &mut plan)?;
     }
 
-    // Durable global research notes under git/ (pruning any raw .git working tree before descent).
-    let git_rel = Path::new("git");
-    if exists_confined_dir(&resolved_home, git_rel)? {
+    // Workspace envelopes and retained removals are opaque backup inputs.
+    let workspace_root = home.workspaces_dir();
+    let workspace_rel =
+        workspace_root
+            .strip_prefix(home.root())
+            .map_err(|_| BackupError::Unconfined {
+                path: workspace_root.clone(),
+            })?;
+    if exists_confined_dir(&resolved_home, workspace_rel)? {
         walk_confined_dir(
             &resolved_home,
-            git_rel,
-            git_rel,
-            true,
-            false,
-            &[],
-            &mut plan,
-        )?;
-    }
-
-    // Cross-project exploration reports under explore/.
-    let explore_rel = Path::new("explore");
-    if exists_confined_dir(&resolved_home, explore_rel)? {
-        walk_confined_dir(
-            &resolved_home,
-            explore_rel,
-            explore_rel,
-            false,
+            workspace_rel,
+            workspace_rel,
             false,
             &[],
             &mut plan,
@@ -179,7 +170,6 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
                     &resolved_home,
                     &dot_instrukt_rel,
                     &dot_instrukt_rel,
-                    false,
                     true,
                     &["schemas"],
                     &mut plan,
@@ -390,7 +380,7 @@ fn collect_state_dir(resolved_state: &Path, plan: &mut SnapshotPlan) -> Result<(
             }
         } else if meta.is_dir() {
             if INCLUDED_STATE_DIRS.contains(&name.as_str()) {
-                walk_confined_dir(resolved_state, &rel, &archive_rel, false, true, &[], plan)?;
+                walk_confined_dir(resolved_state, &rel, &archive_rel, true, &[], plan)?;
             } else {
                 // Dynamically discover any *.db / *.sqlite files inside non-excluded subdirectories of state/.
                 walk_sqlite_only(resolved_state, &rel, &archive_rel, plan)?;
@@ -467,7 +457,6 @@ fn walk_confined_dir(
     root: &Path,
     rel_dir: &Path,
     archive_prefix: &Path,
-    prune_git_checkouts: bool,
     discover_sqlite: bool,
     excluded_top_dirs: &[&str],
     plan: &mut SnapshotPlan,
@@ -503,18 +492,7 @@ fn walk_confined_dir(
         }
         let child_archive = archive_prefix.join(&name);
         if meta.is_dir() {
-            if prune_git_checkouts && dir_contains_dot_git(&confined)? {
-                continue;
-            }
-            walk_confined_dir(
-                root,
-                &child_rel,
-                &child_archive,
-                prune_git_checkouts,
-                discover_sqlite,
-                &[],
-                plan,
-            )?;
+            walk_confined_dir(root, &child_rel, &child_archive, discover_sqlite, &[], plan)?;
         } else if meta.is_file() {
             if discover_sqlite && is_sqlite_filename(&name) {
                 let total_bytes = db_size_with_wal(&confined, meta.len())?;
@@ -525,18 +503,6 @@ fn walk_confined_dir(
         }
     }
     Ok(())
-}
-
-fn dir_contains_dot_git(dir: &Path) -> Result<bool, BackupError> {
-    let dot_git = dir.join(".git");
-    match std::fs::symlink_metadata(&dot_git) {
-        Ok(_) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(BackupError::Io {
-            path: dot_git,
-            source,
-        }),
-    }
 }
 
 #[cfg(test)]
@@ -551,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_includes_irreplaceable_scope_and_excludes_regenerable_and_git_checkouts() {
+    fn collect_includes_irreplaceable_state_and_excludes_regenerable_files() {
         let (_dir, home) = make_home();
         std::fs::write(home.global_config(), "schema_version: 8\n").unwrap();
         std::fs::write(home.agents_file(), "schema_version: 4\n").unwrap();
@@ -585,12 +551,6 @@ mod tests {
         std::fs::write(home.root().join("cache/git/cached.md"), b"cache").unwrap();
         std::fs::create_dir_all(home.root().join("docs/general")).unwrap();
         std::fs::write(home.root().join("docs/general/a.md"), b"doc").unwrap();
-        // Research notes under git/ beside a raw .git checkout
-        std::fs::create_dir_all(home.git_dir().join("raw-repo/.git")).unwrap();
-        std::fs::write(home.git_dir().join("raw-repo/README.md"), b"checkout").unwrap();
-        std::fs::write(home.git_dir().join("index.md"), b"notes").unwrap();
-        std::fs::create_dir_all(home.root().join("explore")).unwrap();
-        std::fs::write(home.root().join("explore/report.md"), b"explore").unwrap();
         // Company home with legacy instrukt.yaml, secrets, .instrukt/schemas, and DB
         let acme = ProjectSlug::parse("acme").unwrap();
         let acme_dir = home.company_dir(&acme);
@@ -634,8 +594,6 @@ mod tests {
             "D:state/custom.sqlite",
             "F:state/known-issues/proj.json",
             "F:state/company-generation/acme.json",
-            "F:git/index.md",
-            "F:explore/report.md",
             "F:companies/acme/company.yaml",
             "F:companies/acme/secrets.env",
             "D:companies/acme/.instrukt/knowledge-proposals.db",
@@ -653,7 +611,6 @@ mod tests {
             "publication/p.json",
             "cache/git",
             "docs/general",
-            "raw-repo",
             "proj.lock",
             "instrukt.db-wal",
             "tracked.md",
