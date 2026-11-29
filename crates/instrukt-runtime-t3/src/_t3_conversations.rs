@@ -3,18 +3,20 @@
 //! Zero live operational paths call into this module.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use instrukt_core::config::Env;
 use instrukt_core::home::Home;
-use instrukt_core::ids::SessionId;
+use instrukt_core::ids::{InputId, RunId, SessionId};
 use instrukt_core::state_db::rusqlite::{
     Connection, OpenFlags, OptionalExtension, params, types::ValueRef,
 };
 use instrukt_runtime::cold_text::{
-    ColdTextNotifications, ColdTextSource, ConversationOwnRecord, ConversationText, MessageText,
-    Role, SourceError, SourcePosition, TextChanges,
+    Authorship, ColdTextNotifications, ColdTextSource, CompleteDialogue, ConversationOwnRecord,
+    ConversationText, DialogueRevision, MessageProvenance, MessageText, Role, SourceError,
+    SourceIncarnation, SourcePosition, TextChanges,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -430,15 +432,17 @@ struct Position {
     #[serde(default)]
     observed: BTreeSet<String>,
     after: Option<String>,
+    incarnation: Option<SourceIncarnation>,
 }
 
 impl Default for Position {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             loaded: BTreeMap::new(),
             observed: BTreeSet::new(),
             after: None,
+            incarnation: None,
         }
     }
 }
@@ -447,7 +451,8 @@ fn migrate_position(position: Option<&SourcePosition>) -> Result<Position, Sourc
     match position {
         None => Ok(Position::default()),
         Some(p) if p.value()["version"] == 1 => Ok(Position::default()),
-        Some(p) if p.value()["version"] == 2 => Ok(serde_json::from_value(p.value().clone())?),
+        Some(p) if p.value()["version"] == 2 => Ok(Position::default()),
+        Some(p) if p.value()["version"] == 3 => Ok(serde_json::from_value(p.value().clone())?),
         _ => Err(source_error("unknown source-position version")),
     }
 }
@@ -662,7 +667,8 @@ fn text(
                 });
             }
             Projection::Messages => {
-                if reports_background_command(&row.payload) {
+                let provenance = provenance(&row.payload)?;
+                if provenance.authorship == Authorship::Operational {
                     continue;
                 }
                 let updated_at = Some(row_time(&row)?);
@@ -672,7 +678,8 @@ fn text(
                 without_captured_context(&mut native);
                 messages.push(
                     MessageText::from_record(row.native_id, role, created_at, updated_at, native)
-                        .ok_or_else(|| source_error("invalid message shape"))?,
+                        .ok_or_else(|| source_error("invalid message shape"))?
+                        .with_provenance(provenance),
                 );
             }
         }
@@ -682,6 +689,88 @@ fn text(
         record,
         messages,
     ))
+}
+
+fn provenance(message: &Value) -> Result<MessageProvenance, SourceError> {
+    let role = message_role(message)?;
+    let operational = role == Role::System
+        || [
+            "notification",
+            "senderThreadId",
+            "linkedSender",
+            "delegatedCompletion",
+            "idleCompaction",
+        ]
+        .iter()
+        .any(|field| !message[*field].is_null())
+        || message["workflowScript"] == true;
+    let authorship = if operational {
+        Authorship::Operational
+    } else {
+        match (
+            role,
+            message["createdBy"].as_str(),
+            message["creationSource"].as_str(),
+        ) {
+            (Role::User, Some("user"), Some("web" | "mobile")) => Authorship::DirectHuman,
+            (
+                Role::User,
+                Some("user" | "agent" | "system"),
+                Some("mcp" | "provider" | "server"),
+            )
+            | (Role::User, Some("agent" | "system"), Some("web" | "mobile")) => {
+                Authorship::Automation
+            }
+            (Role::Assistant, Some("agent"), Some("provider" | "server" | "mcp")) => {
+                Authorship::Agent
+            }
+            _ => Authorship::Unknown,
+        }
+    };
+    let input = if role == Role::User {
+        Some(
+            InputId::parse(
+                message["id"]
+                    .as_str()
+                    .ok_or_else(|| source_error("missing input identity"))?,
+            )
+            .map_err(|_| source_error("invalid input identity"))?,
+        )
+    } else {
+        None
+    };
+    let run = message
+        .get("runId")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            RunId::parse(
+                value
+                    .as_str()
+                    .ok_or_else(|| source_error("invalid run identity"))?,
+            )
+            .map_err(|_| source_error("invalid run identity"))
+        })
+        .transpose()?;
+    Ok(MessageProvenance {
+        authorship,
+        input,
+        run,
+    })
+}
+
+fn incarnation(path: &Path) -> Result<SourceIncarnation, SourceError> {
+    let metadata = std::fs::metadata(path).map_err(|source| SourceError::Io {
+        path: path.into(),
+        source,
+    })?;
+    let created = metadata.created().map_err(|source| SourceError::Io {
+        path: path.into(),
+        source,
+    })?;
+    let reference = format!("{}:{}:{created:?}", metadata.dev(), metadata.ino());
+    Ok(SourceIncarnation::new(instrukt_runtime::reference(
+        reference.as_bytes(),
+    )))
 }
 
 enum Step {
@@ -761,11 +850,28 @@ impl T3Conversations {
             let snapshot = db.transaction()?;
             rows(&snapshot, &thread, TEXT)?
         };
-        if !streaming {
+        let conversation_text = text(&thread, finished)?;
+        let conversation_text = if !streaming {
+            let incarnation = state
+                .incarnation
+                .clone()
+                .ok_or_else(|| source_error("missing source incarnation"))?;
+            let complete = CompleteDialogue {
+                incarnation,
+                conversation: conversation(&thread)?,
+                revision: DialogueRevision::new(instrukt_runtime::reference(&serde_json::to_vec(
+                    &fingerprint,
+                )?)),
+            };
             state.loaded.insert(thread.clone(), fingerprint);
-        }
+            conversation_text
+                .map(|text| text.with_complete(complete))
+                .transpose()?
+        } else {
+            conversation_text
+        };
         let changes = TextChanges {
-            conversations: text(&thread, finished)?.into_iter().collect(),
+            conversations: conversation_text.into_iter().collect(),
             position: SourcePosition::new(serde_json::to_value(state)?),
             has_more: true,
         };
@@ -782,8 +888,21 @@ impl ColdTextSource for T3Conversations {
     fn text_since(&self, position: Option<&SourcePosition>) -> Result<TextChanges, SourceError> {
         validate(&self.path, &self.location, TEXT)?;
         let mut state = migrate_position(position)?;
+        let before = incarnation(&self.path)?;
+        if state.incarnation.as_ref() != Some(&before) {
+            state = Position {
+                incarnation: Some(before.clone()),
+                ..Position::default()
+            };
+            *self.pass.borrow_mut() = None;
+        }
         state.observed.extend(state.loaded.keys().cloned());
-        self.texts(position, state)
+        let changes = self.texts(position, state)?;
+        if incarnation(&self.path)? != before {
+            *self.pass.borrow_mut() = None;
+            return Err(source_error("source was replaced during the read"));
+        }
+        Ok(changes)
     }
 
     fn subscribe(&self) -> Result<Box<dyn ColdTextNotifications>, SourceError> {
@@ -798,4 +917,49 @@ pub fn normalize_legacy_history_message(message: &mut serde_json::Value) -> bool
     }
     without_captured_context(message);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use instrukt_runtime::cold_text::Authorship;
+    use serde_json::json;
+
+    use super::provenance;
+
+    #[test]
+    fn a_human_input_carries_its_native_run_correlation() {
+        let observed = provenance(&json!({
+            "id": "input", "role": "user", "createdBy": "user",
+            "creationSource": "web", "runId": "run"
+        }))
+        .unwrap();
+        assert_eq!(observed.authorship, Authorship::DirectHuman);
+        assert_eq!(observed.input.unwrap().as_str(), "input");
+        assert_eq!(observed.run.unwrap().as_str(), "run");
+    }
+
+    #[test]
+    fn native_user_role_alone_never_establishes_a_human_input() {
+        let observed = provenance(&json!({"id": "input", "role": "user"})).unwrap();
+        assert_eq!(observed.authorship, Authorship::Unknown);
+    }
+
+    #[test]
+    fn an_mcp_launch_with_a_native_user_stamp_is_automation() {
+        let observed = provenance(&json!({
+            "id": "input", "role": "user", "createdBy": "user", "creationSource": "mcp"
+        }))
+        .unwrap();
+        assert_eq!(observed.authorship, Authorship::Automation);
+    }
+
+    #[test]
+    fn a_relay_is_operational_even_with_direct_human_creation_fields() {
+        let observed = provenance(&json!({
+            "id": "input", "role": "user", "createdBy": "user", "creationSource": "mobile",
+            "senderThreadId": "sender"
+        }))
+        .unwrap();
+        assert_eq!(observed.authorship, Authorship::Operational);
+    }
 }

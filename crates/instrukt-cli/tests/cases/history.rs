@@ -755,9 +755,9 @@ fn a_delivered_timestamp_position_migrates_to_complete_conversation_detection() 
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
+// Required old-shape fixture for the runtime-owned cold-source position migration.
 #[test]
-fn a_baseline_v2_position_preserves_loaded_observations_when_adding_the_current_field() {
+fn an_earlier_position_replays_current_dialogue_without_losing_retained_history() {
     let env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
     source.thread("retired", None, None, "2026-11-08T10:00:00.000Z");
@@ -787,20 +787,9 @@ fn a_baseline_v2_position_preserves_loaded_observations_when_adding_the_current_
         .run(env.home(), ["history", "extract", "--json"])
         .success();
     let result: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(result["loaded"], 0);
-    assert_eq!(result["position"]["loaded"], old["loaded"]);
-    let current: String = db
-        .query_row(
-            "SELECT position_json FROM history_source_positions",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&current).unwrap(),
-        result["position"]
-    );
-    insta::assert_json_snapshot!("upgraded-baseline-v2-position", result["position"]);
+    // Pre-incarnation progress cannot establish capture for the current source generation.
+    assert!(result["loaded"].as_u64().unwrap() > 0);
+    assert_eq!(extracted(&env), 0);
     assert_eq!(
         search(&env, "jewels")["matches"].as_array().unwrap().len(),
         3
