@@ -100,7 +100,8 @@ Excluded unconditionally from every snapshot:
   `state/index.yaml`, `state/publication/`);
 - regenerable and ephemeral state (`state/blueprint/`, `state/configuration/`,
   `state/installation/`, `state/hook-runs/`, `state/redis/`,
-  `state/consumer-locks/`, `state/runner-hosts.json`, `state/backup-state.json`,
+  `state/consumer-locks/`, `state/company-turn-status/`,
+  `state/runner-hosts.json`, `state/backup-state.json`,
   `state/backup-staleness-notified.json`, `state/.backup-staging-*`,
   `state/.backup-restore-staging-*`, `state/.backup-restore-rollback-*`,
   `locks/`, all `*.lock` files, and `companies/<name>/.instrukt/schemas/`);
