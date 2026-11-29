@@ -179,4 +179,4 @@ Then removal is refused
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](../configuration/roles-and-capabilities.md)
 - [project/instrukt/spec/feature/runner/home-backup](../runner/home-backup.md)
 - [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md)
-- [general/spec/scratchpad-workspaces](../../../../general/spec/scratchpad-workspaces.md)
+- [general/spec/living-workspaces](../../../../general/spec/living-workspaces.md)
