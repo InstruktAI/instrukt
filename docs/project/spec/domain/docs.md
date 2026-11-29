@@ -401,6 +401,7 @@ This context emits no events.
 
 ## Context map position
 
+<!-- planned-change:domain-skill-publication -->
 - **Publication** — customer / supplier. Publication supplies the home's
   published files, global index and published commit, and whether a
   repository's `docs/index.yaml` is its company index. Docs supplies
@@ -408,6 +409,14 @@ This context emits no events.
   closures and the listing-line shape it renders agent files from. Project
   bodies come from `~/.instrukt/docs/project/<slug>/…`; validation reads the
   invoking working tree.
+<!-- change:domain-skill-publication -->
+- **Publication** — customer / supplier. Publication supplies the home's
+  published files, global index and published commit. Docs supplies
+  publication with snippet identity, validation, the position index model,
+  closures and the listing-line shape it renders agent files from. Project
+  bodies come from `~/.instrukt/docs/project/<slug>/…`; validation reads the
+  invoking working tree.
+<!-- /planned-change:domain-skill-publication -->
 - **Configuration** — customer / supplier. Configuration supplies the
   project's slug and resolves `@config` paths in-process through its `get`.
 - **Repository** — no direct relationship; repository triggers publication,
