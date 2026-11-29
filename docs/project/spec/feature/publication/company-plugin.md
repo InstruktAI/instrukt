@@ -23,7 +23,7 @@ its rendering changes.
 <!-- planned:unify-company-docs-to-taxonomy -->
 ### Authored company base
 
-This is a read-only source supply for company publication consumers, separate
+This is a read-only source supply for CI company-skill publication, separate
 from the runtime rendering operations below. Its embedded source interface,
 complete optional asset inventory and authored metadata home are defined by
 `project/instrukt/spec/domain/publication`.
@@ -40,7 +40,8 @@ project spec selects another body.
 | `company-base/procedure/maintain-knowledge` | procedure | `listed`, on demand |
 | `company-base/spec/authoring-format` | spec | Required read of maintain-knowledge, no separate index entry |
 
-The index marks only the expanded closures as baseline knowledge. The
+Within that company skill, the index marks only the expanded closures as
+baseline knowledge. The
 maintenance procedure's activation cue names adding, correcting or retiring
 company knowledge. Its listed line makes that work discoverable; carrying it
 and its authoring-format
@@ -87,9 +88,11 @@ The base's company-specific content is partitioned as follows:
   `general/procedure/doc-snippet-authoring`; these platform citations are not
   dependencies to copy into the published instructions.
 
-The base index declares `skill: false` under the ordinary domain-index
+Ordinary source admission follows `project/instrukt/spec/domain/publication`;
+the base is absent from normal publication and normal baselines. The base
+index declares `skill: false` under the ordinary domain-index
 field contract (`project/instrukt/spec/feature/docs/position-index`). The base
-is not independently offered as a skill. That source selection does not
+is not independently offered as a skill. That export selection does not
 disable the mandatory company/base composition owned by the publication
 consumer.
 

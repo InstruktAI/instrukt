@@ -27,11 +27,22 @@ depending on its wording. The release-supplied company base follows
 
 ### A docs repository
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 - A docs repository is an adopted project whose committed main holds
   `docs/general/`, one or more `docs/domain/<x>/`, or both. Holding a position
   is what publishes it; no setting declares it. A domain that defines a
   workflow carries it in `docs/domain/<x>/workflow/`
   (`project/instrukt/spec/feature/workflow/workflow-definition`).
+<!-- change:unify-company-docs-to-taxonomy -->
+- A docs repository is an adopted project whose committed main holds
+  ordinary documentation positions: `docs/general/`, one or more
+  `docs/domain/<x>/`, or both. Publication's source admission decides which
+  positions enter ordinary publication
+  (`project/instrukt/spec/domain/publication`, Company-only source admission).
+  No setting declares those ordinary positions. A domain that defines a
+  workflow carries it in `docs/domain/<x>/workflow/`
+  (`project/instrukt/spec/feature/workflow/workflow-definition`).
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 - A domain is a body of knowledge one publisher is the authority on,
   published as one unit — its own schema, its own index, optionally its own
   workflow — named after what it is about, never after a category it belongs
@@ -112,6 +123,7 @@ publishes it on the developer's computer.
 
 ## Use cases
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 ### UC-DOR1: A developer gives their computer its doctrine
 
 ```gherkin
@@ -121,6 +133,19 @@ Then its doctrine is published on their computer
 And every supported agent on the computer starts with the always-on doctrine and a line for each domain
 And agents in the developer's other projects read that doctrine
 ```
+<!-- change:unify-company-docs-to-taxonomy -->
+### UC-DOR1: A developer gives their computer its doctrine
+
+```gherkin
+Given a developer has instrukt and a docs repository holding always-on doctrine and doctrine domains
+And the repository also holds company-only release knowledge for separate company-skill publication
+When they clone that docs repository and adopt it
+Then its doctrine is published on their computer
+And every supported agent on the computer starts with the always-on doctrine and a line for each published domain
+And the company-only release knowledge is absent from ordinary publication and agent instructions
+And agents in the developer's other projects read that doctrine
+```
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 ### UC-DOR2: A developer brings their own doctrine
 

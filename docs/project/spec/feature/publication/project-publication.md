@@ -35,11 +35,21 @@ everything a forced one did.
   it stands in the project's primary worktree. Invoked from a linked worktree,
   sync publishes the same canonical main. Uncommitted and unmerged changes are
   never published.
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 - **Which positions.** What the committed tree holds decides what the project
   publishes: `docs/general/` when it exists, and each directory
   `docs/domain/<x>/`, published as domain `<x>`. No setting declares them.
   `docs/project/` is published under `~/.instrukt/docs/project/<slug>/…`,
   where its ids remain `project/<slug>/…`.
+<!-- change:unify-company-docs-to-taxonomy -->
+- **Which positions.** The admitted ordinary source inventory decides what
+  the project publishes: `docs/general/`, its ordinary domain positions and
+  `docs/project/`. Company-only source admission is defined by
+  `project/instrukt/spec/domain/publication`. No setting declares the ordinary
+  positions. Project documentation is published under
+  `~/.instrukt/docs/project/<slug>/…`, where its ids remain
+  `project/<slug>/…`.
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
 - **Configuration first.** Before publishing, sync brings both configuration
   layers to the current schema version before any refusal or publication
   (`project/instrukt/spec/domain/configuration`).

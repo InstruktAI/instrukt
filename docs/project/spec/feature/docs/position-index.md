@@ -25,15 +25,15 @@ states what an index may say and what validation reports about it.
 <!-- planned-change:unify-company-docs-to-taxonomy -->
 | Position | Allowed keys |
 | --- | --- |
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed` |
-| `docs/project/index.yaml` | `expanded`, `listed` |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 <!-- change:unify-company-docs-to-taxonomy -->
 | Position | Allowed keys |
 | --- | --- |
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `skill` |
-| `docs/project/index.yaml` | `expanded`, `listed` |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 <!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 <!-- planned:unify-company-docs-to-taxonomy -->
@@ -58,6 +58,10 @@ mandatory company/base composition belong to
   surrounding whitespace is invalid. Names are accepted independently of
   installed or configured providers and native instruction-loading support. Those snippets are rendered into that
   runtime's global file only, after everything else.
+- **`compression`** — an optional setting selecting which sources of this
+  position carry compressed units, taking a value from publication's
+  compression-scope vocabulary
+  (`project/instrukt/spec/feature/publication/compressed-units`).
 
 Every index names only snippets of its own position, `general`'s `expanded`,
 `listed` and `agents` included: references between positions run upward only
@@ -89,7 +93,7 @@ names the `index.yaml`, the key and the offending value.
 | A finding when |
 | --- |
 | a key the position does not allow appears, `agents` outside `docs/general/index.yaml` among them |
-| a value has the wrong shape: `expanded`, `listed` or an `agents` entry that is not a list of ids, a `description` that is not one non-empty line |
+| a value has the wrong shape: `expanded`, `listed` or an `agents` entry that is not a list of ids, a `description` that is not one non-empty line, or a compression scope outside publication's compression-scope vocabulary (`project/instrukt/spec/feature/publication/compressed-units`) |
 | a domain's `index.yaml` has no `description` (the line the global agent files show for the domain) |
 | an id names no snippet, or names a pending snippet |
 | an index names an id of another position, `general`'s among them |
@@ -113,7 +117,7 @@ A notice is reported with its file and code and never fails the run.
 ```gherkin
 Given a developer has written the index of a position they publish
 When they validate the project's documentation
-Then every key the position does not allow, every id that names no delivered snippet, and every malformed provider name is reported with the index and the offending value
+Then every key the position does not allow, every id that names no delivered snippet, every malformed provider name, and every unrecognized compression scope is reported with the index and the offending value
 And an id of another position is reported, whichever position's index names it, `general`'s included
 And a domain's index without a description is reported
 And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it

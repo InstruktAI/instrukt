@@ -67,17 +67,17 @@ Each position carries at most one `index.yaml`, at its root. It selects what
 the position's rendering carries; depth below that comes from required reads.
 
 <!-- planned-change:unify-company-docs-to-taxonomy -->
-| Position                     | Allowed keys                        |
-| ---------------------------- | ----------------------------------- |
-| `docs/general/index.yaml`    | `expanded`, `listed`, `agents`      |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed` |
-| `docs/project/index.yaml`    | `expanded`, `listed`                |
+| Position | Allowed keys |
+| --- | --- |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 <!-- change:unify-company-docs-to-taxonomy -->
 | Position | Allowed keys |
 | --- | --- |
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `skill` |
-| `docs/project/index.yaml` | `expanded`, `listed` |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 <!-- /planned-change:unify-company-docs-to-taxonomy -->
 
 - `expanded` — snippet ids rendered in full, each with its closure: its
@@ -93,6 +93,10 @@ the position's rendering carries; depth below that comes from required reads.
 - Every position's index, `general`'s included, names only snippets of its
   own position: always-on content is `general`'s own, and a domain is reached
   through its `description` line (`general/policy/referencing-doc-snippets`).
+
+`compression` is the position's optional ordered compression scope, defined
+under Allowed values below. It selects only sources belonging to this
+position, independently of workspace configuration.
 
 `instrukt docs validate`, and the sync that publishes the position, report as
 findings a key the position does not allow (`agents` outside
@@ -276,19 +280,23 @@ It never decides who may read a snippet (`general/policy/artifact-scope`).
 
 - **In-body marker grammar.** The `planned`, `planned-change`, and `change` markers are **whole-line**: each occupies its own line, with only whitespace before its opening `<!--` and after its closing `-->`. Markers **never nest** — an in-body block holds only plain content between its own markers, never another `planned`/`planned-change` block, and two carriers never overlap. Marker validation rejects inline (mid-prose) and nested markers as malformed, so every accepted marker is one the delivery fold can resolve.
 
-`docs/_compressed/` is no position. It holds the repository's compressed
-units: one for each source an entrypoint rendering holds in full, at the
-source's path relative to `docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
-`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`, and a company
-document's own path below it). A unit's frontmatter carries exactly two
-keys: `source_sha256`, the digest `instrukt docs units` names for its source,
-and `model`, the model that wrote it. Its body is written in the
-compressed-unit notation (`general/spec/agent-shorthand`). Validation skips
-the folder, as it skips every folder whose name begins with an underscore,
-and no index names a unit; a folder named `_compressed` inside a position is
-refused at sync. Units are written and renewed under
-`general/procedure/compressed-unit-authoring`; publication decides their
-currency and checks their structure.
+`docs/_compressed/` is no position. It holds one compressed unit per source
+selected by the source's own position scope, at the source's path relative to
+`docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
+`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`). The legacy
+company adapter selects expanded company documents and their required reads
+without a compression setting on `docs/index.yaml`, retaining each document's
+own path below the units folder.
+
+A unit's frontmatter carries exactly `source_sha256`, the digest
+`instrukt docs units` names for its source, and `model`, its authoring model.
+Its body follows `general/spec/agent-shorthand`. No index names a unit;
+snippet validation skips this folder, and sync refuses a reserved `_compressed`
+folder inside a position. A domain without `index.yaml` selects no sources for
+compression. A unit whose source no longer exists or is outside its owning
+position's scope is orphaned and never substituted. Unit authoring and review
+follow `general/procedure/compressed-unit-authoring`; publication decides
+currency, findings and per-source fallback.
 
 The default index view lists the published snippets and the project snippets of the project the caller stands in; a reader reaches another project's by naming that project or a snippet's `project/<slug>/` identity.
 
@@ -321,6 +329,11 @@ do not accumulate by default.
 - `agents` keys in `docs/general/index.yaml`: open provider names, in the
   syntax validation enforces, independent of configured providers or
   established native loaders.
+- `compression`: `off` < `baseline` < `listed` < `everything`, default
+  `baseline`. `off` selects none; `baseline` selects `expanded` (and `agents`
+  for `general`) with transitive required reads within that position;
+  `listed` adds its delivered `listed` snippets; `everything` selects all
+  delivered snippets of that position.
 - `visibility`: public, internal. Default: `internal`.
 
 ## Known caveats
