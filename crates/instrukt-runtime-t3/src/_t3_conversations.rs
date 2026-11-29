@@ -18,6 +18,7 @@ use instrukt_runtime::cold_text::{
     ConversationText, DialogueRevision, MessageProvenance, MessageText, Role, SourceError,
     SourceIncarnation, SourcePosition, TextChanges,
 };
+use instrukt_runtime::purge::ConversationProvenance;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -150,7 +151,7 @@ pub(crate) fn retention_rows(
         .collect())
 }
 
-fn opened_at(payload: &Value) -> Result<Option<jiff::Timestamp>, ()> {
+pub(crate) fn opened_at(payload: &Value) -> Result<Option<jiff::Timestamp>, ()> {
     let opens = &payload["opens"];
     if opens.is_null() {
         return Ok(None);
@@ -261,7 +262,7 @@ pub(crate) fn archived(home: &Home, env: &Env, thread: &str) -> Result<bool, Sou
         .unwrap_or(false))
 }
 
-fn open(path: &Path) -> Result<Connection, SourceError> {
+pub(crate) fn open(path: &Path) -> Result<Connection, SourceError> {
     if !path.is_absolute() {
         return Err(source_error("database path must be absolute"));
     }
@@ -758,7 +759,7 @@ fn provenance(message: &Value) -> Result<MessageProvenance, SourceError> {
     })
 }
 
-fn incarnation(path: &Path) -> Result<SourceIncarnation, SourceError> {
+pub(crate) fn incarnation(path: &Path) -> Result<SourceIncarnation, SourceError> {
     let metadata = std::fs::metadata(path).map_err(|source| SourceError::Io {
         path: path.into(),
         source,
@@ -908,15 +909,68 @@ impl ColdTextSource for T3Conversations {
     fn subscribe(&self) -> Result<Box<dyn ColdTextNotifications>, SourceError> {
         crate::_t3_notifications::subscribe(&self.path)
     }
+
+    fn legacy_provenance(&self, record: &Value) -> Result<MessageProvenance, SourceError> {
+        provenance(record)
+    }
 }
 
-/// Normalize a legacy history record, omitting background command reports.
+/// Normalize retained native message records, omitting operational deliveries.
 pub fn normalize_legacy_history_message(message: &mut serde_json::Value) -> bool {
-    if reports_background_command(message) {
+    if reports_background_command(message)
+        || provenance(message).is_ok_and(|observed| observed.authorship == Authorship::Operational)
+    {
         return false;
     }
     without_captured_context(message);
     true
+}
+
+pub(crate) fn purge_dialogue(
+    db: &Connection,
+    thread: &str,
+    incarnation: &SourceIncarnation,
+) -> Result<(Option<CompleteDialogue>, ConversationProvenance), SourceError> {
+    let read = rows(db, thread, TEXT)?;
+    let mut human = false;
+    let mut known = true;
+    let mut saw_input = false;
+    let mut imported = false;
+    for (projection, row) in &read.finished {
+        match projection {
+            Projection::Threads => imported = row.payload["historyOrigin"] == "v1_import",
+            Projection::Messages => {
+                let observed = provenance(&row.payload)?;
+                human |= observed.authorship == Authorship::DirectHuman;
+                saw_input |= observed.input.is_some();
+                known &= observed.authorship != Authorship::Unknown;
+            }
+        }
+    }
+    let provenance = if human {
+        ConversationProvenance::HumanParticipation
+    } else if known && saw_input && !imported {
+        ConversationProvenance::AutomationOnly
+    } else {
+        ConversationProvenance::Unknown
+    };
+    let complete = if !read.streaming
+        && read
+            .finished
+            .iter()
+            .any(|(projection, _)| *projection == Projection::Threads)
+    {
+        Some(CompleteDialogue {
+            incarnation: incarnation.clone(),
+            conversation: conversation(thread)?,
+            revision: DialogueRevision::new(instrukt_runtime::reference(&serde_json::to_vec(
+                &read.fingerprint,
+            )?)),
+        })
+    } else {
+        None
+    };
+    Ok((complete, provenance))
 }
 
 #[cfg(test)]

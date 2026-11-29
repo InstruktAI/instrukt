@@ -331,6 +331,7 @@ pub enum Capability {
     AssignmentEvidence,
     ConfiguredRuntimes,
     Archive,
+    Purge,
 }
 
 impl fmt::Display for Capability {
@@ -346,6 +347,7 @@ impl fmt::Display for Capability {
             Self::AssignmentEvidence => "assignment evidence recovery",
             Self::ConfiguredRuntimes => "configured agent runtimes",
             Self::Archive => "thread archiving",
+            Self::Purge => "guarded thread content purge",
         })
     }
 }

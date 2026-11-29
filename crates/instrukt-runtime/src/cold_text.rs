@@ -251,4 +251,8 @@ pub trait ColdTextSource: Send {
     fn identity(&self) -> &str;
     fn text_since(&self, position: Option<&SourcePosition>) -> Result<TextChanges, SourceError>;
     fn subscribe(&self) -> Result<Box<dyn ColdTextNotifications>, SourceError>;
+    /// Translates retained native records without reading the source store.
+    fn legacy_provenance(&self, _record: &Value) -> Result<MessageProvenance, SourceError> {
+        Ok(MessageProvenance::default())
+    }
 }

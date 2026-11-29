@@ -6,6 +6,7 @@ mod _lifecycle;
 mod _registry;
 mod _types;
 pub mod cold_text;
+pub mod purge;
 
 pub use _adapter::{Archive, Readiness, RuntimeAdapter};
 pub use _diagnostics::{NativeCause, NativeDiagnostic, diagnose, reference};
