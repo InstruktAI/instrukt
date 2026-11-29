@@ -51,6 +51,7 @@ Each feature use case is realized by exactly one named test checking its
 complete situation and outcomes (`sdlc/policy/testing`, rule 8).
 
 
+<!-- planned-change:unify-company-docs-to-taxonomy -->
 - This repository's pre-commit check runs what the content of the commit
   needs, without services. `.pre-commit-config.yaml` assigns each check the
   pattern of the files it applies to, and a check runs when the commit adds,
@@ -69,6 +70,32 @@ complete situation and outcomes (`sdlc/policy/testing`, rule 8).
   `instrukt-todos` unit tests run against. No commit runs the functional
   tests. These are project tooling, not quality hooks installed by instrukt in
   adopting repositories.
+<!-- change:unify-company-docs-to-taxonomy -->
+- This repository's pre-commit check runs what the content of the commit
+  needs, without services. `.pre-commit-config.yaml` assigns each check the
+  pattern of the files it applies to, and a check runs when the commit adds,
+  changes, renames or deletes a file its pattern matches: the document
+  validation for documents, shellcheck for shell scripts and hook files, the
+  lint and the type check for Python scripts, the configuration validation
+  for `instrukt.yaml`, the size and suppression ratchet for Rust, Python and
+  shell files and its baseline
+  (`project/instrukt/policy/size-and-suppression-ratchet`), and fmt, clippy
+  and the colocated unit tests for
+  everything a crate is built from and everything its unit tests read: its
+  sources and manifests, the files compiled into the program, the unit tests'
+  snapshots, and the inputs that live outside the crates' folders: the
+  shared test support under `tests/support/`, which is compiled into unit
+  tests, and the workflow flavor under `docs/domain/sdlc/workflow/`, which the
+  `instrukt-todos` unit tests run against, and the release-authored source
+  assets consumed by `instrukt-core` under
+  `project/instrukt/spec/domain/publication` and
+  `project/instrukt/spec/domain/configuration`. The Rust check patterns and
+  `scripts/rust-crates.py` reader map include those source assets; the CI
+  classification includes them as Rust inputs too. No commit runs the functional
+  tests. These are project tooling, not quality hooks installed by instrukt in
+  adopting repositories.
+<!-- /planned-change:unify-company-docs-to-taxonomy -->
+
 - A commit's checks take under ten seconds once what the commit changed is
   built. The budget counts running the validators, the linter and the unit
   tests; it does not count the compiler rebuilding changed crates. That

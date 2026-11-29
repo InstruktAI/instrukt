@@ -444,9 +444,15 @@ Compressed units extend each part of that boundary:
   without an instrukt checkout, a published home, network access or a mutable
   on-disk extraction. No separate source-version store or publication claim
   is created for this release value.
-- **Failures:** missing, unreadable or structurally invalid source/index or
-  usage metadata is a source-loading error naming its canonical source;
-  the consumer receives no partial base and no instructional fallback.
+- **Admission:** the compiler's complete canonical-file inventory and ordinary
+  documentation validation at build and CI admit the immutable release
+  assets. The source interface accepts no caller-supplied corpus and performs
+  no full per-query documentation validation or home extraction.
+- **Failures:** missing or unreadable required assets, or a failure of the
+  ordinary typed index/schema or usage-metadata decoding needed to construct
+  the source value, is an error naming its canonical source. The consumer
+  receives no partial base and no instructional fallback. Final declared-body
+  and reference admission remain the publication consumer's contract.
 
 ##### Authored company usage metadata
 
