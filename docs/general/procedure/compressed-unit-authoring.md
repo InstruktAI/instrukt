@@ -12,12 +12,11 @@ visibility: 'public'
 
 ## Goal
 
-Give each source that needs one a current compressed unit: a dense
-counterpart an entrypoint rendering holds in the source's place while the
-source is unchanged, keeping every behavioral invariant of its source in the
-compressed-unit notation (`general/spec/agent-shorthand`), so agents receive
-the whole selection within their runtime's instruction-size limit and reach
-the full prose by the source's name.
+Give each in-scope source a current, lossless compressed unit in the notation
+of `general/spec/agent-shorthand`, independently reviewed against its prose.
+Position scope and unit placement follow `general/spec/snippet-authoring-schema`;
+the source stays authoritative prose. Fidelity governs compression, with no
+byte target (`general/principle/communication-compression`).
 
 ## Preconditions
 
@@ -58,13 +57,12 @@ the full prose by the source's name.
 
 4. **Extract the rules, then deduplicate them flat.** List every behavioral
    invariant the source states: each obligation, prohibition, permission,
-   condition, exception, scope limit, threshold, owner and order. A rule, its
-   implication, its rationale and its enforcement are often one rule stated
-   several times: merge each such group into one rule line carrying its
-   reason once. Keep one flat list in source order, with a heading only where
-   the source has parts a reader must tell apart, such as a procedure's
-   ordered steps. Flat, deduplicated rules typically reach a sixth to a fifth
-   of the source's length; a section-by-section paraphrase stays near it.
+   condition, exception, scope limit, threshold, owner and order. Merge repeated
+   statements of one rule into one line retaining its one-clause reason. Keep
+   source order, headings only for distinctions the reader needs, and ordered
+   steps numbered. Preserve every invariant without a byte or compression-ratio
+   target; a runtime cap never warrants dropping or weakening one
+   (`general/principle/communication-compression`).
 
 5. **Write the unit in the notation.** Write every line as
    `general/spec/agent-shorthand` (Compressed-unit notation) defines it, the
@@ -116,10 +114,14 @@ the full prose by the source's name.
    identifier of the model writing the unit
    (`general/spec/snippet-authoring-schema`).
 
-7. **Check it against its source yourself.** Read the unit beside the source
-   rule by rule: every invariant of the source has a line, and no line says
-   what the source does not. instrukt checks a unit's structure and never its
-   meaning (`general/principle/intelligence-boundaries`).
+7. **Check fidelity independently.** First read the unit beside its prose
+   source yourself, rule by rule. Then have a reviewer independent of its author
+   compare that same pair: every invariant is retained and no rule is added.
+   The reviewer returns concrete fidelity findings to the author; the author
+   repairs them and returns the unit for review until clean, without an
+   artificial retry cap or a discard-to-prose branch. This is review by
+   intelligence, separate from instrukt's mechanical structure checks
+   (`general/principle/intelligence-boundaries`).
 
 8. **Remove each orphaned unit** `instrukt docs units` named.
 
@@ -129,6 +131,12 @@ the full prose by the source's name.
    renderings — the `pre-commit` section renders a root `AGENTS.md` from the
    commit; where no hook runs, run `instrukt docs render` first, and render a
    company's plugin as its maintainers do.
+
+10. **Check runtime budgets after committing lossless units.** Run
+    `instrukt docs budget` separately after the units and their renderings are
+    committed. A cap overrun fails that check without withholding those units.
+    Return the overrun for selection or prose changes; retain the fidelity of
+    the units (`general/principle/communication-compression`).
 
 ## Outputs
 

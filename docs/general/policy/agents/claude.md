@@ -69,7 +69,8 @@ visibility: 'public'
 ### Keep forming thought in conversation
 
 - The urge to turn one newly understood statement into a Git-tracked edit is
-  the signal to keep reasoning in conversation or a scratchpad
+  the signal to keep reasoning in conversation or non-authoritative working
+  material
   (`general/principle/attunement`).
 - When documenting an existing system, report what its defining source
   establishes. An apparent gap stays a gap you report, not one you fill from

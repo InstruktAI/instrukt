@@ -380,6 +380,42 @@ pub(crate) fn inspected(
     Ok(value)
 }
 
+/// A committed project layer inspected without acquiring a Home or writing
+/// its in-memory conversion back to the checkout.
+pub(super) fn inspect_project_bytes(bytes: &[u8]) -> Result<Value, ConfigError> {
+    let path = Path::new(CONFIG_FILE_NAME);
+    std::str::from_utf8(bytes).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+    })?;
+    let raw = parse(path, bytes)?;
+    if _company_document::declares_company(&raw) {
+        return Err(ConfigError::InvalidValue {
+            key: "company".to_owned(),
+            message: "a company settings document is not a project layer".to_owned(),
+        });
+    }
+    if matches!(version(&raw, LayerKind::Project), Version::Unknown) {
+        return Err(ConfigError::UnknownSchema {
+            path: path.to_path_buf(),
+        });
+    }
+    let value = inspected(&Layer::Project(PathBuf::from(".")), path, raw)?;
+    let findings = super::_schema::check(&value, LayerKind::Project)
+        .into_iter()
+        .map(|finding| super::_error::Finding {
+            document: path.to_path_buf(),
+            key: finding.key,
+            kind: finding.kind,
+            message: finding.message,
+        })
+        .collect::<Vec<_>>();
+    if !findings.is_empty() {
+        return Err(ConfigError::Invalid(Findings(findings)));
+    }
+    Ok(value)
+}
+
 /// The current revision of `layer`.
 pub fn revision(home: &Home, layer: &Layer) -> Result<Revision, ConfigError> {
     let persists = persists_conversion(home, layer);

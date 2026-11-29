@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 564
 expression: h.help()
 ---
 Context engineering for coding agents
@@ -13,6 +12,7 @@ Commands:
   agents     Configured profiles and expiring profile/model availability
   config     Read, edit, initialize and validate `instrukt.yaml`
   docs       Validate, list and read documentation snippets
+  workspace  Create, discover and continue scoped living workspaces
   hooks      Install, remove, inspect and run instrukt's git hook sections
   specs      Use-case coverage, reservation and trace
   blueprint  Structural graph queries (blueprint module)
@@ -31,6 +31,6 @@ Options:
 Role: custom-handler · class: focused. Scope comes from assignment
 instrukt:standing:reactions%2Fprocedure%2Frespond@project%3Afork. Object claims, phase and writer
 constraints apply.
-Usual capabilities: role: custom-handler; class: focused; grants: docs-read:any, todo-read:any,
-artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any,
-eval-read:any, events-read:any, installation-read:any
+Usual capabilities: role: custom-handler; class: focused; grants: docs-read:any, workspace-read:any,
+todo-read:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any,
+code-check:any, eval-read:any, events-read:any, installation-read:any

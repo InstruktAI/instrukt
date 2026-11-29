@@ -13,7 +13,7 @@
 //! company's index, which validation leaves alone, is publication's answer
 //! ([`crate::publication::is_company_index`]), asked before the file is read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::Value;
@@ -24,13 +24,14 @@ use super::_position::{AgentCli, GENERAL, INDEX_FILE, Position, PositionIndex};
 use super::DocsError;
 use crate::ids::{DomainName, SnippetId};
 use crate::index::GlobalIndex;
+use crate::publication::CompressionScope;
 
 /// What one position's `index.yaml` may hold.
 fn allowed_keys(position: &Position) -> &'static [&'static str] {
     match position {
-        Position::General => &["expanded", "listed", "agents"],
-        Position::Domain(_) => &["description", "expanded", "listed"],
-        Position::Project => &["expanded", "listed"],
+        Position::General => &["expanded", "listed", "agents", "compression"],
+        Position::Domain(_) => &["description", "expanded", "listed", "compression", "skill"],
+        Position::Project => &["expanded", "listed", "compression"],
     }
 }
 
@@ -146,6 +147,72 @@ pub(super) trait Snippets {
     /// required reads, each bare-domain read standing for that domain's
     /// `expanded` set with its closure.
     fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError>;
+}
+
+/// The existing index admission rules over checkout facts already read by a
+/// caller; no home or filesystem lookup is acquired by this capability.
+pub(crate) fn position_index_findings(
+    corpus: &Corpus,
+    position: &Position,
+    text: &str,
+    indexes: &BTreeMap<DomainName, PositionIndex>,
+) -> Result<Vec<Finding>, DocsError> {
+    let mut snippets = CheckoutSnippets { corpus, indexes };
+    let mut out = Vec::new();
+    Index {
+        corpus,
+        position,
+        path: PathBuf::from(format!("{}/{INDEX_FILE}", position.dir())),
+        out: &mut out,
+    }
+    .check(text, &mut snippets)?;
+    Ok(out)
+}
+
+struct CheckoutSnippets<'a> {
+    corpus: &'a Corpus,
+    indexes: &'a BTreeMap<DomainName, PositionIndex>,
+}
+
+impl Snippets for CheckoutSnippets<'_> {
+    fn pending(&self, id: &SnippetId) -> Option<bool> {
+        self.corpus.snippet(id).map(super::Snippet::is_pending)
+    }
+
+    fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError> {
+        let mut seen = BTreeSet::new();
+        let mut domains = BTreeSet::new();
+        let reads = |id: &SnippetId| {
+            self.corpus
+                .snippet(id)
+                .map(|snippet| {
+                    super::lens_required_reads(
+                        snippet.current().body(),
+                        super::Lens::Current,
+                        self.corpus.project(),
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let mut pending = reads(id);
+        while let Some(read) = pending.pop() {
+            match read.target {
+                Some(super::RefTarget::Snippet(id)) if seen.insert(id.clone()) => {
+                    pending.extend(reads(&id))
+                }
+                Some(super::RefTarget::Domain(domain)) if domains.insert(domain.clone()) => {
+                    if let Some(index) = self.indexes.get(&domain) {
+                        pending.extend(index.expanded().iter().map(|id| super::Reference {
+                            raw: id.as_str().to_owned(),
+                            target: Some(super::RefTarget::Snippet(id.clone())),
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(seen)
+    }
 }
 
 /// The findings of every `index.yaml` in the repository at `repo_root`,
@@ -267,6 +334,17 @@ impl Index<'_, '_> {
                 continue;
             };
             match name {
+                "compression" => {
+                    if value.as_str().and_then(CompressionScope::parse).is_none() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            format!(
+                                "compression: {} is not a compression scope",
+                                shown_value(value)
+                            ),
+                        );
+                    }
+                }
                 "description" => {
                     described = true;
                     let line = value.as_str().map(str::trim).unwrap_or_default();
@@ -279,6 +357,14 @@ impl Index<'_, '_> {
                 }
                 "expanded" => expanded = self.ids("expanded", value, snippets),
                 "listed" => listed = self.ids("listed", value, snippets),
+                "skill" => {
+                    if !value.is_bool() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            "skill: not a boolean".to_owned(),
+                        );
+                    }
+                }
                 _ => self.agents(value, snippets),
             }
         }

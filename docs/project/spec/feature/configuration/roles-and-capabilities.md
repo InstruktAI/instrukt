@@ -136,13 +136,12 @@ among them, is refused it whatever its class, naming the operator's door,
 and nothing is created
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 
-`instrukt docs units` belongs to the Documentation family: it is `docs-read`,
-as the read forms of the renderings are — `docs render --check`,
-`docs render --plugin --check`, `docs plugin --check` and
-`docs plugin --validate`. Its object is the checkout the caller stands in,
-which it reads and never writes; like those read forms, it needs no home,
-publication, configuration layer, database or network, so a fresh clone with
-the binary is enough
+`instrukt docs units` and `instrukt docs budget` belong to the Documentation
+family as `docs-read`, beside the read forms of the renderings: `docs render
+--check`, `docs render --plugin --check`, `docs plugin --check` and `docs plugin
+--validate`. Their object is the checkout the caller stands in. The budget
+check is read-only, repository-local and untraced; its offline input and output
+contract is publication's
 (`project/instrukt/spec/feature/publication/compressed-units`).
 `docs render --plugin`, like `docs render` and `docs plugin`, is `docs-write`.
 
@@ -168,6 +167,24 @@ this computer's installation (a machine-wide object reached only by `any`):
 assignment names a company (a company conversation's among them) is refused
 every `instrukt backup` command whatever its class, naming the operator's door,
 and nothing runs (`project/instrukt/spec/feature/runner/home-backup`,
+`sdlc/policy/security-awareness`).
+
+`instrukt workspace` belongs to the Workspaces family
+(`project/instrukt/spec/feature/workspace/living-workspaces`):
+`instrukt workspace list` and `instrukt workspace show` are `workspace-read`,
+and `instrukt workspace init`, `instrukt workspace update`,
+`instrukt workspace rm`, and `instrukt workspace restore` are
+`workspace-write`. A project-scoped workspace (`project/<slug>/<name>`)
+addresses that project, so `own` reaches the project bound by the caller's
+recorded assignment and `any` reaches any project's workspaces; a global
+workspace (`global/<name>`) is a machine-wide object reached only by `any`
+(being assigned to a project does not own the machine). The shipped `read`
+bundle carries `workspace-read` at `any`, the shipped `worker` bundle carries
+`workspace-write` at `own`, and `all` carries both at `any`. A session whose
+recorded assignment names a company (a company conversation's among them) is
+refused every `instrukt workspace` command whatever its class, naming the
+operator's door, and nothing runs
+(`project/instrukt/spec/feature/configuration/company-homes`,
 `sdlc/policy/security-awareness`).
 
 ### Caller and object resolution
