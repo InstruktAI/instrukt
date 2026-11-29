@@ -864,7 +864,7 @@ pub const RETENTION_FORK: &str = "contract-retention-fork";
 
 /// Management commands create finished provider-free native content, a side
 /// chat and a fork. An unsupported realization keeps the basic live fixture.
-fn retention_fixture(token: &str, project: &str) -> Result<()> {
+fn retention_fixture(token: &str, project: &str, root: &Path) -> Result<()> {
     rpc(
         token,
         "orchestration.dispatchCommand",
@@ -893,7 +893,7 @@ fn retention_fixture(token: &str, project: &str) -> Result<()> {
     ) {
         return Ok(());
     }
-    // A queued, then cancelled input supplies durable native message/run rows
+    // A prepared, then interrupted input supplies durable native message/run rows
     // and a forkable source without entering a provider.
     rpc(
         token,
@@ -906,15 +906,15 @@ fn retention_fixture(token: &str, project: &str) -> Result<()> {
         }),
     )?;
     let run: String = input_database()?.query_row(
-        "SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued'",
+        "SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='preparing'",
         [RETENTION_THREAD], |row| row.get(0),
     )?;
     rpc(
         token,
         "orchestration.dispatchCommand",
         json!({
-            "type":"queued-run.cancel","commandId":"contract-retention-cancel",
-            "threadId":RETENTION_THREAD,"runId":run
+            "type":"run.interrupt","commandId":"contract-retention-interrupt",
+            "threadId":RETENTION_THREAD,"runId":run,"holdQueue":true
         }),
     )?;
     for (id, side) in [(RETENTION_SIDE, true), (RETENTION_FORK, false)] {
@@ -938,6 +938,25 @@ fn retention_fixture(token: &str, project: &str) -> Result<()> {
             }),
         )?;
     }
+    let database = input_database()?;
+    let mut counts = serde_json::Map::new();
+    for table in [
+        "orchestration_v2_projection_messages",
+        "orchestration_v2_projection_runs",
+        "orchestration_v2_projection_turn_items",
+    ] {
+        let count: i64 = database.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE thread_id=?1"),
+            [RETENTION_THREAD],
+            |row| row.get(0),
+        )?;
+        ensure!(count > 0, "native fixture did not populate {table}");
+        counts.insert(table.to_owned(), json!(count));
+    }
+    let file = root.join("release.json");
+    let mut evidence: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    evidence["purge_fixture_rows_before"] = json!(counts);
+    fs::write(file, serde_json::to_vec_pretty(&evidence)?)?;
     Ok(())
 }
 
@@ -1542,7 +1561,7 @@ pub fn real(root: &Path) -> Result<()> {
     );
     let result = observe(id)?;
     let websocket = websocket_dispatch(id)?;
-    retention_fixture(&token.secret, &project)?;
+    retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
     ensure!(
         adapter
