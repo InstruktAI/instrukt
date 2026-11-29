@@ -95,7 +95,7 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     // Replay uses the same captured native identity. Interrupt the next
     // response after native acceptance, then recover it on the next restart.
     c.runtime.flag("die-after-start", true);
-    c.run();
+    c.start_runner();
     c.runner_ended();
     let session = c.session();
     assert_eq!(c.runtime.message_count(&session), 1);
