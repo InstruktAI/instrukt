@@ -282,6 +282,7 @@ todo's worktree and work branch, owned by work; or the declaration of
 regenerable output and its validation, owned by configuration
 (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 
+<!-- planned-change:cold-history-and-thread-purge -->
 The runner also owns thread retention: which finished runtime threads of the
 registered projects on a computer are archived, and when, under the computer's
 retention window. The selected runtime performs each archive through the
@@ -289,6 +290,14 @@ adapter and owns everything else in the thread's lifecycle. It does not own
 whether a todo has reached a terminal outcome, owned by work, or the window's
 admitted value and its validation, owned by configuration
 (`project/instrukt/spec/feature/runner/thread-retention`).
+<!-- change:cold-history-and-thread-purge -->
+The runner owns retention selection and its durable deletion intents through
+`project/instrukt/spec/feature/runner/thread-retention`. It consumes runtime's
+guarded purge contract, work's protected-session answer and company's dialogue
+membership answer. History owns dialogue admission and capture confirmation.
+The pre-deletion behavioral-extraction answer is supplied through the separate
+retention handoff below; retention owns neither its collector nor its stores.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 The runner also owns encrypted home backup and guarded restore for a computer's
 instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
@@ -358,6 +367,138 @@ configuration layers and controlling todos only. `runner.notify` is global-only.
 Project-layer `events.watch: [{remote, ref}]` selects refs checked each tick.
 
 ## Canonical fields
+
+<!-- planned:cold-history-and-thread-purge -->
+### Cold dialogue maintenance
+
+History's core admits dialogue using runtime-owned structured provenance and
+company-owned membership, through the contracts of
+`project/instrukt/spec/domain/runtime` and
+`project/instrukt/spec/domain/company`. It supplies the company membership
+revision with each extraction. Direct human inputs and their agent replies
+are selected by native message/turn identity; automated notifications and
+autonomous exchanges do not become dialogue merely by sharing a qualifying
+thread. Unestablished provenance admits no new automated content and supplies
+no evidence for destructive migration.
+
+The maintenance executor is the sole writer of retained dialogue, source
+positions, capture confirmations and owner-side migrations. A periodic pass
+runs independently of live dispatch, input delivery and notifications; the
+long-lived runner supervises it, and scheduled ticks run bounded due work
+without requiring the long-lived runner. Each batch has a bounded source read,
+released before the local history transaction. Cancellation and budget expiry
+leave committed progress available to the next pass. Cadence and batch limits
+are code-owned maintenance parameters, not per-thread configuration.
+
+Explicit extraction records an idempotent request before a maintenance
+executor acts. Its caller receives completion or failure within its wait, or
+a durable receipt whose outcome can be read afterwards. A command can arrange
+an executor when no long-lived runner exists; it does not become a history
+writer or hold a history lock while waiting. Search, lookup and receipt reads
+are read-only. A store requiring migration or an unfinished legacy move is
+reported with the owner-maintenance door, rather than migrated by its reader.
+This writer separation follows `sdlc/policy/state-storage`; the legacy move's
+work-store steps retain their existing isolated migration contract.
+
+### Capture confirmation
+
+A capture is keyed by home, source incarnation and native conversation. Its
+covered state consists of the runtime's opaque dialogue revision and the
+history selection revision, including the company's membership revision where
+applicable. A revision is not a timestamp or an incremental source cursor.
+Only the transaction committing a complete stable conversation read, its
+selected dialogue and its index can record current durable capture. Partial
+pages, streaming content and pending hydration record no completed revision.
+A changed source or selection revision makes the earlier capture stale.
+
+The capture query is local and read-only and returns current, absent,
+incomplete, stale, disabled or failed with its covered identity and revision.
+It performs no extraction. Legacy retained content survives independently of
+capture currency; preservation of that content never manufactures permission
+to delete a newly observed source revision.
+
+### Behavioral-extraction handoff
+
+Retention declares a narrow read-only completion query, wired by the CLI to
+the extraction owner. The request names the exact home, runtime source
+incarnation, every native conversation whose content can be lost and its
+runtime-owned execution revision. The answer is either durable completion for
+that exact set of revisions, pending, unavailable, disabled, unsupported or
+failed. The owner can report completion with no facts only after examining
+that revision; a missing implementation or store is not an empty successful
+extraction. Retention consumes the answer without opening an activity store,
+choosing facts, running a collector or creating extraction work itself.
+
+Only matching durable completion releases this handoff. Every other answer,
+including absent CLI wiring, defers deletion with its cause while keeping the
+runtime content. A changed execution revision requires a new completion
+answer. This handoff covers dialogue and background-only threads alike and
+is independent of cold-dialogue capture. It carries neither conversation text
+nor raw execution payloads. Its implementation can be supplied independently
+after retention's seam exists; unavailability is a runtime deferral, not a
+reverse prerequisite in the work graph.
+
+### Deletion intent and reconciliation
+
+Retention's core evaluates the complete runtime-reported loss set, using
+`project/instrukt/spec/feature/runner/thread-retention` for selection. A set
+outside the admitted inventory, an unreadable protection owner or any member
+without sufficient evidence defers the whole native operation. Immediately
+before submission it refreshes work and standing protection, company
+membership, capture and extraction answers, then asks runtime to revalidate
+the observed set. It holds no work, history or company transaction across that
+request. A changed set or revision returns to selection.
+
+Before the external command, retention commits its intent: fixed native
+command identity, source incarnation, root, complete affected identities and
+observed revisions, and the capture/extraction references that released it.
+The intent is not a reusable eligibility grant. Recovery reconciles that same
+command and target; a confirmed-unsubmitted retry requires current eligibility
+and the runtime's replay contract. An ambiguous result creates no replacement
+command. Absence before any recorded intent is reported as externally absent,
+not as a retention success or evidence that capture/extraction occurred.
+
+Request acceptance, native deletion and native content-cleanup completion are
+separate states. Retention keeps an accepted or uncertain intent until runtime
+can reconcile it. A deleted tombstone with native dependency-delayed cleanup
+is deleted with cleanup pending, not reclaimed storage. Cleanup failure stays
+visible without re-deleting the thread. Finalized intents retire after their
+outcome is made available; unresolved intents never expire into permission to
+retry. The executor admits only bounded work and defers new commands when its
+outstanding-intent bound is reached.
+
+### Cold maintenance state
+
+The stores below follow `sdlc/policy/state-storage`. Each has one home scope,
+owner-only permissions, refusal of store/sidecar symlinks, forward schema
+migration by its writer and a bounded lock wait. Company stores move with the
+company home; a host reader never migrates them.
+
+| State | Nature and loss cost | Writer and write isolation | Lifecycle |
+| --- | --- | --- | --- |
+| `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Runner history maintenance only; its own SQLite WAL unit, separate from foreground requests, retention and work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Migration removes only positively established A2A and records pending reclamation atomically; reclamation resumes under this lock. |
+| `state/history-requests.db` and `state/history-requests.lock` | Authoritative explicit extraction requests and receipt identities; loss loses an accepted request. | Foreground extraction-request commands only; a separate SQLite WAL unit. Maintenance reads requests without writing it and commits their outcomes in `history.db`. | Requests coalesce per source while outstanding; foreground commands prune requests with acknowledged terminal outcomes. Maintenance prunes orphaned outcomes after their request has retired. Neither store is an append-only request log. |
+| `state/thread-retention.db` and `state/thread-retention.lock` | Authoritative external-effect intents and reconciliation state; loss loses the distinction between accepted and unsubmitted deletion. | Retention maintenance only; a separate SQLite WAL unit. No history reader or synchronous work command writes it. | Bounded outstanding intents, reconciled before new submission, terminal records retired after outcome delivery; no age-based retirement of unresolved effects. |
+
+Migration classification uses retained structured evidence and company's
+historical membership answer, never disappearance from the source. Unknown
+and imported human history stays. Selection, retained texts, index changes and
+reclamation progress commit together under the existing history migration
+contract; native runtime stores remain read-only. Compaction holds only the
+history unit and runs in maintenance, outside caller waits. The legacy
+state-database transfer remains the only history path using work's writer
+lock, confined to its existing move steps.
+
+Host search obtains company-scoped locations through company's host catalog
+and uses the sidecar-free inspection primitive from the state-store
+infrastructure. It checks the stored schema and move/reclamation state before
+querying, performs no in-memory migration, and opens no writing history path.
+It processes companies individually under a bounded resource and caller
+budget, reporting unavailable, incompatible or over-budget stores separately.
+Snapshot acquisition reads the database and committed WAL; it does not use
+immutable mode on a changing live database. Snapshot cost is proportional to
+that store's database and WAL, not only to the returned matches.
+<!-- /planned:cold-history-and-thread-purge -->
 
 ### Role-bearing assignments
 
@@ -508,6 +649,7 @@ no session, emits no event and keeps no state of its own. It reaches only the
 worktrees the work record assigns to todos; every other checkout stays with
 its creator.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 ### Mechanical thread retention
 
 While the computer's retention window is set, each runner invocation, after
@@ -547,6 +689,29 @@ project or pass, as worktree reclamation reports what stays owed
 
 Retention runs where the runner already runs: the window adds no wake-up
 demand (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- change:cold-history-and-thread-purge -->
+### Mechanical thread retention
+
+Retention maintenance executes the selection, handoff and reconciliation
+contracts above and
+`project/instrukt/spec/feature/runner/thread-retention`. Passes run after
+dispatch without holding the runner, runtime-dispatch, work or history lock.
+The retention lock serializes maintenance for one home, including overlapping
+tick and long-lived-runner passes; it holds no foreground writer.
+
+A pass observes bounded work, reconciles outstanding commands before admitting
+new deletion and returns at its maintenance budget. Accepted native cleanup
+continues under the runtime's lifecycle and is observed on later passes.
+Per-thread, project and pass deferrals and failures follow the existing
+cause-change reporting pattern; status reads the maintenance outcome
+read-only. An off capability, unknown eligibility, extraction deferral,
+capture failure, uncertain command, confirmed deletion and pending native
+cleanup remain distinct.
+
+Retention runs where the runner already runs; it adds no event, agent
+session or independent daemon. Periodic history demand is owned by
+`project/instrukt/spec/feature/runner/module-installation`.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Fleet query and membership
 
@@ -1142,11 +1307,20 @@ delivered todo still owes, and work the section of its record in which no
 role attempt opens, together with the release of a delivered todo's worktree
 and work branch (`project/instrukt/spec/domain/context-map`).
 
+<!-- planned-change:cold-history-and-thread-purge -->
 For thread retention the runner asks its suppliers and derives none of their
 answers: configuration supplies the computer's admitted retention window, and
 work the native sessions bound to, or holding the execution claim of, a
 project's todos that have not reached a terminal outcome. The runtime adapter lists finished threads and archives them
 (`project/instrukt/spec/domain/context-map`).
+<!-- change:cold-history-and-thread-purge -->
+For cold maintenance and retention the runner composes the supplier contracts
+in `project/instrukt/spec/domain/context-map`: configuration admission,
+runtime observations and guarded deletion, work's protected-session snapshot,
+company's historical membership and hosted-home catalog, and the independent
+behavioral-extraction completion answer. No supplier's policy moves into the
+runner or into another supplier.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 For home backup, configuration supplies admitted global `backup` settings
 (withheld alone when invalid) and company-home settings forward conversion,

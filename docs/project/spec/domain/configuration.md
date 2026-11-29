@@ -190,6 +190,35 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+<!-- planned:cold-history-and-thread-purge -->
+### Destructive-retention configuration
+
+Configuration owns the global-only `runner.purge_finished_after` setting,
+its off state, selected-runtime admission and one-way conversion. It supplies
+one shared admitted window for all dialogue categories. The selected runtime
+declaration supplies its supported-window constraint; T3's declaration owns
+the settled hot-window value. Category-specific settings are not part of the
+shape. Configuration validates compiled purge support; runtime independently
+checks the installed realization under
+`project/instrukt/spec/domain/runtime` before mutation.
+
+The global schema's forward conversion consumes
+`runner.archive_finished_after` and removes it from the owned current shape.
+Absent or off archive configuration yields purge off. A previously enabled
+archive window also yields purge off and an upgrade diagnostic directing the
+operator to configure destructive retention explicitly. A visibility setting
+does not establish destructive-retention intent. Conversion preserves all
+unrelated settings and records no per-thread decision. A current-shape
+document rejects the retired key; domain code consumes only the current
+setting under `sdlc/policy/backward-compatibility-hygiene`.
+
+An unsupported compiled purge capability withholds retention alone under the
+feature's admission contract; an unavailable installed capability is reported
+by its runtime owner. History's enablement and company search-transport scope
+remain separate settings concerns. Maintenance limits and capture/extraction
+completion are not configuration values.
+<!-- /planned:cold-history-and-thread-purge -->
+
 Role-keyed model selection lives in `~/.instrukt/agents.yaml`, with `default`,
 `roles` and typed provider-instance `profiles`, under
 `project/instrukt/spec/feature/configuration/agent-selection`. Procedure content
@@ -350,11 +379,19 @@ This context emits no events.
   (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
   symlink confinement across company settings documents before conversion.
 
+<!-- planned-change:cold-history-and-thread-purge -->
 - **Runtime** — published language: configuration consumes each compiled
   runtime's `RuntimeDeclaration` (name, native and workflow capabilities,
   archive support for thread-retention validation, and shipped instruction
   catalog) installed once at CLI startup, plus environment-only caller-identity
   lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
+<!-- change:cold-history-and-thread-purge -->
+- **Runtime** — published language: configuration consumes each compiled
+  runtime's `RuntimeDeclaration` (name, native and workflow capabilities,
+  purge support and window constraints for retention admission, and shipped instruction
+  catalog) installed once at CLI startup, plus environment-only caller-identity
+  lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 These are context relationships; module switches determine enablement, not
 semantic ownership. Configuration is the supplier in each relationship except

@@ -28,6 +28,7 @@ imports a concrete runtime implementation.
 The runtime contract separates a required universal live spine from declared
 optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapter`):
 
+<!-- planned-change:cold-history-and-thread-purge -->
 - **Universal live spine:**
   Every compiled runtime adapter realizes the six live spine operations
   (`project/instrukt/spec/feature/runtime/adapter`, Universal live spine):
@@ -89,9 +90,143 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     dual access).
   - Notification (`notify`).
   - Conversation link (`link`).
+<!-- change:cold-history-and-thread-purge -->
+- **Universal live spine:**
+  Every compiled runtime adapter realizes the six live spine operations
+  (`project/instrukt/spec/feature/runtime/adapter`, Universal live spine):
+  - `start` / `start_or_wake` — session creation, placement verification, and
+    native project verification primitives (composed by `runner` for keyed
+    start and present-idle rollover orchestration without upward crate
+    dependencies).
+  - `send` — delivering structured input to an existing session, returning
+    runtime acceptance separately from entry consumption and turn completion.
+  - `read_state` — observing one session's semantic presence (`present`,
+    `archived`, `absent`), five operational states (`running`, `needs-input`,
+    `input-ready`, `failed`, `gone`; unrecognised or unreachable responses
+    return an observation error rather than a sixth state or `gone`),
+    structured active and recent turn correlation, native project identity,
+    settled metadata, workspace metadata, and native activity timestamp with
+    provenance.
+  - `caller_identity` — environment-only recognition of the calling native
+    session without runtime I/O, never selecting the runtime itself.
+  - `execution_root` — checking or ensuring a live runtime project rooted
+    exactly at a given checkout path (never selecting or altering an ancestor
+    or descendant project).
+  - `list` — operator-facing session summaries for a registered checkout with
+    native identity, display title, neutral state, and native activity
+    timestamps with provenance.
+- **Structured turn correlation:**
+  Live session observations keep active execution distinct from queued or
+  completed runs and carry bounded recent run history so callers never lose an
+  overtaken turn across polls:
+  - Active turn observation is structurally bound to present, active sessions
+    (`running` or `needs-input`) and carries validated `RunId` and `InputId`
+    identities plus a closed neutral opening-input value (raw text or
+    explicitly unavailable; `runtime` performs no consumer envelope parsing).
+  - Recent turn observations (`recent_turns`) carry each observed run's
+    `RunId`, `InputId`, and payload-carrying `TurnState` (`Preparing`,
+    `Queued`, `Active`, `Completed`, `Failed` with exact start/completion
+    timestamp invariants).
+  - Runtime errors use neutral typed `RuntimeError` variants (including
+    explicit not-found and previously-rejected command outcomes), keeping
+    runner state and orchestration errors outside `instrukt-runtime`.
+- **Declared optional progressive capabilities:**
+  Every capability beyond the universal live spine is explicitly declared by an
+  adapter (`project/instrukt/spec/feature/runtime/adapter`, Declared optional
+  progressive capabilities):
+  - Idempotent start and send keys (caller-captured command/session keys and
+    live reconciliation of accepted, rejected, or absent attempts).
+  - Input consumption and assignment observation (live API evidence without
+    reading a runtime's internal database).
+  - Quota-aware model selection and readiness (model/option translation and
+    background readiness/usage facts).
+  - Configured agent runtimes (enabled agent harnesses and their instruction
+    home directories for publication's global agent files).
+  - Workspace isolation (`create_worktree`, `attach_worktree`, and typed native
+    delegation capability metadata).
+  - Cold text source (non-live read-only text extraction for `history` only).
+  - Thread retention / purge: full loss-set observation, guarded native
+    deletion and durable-command reconciliation for retention under the
+    cold-source and purge contract below.
+  - Multi-account provider isolation (Tier-1 shared-host BYOS isolation).
+  - Remote peer-linking (Tier-2 operator and optional technical company-owner
+    dual access).
+  - Notification (`notify`).
+  - Conversation link (`link`).
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Runtime declarations and composition-root wiring
 
+<!-- planned:cold-history-and-thread-purge -->
+#### Cold-source observations and guarded purge
+
+The optional cold-source boundary publishes a source incarnation, native
+conversation identity, neutral message/turn correlation, structured
+human/automation evidence and an opaque dialogue revision. Direct-human
+evidence describes the input, not the creator of its enclosing thread.
+Finished message observations distinguish dialogue from native notifications,
+delegation deliveries and operational payloads. The adapter translates native
+records; history decides admission under
+`project/instrukt/spec/feature/runner/history`. A complete-conversation marker
+names the stable revision covered by all of its pages; incremental progress
+alone is not that marker. A replaced source, changed consumed record or
+hydrated message invalidates the previous revision even when timestamps tie.
+
+The purge boundary has three operations: observe a target and its full native
+loss set, submit a guarded native deletion, and reconcile an existing command.
+The observation contains neutral finish/activity/quiet/pin facts, project and
+parent-dependence facts, provenance, dialogue revisions and a separate opaque
+execution revision for each conversation. Execution revisions cover the
+native content the separate extraction owner consumes; they are not derived
+from dialogue-only fingerprints. No execution payload crosses this retention
+boundary. All observations identify the source incarnation and capability
+realization they describe.
+
+The loss set contains both threads the native command deletes and any retained
+content it can release as a consequence, including side-chat cascades and
+deleted sources released by a fork's deletion. An incomplete or unobservable
+set is not submitted. An affected thread outside the caller's admitted
+inventory is returned as an out-of-scope member, not silently omitted.
+Parent identity alone is not proof that a live parent depends on a child;
+the adapter supplies dependency evidence or an explicit unknown observation.
+
+Submission takes the caller's fixed command identity and the observed loss
+set. The adapter re-reads its native facts immediately before dispatch,
+including the set membership and content revisions, and returns changed
+without mutation when they differ. It never finishes, unsnoozes, unpins or
+cancels work to satisfy retention. Native conditional mutation, when provided,
+is used; a preflight check does not claim atomicity across a native boundary
+that offers no conditional deletion.
+
+The result distinguishes unsupported, changed, accepted/pending, confirmed
+deleted, already absent, rejected and failed/unavailable observation. A
+confirmed deletion names the affected identities; a native tombstone or
+not-found result supplies no capture or extraction evidence. Reconciliation
+uses the retained command identity and native receipt/deletion evidence,
+separating command rejection, uncertain submission, deletion and content
+cleanup pending/completed/failed. A timeout alone is no rejection and an
+unknown read is no absence. Replay is permitted only through the native
+idempotent-command contract; an adapter lacking a conclusive reconciliation
+path leaves the intent uncertain rather than inventing success.
+
+Compiled declarations distinguish cold-source support and guarded purge
+support from archiving. Installed-runtime compatibility is checked before
+destructive submission against the concrete adapter's consumed-surface
+contract. Capability absence does not disable the universal live spine or
+existing retained-history reads. A runtime supporting sidebar deletion but
+not native content cleanup does not advertise the purge capability. Its
+compatibility door is an independently checked runtime upgrade, never direct
+mutation of its database. Native content cleanup and file compaction remain
+external runtime responsibilities.
+
+These contracts use runtime-owned types and typed errors under
+`sdlc/policy/domain-ownership` and `sdlc/principle/architectural-defaults`.
+Cold-source positions and revisions remain opaque to consumers. Runner
+policy and dialogue/extraction decisions remain outside the adapter; concrete
+vendor storage and command interpretation remain inside its dedicated crate.
+<!-- /planned:cold-history-and-thread-purge -->
+
+<!-- planned-change:cold-history-and-thread-purge -->
 - **Runtime declarations:** `instrukt-core` defines the data-only
   `RuntimeDeclaration` carrier type and startup registry so `configuration`
   validates `runner.runtime`, capability checks (such as archive support for
@@ -106,9 +241,25 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
   (plus environment-only caller-identity and optional configured-agent-runtimes
   hooks) into `instrukt-runner`, `instrukt-company`, `instrukt-todos`, and
   `instrukt-core`.
+<!-- change:cold-history-and-thread-purge -->
+- **Runtime declarations:** `instrukt-core` defines the data-only
+  `RuntimeDeclaration` carrier type and startup registry so `configuration`
+  validates `runner.runtime`, compiled purge-capability admission, and shipped native-operation instruction catalogs without
+  importing any runtime crate. Each concrete runtime adapter crate owns its
+  declaration values, its shipped instruction file, and any pure static
+  legacy-history record normalizer hook. `instrukt-cli` installs all compiled
+  declarations once at startup (mirroring connector declarations) and fails
+  closed if none is registered.
+- **Adapter factory wiring:** `instrukt-cli` is the sole crate that imports
+  concrete runtime adapter crates and injects the selected `RuntimeAdapter`
+  (plus environment-only caller-identity and optional configured-agent-runtimes
+  hooks) into `instrukt-runner`, `instrukt-company`, `instrukt-todos`, and
+  `instrukt-core`.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Concrete runtime adapters
 
+<!-- planned-change:cold-history-and-thread-purge -->
 Concrete runtime adapters live in dedicated adapter crates behind
 `instrukt-runtime`. The T3 adapter (`crates/instrukt-runtime-t3`) realizes the
 universal live spine (`start`/`send`/`read_state`/`caller_identity`/
@@ -118,6 +269,17 @@ and archiving capabilities, Tier-1 BYOS provider instances, and Tier-2 remote
 topology (`project/instrukt/spec/feature/runtime/t3`), verified against its
 pinned release by provider-free contract checks
 (`project/instrukt/spec/feature/runtime/t3-contract`).
+<!-- change:cold-history-and-thread-purge -->
+Concrete runtime adapters live in dedicated adapter crates behind
+`instrukt-runtime`. The T3 adapter (`crates/instrukt-runtime-t3`) realizes the
+universal live spine (`start`/`send`/`read_state`/`caller_identity`/
+`execution_root`/`list`), live reconciliation over authenticated RPC/CLI
+surfaces with zero live internal-database reads, isolated non-live cold text
+and guarded purge capabilities, Tier-1 BYOS provider instances, and Tier-2 remote
+topology (`project/instrukt/spec/feature/runtime/t3`), verified against its
+pinned release by provider-free contract checks
+(`project/instrukt/spec/feature/runtime/t3-contract`).
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Domain events emitted
 
@@ -174,6 +336,7 @@ None.
 
 ## Ownership boundary
 
+<!-- planned-change:cold-history-and-thread-purge -->
 - **Owns:** the vendor-neutral `RuntimeAdapter` trait, neutral session,
   presence, five-state operational observation, structured turn-correlation
   (`ActiveTurn`, `ObservedTurn`, `TurnState`, `OpeningInput`, `RunId`,
@@ -216,6 +379,50 @@ None.
   `crates/instrukt-runtime-t3/` (T3 adapter, `t3.version`, shipped T3
   instructions, and contract wiring); `crates/instrukt-cli/` (sole composition
   root installing declarations and wiring concrete adapters).
+<!-- change:cold-history-and-thread-purge -->
+- **Owns:** the vendor-neutral `RuntimeAdapter` trait, neutral session,
+  presence, five-state operational observation, structured turn-correlation
+  (`ActiveTurn`, `ObservedTurn`, `TurnState`, `OpeningInput`, `RunId`,
+  `InputId`), and `RuntimeError` types; the progressive optional capability
+  catalog; each concrete runtime's declaration values, shipped instruction
+  data, and static legacy-history normalizer hook; concrete runtime adapter
+  crates (starting with `instrukt-runtime-t3`, its release pin, and its
+  provider-free contract suite); the zero-live-runtime-database-reads
+  invariant; and non-live cold text and guarded purge implementations.
+- **Does not own:** keyed start and present-idle rollover orchestration,
+  generation bookkeeping, `SessionsError`, `SessionPresence` delivery
+  eligibility, todo pickup, event routing, history indexing/search, or
+  thread-retention policy (owned by `runner`,
+  `project/instrukt/spec/domain/runner`); company conversation bindings,
+  active-speaker envelope policy, explicit replies, curated working status, or
+  company hosting (owned by `company`, `project/instrukt/spec/domain/company`);
+  `instrukt.yaml` storage, validation, and interpolation (owned by
+  `configuration`, `project/instrukt/spec/domain/configuration`); global agent
+  file rendering (owned by `publication`,
+  `project/instrukt/spec/domain/publication`); todo records and review evidence
+  (owned by `work`, `project/instrukt/spec/domain/work`); or flavor manifests
+  and workflow derivation (owned by `workflow`,
+  `project/instrukt/spec/domain/workflow`).
+- **Published contracts:**
+  - `instrukt-runtime` neutral trait, structured observation types, capability
+    catalog, and `RuntimeError`.
+  - Per-runtime `RuntimeDeclaration` values and shipped instruction catalogs
+    installed into `instrukt-core` at CLI startup.
+  - Environment-only caller-identity and optional configured-agent-runtimes
+    implementations wired by `instrukt-cli` into `instrukt-core`.
+  - Concrete adapter crates (`instrukt-runtime-t3`) wired exclusively by
+    `instrukt-cli`.
+- **Allowed dependencies:** `instrukt-runtime` depends only on `instrukt-core`
+  (shared IDs, home paths, git worktree helpers, and neutral configuration
+  value types). Each concrete adapter crate depends only on `instrukt-runtime`,
+  `instrukt-core`, and `instrukt-outside`. No domain crate (`instrukt-core`,
+  `instrukt-blueprint`, `instrukt-runner`, `instrukt-todos`,
+  `instrukt-company`) depends on a concrete runtime adapter crate.
+- **Implementation roots:** `crates/instrukt-runtime/` (neutral facade);
+  `crates/instrukt-runtime-t3/` (T3 adapter, `t3.version`, shipped T3
+  instructions, and contract wiring); `crates/instrukt-cli/` (sole composition
+  root installing declarations and wiring concrete adapters).
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ## Event subjects and origins
 
@@ -223,6 +430,7 @@ This context emits no events.
 
 ## Use cases
 
+<!-- planned-change:cold-history-and-thread-purge -->
 - **Runtime adapter** — [project/instrukt/spec/feature/runtime/adapter](../feature/runtime/adapter.md)
   — vendor-neutral universal live spine, structured turn correlation, zero live
   runtime-database reads, and declared optional progressive capabilities.
@@ -233,6 +441,18 @@ This context emits no events.
 - **T3 dependency compatibility** — [project/instrukt/spec/feature/runtime/t3-contract](../feature/runtime/t3-contract.md)
   — deterministic provider-free checks against the pinned T3 release,
   test-double agreement, and nightly drift detection.
+<!-- change:cold-history-and-thread-purge -->
+- **Runtime adapter** — [project/instrukt/spec/feature/runtime/adapter](../feature/runtime/adapter.md)
+  — vendor-neutral universal live spine, structured turn correlation, zero live
+  runtime-database reads, and declared optional progressive capabilities.
+- **T3 runtime adapter** — [project/instrukt/spec/feature/runtime/t3](../feature/runtime/t3.md)
+  — T3 Code implementation over authenticated RPC/CLI/HTTP surfaces, isolated
+  non-live cold text and guarded purge, Tier-1 BYOS provider instances, and Tier-2
+  remote topology.
+- **T3 dependency compatibility** — [project/instrukt/spec/feature/runtime/t3-contract](../feature/runtime/t3-contract.md)
+  — deterministic provider-free checks against the pinned T3 release,
+  test-double agreement, and nightly drift detection.
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 ## Governing designs and decisions
 
