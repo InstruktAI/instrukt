@@ -45,8 +45,8 @@ canonical documentation carries the agreed contract
 - **Clones have their own home.** Repository checkouts follow
   `general/procedure/git-repo-ingestion`; a workspace may link the relevant
   source and revision without owning the checkout's lifecycle.
-- **Working material stays secret-free.** Shared files carry no credentials or
-  secrets (`general/policy/leadership`).
+- **Allowed workspace content.** Shared working files contain no credentials
+  or secrets.
 
 ## Known caveats
 
