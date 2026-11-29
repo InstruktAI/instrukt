@@ -82,8 +82,6 @@ mod interpolation;
 mod known_issue_suppression;
 #[path = "cases/layered-configuration.rs"]
 mod layered_configuration;
-#[path = "cases/living-workspaces.rs"]
-mod living_workspaces;
 #[path = "cases/logging.rs"]
 mod logging;
 #[path = "cases/mcp-access.rs"]

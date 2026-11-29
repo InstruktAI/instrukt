@@ -1,26 +1,27 @@
 ---
-description: Docs repositories — adoption, publication and ownership of doctrine positions, the release boundary and bringing an alternative doctrine source.
+description: Docs repositories — instrukt ships no doctrine; an adopted docs repository publishes it through its `docs/general/` and `docs/domain/<x>/` positions, one owner per position per computer, instrukt enforces its format and never depends on its wording, and anyone may fork the shipped one or bring their own.
 ---
 # Docs Repositories — Spec
 
 ## What it is
 
-An adopted docs repository supplies doctrine through its general and domain
-positions. Anyone may fork it, change it or bring a repository of their own;
-instrukt publishes the adopted source and enforces its format, without
-depending on its wording. The release-supplied company base follows
-`project/instrukt/spec/feature/publication/company-plugin`.
+instrukt ships no documentation of its own to adopters. Doctrine — the
+principles, policies, procedures, briefs, workflow definitions and the eval
+report procedure that agents follow — comes from a docs repository: an
+ordinary project, adopted with `instrukt init`, that carries the published
+positions `docs/general/` and `docs/domain/<x>/`. Our docs repository
+publishes `general` and `sdlc`; anyone may fork it, change it, or bring a
+repository of their own. instrukt publishes whichever docs repositories a
+computer has adopted and validates their format; its code never depends on
+their wording.
 
 ## Canonical fields
 
 ### A docs repository
 
 - A docs repository is an adopted project whose committed main holds
-  ordinary documentation positions: `docs/general/`, one or more
-  `docs/domain/<x>/`, or both. Publication's source admission decides which
-  positions enter ordinary publication
-  (`project/instrukt/spec/domain/publication`, Company-only source admission).
-  No setting declares those ordinary positions. A domain that defines a
+  `docs/general/`, one or more `docs/domain/<x>/`, or both. Holding a position
+  is what publishes it; no setting declares it. A domain that defines a
   workflow carries it in `docs/domain/<x>/workflow/`
   (`project/instrukt/spec/feature/workflow/workflow-definition`).
 - A domain is a body of knowledge one publisher is the authority on,
@@ -29,11 +30,10 @@ depending on its wording. The release-supplied company base follows
   to. `general` and `project` are reserved and never a domain's name. Agents
   find a domain by its `description` and its procedures' activation
   triggers; there are no tags.
-- A computer obtains a docs repository by cloning it and adopting it. Its
-  own sync publishes its positions into `~/.instrukt/docs/`, triggered like
-  any project's. The company-base release source follows
-  `project/instrukt/spec/feature/publication/company-plugin`; it imports no
-  other doctrine into the release.
+- A computer obtains a docs repository by cloning it and adopting it. instrukt
+  bundles, downloads and fetches no doctrine; the repository's own sync
+  publishes its positions into `~/.instrukt/docs/`, triggered like any
+  project's.
 - Each domain, and `docs/general/`, has one owner on a computer. A second
   repository claiming either is refused and the refusal names the current
   owner (`project/instrukt/spec/feature/publication/project-publication`).
@@ -100,11 +100,9 @@ publishes it on the developer's computer.
 
 ```gherkin
 Given a developer has instrukt and a docs repository holding always-on doctrine and doctrine domains
-And the repository also holds company-only release knowledge for separate company-skill publication
 When they clone that docs repository and adopt it
 Then its doctrine is published on their computer
-And every supported agent on the computer starts with the always-on doctrine and a line for each published domain
-And the company-only release knowledge is absent from ordinary publication and agent instructions
+And every supported agent on the computer starts with the always-on doctrine and a line for each domain
 And agents in the developer's other projects read that doctrine
 ```
 

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use instrukt_core::config::{SecretSource, document_lock_path};
 use instrukt_core::fsx::LockGuard;
-use instrukt_core::home::{Home, WORKSPACE_LOCK_FILE_NAME};
+use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 
 use super::_snapshot::confine_path;
@@ -34,7 +34,6 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "requested-review.lock",
     "runtime-dispatch.lock",
     "backup.lock",
-    WORKSPACE_LOCK_FILE_NAME,
 ];
 
 /// Fixed lock filenames under `locks/`.

@@ -15,11 +15,6 @@ use super::_schema::PROJECT_SCHEMA_VERSION;
 use crate::ids::{GitHubLogin, GitHubOrganisation, ProjectSlug};
 use crate::interfaces::AccountKind;
 
-/// The release-authored starter overview, before placement into a new company home.
-pub fn company_overview_source() -> &'static str {
-    include_str!(env!("INSTRUKT_COMPANY_OVERVIEW"))
-}
-
 /// What adding a company does, as configuration decides it from the facts
 /// gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]

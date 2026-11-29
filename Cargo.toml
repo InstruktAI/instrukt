@@ -56,7 +56,6 @@ tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 hex = "0.4"
-include_dir = { version = "0.7.4", default-features = false }
 hmac = "=0.12.1"
 httpdate = "=1.0.3"
 form_urlencoded = "=1.2.3"

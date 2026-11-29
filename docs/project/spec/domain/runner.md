@@ -237,9 +237,7 @@ and stamps; workflow owns authorization and derived workflow state.
   supplies its release-owned tool lifecycle to module installation;
   configuration supplies effective machine and project settings and company
   homes; publication supplies project checkout paths; docs supplies subscribed
-  procedures; workspace supplies the durable
-  `~/.instrukt/workspaces/` tree and `state/workspace.lock` for home backup and
-  guarded live-home restore; work supplies records and session identity, and the state
+  procedures; work supplies records and session identity, and the state
   database's file, writer lock and migrations; workflow supplies assignments;
   company supplies conversation hosting and conversation assignments; GitHub
   supplies external observations. These relationships are specified in the
@@ -298,9 +296,8 @@ from company's single-company container export and import
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/company/company-containers`). It does not own
 global `backup` configuration schema, entry validation, or company-home
-settings resolution and forward conversion (configuration), workspace lifecycle
-or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
-`instrukt status` rendering (publication).
+settings resolution and forward conversion (configuration), or `instrukt status`
+rendering (publication).
 
 The runner also owns carrying a company's knowledge proposals to review and
 integration, and what of them reaches the operator, in a company home
@@ -757,15 +754,6 @@ and plain upload framing, never routed through `instrukt-outside`
   convergence and withdrawal follow
   `project/instrukt/spec/feature/runner/module-installation`.
 
-Home backup consumes workspace's published storage root as opaque files,
-including retained removals, under its existing snapshot contract
-(`project/instrukt/spec/feature/runner/home-backup`). It interprets no workspace
-metadata and runs no expiry. Snapshot collection and archive streaming use
-runner's existing confinement and failure handling without holding the
-workspace mutation lock across collection, streaming or remote I/O. Live-home
-restore adds workspace's mutation lock to its fixed exclusion set before
-destination swaps (`project/instrukt/spec/domain/workspace`).
-
 
 ### Runner background state
 
@@ -1166,11 +1154,6 @@ runner's S3-compatible storage adapter forms an anti-corruption layer over
 provider-neutral S3 APIs, and runner supplies publication's `instrukt status`
 with the local-only, lock-free `HomeBackupStanding` query behind an interface
 core declares and the CLI wires (`project/instrukt/spec/domain/context-map`).
-
-For home backup of living workspaces, workspace supplies the durable
-`~/.instrukt/workspaces/` tree and `state/workspace.lock`
-(`project/instrukt/spec/domain/context-map`,
-`project/instrukt/spec/domain/workspace`).
 
 ## Known caveats
 

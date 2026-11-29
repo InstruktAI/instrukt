@@ -42,8 +42,7 @@ expresses as precision and economy.
 
 - **Sense the phase first**, and let it choose the mode.
 - **The phase governs action as well as speech.** Forming thought stays in
-  conversation or non-authoritative working material during inhale and hold.
-  Turning
+  conversation or a non-authoritative scratchpad during inhale and hold. Turning
   it into a Git-tracked change on shared `main` is an exhale act: every active
   participant has agreed the outcome and the human has released it for
   authoring. Exploratory prose does not make an edit during inhale attuned.

@@ -59,8 +59,8 @@ needs it.
      offers one.
    - _Living_ — material that is still converging, that the human returns to,
      or that this session or a handoff will extend (a design taking shape, an
-     overview, a report): a page in the activity's living workspace
-     (`general/procedure/living-workspace`). Its `index.html` links the
+     overview, a report): a page in the activity's scratchpad workspace
+     (`general/procedure/scratchpad-workspace`). Its `index.html` links the
      workspace's pages, and a static web server started on the workspace
      folder serves it, so the human can open it from the surface they work
      in, where the runtime makes local servers reachable; revising the page
@@ -85,14 +85,14 @@ needs it.
 
 7. **Promote nothing by default.** A picture is an aid, not a contract. Durable
    material follows the documentation rules of whatever owns it; Mermaid source
-   travels inside that snippet, and exploratory renders stay in the living workspace.
+   travels inside that snippet, and exploratory renders stay in the scratchpad.
 
 ## Outputs
 
 - A picture in the cheapest sufficient form, delivered rendered: inline for a
-  one-off answer, a served workspace page for living material.
+  one-off answer, a served scratchpad page for living material.
 - Its source stored where the work lives — in the owning snippet, or in the
-  activity's living workspace.
+  activity's scratchpad workspace.
 
 ## Recovery
 
@@ -105,6 +105,6 @@ needs it.
 - **The human received source instead of a picture** (a raw table, Mermaid
   text, a path). Render it and deliver it under step 4.
 - **Living material was delivered as an inline reply** and keeps being
-  revised. Move it to a page in the living workspace and serve it.
+  revised. Move it to a page in the scratchpad workspace and serve it.
 - **A canvas server was started without the test passing.** Stop it, deliver the
-  Mermaid, and keep the workspace clean.
+  Mermaid, and keep the scratchpad clean.

@@ -306,13 +306,6 @@ means what its source means.
 :  The home-wide lock under which every write to the home's publication
    happens, so syncs of different projects never interleave.
 
-**Company-base source**
-: The release's immutable copy of the instrukt-owned company-base domain,
-  exposed as source data to company rendering rather than installed as a
-  second company's knowledge or discovered in a computer's publication.
-  Its authored content and selection belong to
-  `project/instrukt/spec/feature/publication/company-plugin`.
-
 ## Ownership boundary
 
 - **Owns** — reading a project's committed main for publication; the
@@ -383,12 +376,6 @@ means what its source means.
   query, behind an interface core declares and the CLI wires, as customer).
 - **Implementation roots** — `crates/instrukt-core/` (publication);
   `crates/instrukt-cli/` (command surface).
-
-The release-source boundary also belongs to publication: it owns the
-company-base inventory and authored usage metadata and exposes
-`CompanyBaseSource`. Docs owns the ordinary source/index types it returns;
-distribution packages the binary that carries it. The release value's model
-is defined under Canonical fields.
 
 Rendering a company's knowledge at integration extends this boundary:
 
@@ -476,92 +463,6 @@ Compressed units extend each part of that boundary:
 ## Canonical fields
 
 ### Aggregates
-
-#### Company-base source (release value)
-
-- **Source of truth:** the authored `docs/domain/company-base/` position in
-  instrukt, with its ordinary index, optional position schema and associated
-  units under `docs/_compressed/domain/company-base/`. The content and
-  loading contract is
-  `project/instrukt/spec/feature/publication/company-plugin`.
-- **Contained values:** the source files keyed by repository-relative path;
-  their ordinary canonical snippet identities; the raw index and its parsed
-  docs-owned domain-index value; optional schema and unit bytes; authored
-  company usage metadata; and release identity with a digest of the complete
-  supplied path-and-byte inventory. This bundle digest identifies the bundle,
-  not a verdict on a compressed unit's currency.
-- **Published interface:** publication exposes one read-only
-  `CompanyBaseSource` independently of company classification, rendering and
-  generation. Its source files use docs-owned `SourceFile` values, consumed
-  by the ordinary `Corpus::from_sources` reader without a published home;
-  its parsed index uses docs-owned `DomainIndex`. The interface
-  supplies no baseline promotion, destination paths, final location map,
-  reference admission verdict or output mutation; those remain rendering
-  decisions under this context's consumer contracts.
-- **Identity:** the instrukt release identity and content digest. Canonical
-  source paths and snippet identities survive embedding. The base index
-  declares `skill: false`; this is its independent export selection input,
-  distinct from the mandatory company inclusion contracted by
-  `project/instrukt/spec/feature/publication/company-plugin`.
-- **Lifecycle:** build data compiled from the release checkout and held in
-  the binary. It is replaced only with the rendering binary. It is read
-  without an instrukt checkout, a published home, network access or a mutable
-  on-disk extraction. No separate source-version store or publication claim
-  is created for this release value.
-- **Consumer boundary:** the base is an input to CI company-skill publication
-  only. Its ordinary source format does not admit it to normal documentation
-  publication or agent baselines. Its canonical files and associated units
-  remain complete release inputs.
-- **Admission:** the compiler's complete canonical-file inventory and ordinary
-  documentation validation at build and CI admit the immutable release
-  assets. The source interface accepts no caller-supplied corpus and performs
-  no full per-query documentation validation or home extraction.
-- **Failures:** missing or unreadable required assets, or a failure of the
-  ordinary typed index/schema or usage-metadata decoding needed to construct
-  the source value, is an error naming its canonical source. The consumer
-  receives no partial base and no instructional fallback. Final declared-body
-  and reference admission remain the publication consumer's contract.
-
-##### Company-only source admission
-
-Ordinary publication admits its source inventory before constructing positions,
-corpora, index contributions or renderer inputs. The company-base source and
-its associated unit tree are outside that inventory: they produce no ordinary
-position claim, published files, global index entry, domain advertisement,
-baseline instruction or ordinary reading body. The same admission governs the
-checkout budget check's raw reads, source errors, links, reserved-folder checks,
-position indexes and renderer inputs; excluding the final line alone is not
-source admission. Shared ancestors and every other ordinary position retain
-their existing structural and confinement checks.
-
-The release source identity decides this boundary. A domain's `skill` input
-decides only independent skill export; it neither hides ordinary domains nor
-supplies this company-only admission decision. Source taxonomy validation and
-canonical build admission can inspect the authored base without publishing or
-advertising it. Company-skill composition consumes the complete explicit release
-value through its consumer contract, independently of the ordinary inventory.
-
-##### Authored company usage metadata
-
-The base carries `plugin_description` and `skill_description` as typed authored
-text values in `docs/domain/company-base/_publication/company.yaml`. Their declared
-identity slot is `{{company_name}}`, supplied by configuration's committed
-company identity.
-Substitution is confined to these declared metadata values. The source API
-returns the text and the slot contract; a consumer supplies identity
-data and serializes its output format. Description wording has no Rust copy.
-The metadata is not a snippet, index entry or additional knowledge layer.
-
-Metadata decoding is structural and reads no company or machine
-configuration. Source loading does not call a renderer, select a company,
-write output or install the base into a home.
-
-The release source's index is read through docs' ordinary domain-index
-model, including the field admission in
-`project/instrukt/spec/domain/docs`. The source supplier does not implement
-independent domain export or the final company composition. The authored
-generic navigation and notation assets have the separate publication
-consumer contract; they are not company-base content.
 
 #### Global index (aggregate)
 

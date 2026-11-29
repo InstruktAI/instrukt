@@ -3,7 +3,7 @@
 # configuration check waits for no build and no lock. The program is
 # INSTRUKT_CHECK_BIN when set (scripts/commit-checks.sh --all-files sets it to
 # a build of the revision under check), else this checkout's development build
-# when no compiled input is newer than it, else the installed
+# when no file a crate is built from is newer than it, else the installed
 # instrukt. Native application roots isolate outputs; HOME is inherited.
 #   scripts/instrukt-for-checks <instrukt arguments>
 #   scripts/instrukt-for-checks --script <script> [arguments]
@@ -11,20 +11,9 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 dev="$root/.instrukt-home/bin/instrukt"
-
-compiled_inputs_newer() {
-    # Directory timestamps also detect removed inputs. The parent-only scan
-    # detects removal of a whole compiled source tree without scanning prose.
-    find "$root/crates" "$root/Cargo.toml" "$root/Cargo.lock" \
-        "$root/docs/domain/company-base" "$root/docs/_compressed" \
-        "$root/docs/_assets/company-home" -newer "$dev" -print 2>/dev/null
-    find "$root/docs" "$root/docs/domain" "$root/docs/_assets" \
-        -maxdepth 0 -newer "$dev" -print 2>/dev/null
-}
-
 if [ -n "${INSTRUKT_CHECK_BIN:-}" ]; then
     bin=$INSTRUKT_CHECK_BIN
-elif [ -x "$dev" ] && [ -z "$(compiled_inputs_newer | head -n 1)" ]; then
+elif [ -x "$dev" ] && [ -z "$(find "$root/crates" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$dev" -type f -print 2>/dev/null | head -n 1)" ]; then
     bin=$dev
 elif bin=$(command -v instrukt); then
     :

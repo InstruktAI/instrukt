@@ -51,11 +51,6 @@ OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     PurePath("tests/support"): ("instrukt-blueprint", "instrukt-cli"),
     # crates/instrukt-todos/src/workflow/_testing.rs: the real flavor's authoring source.
     PurePath("docs/domain/sdlc/workflow"): ("instrukt-todos",),
-    # crates/instrukt-core/build.rs and publication/_company_base.rs: compiled release sources.
-    PurePath("docs/domain/company-base"): ("instrukt-core",),
-    PurePath("docs/_compressed/domain/company-base"): ("instrukt-core",),
-    # crates/instrukt-core/src/config/_generation.rs: the compiled starter overview.
-    PurePath("docs/_assets/company-home/company.md"): ("instrukt-core",),
 }
 
 

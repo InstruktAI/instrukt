@@ -25,16 +25,8 @@ states what an index may say and what validation reports about it.
 | Position | Allowed keys |
 | --- | --- |
 | `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression` |
 | `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
-
-The domain-only `skill` field is an optional boolean with typed default
-`true`. A non-boolean value is an index finding. The one docs-owned domain
-index model supplies this shape to parsing, structural validation and the
-derived editor schema. General and project indexes admit no `skill` key.
-The field is a publication selection input; export, opt-out cleanup and
-mandatory company/base composition belong to
-`project/instrukt/spec/domain/publication`.
 
 - **`expanded`** — snippet ids rendered in full, each with its closure: its
   transitive required reads, each once.

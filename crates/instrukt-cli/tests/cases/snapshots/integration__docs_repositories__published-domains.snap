@@ -3,9 +3,8 @@ source: crates/instrukt-cli/tests/cases/docs-repositories.rs
 expression: "stdout(&env, &domains)"
 ---
 # instrukt docs index: snippet ids with their descriptions
-# Filter with --domain <company-base-extra|general|sdlc> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
+# Filter with --domain <general|sdlc> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
 
-company-base-extra/policy/rules: The company-base-extra rules policy.
 general/policy/rules: The general rules policy.
 sdlc/policy/rules: The sdlc rules policy.
 

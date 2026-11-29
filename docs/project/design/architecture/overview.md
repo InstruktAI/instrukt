@@ -13,10 +13,7 @@ have a narrow standalone loopback webhook receiver on the designated ingress.
 Commands, independent event readers and the company conversation relay work
 against files, git, GitHub, scoped Redis and the chosen runtime's public
 interfaces. Later work is triggered by git hooks, the OS scheduler or retained
-events.
-Doctrine comes from adopted docs repositories. Publication also supplies the
-narrow company-base release source defined by
-`project/instrukt/spec/domain/publication`.
+events. Doctrine comes from adopted docs repositories, not from instrukt.
 
 The modules and their bounded contexts are listed in
 `project/instrukt/spec/domain/context-map`; each context's model is its
@@ -40,7 +37,7 @@ runtime adapter and consumed as facts by publication.
 
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
-| `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
+| `core` | docs, configuration, publication, repository, specs | always on | files, git; compiled runtime declarations wired by CLI |
 | `blueprint` | blueprint | on/off | a graph engine adapter |
 | `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
 | `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; cluster Redis for merged search only, independently of events |
@@ -174,24 +171,6 @@ history and the work record need preservation: the state database holds the
 work record's only copy, and GitHub shows it to people without holding it.
 Deleting the home is not a lossless reset.
 
-**Two-heuristic locality rule** governs where instrukt places every artifact:
-
-1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
-   `docs/domain/<x>/`, `docs/project/`, `docs/_compressed/`,
-   root `AGENTS.md`) lives in the project repository.
-2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
-   `.instrukt/eval/index.html`, and `work`'s checkout-local `kind: task` folder
-   `<project>/.instrukt/workspace/<slug>/`) lives in `<project>/.instrukt/`.
-3. **Durable or cross-project/worktree state** (living workspaces under
-   `~/.instrukt/workspaces/`, published docs, SQLite stores, caches under
-   `~/.instrukt/cache/git/`, locks, configuration, secrets) lives in
-   `~/.instrukt/`.
-
-Living workspaces (`~/.instrukt/workspaces/`, plural, owned by the `workspace`
-context) are distinct from `<project>/.instrukt/workspace/<slug>/` (singular,
-checkout-local, owned by `work` for `kind: task` todos).
-
-
 
 
 | Path | Holds | Re-created from |
@@ -225,9 +204,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/eval-fingerprint/<commit>.yaml` | one record per published commit: the fingerprint it was published under and its prose and units digests; history that stamps' evaluation windows are attributed against, kept as written, a record that holds no digests holding its fingerprint alone | nothing: a lost record loses that commit's attribution; must be preserved |
 | `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/general/` owner's `sync` |
 | `state/blueprint/<project>/<sha>/` | the latest complete graph and the one before it, per remote-main revision | the next push or pull |
-| `workspaces/` | durable living workspaces across explicit global and project scopes (`project/instrukt/spec/domain/workspace`, declared below) | nothing locally (preserved by home backup) |
-| `state/workspace.lock` | per-home advisory lock serializing mutating workspace commands (`project/instrukt/spec/domain/workspace`, declared below) | taken again by the next mutating workspace command |
-| `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
+| `git/<host>/<owner>/<repo>/` | ingested external repositories with their `index.md` and `history.md` | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
 
 
@@ -264,15 +241,6 @@ plus one serialization lock for backup runs:
 | `state/backup-staleness-notified.json` | External bookkeeping; single writer `instrukt tick` / `instrukt run` (`runner` context). Holds `schema_version`, `episode_anchor` (`last_success_at`, or `first_attempt_at` when no backup has succeeded yet), and `notified_at` so staleness invokes `runner.notify` once per episode | At most one duplicate staleness notification on the next runner wake if lost while still stale; no data loss or network transfer | Bounded single-record JSON file (`< 1 KiB`), written whole and atomically (`0600`) before invoking `runner.notify` for a stale episode and removed when a newer `last_success_at` is observed. Write-isolation unit: `state/runner.lock` (never shared with `state/backup.lock` or `state/writer.lock`). Scope: per-home; overwritten/removed in place, never grows, excluded from backup archives |
 
 
-
-Living workspaces and the external git clone cache live outside
-`state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`):
-
-| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
-| --- | --- | --- | --- |
-| `workspaces/` | Authoritative durable living workspaces owned by the `workspace` context (`project/instrukt/spec/domain/workspace`). Included in `home-backup` archives | Unrecoverable locally once lost unless restored from `home-backup` | Plain filesystem directories with bounded atomic `.meta.yaml` metadata files and leaf-inclusive confinement under the home root; write-isolation unit `state/workspace.lock` (read-only `show` and `list` take no lock and write nothing); per-home scope (`INSTRUKT_HOME`); retention and soft-removal lifecycle owned by `project/instrukt/spec/domain/workspace` |
-| `state/workspace.lock` | Advisory lock file owned by `workspace`, also acquired non-blocking by live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing mutating workspace commands; never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. Scope: per-home |
-| `cache/git/<host>/<owner>/<repo>/` | Derived external git clones governed by `general/procedure/git-repo-ingestion`; source of truth is the upstream repository and fetched revision; plain git owns writes, with no instrukt registry | Re-cloning requires network transfer; irreplaceable notes belong in living workspaces | Standard persistent git working trees, outside backup; no instrukt lock or rows; per-home, retained for reuse until operator removal |
 
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
@@ -487,29 +455,6 @@ their sources in each repository, so every view a rendering reads — the commit
 sync publishes, the staged index of the `pre-commit` section, the working tree
 of `instrukt docs render`, `instrukt docs units`, and `instrukt docs budget` —
 decides currency from the same committed bytes on every computer.
-
-### Company source and release boundary
-
-Configuration supplies the committed company identity. Docs supplies the
-ordinary project/domain source model and typed index; publication supplies
-the company-base release value for CI company-skill publication. Its consumers
-take company-owned project sources from the selected repository view. The
-ordinary publication/rendering flow consumes the admitted ordinary source
-inventory under `project/instrukt/spec/domain/publication`; the release base
-enters through its explicit company-skill input. Runtime company composition and
-generation belong to the publication consumer's company-output contracts;
-the source interface supplies data, not a second renderer. The release value
-is not another home's publication and adds no cross-repository filesystem read.
-
-Distribution builds the binary with publication's authored source data and
-packages it through the existing release path. The binary exposes that data
-through publication's source interface; no runtime distribution service or
-new crate dependency participates. Repository adoption requests publication's
-agent material through the same consumer operation it uses for the company
-skeleton (`project/instrukt/spec/domain/repository`).
-Configuration's prepared new-home overview is separate release source data
-under `project/instrukt/spec/domain/configuration`; generation activation
-consumes it without changing existing company-owned facts.
 
 ### Read
 
@@ -830,13 +775,11 @@ flowchart LR
   B -. runner.lock wake check .-> AN["runner: backup-staleness-notified.json + runner.notify"]
 ```
 
-Home backup composes four bounded contexts without crossing write-isolation
+Home backup composes three bounded contexts without crossing write-isolation
 units (`project/instrukt/spec/domain/context-map`). Configuration supplies
 admitted global `backup` settings (withholding only home backup when invalid)
-and symlink-confined company-home forward conversion; workspace supplies the
-durable `~/.instrukt/workspaces/` tree and `state/workspace.lock`
-(`project/instrukt/spec/domain/workspace`); runner executes one-shot CLI
-backup, listing, and guarded restore directly against provider-neutral
+and symlink-confined company-home forward conversion; runner executes one-shot
+CLI backup, listing, and guarded restore directly against provider-neutral
 S3-compatible object storage (outside `instrukt-outside`), records local
 bookkeeping in `state/backup-state.json` under `state/backup.lock`, tracks
 wake-time staleness notifications in `state/backup-staleness-notified.json`
@@ -1082,9 +1025,3 @@ reading runner's files or contacting remote storage.
   aborting unrelated runner work or fabricating staleness notifications, and
   skip `runner.notify` rather than looping when
   `state/backup-staleness-notified.json` cannot be read or written.
-
-- **A workspace operation cannot complete:** its envelope and recovery-state
-  failure contract belongs to `project/instrukt/spec/domain/workspace`;
-  inspection and admission remain side-effect-free under
-  `project/instrukt/spec/domain/configuration`. Runner consumes these contracts
-  without interpreting workspace metadata.

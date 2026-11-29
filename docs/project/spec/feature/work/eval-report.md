@@ -21,7 +21,7 @@ work passes through the record.
 
 `--since <date>` selects the history range. `--out <path>` selects the HTML
 destination, defaulting to the current project’s
-`.instrukt/eval/index.html`. With no recorded work, the report says
+`.instrukt/scratchpad/eval/index.html`. With no recorded work, the report says
 so.
 
 One report covers every project known to the publication state of each

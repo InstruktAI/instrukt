@@ -21,7 +21,6 @@ pub mod sync;
 pub mod todo;
 pub mod todo_flow;
 pub mod webhooks;
-pub mod workspace;
 
 use std::process::ExitCode;
 
