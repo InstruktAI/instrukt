@@ -107,6 +107,12 @@ Retention consumes this answer under
 `project/instrukt/spec/feature/runner/thread-retention`; history decides
 capture, never deletion eligibility or runtime lifecycle.
 
+Cold dialogue capture is separate from periodic extraction of compact runtime
+behavioral facts. History stores neither those facts nor agent-to-agent
+communication for evaluation. Behavioral extraction has its own retention
+handoff and does not make background-only threads eligible for cold dialogue
+storage.
+
 ### Freshness and participation
 
 Automatic extraction is a quiet periodic read-only batch pull from the
@@ -394,6 +400,9 @@ And the search changes no company's store and needs no shared company search bus
   records and oversized source records fail visibly; positions advance only
   with committed capture. No history operation writes or migrates runtime
   storage.
+- Native provider transcript storage, retention settings and cleanup remain
+  outside history. History consumes only the runtime's durable cold text
+  source; it parses no provider's native transcript files.
 - Owner-side migration and compaction are writes, distinct from read-only host
   search. A host reader encountering a store that needs either reports that
   condition and leaves the company's owner to perform it.

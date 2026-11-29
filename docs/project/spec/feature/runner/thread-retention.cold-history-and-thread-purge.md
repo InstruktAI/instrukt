@@ -1,5 +1,5 @@
 ---
-description: Runtime-neutral deletion of finished, quiet threads under separate automated-work and captured-dialogue retention windows, with protected work kept.
+description: Runtime-neutral deletion of finished, quiet threads under one shared retention window, with durable human-dialogue capture and protected work kept.
 ---
 # Thread Retention — Spec
 
@@ -18,17 +18,18 @@ owned by `project/instrukt/spec/feature/runner/history`.
 
 ## Canonical fields
 
-### Retention windows
+### Shared retention window
 
-Pure automated work has a configurable short quiet window. Human–agent
-dialogue has a separately configurable longer hot window. Configuration owns
-the admitted settings, defaults, off state and conversion of earlier retention
+One finished-and-quiet retention window applies equally to human–agent dialogue
+and background-only work. Dialogue classification changes the cold-capture
+requirement, not the window. Configuration owns
+the admitted setting, off state and conversion of earlier retention
 settings (`project/instrukt/spec/feature/configuration/layered-configuration`).
-An off window deletes no thread in its category. An enabled window requires
+An off window deletes no thread. An enabled window requires
 the selected runtime's purge capability; unsupported capability is distinct
 from an unavailable runtime.
 
-### Eligibility shared by both windows
+### Eligibility for every thread category
 
 The runner considers only threads returned by the selected runtime's retention
 inventory for registered projects on the computer. That inventory includes
@@ -39,7 +40,7 @@ retention does not discover projects by searching foreign stores.
 A thread is eligible only when the runtime confirms it finished and quiet:
 not running, queued, snoozed, or waiting on a person's input or approval.
 Both the finishing time and most recent activity must be at least the
-applicable window old. Any post-finish activity restarts the quiet clock.
+shared window old. Any post-finish activity restarts the quiet clock.
 Unknown finishing time, activity, quietness or dialogue classification leaves
 the thread undeleted.
 
@@ -53,9 +54,19 @@ source freshness come through the neutral runtime boundary; the runner
 interprets no vendor storage fields.
 
 Pure A2A, subagent and untouched automated threads require no cold capture.
-They are deleted only after the short window and while no live parent depends
+They are deleted only after the same shared window and while no live parent depends
 on them. A human-coached automated thread belongs to the dialogue category,
 not the capture-free category.
+
+### Behavioral-fact extraction boundary
+
+The pre-deletion boundary composes with periodic extraction of compact
+behavioral facts before the source content disappears. Retention exposes that
+boundary; the extraction owner decides which facts are retained and whether
+their extraction is complete. This handoff is distinct from history's durable
+dialogue capture. It does not copy agent-to-agent communication, raw tool
+payloads or behavioral facts into cold conversation history, and retention
+implements no activity collector or evaluation report.
 
 ### Protected threads
 
@@ -105,7 +116,7 @@ background writes share no work-record writer lock.
 
 ```gherkin
 Given a developer enabled retention on their computer
-And their registered project has finished human–agent dialogue quiet beyond its hot window
+And their registered project has finished human–agent dialogue quiet beyond the shared retention window
 When maintenance considers that thread
 Then the runner selects it for deletion only after history confirms durable capture of its latest dialogue
 But the runner keeps it if capture is missing, stale or failed
@@ -119,10 +130,14 @@ And renewed activity keeps it until the quiet window has elapsed again
   outside its retention inventory are outside the sweep.
 - Company homes outside registered-project discovery remain outside this sweep;
   company history capture does not authorize widening project discovery.
-- Deleted tool output, diffs, reasoning and pure A2A content have no cold copy.
+- Cold conversation history contains no tool output, diffs, reasoning or pure
+  A2A communication. Compact behavioral facts belong to a separate extractor
+  under its own contract, not a copy of that execution detail in history.
   The history capability preserves dialogue text, not a resumable runtime.
 - Native deletion and physical file compaction are different outcomes. Native
   runtime cleanup can release content before its database file shrinks.
+- Native provider transcript storage, retention settings and separate cleanup
+  are outside this retention capability.
 
 ## See Also
 
