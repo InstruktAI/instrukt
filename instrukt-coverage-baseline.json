@@ -114,9 +114,6 @@
       "UC-GH4": 2,
       "UC-GH8": 2
     },
-    "project/instrukt/spec/feature/runner/history": {
-      "UC-HI1": 15
-    },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
       "UC-IF19": 14,
       "UC-IF22": 4,

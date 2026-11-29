@@ -30,7 +30,10 @@ enum Command {
         limit: u16,
         #[arg(long = "computer")]
         computers: Vec<String>,
-        /// Total remote reply deadline in seconds.
+        /// Read hosted company stores serially from the operator home.
+        #[arg(long, conflicts_with = "computers")]
+        hosted_companies: bool,
+        /// Total hosted-inspection or remote-reply budget in seconds.
         #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u16).range(1..=120))]
         timeout: u16,
         #[arg(long)]
@@ -63,25 +66,38 @@ pub fn run(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     })
 }
 fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let env = crate::wiring::environment(ctx)?;
-    let sources = history::Sources {
-        runtimes: crate::runtimes::registry(),
-        company: crate::wiring::company(),
-    };
     match args.command {
         Command::Extract { json } => {
-            let receipt = history::request(&ctx.home.for_writing(), &env, &sources)?;
+            let env = crate::wiring::environment(ctx)?;
+            let sources = history::Sources {
+                runtimes: crate::runtimes::registry(),
+                company: crate::wiring::company(),
+            };
+            let mut accepted = history::request(&ctx.home.for_writing(), &env, &sources)?;
+            let receipt = accepted.receipt.clone();
             arrange(ctx)?;
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
             let result = loop {
-                let outcome = history::extraction(&ctx.home, &receipt)?;
-                if outcome.status.terminal() || std::time::Instant::now() >= deadline {
+                let outcome = match history::extraction(&ctx.home, &receipt) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        tracing::warn!(event="history_request_outcome_unavailable",%receipt,%error);
+                        accepted.observation_failure = Some(error.public_message().into_owned());
+                        break accepted;
+                    }
+                };
+                if outcome.status.terminal()
+                    || outcome.observation_failure.is_some()
+                    || std::time::Instant::now() >= deadline
+                {
                     break outcome;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             };
-            if result.status.terminal() {
-                history::acknowledge(&ctx.home.for_writing(), &receipt)?;
+            if result.status.terminal()
+                && let Err(error) = history::acknowledge(&ctx.home.for_writing(), &receipt)
+            {
+                tracing::warn!(event="history_request_retirement_deferred",%receipt,%error);
             }
             return render_extraction(ctx, &result, json);
         }
@@ -91,6 +107,11 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             return render_extraction(ctx, &result, json);
         }
         Command::Maintain => {
+            let env = crate::wiring::environment(ctx)?;
+            let sources = history::Sources {
+                runtimes: crate::runtimes::registry(),
+                company: crate::wiring::company(),
+            };
             while history::maintain(&ctx.home.for_writing(), &env, &sources, ctx.clock.now())?
                 == history::Maintenance::Pending
             {}
@@ -99,17 +120,18 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             query,
             limit,
             computers,
+            hosted_companies,
             timeout,
             json,
         } => {
             let result = history::search(
                 &ctx.home,
-                &env,
-                &sources,
+                crate::wiring::company().as_ref(),
                 &history::Search {
                     query: &query,
                     limit: usize::from(limit),
                     computers: &computers,
+                    hosted_companies,
                     timeout: Duration::from_secs(u64::from(timeout)),
                 },
             )?;
@@ -117,8 +139,13 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out.json(&result)?;
             } else {
                 for found in &result.matches {
+                    let company = found
+                        .company
+                        .as_ref()
+                        .map(|company| format!("company {company} | "))
+                        .unwrap_or_default();
                     ctx.out.line(&format!(
-                        "{} (origin {}) | {} | {} | {}\n{}",
+                        "{company}{} (origin {}) | {} | {} | {}\n{}",
                         found.store_computer,
                         found.computer,
                         found.source,
@@ -128,8 +155,13 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     ))?;
                 }
                 for failure in &result.failures {
+                    let company = failure
+                        .company
+                        .as_ref()
+                        .map(|company| format!("company {company} | "))
+                        .unwrap_or_default();
                     ctx.out.line(&format!(
-                        "incomplete: {} | {} | {}",
+                        "{company}incomplete: {} | {} | {}",
                         failure.computer, failure.operation, failure.detail
                     ))?;
                 }
@@ -138,8 +170,8 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 return Ok(crate::output::could_not(&format!(
                     "the search is incomplete: {} could not be searched; each is named {}",
                     match result.failures.len() {
-                        1 => "1 computer".to_owned(),
-                        n => format!("{n} computers"),
+                        1 => "1 history source".to_owned(),
+                        n => format!("{n} history sources"),
                     },
                     if json {
                         "in the output's `failures`"
@@ -180,6 +212,15 @@ fn render_extraction(
                 .out
                 .line(&format!("extraction {} failed: {}", result.receipt, detail))?,
         }
+    }
+    if let Some(detail) = &result.observation_failure {
+        if !json {
+            ctx.out
+                .line(&format!("receipt outcome unavailable: {detail}"))?;
+        }
+        return Ok(crate::output::could_not(
+            "the request is recorded; its outcome is unavailable; retry the receipt",
+        ));
     }
     if matches!(result.status, history::ExtractionStatus::Failed { .. }) {
         Ok(crate::output::could_not(

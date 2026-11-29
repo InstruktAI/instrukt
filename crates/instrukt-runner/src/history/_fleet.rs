@@ -7,7 +7,7 @@ use crate::computer_fleet::{
 };
 use crate::transport::{ScopedTransport, TransportError};
 use instrukt_core::{
-    config::{ConfigError, Configuration, Current, Env},
+    config::{ConfigError, Configuration, Current},
     home::Home,
     machine::{self, MachineId},
 };
@@ -22,11 +22,7 @@ struct Query {
     limit: usize,
 }
 
-pub(super) fn merge(
-    home: &Home,
-    _env: &Env,
-    search: &super::Search<'_>,
-) -> Result<SearchResult, HistoryError> {
+pub(super) fn merge(home: &Home, search: &super::Search<'_>) -> Result<SearchResult, HistoryError> {
     let config = Configuration::load_global(home)?;
     let fleet = match computer_fleet::open(&config, home, computer_fleet::Reachability::Unrecorded)
     {
@@ -44,7 +40,9 @@ pub(super) fn merge(
             )));
         }
     };
-    let own = machine::machine_id(home)?.to_string();
+    let own = machine::existing_machine_id(home)?
+        .map(|id| id.to_string())
+        .unwrap_or_default();
     let targets: BTreeSet<_> = search.computers.iter().filter(|id| **id != own).collect();
     let mut computers = Vec::with_capacity(targets.len());
     for computer in targets {
@@ -74,6 +72,7 @@ pub(super) fn merge(
     for (computer, outcome) in observed {
         let computer = computer.to_string();
         let unanswered = |detail: String| Failure {
+            company: None,
             computer: computer.clone(),
             operation: Operation::RemoteSearch,
             detail,
@@ -116,10 +115,10 @@ const SEARCH: &str = "history-search";
 /// is switched on here.
 pub(crate) fn search_worker(
     home: &Home,
-    env: &Env,
     current: Current,
-    sources: super::Sources,
+    company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
     transport: &ScopedTransport,
+    clock: std::sync::Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
 ) -> Result<Responder, StartError> {
     Responder::start(
         home,
@@ -132,11 +131,10 @@ pub(crate) fn search_worker(
         Searching {
             computer: machine::machine_id(home)?.to_string(),
             home: home.clone(),
-            env: env.clone(),
             current,
-            sources,
+            company,
         },
-        FailureFile::worker(home, SEARCH, std::sync::Arc::new(jiff::Timestamp::now)),
+        FailureFile::worker(home, SEARCH, clock),
     )
 }
 
@@ -144,13 +142,20 @@ pub(crate) fn search_worker(
 struct Searching {
     computer: String,
     home: Home,
-    env: Env,
     current: Current,
-    sources: super::Sources,
+    company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
 }
 
 impl Answering for Searching {
     fn enabled(&self) -> Result<bool, String> {
+        if self
+            .company
+            .history_scope(&self.home)
+            .map_err(|error| error.to_string())?
+            != crate::interfaces::HistoryScope::Operator
+        {
+            return Ok(false);
+        }
         self.current
             .get()
             .history_enabled()
@@ -164,17 +169,12 @@ impl Answering for Searching {
 
     fn answer(&self, payload: Map<String, Value>) -> Result<String, serde_json::Error> {
         let request: Query = serde_json::from_value(Value::Object(payload))?;
-        let answer = match local_search(
-            &self.home,
-            &self.env,
-            &self.sources,
-            &request.query,
-            request.limit,
-        ) {
+        let answer = match local_search(&self.home, &request.query, request.limit) {
             Ok(answer) => answer,
             Err(error) => SearchResult {
                 matches: Vec::new(),
                 failures: vec![Failure {
+                    company: None,
                     computer: self.computer.clone(),
                     operation: Operation::RemoteSearch,
                     detail: {

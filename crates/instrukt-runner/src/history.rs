@@ -3,6 +3,8 @@ mod _capture;
 mod _db;
 mod _earlier;
 mod _fleet;
+mod _host;
+mod _inspection;
 mod _maintenance;
 mod _projection;
 mod _requests;
@@ -44,6 +46,16 @@ pub enum HistoryError {
         "extraction receipt is no longer retained; run `instrukt history extract` for a new request"
     )]
     RetiredReceipt,
+    #[error(
+        "history inspection exceeds its memory, concurrency or time budget; inspect the owner's history logs"
+    )]
+    InspectionBudget,
+    #[error("company history cannot join the operator search bus; search locally or from its host")]
+    CompanyBus,
+    #[error("hosted company history can be searched only from the operator environment")]
+    HostedScope,
+    #[error("hosted company search and operator-computer search cannot be combined")]
+    MixedScope,
     #[error(transparent)]
     Db(#[from] instrukt_core::state_db::StateDbError),
     #[error(transparent)]
@@ -83,7 +95,7 @@ impl HistoryError {
             Self::Disabled => {
                 "the history module is off; switch it on with `modules.history: true` in instrukt.yaml".into()
             }
-            Self::MaintenanceRequired | Self::InvalidReceipt | Self::RetiredReceipt => self.to_string().into(),
+            Self::MaintenanceRequired | Self::InvalidReceipt | Self::RetiredReceipt | Self::InspectionBudget | Self::CompanyBus | Self::HostedScope | Self::MixedScope => self.to_string().into(),
             Self::Store(StoreError::Newer { .. }) | Self::Db(StateDbError::Newer { .. }) => format!(
                 "history storage is newer than this instrukt knows; upgrade with `{}`",
                 instrukt_core::INSTALLER_COMMAND
@@ -110,6 +122,8 @@ impl HistoryError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Match {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<instrukt_core::ids::ProjectSlug>,
     pub store_computer: String,
     pub computer: String,
     pub source: String,
@@ -123,6 +137,8 @@ pub struct Match {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Failure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<instrukt_core::ids::ProjectSlug>,
     pub computer: String,
     pub operation: Operation,
     pub detail: String,
@@ -131,13 +147,15 @@ pub struct Failure {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
-    CatchUp,
+    LocalSearch,
+    HostedSearch,
     RemoteSearch,
 }
 impl std::fmt::Display for Operation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::CatchUp => "catch_up",
+            Self::LocalSearch => "local_search",
+            Self::HostedSearch => "hosted_search",
             Self::RemoteSearch => "remote_search",
         })
     }
@@ -146,6 +164,7 @@ impl Failure {
     pub(super) fn new(computer: String, operation: Operation, error: &HistoryError) -> Self {
         tracing::error!(event="history_operation_failed",%computer,%operation,error=%error);
         Self {
+            company: None,
             computer,
             operation,
             detail: error.public_message().into(),
@@ -171,34 +190,54 @@ pub struct Sources {
     pub company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
 }
 
-/// Every participating computer catches up before searching its own retained store.
+/// Retained stores only: hosted companies or local plus explicitly selected operator nodes.
 pub struct Search<'a> {
     pub query: &'a str,
     pub limit: usize,
     pub computers: &'a [String],
+    pub hosted_companies: bool,
     pub timeout: Duration,
 }
 
 pub fn search(
     home: &Home,
-    env: &Env,
-    sources: &Sources,
+    company: &dyn crate::interfaces::CompanyPorts,
     request: &Search<'_>,
 ) -> Result<SearchResult, HistoryError> {
     let Search {
         query,
         limit,
         computers,
+        hosted_companies,
         timeout: _,
     } = *request;
+    if hosted_companies && !computers.is_empty() {
+        return Err(HistoryError::MixedScope);
+    }
     if query.trim().is_empty() || !(1..=1000).contains(&limit) {
         return Err(HistoryError::Source(
             "a nonempty FTS5 query and limit between 1 and 1000 are required".into(),
         ));
     }
-    let mut result = local_search(home, env, sources, query, limit)?;
+    if hosted_companies || !computers.is_empty() {
+        let scope = company
+            .history_scope(home)
+            .map_err(|error| HistoryError::Source(error.to_string()))?;
+        if scope != crate::interfaces::HistoryScope::Operator {
+            return Err(if hosted_companies {
+                HistoryError::HostedScope
+            } else {
+                HistoryError::CompanyBus
+            });
+        }
+    }
+    let mut result = if hosted_companies {
+        _host::search(home, company, request)?
+    } else {
+        local_search(home, query, limit)?
+    };
     if !computers.is_empty() {
-        match _fleet::merge(home, env, request) {
+        match _fleet::merge(home, request) {
             Ok(mut remote) => {
                 result.matches.append(&mut remote.matches);
                 result.failures.append(&mut remote.failures);
@@ -215,14 +254,16 @@ pub fn search(
         }
     }
     result.matches.sort_by(|a, b| {
-        (&a.store_computer, &a.source, &a.conversation).cmp(&(
+        (&a.company, &a.store_computer, &a.source, &a.conversation).cmp(&(
+            &b.company,
             &b.store_computer,
             &b.source,
             &b.conversation,
         ))
     });
     result.matches.dedup_by(|a, b| {
-        a.store_computer == b.store_computer
+        a.company == b.company
+            && a.store_computer == b.store_computer
             && a.source == b.source
             && a.conversation == b.conversation
     });
@@ -232,13 +273,21 @@ pub fn search(
 
 pub(super) fn local_search(
     home: &Home,
-    _env: &Env,
-    _sources: &Sources,
     query: &str,
     limit: usize,
 ) -> Result<SearchResult, HistoryError> {
-    let computer = instrukt_core::machine::machine_id(home)?.to_string();
-    let mut matches = _store::search(home, query, limit)?;
+    let computer = instrukt_core::machine::existing_machine_id(home)?
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| "local".into());
+    let mut matches = match _store::search(home, query, limit) {
+        Ok(matches) => matches,
+        Err(error) => {
+            return Ok(SearchResult {
+                matches: Vec::new(),
+                failures: vec![Failure::new(computer, Operation::LocalSearch, &error)],
+            });
+        }
+    };
     for found in &mut matches {
         found.store_computer = computer.clone();
     }
@@ -339,6 +388,41 @@ impl Readers {
             );
             self.extraction = None;
         }
+        let supported = admitted.global().runner_runtime().is_ok_and(|runtime| {
+            runtime.cold_text_source
+                && runtimes.adapter(runtime.name(), env).is_ok_and(|adapter| {
+                    adapter.supports(crate::runtime::Capability::ColdTextSource)
+                })
+        });
+        if self.extraction.is_none() && supported {
+            match _worker::Worker::start(
+                home,
+                env,
+                current.clone(),
+                sources.clone(),
+                std::sync::Arc::clone(&clock),
+            ) {
+                Ok(worker) => self.extraction = Some(worker),
+                Err(error) => {
+                    tracing::error!(event = "history_worker_unstarted", worker = "history-extraction", %error)
+                }
+            }
+        }
+        match company.history_scope(home) {
+            Ok(crate::interfaces::HistoryScope::Operator) => {}
+            Ok(crate::interfaces::HistoryScope::Company(_)) => {
+                self.search = None;
+                self.search_transport = None;
+                crate::state::worker_state(home, "history-search", None);
+                return;
+            }
+            Err(error) => {
+                self.search = None;
+                self.search_transport = None;
+                tracing::warn!(event="history_search_scope_unavailable",%error);
+                return;
+            }
+        }
         // A search worker holds the transport it started on: a generation
         // admitting other cluster settings starts it again on them.
         let transport_settings = admitted.global().get(Some("redis"), env).ok();
@@ -361,20 +445,6 @@ impl Readers {
             );
             self.search = None;
         }
-        let supported = admitted.global().runner_runtime().is_ok_and(|runtime| {
-            runtime.cold_text_source
-                && runtimes.adapter(runtime.name(), env).is_ok_and(|adapter| {
-                    adapter.supports(crate::runtime::Capability::ColdTextSource)
-                })
-        });
-        if self.extraction.is_none() && supported {
-            match _worker::Worker::start(home, env, current.clone(), sources.clone(), clock) {
-                Ok(worker) => self.extraction = Some(worker),
-                Err(error) => {
-                    tracing::error!(event = "history_worker_unstarted", worker = "history-extraction", %error)
-                }
-            }
-        }
         if self.search.is_none() {
             match crate::transport::ScopedTransport::cluster_only(
                 admitted.global(),
@@ -383,10 +453,10 @@ impl Readers {
                 Ok(transport) => {
                     match _fleet::search_worker(
                         home,
-                        env,
                         current.clone(),
-                        sources.clone(),
+                        std::sync::Arc::clone(company),
                         &transport,
+                        clock,
                     ) {
                         Ok(worker) => {
                             self.search = Some(worker);

@@ -1,5 +1,8 @@
 //! Foreground-owned requests; maintenance only reads this separate WAL unit.
-use super::{_db, Extraction, HistoryError, Sources};
+use super::{
+    _inspection::{self, Budget, Readiness},
+    Extraction, HistoryError, Sources,
+};
 use instrukt_core::{
     config::Env,
     home::Home,
@@ -83,6 +86,8 @@ pub struct ExtractionOutcome {
     pub source: String,
     #[serde(flatten)]
     pub status: ExtractionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_failure: Option<String>,
 }
 
 fn store(home: &Home) -> Store {
@@ -95,13 +100,27 @@ fn store(home: &Home) -> Store {
 }
 
 pub(super) fn requests(home: &Home) -> Result<Vec<(Receipt, String)>, HistoryError> {
+    Ok(_inspection::query(
+        home,
+        &mut Budget::new(Duration::from_secs(2)),
+        Readiness::Requests,
+        read_requests,
+    )?
+    .unwrap_or_default())
+}
+
+pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
     let Some(db) = instrukt_core::state_db::inspect_file(&home.history_requests_db_file())? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != 1 {
         return Err(HistoryError::MaintenanceRequired);
     }
+    Ok(Some(db))
+}
+
+fn read_requests(db: &Connection) -> Result<Vec<(Receipt, String)>, HistoryError> {
     let mut statement = db.prepare("SELECT receipt,source FROM requests ORDER BY source")?;
     statement
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -113,22 +132,40 @@ pub(super) fn requests(home: &Home) -> Result<Vec<(Receipt, String)>, HistoryErr
 }
 
 /// Module admission happens before acquiring the source identity or either store.
-pub fn request(home: &Home, env: &Env, sources: &Sources) -> Result<Receipt, HistoryError> {
+pub fn request(
+    home: &Home,
+    env: &Env,
+    sources: &Sources,
+) -> Result<ExtractionOutcome, HistoryError> {
     if !super::enabled(home)? {
         return Err(HistoryError::Disabled);
     }
     let source = super::source(home, env, &sources.runtimes)?;
     // A terminal result observed by this command can retire its old request.
-    let terminal = requests(home)?
-        .into_iter()
-        .filter_map(|(receipt, _)| match outcome(home, &receipt) {
-            Ok(Some(outcome)) if outcome.status.terminal() => Some(Ok(receipt)),
-            Ok(_) | Err(HistoryError::MaintenanceRequired) => None,
-            Err(error) => Some(Err(error)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let terminal = _inspection::query(
+        home,
+        &mut Budget::new(Duration::from_secs(2)),
+        Readiness::Outcomes,
+        |db| {
+            let mut statement = db.prepare(
+                "SELECT request FROM history_maintenance_outcomes ORDER BY request LIMIT 128",
+            )?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .map(|row| Receipt::parse(&row?))
+                .collect::<Result<Vec<_>, _>>()
+        },
+    );
+    let terminal = match terminal {
+        Ok(Some(receipts)) => receipts,
+        Ok(None) | Err(HistoryError::MaintenanceRequired) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(event="history_request_retirement_deferred",%error);
+            Vec::new()
+        }
+    };
     let mut db = StoreDb::open(&store(home))?;
-    db.write(|tx| -> Result<Receipt, HistoryError> {
+    let receipt = db.write(|tx| -> Result<Receipt, HistoryError> {
         for receipt in terminal {
             tx.execute("DELETE FROM requests WHERE receipt=?1", [receipt.as_str()])?;
         }
@@ -148,6 +185,12 @@ pub fn request(home: &Home, env: &Env, sources: &Sources) -> Result<Receipt, His
             params![receipt.as_str(), source.identity()],
         )?;
         Ok(receipt)
+    })?;
+    Ok(ExtractionOutcome {
+        receipt,
+        source: source.identity().to_owned(),
+        status: ExtractionStatus::Pending,
+        observation_failure: None,
     })
 }
 
@@ -156,19 +199,29 @@ pub fn extraction(home: &Home, receipt: &Receipt) -> Result<ExtractionOutcome, H
         return Err(HistoryError::Disabled);
     }
     let request = requests(home)?.into_iter().find(|(id, _)| id == receipt);
-    match outcome(home, receipt) {
-        Ok(Some(outcome)) => Ok(outcome),
-        Ok(None) | Err(HistoryError::MaintenanceRequired) if request.is_some() => {
-            let (_, source) = request
-                .ok_or_else(|| HistoryError::Source("extraction request disappeared".into()))?;
-            Ok(ExtractionOutcome {
-                receipt: receipt.clone(),
-                source,
-                status: ExtractionStatus::Pending,
-            })
-        }
-        Ok(None) => Err(HistoryError::RetiredReceipt),
+    let outcome = outcome(home, receipt);
+    if let Ok(Some(outcome)) = outcome {
+        return Ok(outcome);
+    }
+    if let Some((_, source)) = request {
+        let observation_failure = match outcome {
+            Err(HistoryError::MaintenanceRequired) | Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(event="history_outcome_unavailable",receipt=%receipt,%error);
+                Some(error.public_message().into_owned())
+            }
+            Ok(Some(_)) => None,
+        };
+        return Ok(ExtractionOutcome {
+            receipt: receipt.clone(),
+            source,
+            status: ExtractionStatus::Pending,
+            observation_failure,
+        });
+    }
+    match outcome {
         Err(error) => Err(error),
+        _ => Err(HistoryError::RetiredReceipt),
     }
 }
 
@@ -187,10 +240,14 @@ pub fn acknowledge(home: &Home, receipt: &Receipt) -> Result<(), HistoryError> {
 }
 
 fn outcome(home: &Home, receipt: &Receipt) -> Result<Option<ExtractionOutcome>, HistoryError> {
-    let Some(db) = _db::snapshot(home)? else {
-        return Ok(None);
-    };
-    stored_outcome(&db, receipt)
+    let receipt = receipt.clone();
+    Ok(_inspection::query(
+        home,
+        &mut Budget::new(Duration::from_secs(2)),
+        Readiness::Outcomes,
+        move |db| stored_outcome(db, &receipt),
+    )?
+    .flatten())
 }
 
 pub(super) fn stored_outcome(
@@ -222,6 +279,7 @@ pub(super) fn record(
                 receipt: receipt.clone(),
                 source: requested_source.clone(),
                 status: status.clone(),
+                observation_failure:None,
             };
             tx.execute(
                 "INSERT INTO history_maintenance_outcomes VALUES(?1,?2) ON CONFLICT(request) DO NOTHING",
