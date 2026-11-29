@@ -22,8 +22,9 @@ A company offers its knowledge to people and agents through one skill in its
 repository's root catalog. Selection, declared-body assembly and CI-only
 publication follow `project/instrukt/spec/feature/publication/domain-plugin`.
 This spec owns the company release source and the shared catalog/version
-contract. The company source is consumed when the ordinary company model is
-activated, rather than replacing instructions before consumers are ready.
+contract. The embedded company base is consumed only by the CI company-skill
+operation. Ordinary company model activation uses company-owned project sources
+without base inclusion, rather than inserting base instructions in normal outputs.
 <!-- /planned-change:domain-skill-publication -->
 ## Canonical fields
 <!-- planned-change:domain-skill-publication -->
@@ -110,9 +111,10 @@ With a finding, no file is written or removed.
 <!-- change:domain-skill-publication -->
 ### Company output
 
-The unified operation consumes the authored company base and committed company
-identity described by this spec, together with the company's ordinary project
-selection. The shared output and reference-boundary contract is
+The CI company-skill operation consumes the authored company base and committed
+company identity described by this spec, together with the company's ordinary
+project selection. Normal local entrypoints and knowledge publication do not
+include or advertise that base. The shared output and reference-boundary contract is
 `project/instrukt/spec/feature/publication/domain-plugin`. No flat company
 index, inline-reference scanner, visibility admission branch or fixed company
 passage supplies a competing source model. Source-format findings leave the

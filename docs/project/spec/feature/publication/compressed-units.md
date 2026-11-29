@@ -116,11 +116,12 @@ mutually exclusive unit states; any unit or path carrying a unit finding is
 reported as a finding instead of standing in `current`, `stale`, or `missing`:
 <!-- change:domain-skill-publication -->
 A repository's in-scope sources are the union of each ordinary documentation
-position's sources selected by its compression scope. Company consumers obtain
-release-base source values separately through
-`project/instrukt/spec/domain/publication`; inspection distinguishes that
-read-only supplier from company-owned sources. Every in-scope source and every
-file in the repository's place for units without a unit finding
+position's sources selected by its compression scope. Only the CI company-skill
+renderer obtains release-base source values through
+`project/instrukt/spec/domain/publication`; normal company repository inspection
+and entrypoints operate on company-owned project sources without the base.
+Every in-scope source and every file in the repository's place for units without
+a unit finding
 (`project/instrukt/spec/domain/publication`) falls into exactly one of four
 mutually exclusive unit states; any unit or path carrying a unit finding is
 reported as a finding instead of standing in `current`, `stale`, or `missing`:
@@ -159,12 +160,13 @@ of a company plugin's skill
 <!-- change:domain-skill-publication -->
 - **Position scope precedence.** When the rendered documentation position sets
   compression scope `off`, the rendering holds every source in prose and
-  carries no legend. The company project index is the controlling rendered
-  position for the complete company output. Otherwise each source held in full
-  is replaced by its current, structurally admissible unit framed under its
-  canonical id when its owning position does not set compression scope `off`;
-  a source whose owning position sets `off` is held in prose. Publication's
-  final output map supplies actual full-prose locations.
+  carries no legend. Otherwise each source held in full is replaced by its
+  current, structurally admissible unit framed under its canonical id when its
+  owning position does not set compression scope `off`; a source whose owning
+  position sets `off` is held in prose. The company project index is the
+  controlling rendered position for the complete CI company skill; a normal
+  local company entrypoint contains only company-owned project sources.
+  Publication's final output map supplies actual full-prose locations.
 <!-- /planned-change:domain-skill-publication -->
 
 - **Stale and missing fall back, one source at a time.** A source whose unit
@@ -284,8 +286,9 @@ A company's knowledge is not published
 their own source digests in its repository.
 <!-- change:domain-skill-publication -->
 Company-owned ordinary project knowledge uses the same publication lineage.
-The embedded release base remains read-only source data, identified by its
-release/source provenance, never another company's publication claim
+The embedded base remains read-only CI company-skill input, identified by its
+release/source provenance, never normal knowledge publication or another
+company's publication claim
 (`project/instrukt/spec/domain/publication`).
 <!-- /planned-change:domain-skill-publication -->
 Which units the eval fingerprint covers is
