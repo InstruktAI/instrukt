@@ -113,7 +113,10 @@ pub struct StandaloneDocument {
     pub id: SnippetId,
     pub position: Position,
     pub path: PathBuf,
+    /// The current-contract body, frontmatter removed: what outputs carry.
     pub body: String,
+    /// The version body the body was read from, for unit lineage.
+    pub source: String,
     slots: Vec<Slot>,
 }
 
@@ -145,6 +148,13 @@ impl StandaloneDocument {
         };
         resolve_values(&body, &Values::skill(values)).map(|(text, _)| text)
     }
+}
+
+/// `text` with each configured-value directive replaced by its value from
+/// the shipped skill value set: how a compressed unit a skill holds in place
+/// of its source receives the same generic values.
+pub fn resolve_skill_values(text: &str, values: &SkillValues) -> Result<String, DocsError> {
+    resolve_values(text, &Values::skill(values)).map(|(text, _)| text)
 }
 
 /// A successful complete selection, with baseline order distinct from packaging.
@@ -390,6 +400,7 @@ impl Walk<'_> {
                 position: position.position.clone(),
                 path: path.to_path_buf(),
                 body,
+                source: version.body().to_owned(),
                 slots,
             },
         );

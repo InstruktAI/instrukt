@@ -204,7 +204,7 @@ fn catalog(
             &version,
         )
         .map(Ok),
-        Err(finding) => Ok(Err(finding)),
+        Err(reason) => Ok(Err(PluginFinding::CatalogUnreadable { reason })),
     }
 }
 

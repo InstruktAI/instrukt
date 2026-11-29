@@ -132,7 +132,7 @@ pub use _selection::{
 };
 pub use _standalone::{
     StandaloneBody, StandaloneDocument, StandalonePosition, StandaloneRequest, StandaloneSelection,
-    admit_standalone,
+    admit_standalone, resolve_skill_values,
 };
 pub use _text::Directive;
 pub use _transfer::{TransferOutcome, transfer_pending};

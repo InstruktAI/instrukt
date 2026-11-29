@@ -33,6 +33,7 @@ pub(crate) use _home_units::{DomainUnit, HomeUnitResolver, position_index as hom
 mod _patch;
 pub(crate) use _patch::target_entries;
 mod _plugin;
+mod _reading;
 mod _render;
 mod _skill_inputs;
 mod _source;
@@ -60,7 +61,9 @@ pub use _editor::{
 };
 pub use _fingerprint::EvalFingerprint;
 pub use _patch::Claim;
-pub use _plugin::{PluginDrift, PluginFinding, PluginPlan, PluginVersion};
+pub use _plugin::{
+    PluginDrift, PluginFinding, PluginPlan, PluginVersion, SkillDrift, SkillFinding, SkillPlan,
+};
 pub use _render::{
     GENERATED_LINE, PlannedFile, RenderFinding, RenderFindingKind, RenderPlan, is_rendering,
 };
@@ -194,6 +197,123 @@ pub fn write_rendering(root: &Path, plan: &RenderPlan) -> Result<Vec<PathBuf>, P
     Ok(changed)
 }
 
+/// Plans every skill of the working tree whose root is `root`
+/// (`project/instrukt/spec/feature/publication/domain-plugin`): each
+/// skill-enabled domain and, in a company's repository, the company's skill
+/// composed from the release company base and the company's project
+/// position; every finding, and what to write and remove. Writes nothing.
+pub fn plan_skills(root: &Path) -> Result<SkillPlan, PublicationError> {
+    _plugin::plan_skills(&_source::Committed::working_tree_skills(root)?)
+}
+
+/// One file a skill application changed, relative to the repository root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillEffect {
+    Written(PathBuf),
+    Removed(PathBuf),
+}
+
+impl SkillEffect {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Written(path) | Self::Removed(path) => path,
+        }
+    }
+}
+
+/// A skill application cut short: the effects completed before the failing
+/// operation, which stay in place, and why that operation failed.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct SkillApplyFailure {
+    pub completed: Vec<SkillEffect>,
+    #[source]
+    pub error: Box<PublicationError>,
+}
+
+/// Applies `plan` to the working tree whose root is `root`, and nothing
+/// while it holds a finding. Each removal comes first, with each folder it
+/// leaves empty inside its skill's folder; then each skill's writes, then the
+/// catalog. Each write is atomic and nothing passes through a symbolic link.
+/// There is no cross-file transaction: a failure returns the effects already
+/// completed with the failing path and cause, and the next rendering plans
+/// from what the tree then holds.
+pub fn write_skills(root: &Path, plan: &SkillPlan) -> Result<Vec<SkillEffect>, SkillApplyFailure> {
+    let mut completed = Vec::new();
+    if !plan.findings.is_empty() {
+        return Ok(completed);
+    }
+    let fail = |completed: Vec<SkillEffect>, error: PublicationError| SkillApplyFailure {
+        completed,
+        error: Box::new(error),
+    };
+    for skill in &plan.skills {
+        let folder = PathBuf::from(_plugin::skill_folder(&skill.name));
+        for path in &skill.removals {
+            let target = match _tx::own_destination(root, path) {
+                Ok(target) => target,
+                Err(error) => return Err(fail(completed, error)),
+            };
+            match crate::fsx::remove_file(&target) {
+                Ok(()) => completed.push(SkillEffect::Removed(path.clone())),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(fail(
+                        completed,
+                        PublicationError::Io {
+                            path: target,
+                            source,
+                        },
+                    ));
+                }
+            }
+            if let Err(error) = remove_emptied_folders(root, &folder, path) {
+                return Err(fail(completed, error));
+            }
+        }
+        if skill.version.is_none() && !skill.removals.is_empty() {
+            // An opted-out domain's folder goes with its last file.
+            if let Err(error) = remove_emptied_folder(root, &folder) {
+                return Err(fail(completed, error));
+            }
+        }
+    }
+    for file in plan
+        .skills
+        .iter()
+        .flat_map(|skill| &skill.writes)
+        .chain(&plan.catalog)
+    {
+        let target = match _tx::own_destination(root, &file.path) {
+            Ok(target) => target,
+            Err(error) => return Err(fail(completed, error)),
+        };
+        if let Err(error) = crate::fsx::atomic_write(&target, file.text.as_bytes()) {
+            return Err(fail(completed, error.into()));
+        }
+        completed.push(SkillEffect::Written(file.path.clone()));
+    }
+    Ok(completed)
+}
+
+/// Removes the folder `folder` once it holds nothing; a folder that still
+/// holds anything, or is gone, stays as it is.
+fn remove_emptied_folder(root: &Path, folder: &Path) -> Result<(), PublicationError> {
+    let dir = _tx::own_destination(root, folder)?;
+    match crate::fsx::remove_dir(&dir) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            Ok(())
+        }
+        Err(source) => Err(PublicationError::Io { path: dir, source }),
+    }
+}
+
 /// Plans the rendering of the company plugin from the working tree whose
 /// root is `root`, under the company identity its root project layer
 /// declares (`project/instrukt/spec/feature/publication/company-plugin`):
@@ -227,7 +347,7 @@ fn plugin_view(root: &Path) -> Result<_source::Committed, PublicationError> {
         return _source::Committed::working_tree(root);
     };
     let folder = _plugin::folder(&identity.key);
-    let earlier = _plugin::earlier_manifest(&identity.key);
+    let earlier = _plugin::earlier_manifest(identity.key.as_str());
     _source::Committed::working_tree_places(
         root,
         _source::Places {

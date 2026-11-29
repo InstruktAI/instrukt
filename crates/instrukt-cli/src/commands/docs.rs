@@ -111,6 +111,19 @@ enum DocsCommand {
     /// finding and exits non-zero only when there is one, so a branch whose
     /// plugin is behind its documents passes.
     Plugin(PluginArgs),
+    /// Render every skill of the repository from its working tree: CI
+    /// plumbing, hidden from help.
+    ///
+    /// Renders each skill-enabled domain position and, in a company's
+    /// repository, the company's skill into `skills/<name>/`, sets each
+    /// managed entry of `.claude-plugin/marketplace.json`, and removes the
+    /// folder and entry of a present domain whose index turns skill
+    /// publication off. Stages and commits nothing. With `--check`, writes
+    /// nothing and names each file a rendering would change; with
+    /// `--validate`, writes nothing, compares no file and reports each
+    /// finding.
+    #[command(hide = true)]
+    Skills(SkillsArgs),
     /// Report which compressed units of the repository need writing.
     ///
     /// Reads the working tree alone — no home, publication, configuration,
@@ -164,6 +177,17 @@ struct UnitsArgs {
 
 #[derive(Debug, clap::Args)]
 struct PluginArgs {
+    /// Write nothing; report each file a rendering would change and each
+    /// finding.
+    #[arg(long, conflicts_with = "validate")]
+    check: bool,
+    /// Write nothing and compare no file; report each finding.
+    #[arg(long)]
+    validate: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct SkillsArgs {
     /// Write nothing; report each file a rendering would change and each
     /// finding.
     #[arg(long, conflicts_with = "validate")]
@@ -264,6 +288,7 @@ pub fn run(args: DocsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         DocsCommand::Get(args) => get(args, ctx),
         DocsCommand::Render(args) => render(&args, ctx),
         DocsCommand::Plugin(args) => plugin(&args, ctx),
+        DocsCommand::Skills(args) => skills(&args, ctx),
         DocsCommand::Units(args) => units(&args, ctx),
         DocsCommand::Budget(args) => budget(&args, ctx),
     }
@@ -595,6 +620,67 @@ fn plugin(args: &PluginArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         crate::output::could_not(
             "the findings above left the plugin and its catalog as they were; fix them and run `instrukt docs plugin` again",
         )
+    })
+}
+
+/// Renders every skill of the repository from its working tree (the hidden
+/// CI plumbing `instrukt docs skills`), or with `--check` reports what that
+/// would change, or with `--validate` reports only what it finds. A failure
+/// part-way through writing reports each completed effect, then the failing
+/// path and cause, and fails.
+fn skills(args: &SkillsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    const COMMAND: &str = "instrukt docs skills";
+    let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
+    let plan = publication::plan_skills(&root)?;
+    let mut failed = !plan.findings.is_empty();
+    if args.check {
+        for skill in &plan.skills {
+            for line in check_lines(&skill.writes, &skill.removals, COMMAND) {
+                ctx.out.line(&line)?;
+                failed = true;
+            }
+        }
+        for line in check_lines(&plan.catalog, &[], COMMAND) {
+            ctx.out.line(&line)?;
+            failed = true;
+        }
+    } else if !args.validate && !failed {
+        for skill in &plan.skills {
+            if let Some(version) = &skill.version {
+                ctx.out
+                    .line(&format!("skills/{}: version {version}", skill.name))?;
+            }
+        }
+        let (effects, failure) = match publication::write_skills(&root, &plan) {
+            Ok(effects) => (effects, None),
+            Err(failure) => (failure.completed.clone(), Some(failure)),
+        };
+        for effect in &effects {
+            let what = match effect {
+                publication::SkillEffect::Written(_) => "written",
+                publication::SkillEffect::Removed(_) => "removed",
+            };
+            ctx.out
+                .line(&format!("{}: {what}", effect.path().display()))?;
+        }
+        if let Some(failure) = failure {
+            return Ok(crate::output::could_not(&format!(
+                "{}; the files listed above were changed before it, and a rerun plans from what the tree now holds",
+                failure.error
+            )));
+        }
+    }
+    for finding in &plan.findings {
+        ctx.out.line(&finding.to_string())?;
+    }
+    Ok(if !failed {
+        ExitCode::SUCCESS
+    } else if args.check || args.validate {
+        ExitCode::FAILURE
+    } else {
+        crate::output::could_not(&format!(
+            "the findings above left every skill and the catalog as they were; fix them and run `{COMMAND}` again"
+        ))
     })
 }
 

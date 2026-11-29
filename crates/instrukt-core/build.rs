@@ -8,6 +8,7 @@ use std::path::Path;
 const BASE: &str = "docs/domain/company-base";
 const UNITS: &str = "docs/_compressed/domain/company-base";
 const OVERVIEW: &str = "docs/_assets/company-home/company.md";
+const READING: &str = "docs/_assets/publication/knowledge-reading.md";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -74,6 +75,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         io::stdout(),
         "cargo::rustc-env=INSTRUKT_COMPANY_OVERVIEW={}",
         overview.display()
+    )?;
+
+    // The one authored generic reading guidance publication consumes; a
+    // link in its place is no release asset.
+    let reading = root.join(READING);
+    if !fs::symlink_metadata(&reading)
+        .map_err(|error| source_error(READING, error))?
+        .is_file()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{READING}: release asset is not a regular file"),
+        )
+        .into());
+    }
+    fs::read_to_string(&reading).map_err(|error| source_error(READING, error))?;
+    track(&reading)?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_KNOWLEDGE_READING={}",
+        reading.display()
     )?;
     Ok(())
 }

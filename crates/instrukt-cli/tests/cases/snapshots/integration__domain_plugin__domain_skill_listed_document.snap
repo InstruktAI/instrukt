@@ -1,0 +1,36 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+expression: "repo.read(\"skills/shop/references/procedure/fulfil.md\")"
+---
+# Fulfil — Procedure
+
+## Required reads
+
+- [shop/policy/orders](../../SKILL.md)
+- [shop/concept/stock](../concept/stock.md)
+
+## Goal
+
+Text.
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.
+
+Check the stock as shop/concept/stock explains, then ship.
+
+## See Also
+
+- [shop/concept/stock](../concept/stock.md)
