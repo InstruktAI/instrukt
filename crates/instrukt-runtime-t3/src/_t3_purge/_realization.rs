@@ -12,7 +12,7 @@ pub(super) enum Platform {
 }
 
 // Platform claims are promoted with the pin only after the existing release suite passes.
-const QUALIFIED_PLATFORMS: &[Platform] = &[];
+const QUALIFIED_PLATFORMS: &[Platform] = &[Platform::DarwinArm64];
 
 pub(super) struct Qualified {
     pub id: RealizationId,
