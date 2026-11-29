@@ -83,6 +83,7 @@ mod _fold;
 mod _frontmatter;
 mod _identity;
 mod _index_check;
+pub(crate) use _index_check::position_index_findings;
 mod _markers;
 mod _position;
 mod _refs;
@@ -226,6 +227,8 @@ use crate::publication::PublicationStateError;
 /// these are.
 #[derive(Debug, thiserror::Error)]
 pub enum DocsError {
+    #[error(transparent)]
+    UnitResolution(Box<crate::publication::PublicationError>),
     #[error(transparent)]
     StateDb(#[from] crate::state_db::StateDbError),
     #[error(transparent)]
