@@ -84,6 +84,14 @@ identifier!(
 );
 
 identifier!(
+    /// A living workspace's name within one scope.
+    WorkspaceSlug,
+    "workspace slug",
+    is_slug,
+    "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit"
+);
+
+identifier!(
     /// The login of a GitHub organisation: the owner of company
     /// repositories.
     GitHubOrganisation,
