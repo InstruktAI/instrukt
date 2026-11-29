@@ -25,7 +25,7 @@ mod _compression;
 mod _editor;
 mod _fingerprint;
 mod _home_units;
-pub(crate) use _home_units::{HomeUnitResolver, position_index as home_position_index};
+pub(crate) use _home_units::{DomainUnit, HomeUnitResolver, position_index as home_position_index};
 mod _patch;
 pub(crate) use _patch::target_entries;
 mod _plugin;
@@ -35,7 +35,7 @@ mod _sync;
 mod _tree;
 mod _tx;
 mod _units;
-pub(crate) use _units::published_digest;
+pub(crate) use _units::{LEGEND as UNIT_LEGEND, published_digest};
 
 use std::path::{Path, PathBuf};
 
