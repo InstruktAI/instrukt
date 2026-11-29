@@ -83,6 +83,8 @@ pub(crate) fn init(source: &'static str, suppress_third_party: bool) -> anyhow::
         "instrukt_core",
         "instrukt_blueprint",
         "instrukt_runner",
+        "instrukt_runtime",
+        "instrukt_runtime_t3",
         "instrukt_todos",
         "instrukt_company",
         "instrukt_connector",

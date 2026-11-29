@@ -10,9 +10,8 @@
 //!   rendering resolves no configured value, so it is the same on every
 //!   computer.
 //! - A `@config` directive with a `runtime.*` path is a finding in what a
-//!   global agent file or a domain read renders in full: the snippets the
-//!   published positions' indexes render (`expanded`, `general`'s
-//!   `agents`), with their closure. Publication has no runtime session.
+//!   global agent file renders in full: General's expanded and agent
+//!   selections, with their closure. Publication has no runtime session.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -65,14 +64,12 @@ pub(super) fn check(
         seen: BTreeSet::new(),
         out,
     };
-    for position in corpus.published_domains().iter().map(Position::of_domain) {
-        if let Some(index) = position_index(repo_root, &position)? {
-            for id in rendered_in_full(&index) {
-                walk.reference(&Reference {
-                    raw: id.as_str().to_owned(),
-                    target: Some(RefTarget::Snippet(id.clone())),
-                })?;
-            }
+    if let Some(index) = position_index(repo_root, &Position::General)? {
+        for id in rendered_in_full(&index) {
+            walk.reference(&Reference {
+                raw: id.as_str().to_owned(),
+                target: Some(RefTarget::Snippet(id.clone())),
+            })?;
         }
     }
     Ok(())
@@ -158,7 +155,7 @@ fn unsupported_in(path: &Path, body: &str, out: &mut Vec<Finding>) {
 
 /// The walk over what a rendering holds in full, each target once: a
 /// committed `AGENTS.md`, where any `@config` is a finding, or a global file
-/// or domain read, where a `runtime.*` one is.
+/// where a `runtime.*` one is.
 struct Compiled<'w, 'c> {
     corpus: &'c Corpus,
     index_of: &'w IndexOf<'w>,

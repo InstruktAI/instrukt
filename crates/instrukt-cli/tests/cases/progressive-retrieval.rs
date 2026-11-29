@@ -11,6 +11,7 @@ use crate::fixtures::documented;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
+use sha2::{Digest, Sha256};
 
 /// Command output with the test's temporary directory shown as `[TMP]`.
 fn text(env: &TestEnv, bytes: &[u8]) -> String {
@@ -607,6 +608,69 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
     assert_eq!(
         published, procedure,
         "the published procedure keeps the request"
+    );
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR10
+#[test]
+fn agents_read_compressed_domain_values_in_their_own_sessions() {
+    let mut env = TestEnv::new();
+    machine(&env);
+    let source = snippet(
+        "procedure",
+        "Report",
+        "Reports into the session.",
+        "",
+        &[],
+        "Your session:\n\n<!-- @config: runtime.session_id -->\n\nThen report.\n",
+    );
+    let digest = hex::encode(Sha256::digest(
+        source
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---\n")
+            .unwrap()
+            .1
+            .as_bytes(),
+    ));
+    let compressed = format!(
+        "---\nsource_sha256: {digest}\nmodel: test-model\n---\n- MUST report in this session:\n\n<!-- @config: runtime.session_id -->\n"
+    );
+    let repo = project(
+        &env,
+        "demo",
+        &[
+            ("docs/domain/acme/procedure/report.md", source),
+            (
+                "docs/domain/acme/index.yaml",
+                "description: Acme.\nexpanded: [acme/procedure/report]\n".to_owned(),
+            ),
+            (
+                "docs/_compressed/domain/acme/procedure/report.md",
+                compressed,
+            ),
+        ],
+    );
+    sync(&env, &repo);
+    env.set_env("T3CODE_THREAD_ID", "session-one");
+    let first = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    env.set_env("T3CODE_THREAD_ID", "session-two");
+    let second = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    let direct = env
+        .run(repo.path(), ["docs", "get", "acme/procedure/report"])
+        .success();
+    insta::assert_snapshot!(
+        "compressed_domain_values",
+        format!(
+            "FIRST\n{}\nSECOND\n{}\nDIRECT\n{}",
+            stdout(&env, &first),
+            stdout(&env, &second),
+            stdout(&env, &direct)
+        )
     );
 }
 

@@ -10,11 +10,10 @@ instrukt is a context-engineering module: a single
 CLI that makes documentation the way agents are instructed and, when switched
 on, runs the work those docs describe. It has no consumer daemon beside its runner; with a company's connector declared, an owned service keeps the runner running. Core operations are commands; enabled events also
 have a narrow standalone loopback webhook receiver on the designated ingress.
-Commands, independent event readers and the conversation-link stream reader
-work against files, git, GitHub, scoped
-Redis and the chosen runtime. Later work is triggered by git hooks, the OS
-scheduler or retained events. Doctrine
-comes from adopted docs repositories, not from instrukt.
+Commands, independent event readers and the company conversation relay work
+against files, git, GitHub, scoped Redis and the chosen runtime's public
+interfaces. Later work is triggered by git hooks, the OS scheduler or retained
+events. Doctrine comes from adopted docs repositories, not from instrukt.
 
 The modules and their bounded contexts are listed in
 `project/instrukt/spec/domain/context-map`; each context's model is its
@@ -39,78 +38,116 @@ runtime adapter and consumed as facts by publication.
 <!-- planned-change:project-third-party-and-global-research -->
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
-| `core` | docs, configuration, publication, repository, specs | always on | files, git |
+| `core` | docs, configuration, publication, repository, specs | always on | files, git; compiled runtime declarations wired by CLI |
 | `blueprint` | blueprint | on/off | a graph engine adapter |
-| `todos` | work, workflow; the runner dispatching todos | on/off; `runner.autostart` | GitHub, a runtime adapter |
-| `history` | runner history extraction, retained search and merged queries | on by default | runtime conversation source for extraction; cluster Redis for merged search only, independently of events |
-| `events` | runner sources, scoped transport, independent consumers and procedure activation | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
-| `conversations` | company: connectors, conversation sessions and the answer back | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+| `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; cluster Redis for merged search only, independently of events |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 <!-- change:project-third-party-and-global-research -->
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
-| `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git |
+| `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
 | `blueprint` | blueprint | on/off | a graph engine adapter |
-| `todos` | work, workflow; the runner dispatching todos | on/off; `runner.autostart` | GitHub, a runtime adapter |
-| `history` | runner history extraction, retained search and merged queries | on by default | runtime conversation source for extraction; cluster Redis for merged search only, independently of events |
-| `events` | runner sources, scoped transport, independent consumers and procedure activation | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
-| `conversations` | company: connectors, conversation sessions and the answer back | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+| `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; cluster Redis for merged search only, independently of events |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 <!-- /planned-change:project-third-party-and-global-research -->
 
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,
-`instrukt-core`, `instrukt-blueprint`, `instrukt-runner` (the runner context,
-shared by `todos`, `events` and `history`), `instrukt-todos`,
-`instrukt-company` (the company context's conversation core and connector
-host), `instrukt-connector` (the connector interface and each kind's
-declaration data), one crate per connector, `instrukt-connector-slack`
-first, and `instrukt-outside`, the outside gate
-(`project/instrukt/design/architecture/outside-gate`). Dependencies point one
-way: `instrukt-cli` → the others; `instrukt-todos` → `instrukt-runner` →
-`instrukt-core` and `instrukt-blueprint`; `instrukt-company` →
-`instrukt-runner`, `instrukt-core`, `instrukt-connector` and
-`instrukt-outside`; a connector crate → `instrukt-connector` and
-`instrukt-outside` only; `instrukt-blueprint` → `instrukt-core`;
-`instrukt-core` → `instrukt-connector`, for the declarations configuration
-validates against; `instrukt-connector` → `instrukt-outside` only;
-`instrukt-outside` → nothing of instrukt. Only
-`instrukt-cli` depends on `instrukt-company` or a connector crate. Where core needs an answer only an optional module has
-(whether a todo slug named by a pending doc exists), core declares the
-interface and the CLI wires the module's implementation in only when that
-module is on. Eval is not a module: stamps always carry model, version and eval
-fingerprint, and reporting is `instrukt eval report`, which builds an HTML report from the
-record, together with the flavor's activatable report procedure that tells an
-agent when and how to run it and what to say about it.
+`instrukt-core`, `instrukt-blueprint`, `instrukt-runtime` (the runtime
+context's vendor-neutral `RuntimeAdapter` trait, structured active/recent turn
+and state types, capability catalog, and `RuntimeError`), one crate per
+concrete runtime adapter, `instrukt-runtime-t3` first (holding the T3 adapter,
+`t3.version`, shipped T3 instructions, and provider-free contract test wiring),
+`instrukt-runner` (the runner context, shared by `todos`, `events` and
+`history`, owning keyed start/rollover orchestration and `SessionsError`),
+`instrukt-todos`, `instrukt-company` (the company context's conversation core,
+explicit reply outbox, curated status, and connector host; the company bounded
+context also owns the two-tier company-hosting contract in
+`project/instrukt/spec/feature/company/company-containers`),
+`instrukt-connector` (the connector interface and each kind's declaration
+data), one crate per connector, `instrukt-connector-slack` first, and
+`instrukt-outside`, the outside gate
+(`project/instrukt/design/architecture/outside-gate`). Dependencies point
+strictly one way:
+
+- `instrukt-cli` → all workspace crates (the **sole** crate importing
+  `instrukt-runtime-t3`, `instrukt-company`, or any connector crate)
+- `instrukt-todos` → `instrukt-runner`, `instrukt-runtime`, `instrukt-core`,
+  `instrukt-outside`
+- `instrukt-company` → `instrukt-runner`, `instrukt-runtime`, `instrukt-core`,
+  `instrukt-connector`, `instrukt-outside`
+- `instrukt-runner` → `instrukt-runtime`, `instrukt-core`, `instrukt-blueprint`,
+  `instrukt-outside`
+- `instrukt-runtime-t3` → `instrukt-runtime`, `instrukt-core`, `instrukt-outside`
+- `instrukt-runtime` → `instrukt-core`
+- `instrukt-blueprint` → `instrukt-core`
+- `instrukt-core` → `instrukt-connector` (for connector declaration data)
+- `instrukt-connector-slack` → `instrukt-connector`, `instrukt-outside`
+- `instrukt-connector` → `instrukt-outside`
+- `instrukt-outside` → nothing of instrukt
+
+No domain crate (`instrukt-core`, `instrukt-blueprint`, `instrukt-runner`,
+`instrukt-todos`, `instrukt-company`) ever depends on `instrukt-runtime-t3` or
+any other concrete runtime adapter crate; this compile-time boundary enforces
+zero vendor leakage. `instrukt-core` defines the data-only `RuntimeDeclaration`
+carrier type (runtime name, native/workflow/feature capabilities, archive
+support, shipped instruction data, and pure static legacy-history normalizer
+hook), while each concrete runtime adapter crate owns its declaration values
+and shipped instruction file; `instrukt-cli` installs all compiled runtime
+declarations into `instrukt-core` once at startup alongside connector
+declarations. `instrukt-cli` likewise injects the concrete `RuntimeAdapter`
+factory into `instrukt-runner`, `instrukt-company`, `instrukt-todos`, and
+`instrukt-core`'s caller-identity and configured-agent-runtimes hooks.
+`RuntimeAdapter` exposes only runtime-owned primitives and `RuntimeError`,
+keeping keyed orchestration, `SessionsError`, and runner delivery-log framing
+inside `instrukt-runner`. Legacy history migrations invoke each runtime's
+static normalizer hook through `RuntimeDeclaration` without requiring a live
+`ColdTextSource` instance.
+
+Where core needs an answer only an optional module has (whether a todo slug
+named by a pending doc exists), core declares the interface and the CLI wires
+the module's implementation in only when that module is on. Eval is not a
+module: stamps always carry model, version and eval fingerprint, and reporting
+is `instrukt eval report`, which builds an HTML report from the record,
+together with the flavor's activatable report procedure that tells an agent
+when and how to run it and what to say about it.
 
 The runner declares interfaces for reading and mutating work items through
 work’s command contract: recording claims, flushing pending reflection and
 reading people's controls on ticks, recording last-fired stamps, setting
 automatic holds, purging expired retained records, and reading and writing
-per-role session bindings. It also
-declares an interface for reading workflow state. The todos crate implements
-these contracts; the CLI wires them into the runner. Todo dispatch is realized
-in the runner against those interfaces, preserving todos → runner → core.
-The runner likewise declares conversation hosting in `instrukt run` and the
-conversation assignment lookup; `instrukt-company` implements them (along with
-explicit reply queueing for `instrukt company reply`) and the CLI wires them,
-preserving company → runner → core.
-Blueprint supplies its release-owned tool lifecycle to runner's module
-installation; runner consumes that API rather than defining tool policy.
-Core likewise declares the hook-generation interface; the CLI wires blueprint
-into it when enabled. Core declares the todo-existence and flavor-role lookup
-interfaces, wired by the CLI to todos only when enabled (`docs validate
---no-todo-lookup` leaves todo-existence unwired for service-free structural
-checks, and work's todo-existence lookup reads local state without taking the
-writer lock or creating state files).
+per-role session bindings. It also declares an interface for reading workflow
+state. The todos crate implements these contracts; the CLI wires them into the
+runner. Todo dispatch is realized in the runner against those interfaces,
+preserving todos → runner → runtime → core. The runner likewise declares
+conversation hosting in `instrukt run` and the conversation assignment lookup;
+`instrukt-company` implements them (along with explicit reply queueing for
+`instrukt company reply` and curated status updates for
+`instrukt company status`) and the CLI wires them, preserving
+company → runner → runtime → core. Blueprint supplies its release-owned tool
+lifecycle to runner's module installation; runner consumes that API rather than
+defining tool policy. Core likewise declares the hook-generation interface;
+the CLI wires blueprint into it when enabled. Core declares the todo-existence
+and flavor-role lookup interfaces, wired by the CLI to todos only when enabled
+(`docs validate --no-todo-lookup` leaves todo-existence unwired for
+service-free structural checks, and work's todo-existence lookup reads local
+state without taking the writer lock or creating state files).
 
 Core declares a caller-identity lookup interface for configuration interpolation
-and commit composition. The CLI wires the selected runtime adapter
-into it; the lookup reads caller context without runtime I/O. Core never imports
-runner. The CLI also wires owner-supplied work/standing assignment lookup into
-command admission. The native caller identifies the recorded assignment whose
-role, todo, home and workspace determine scoped grants; configuration supplies
-class, bundles and model/App selection from the single `roles` map. The
-code-owned catalog maps instrukt operations to actions and objects. Focused
-roles are enforced, standing/agent roles use awareness help and briefing, and
-all callers pass object checks under
+and commit composition, and a configured-agent-runtimes interface for
+publication. The CLI wires the selected concrete runtime adapter into both; the
+caller-identity lookup reads caller context without runtime I/O. Core never
+imports `instrukt-runner` or any concrete runtime adapter crate. The CLI also
+wires owner-supplied work/standing assignment lookup into command admission.
+The native caller identifies the recorded assignment whose role, todo, home and
+workspace determine scoped grants; configuration supplies class, bundles and
+model/App selection from the single `roles` map. The code-owned catalog maps
+instrukt operations to actions and objects. Focused roles are enforced,
+standing/agent roles use awareness help and briefing, and all callers pass
+object checks under
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 Recognising a caller does not select a runtime. Missing known assignment
 provenance is not a roleless bypass. A bot-role commit resolves its author from
@@ -172,7 +209,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | --- | --- | --- |
 | `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings) | the user |
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
-| `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with T3 |
+| `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with the selected runtime |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's own settings document and its own owner-only secrets, beside the checkout of the company's repository whose committed `instrukt.yaml` is that repository's project layer (`project/instrukt/spec/feature/configuration/company-homes`) | the user; the checkout from the company's repository |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
 | `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
@@ -206,10 +243,10 @@ checkout-local, owned by `work` for `kind: task` todos).
 | --- | --- | --- |
 | `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings) | the user |
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
-| `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with T3 |
+| `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with the selected runtime |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's own settings document and its own owner-only secrets, beside the checkout of the company's repository whose committed `instrukt.yaml` is that repository's project layer (`project/instrukt/spec/feature/configuration/company-homes`) | the user; the checkout from the company's repository |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
-| `state/index.yaml` | the derived published-snippet index; shape, forward conversion and provenance are owned by `project/instrukt/spec/domain/publication` | each project's `sync` |
+| `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
 | `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log with consumer cursors and handled marks, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
@@ -248,6 +285,19 @@ write-isolation unit, taken only by that command
 (`project/instrukt/spec/feature/runner/requested-review`, Requested review
 records). Nothing re-creates the store: it is the only record of each
 requested reviewer's assignment and must be preserved.
+
+Company conversation writes follow the same split-by-writer-and-waiter
+isolation as review state (`sdlc/policy/state-storage`) so synchronous
+agent-waited commands (`instrukt company reply`, `instrukt company status`,
+`instrukt mcp`, admin-DM `instrukt config`, and `post-commit` knowledge
+proposals) never contend with background relay or runner writers on
+`state/writer.lock`:
+
+| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
+| --- | --- | --- | --- |
+| `state/company-replies.db` | Authoritative explicit reply outbox; written exclusively by synchronous `instrukt company reply` (`company` context). Holds ordered explicit reply pieces with turn correlation before the background relay ingests them into `state/instrukt.db` (`project/instrukt/spec/domain/company`) | Lost explicit reply pieces not yet copied into the state database; must be preserved | Dedicated SQLite WAL store with its own write-isolation lock `state/company-replies.lock`; covered by home backup (`project/instrukt/spec/feature/runner/home-backup`) and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Background company relay reads lock-free via WAL snapshot and never writes this store; `instrukt company reply` opportunistically prunes aged confirmed-posted rows (`project/instrukt/spec/domain/company`). Scope: per-home |
+| `state/company-replies.lock` | Lock file serializing synchronous `instrukt company reply` writes to `state/company-replies.db` | Taken again by the next `instrukt company reply` | Exclusive advisory lock; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
+| `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`company` context); single writer is `instrukt company status` (`project/instrukt/spec/domain/company`) | Low: working indicator degrades to the default calm line | Bounded single-record atomic JSON file written whole with symlink refusal and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file and ignores entries whose session or turn input identity does not match the active turn. Scope: per-home, excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`); at most one small file per conversation binding |
 
 Home backup adds two bounded single-writer state files under `state/`, kept
 outside `state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`),
@@ -297,7 +347,7 @@ three positions:
 docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
-docs/_compressed/   no position: one compressed unit per source an entrypoint holds in full, at the source's path relative to docs/
+docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope (and each expanded company document), at the source's path relative to docs/
 ```
 
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
@@ -332,10 +382,14 @@ in the mode it was asked for, text or JSON.
 A command whose job is to report findings keeps its report as its output
 and adds no line: its exit status says there are findings. `config
 validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
-`docs plugin --validate`, `docs units`, `install --check` and `specs
-coverage --check` exit 1 with findings; `docs units` exits 3 when it names
-only stale, missing or orphaned compressed units, and 0 when there is
-nothing to compress; `status` exits 0 whatever its
+`docs plugin --validate`, `docs units`, `docs budget`, `install --check` and
+`specs coverage --check` exit 1 with findings; `docs units` exits 3 when it
+names only stale, missing or orphaned compressed units, and 0 when there is
+nothing to compress; `docs budget` is read-only, repository-local, untraced,
+and mapped to `docs-read`, exiting 0 when every checked capped runtime
+entrypoint fits within its declared cap (or none apply) and no finding is
+reported, and 1 when any finding or cap overrun is reported; `status` exits 0
+whatever its
 report says once every part was read, and 1 when a part could not be read
 (`project/instrukt/spec/feature/publication/instrukt-status`); `specs reserve`
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
@@ -351,14 +405,14 @@ the command-line parser's own text and exit status 2.
 | --- | --- | --- |
 | git | publication, repository, blueprint, work, workflow, runner, company | the `git` CLI; hooks; work publishes a todo's work branch to the remote the default branch tracks |
 | GitHub | work, workflow, runner; configuration and repository through work's GitHub boundary | its API (address configurable, `github.api_url`) through one writer per computer; for adding a company, whether a login names an organisation, and the company repository's creation, administrator and default branch under the project identity; for a company's knowledge proposals, the readiness of the proposal pull-request credential, whether any pull request has a commit as its head and opening the proposal's pull request as the identity the `company-agent` role selects (`project/instrukt/spec/feature/work/github-apps`) |
-| Configured agent runtimes | publication | rendered global files in each configured runtime's home, written whole on every sync and never removed, and the entrypoint-loading settings each requires; the configured runtimes are read through the selected runtime's adapter |
-| Configured runtime | runner | Rust adapter trait; compiled `t3` implementation over host `t3 thread start`, `send`, `list`, `show`, plus read-only durable T3 projection-database reads with native change notifications; `runner.runtime`, unset meaning the compiled adapter, never detected; unattended operations only, native agent operations rendered from runtime instruction configuration |
+| Configured agent runtimes | publication (via runtime) | rendered global files in each configured runtime's home, written whole on every sync and never removed, and the entrypoint-loading settings each requires; the configured runtimes are read through the selected runtime's adapter (`project/instrukt/spec/domain/runtime`) |
+| Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and `Archive` (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
 | Configured graph engine | blueprint | an adapter emitting the node-link contract |
 | Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
 | OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
 | OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
-| Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history and posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
+| Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
 | GitHub Releases | distribution | per tag: an archive per target, `SHA256SUMS` and `install.sh` |
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
 | Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
@@ -366,12 +420,17 @@ the command-line parser's own text and exit status 2.
 
 ## Invariants
 
-- **Explicit execution lifetimes.** `run` hosts long-lived independent readers;
-  scheduled `tick` drains pending then new instrukt-event entries within a
-  bounded invocation. Conversation links have a native-thread stream reader
-  in `run`, with ordinary restart from durable per-link positions.
-  The separately installed ingress receiver outlives runner downtime. There is
-  no additional consumer daemon; scheduled-only reactions wait for the next wake.
+- **Explicit execution lifetimes.** `run` hosts long-lived independent readers
+  and the company conversation relay (driven by connector intake, explicit
+  reply outbox reads, and bounded live `read_state` polling while addressed
+  turns are in flight); scheduled `tick` drains pending then new instrukt-event
+  entries within a bounded invocation. The separately installed ingress
+  receiver outlives runner downtime. There is no additional consumer daemon;
+  scheduled-only reactions wait for the next wake.
+- **Zero live runtime-database reads.** No live runner, company, or CLI command
+  reads a runtime's private database. All live session and turn state crosses
+  `RuntimeAdapter`'s authenticated live interfaces, and compile-time crate
+  boundaries isolate every concrete runtime adapter behind `instrukt-cli`.
 - **Each project publishes only its own part.** Publication never reads
   another project's repository; the global index is patched by owner, never
   rebuilt from all sources. `docs get` reads project snippets from
@@ -440,43 +499,61 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  A[prose change merged to main] --> B[renderings hold that source in prose]
-  A --> C[post-merge automation of the repository]
-  C --> D[instrukt docs units --json in a fresh clone]
-  D -- exit 0 --> Z[nothing to compress]
-  D -- exit 3 or 1 --> E[agent writes or renews each named unit, removes orphans]
-  E --> F[instrukt docs units, then instrukt docs render]
-  F --> G[commit units and AGENTS.md to main]
-  G --> H[sync publishes the units; renderings hold the source compressed again]
+  A["prose change merged to main"] --> B["renderings hold that source in prose"]
+  A --> C["post-merge automation of the repository"]
+  C --> D["instrukt docs units --json in a fresh clone"]
+  D -- exit 0 --> BGT["instrukt docs budget in checkout"]
+  D -- exit 3 or 1 --> E["author writes lossless units, removes orphans; independent side-by-side fidelity review until clean"]
+  E --> F["instrukt docs units, then instrukt docs render"]
+  F --> G["commit lossless units and AGENTS.md to main"]
+  G --> H["sync publishes units; entrypoints and domain reads hold in-scope baseline sources compressed"]
+  G --> BGT
+  BGT -- exit 0 --> Z["within declared runtime caps"]
+  BGT -- exit 1 --> R["red check: trim index.yaml selection or prose; never squeeze units"]
 ```
 
 instrukt is the mechanical half of this loop and the repository's automation
-the intelligent half. instrukt decides each unit's state and structural
-admissibility from the checkout alone, renders with current units and falls
-back to prose per source, and tells the automation, with a distinct no-op
-outcome, exactly which units to write. It never starts the automation, calls
-a model or holds a model credential; the automation is composed from the
-repository's shared workflows (`project/instrukt/policy/shared-workflows`),
-and an authoring agent may renew a unit in its own change the same way
-(`project/instrukt/spec/feature/publication/compressed-units`). Units live
-with their sources in each repository, so every view a rendering reads — the
-commit sync publishes, the staged index of the `pre-commit` section, the
-working tree of `instrukt docs render` — decides currency from the same
-committed bytes on every computer.
+the intelligent half. instrukt decides each position's in-scope sources from
+its `index.yaml` `compression` scope, decides each unit's state and structural
+admissibility from the checkout alone, renders entrypoints and domain reads
+through one unified unit-substitution contract with per-source prose fallback
+for each source held in full, and tells the automation, with a distinct no-op
+outcome, exactly which units to write. Budget enforcement runs strictly after
+lossless units are committed, via the separate read-only offline `instrukt docs
+budget` command — sharing the same global-file rendering and framing pipeline
+over the checkout tree with configuration's offline defaults-only project-layer
+view and docs' offline read-pipeline mode, accumulating every finding and
+measuring every valid capped runtime entrypoint — so runtime-cap overruns mark
+the pipeline red without blocking lossless unit publication or incentivizing
+lossy squeezing. instrukt never starts the
+automation, calls a model or holds a model credential; the automation is
+composed from the repository's shared workflows
+(`project/instrukt/policy/shared-workflows`), and an authoring agent may renew
+a unit in its own change the same way
+(`project/instrukt/spec/feature/publication/compressed-units`). Units live with
+their sources in each repository, so every view a rendering reads — the commit
+sync publishes, the staged index of the `pre-commit` section, the working tree
+of `instrukt docs render`, `instrukt docs units`, and `instrukt docs budget` —
+decides currency from the same committed bytes on every computer.
 
 ### Read
 
 `instrukt docs index` shows everything published plus the `docs/project/` docs
 of the project the caller stands in, and `--domain <x>` narrows it to one
-domain; `instrukt docs get <id>` reads a snippet naming its required reads,
-`--closure` adds them transitively, each once, and `--domain <x>` renders that
-domain's `index.yaml`. Every reference is a snippet id (or a bare domain name in
-a required read) that the CLI resolves; `get` resolves `@config` directives
-in-process at read time for configured values. Agent operations render native
-instructions from the selected runtime entry; the agent carries them out in its
-own conversation. The compiled adapter acts for instrukt without an agent, or
-for an explicitly missing native capability. No snippet runs a command. Authoring reads and edits the source file;
-`docs get` is for knowledge.
+domain; `instrukt docs get <id>` reads a snippet in authoritative full prose
+naming its required reads, `--closure` adds them transitively in full prose,
+each once, and `--domain <x>` renders that domain's `index.yaml`, applying
+publication's per-position compression scope and per-source unit substitution
+rules to its baseline while resolving read-time `@config` directives on held
+bodies (`project/instrukt/spec/feature/docs/progressive-retrieval`,
+`project/instrukt/spec/feature/publication/compressed-units`). Every
+reference is a snippet id (or a bare domain name in a required read) that the
+CLI resolves; `get` resolves `@config` directives in-process at read time for
+configured values. Agent operations render native instructions from the
+selected runtime entry; the agent carries them out in its own conversation. The
+compiled adapter acts for instrukt without an agent, or for an explicitly
+missing native capability. No snippet runs a command. Authoring reads and edits
+the source file; `docs get` is for knowledge.
 
 ### Push and map
 
@@ -513,41 +590,40 @@ passing candidate is fast-forwarded onto main.
 
 The runner (`instrukt run`, or `instrukt tick` from the OS scheduler) does what
 the switched-on modules need: it dispatches todos (when `runner.autostart`), and
-starts or wakes standing agents on events. It reaches a runtime only through its
-Rust adapter for unattended operations. Its operational sessions surface is
-`instrukt sessions list`; agents discover and operate conversations
-through configured native instructions, recording attempts and native child ids
-through work commands. Start-or-wake holds exact object-key ownership across
-native operations and short database transactions. The binding is authoritative:
-each generation captures its native command/thread IDs and launch request before
-creation. Lost replies replay that fixed native identity; unknown observations
-and sends leave work pending. Outstanding work after confirmed native archive or
-deletion starts a successor generation through the same owner.
-instrukt derives the single repository todo branch `<slug>/work`; T3 creates the
-corresponding worktree from `origin/main` (or from an un-integrated legacy
-prepare branch during upgrade) and refuses an existing local `<slug>/work`
-branch. Work on another computer creates its local `<slug>/work` branch from
-`origin/<slug>/work`. Native shared children (both preparation and build roles)
-use that recorded workspace serially and commit directly on `<slug>/work`;
-completion stamps release attempts atomically. `kind: task` creates no git
-worktree. Pending docs fold at work delivery, and after confirmed delivery
-the runner has work release the clean `<slug>/work` worktree and delete
-`<slug>/work` locally and on origin, on each computer that holds them. On each
-invocation the runner also removes a project's declared regenerable output
-from the todo worktrees workflow reports idle, and a session working a todo
-reclaims its own worktree with `instrukt repo reclaim`; no agent issues a
-deletion command for either
-(`project/instrukt/spec/feature/runner/worktree-reclamation`). Ad hoc work
-uses its own reviewed one-off worktree; main is integrator-only.
-Before dispatch each tick, the runner fetches canonical remote main and
-fast-forwards a clean canonical checkout when it lags. Post-merge publication
-and blueprint maintenance run on each computer; dirty or diverged checkouts
-are reported and preserved. No integrator-owned local sync or main-ahead event
-is needed. New phase branches use freshly fetched origin/main.
-Session ending remains the runtime's responsibility. A step is done when the
-record carries its artifact and stamp, never when a session's reply says so.
-Whatever needs the human is a session asking in its thread; only anomalies are
-sent through `runner.notify`.
+starts or wakes standing agents on events. It reaches a runtime only through
+the `runtime` context's neutral adapter trait for unattended operations. Its
+operational sessions surface is `instrukt sessions list`; agents discover and
+operate conversations through configured native instructions, recording
+attempts and native child ids through work commands. Start-or-wake holds exact
+object-key ownership across native operations and short database transactions.
+The binding is authoritative: each generation captures its native
+command/thread IDs and launch request before creation. Lost replies replay that
+fixed native identity; unknown observations and sends leave work pending.
+Outstanding work after confirmed native archive or deletion starts a successor
+generation through the same owner. instrukt derives the single repository todo
+branch `<slug>/work`; the selected runtime creates the corresponding worktree
+from `origin/main` (or from an un-integrated legacy prepare branch during
+upgrade) and refuses an existing local `<slug>/work` branch. Work on another
+computer creates its local `<slug>/work` branch from `origin/<slug>/work`.
+Native shared children (both preparation and build roles) use that recorded
+workspace serially and commit directly on `<slug>/work`; completion stamps
+release attempts atomically. `kind: task` creates no git worktree. Pending docs
+fold at work delivery, and after confirmed delivery the runner has work release
+the clean `<slug>/work` worktree and delete `<slug>/work` locally and on
+origin, on each computer that holds them. On each invocation the runner also
+removes a project's declared regenerable output from the todo worktrees
+workflow reports idle, and a session working a todo reclaims its own worktree
+with `instrukt repo reclaim`; no agent issues a deletion command for either
+(`project/instrukt/spec/feature/runner/worktree-reclamation`). Ad hoc work uses
+its own reviewed one-off worktree; main is integrator-only. Before dispatch
+each tick, the runner fetches canonical remote main and fast-forwards a clean
+canonical checkout when it lags. Post-merge publication and blueprint
+maintenance run on each computer; dirty or diverged checkouts are reported and
+preserved. No integrator-owned local sync or main-ahead event is needed. New
+phase branches use freshly fetched origin/main. Session ending remains the
+runtime's responsibility. A step is done when the record carries its artifact
+and stamp, never when a session's reply says so. Whatever needs the human is a
+session asking in its thread; only anomalies are sent through `runner.notify`.
 
 While the computer's retention window is set, each runner invocation also has
 the runtime archive the finished threads of its registered projects that have
@@ -557,10 +633,12 @@ done (`project/instrukt/spec/feature/runner/thread-retention`).
 
 Procedure activation is durably accepted before runtime execution. The adapter
 supplies procedure-first assignment and untrusted event data through bounded
-logs with one session-wide waiting slot. T3 realizes ASAP through queued input;
-only-at-entry delivery waits for observed idleness. Runner automation never
-settles a standing T3 thread. A standing procedure may self-settle when parked
-dormant (`general/procedure/event-handling/overview`,
+logs with one session-wide waiting slot. The selected runtime realizes ASAP
+according to its declared delivery realization
+(`project/instrukt/spec/feature/runtime/adapter`); only-at-entry delivery waits
+for observed idleness. Runner automation never settles a standing runtime
+thread. A standing procedure may self-settle when parked dormant
+(`general/procedure/event-handling/overview`,
 `project/instrukt/spec/feature/runner/procedure-standing-agent`); a settled
 standing thread, by itself or by a human, stays reachable and wakes on its next
 activation or message.
@@ -667,7 +745,7 @@ sequenceDiagram
   W->>G: for a head with no evidence here, the reviewer bot's status on it, the review that status links and its latest review on each pull request observed at that head
   R-->>V: runner.review_needed for an owed commit with no live request (head, pinned base, request number)
   V->>W: instrukt review show (head), then instrukt review record (head, base, verdict, report)
-  W->>R: this commit's requests with their standing and pinned base, and for a settled commit which input opened the turn the caller offers its revision in
+  W->>R: this commit's requests with their standing and pinned base
   R->>W: publish what is outstanding to the pull requests observed at each head
   W->>G: a review on each such pull request and the review status on the commit, linking one of those reviews, as the reviewer bot, until the newest of each shows the current verdict
   R->>F: active candidate: is its content covered?
@@ -698,16 +776,11 @@ its outcome is known, whichever pull requests point at it meanwhile. The
 outcome is delivered to every eligible pull request at that commit. The runner
 reads GitHub and decides what is owed; it decides nothing about a verdict.
 Work admits the first verdict for a commit; only the settling session revises
-it, in a turn no request for the commit opened. Where a request of the commit
-reached that session, work asks the runner which input opened the turn the
-session has in progress; while the runtime cannot say, the revision is refused
-within the command's wait, and the earlier version stays current and
-published. A candidate's result follows work's current verdict of it before
-the status does: needs work is a failed result from its admission. A derived
-approval is
-derived again until GitHub shows it as the status, and is withdrawn when a
-commit is no longer covered
-(`project/instrukt/spec/feature/workflow/integration-gate`).
+it, consulting no runtime conversation or live turn input. A candidate's result
+follows work's current verdict of it before the status does: needs work is a
+failed result from its admission. A derived approval is derived again until
+GitHub shows it as the status, and is withdrawn when a commit is no longer
+covered (`project/instrukt/spec/feature/workflow/integration-gate`).
 
 instrukt owns the review state and GitHub reflects and enforces it. Evidence
 is recorded locally before anything is published, and GitHub receives two
@@ -844,9 +917,14 @@ reading runner's files or contacting remote storage.
 - **Runtime identity or delivery is uncertain:** preserve the event and captured native launch request/IDs; recover through
   native fixed-key receipt replay. A failed
   observation or send never requests a replacement session.
-- **Conversation stream or relay fails:** the runner retains its link, position
-  and pending handover evidence and exposes the failure through
-  `instrukt events status` and logs under the conversation-link contract.
+- **Company relay or addressed turn fails:** the company relay retains its
+  in-flight delivery state, retries failed turns up to its declared retry
+  bound, and upon exhaustion or terminal completion without an explicit reply
+  settles the message with one standard member-facing error reply, records the
+  real cause on `instrukt events status`, and raises one per-message operator
+  anomaly (`project/instrukt/spec/domain/company`,
+  `project/instrukt/spec/feature/company/conversations`,
+  `project/instrukt/spec/feature/runner/anomaly-notification`).
 - **A checkout has no runtime project of its own:** launch adds one at exactly
   that checkout and starts there; it never runs in a project rooted at an
   ancestor, such as the person's home folder, where it would read that folder's
@@ -893,15 +971,13 @@ reading runner's files or contacting remote storage.
   still shows the todos' issues, artifacts and pull requests to people, but
   no command rebuilds the record from them
   (`project/instrukt/spec/feature/work/state-database`).
-- **A runtime provider's dynamic option descriptor or effort vocabulary diverges from instrukt's offline per-kind mapping:** offline configuration validation (`project/instrukt/spec/feature/configuration/agent-selection`) and pure adapter effort translation (`project/instrukt/spec/feature/runner/session-continuity`) do not query live provider option descriptors. When an ACP or SDK provider advertises a different option identifier or a wider effort set than the static per-kind mapping carries, native delegation receives an invalid-request option rejection or configuration rejects the effort value until the per-kind mapping is updated; provider-free T3 contract checks (`project/instrukt/spec/feature/runner/t3-contract`) do not exercise live provider option descriptors.
-- **A turn's commit becomes readable after the read its notification triggered:**
-  that read finds nothing new and ends successfully, and no native notification
-  follows. Each reader then reaches the turn on its own trigger. History
-  extraction reads again on the requests it follows
-  (`project/instrukt/spec/feature/runner/history`). A company conversation
-  with outstanding work reads again on the company relay's own retry
-  (`project/instrukt/spec/feature/company/conversations`). A history search or
-  an explicit extraction catches up history only.
+- **A runtime provider's dynamic option descriptor or effort vocabulary diverges from instrukt's offline per-kind mapping:** offline configuration validation (`project/instrukt/spec/feature/configuration/agent-selection`) and pure adapter effort translation (`project/instrukt/spec/feature/runtime/t3`) do not query live provider option descriptors. When an ACP or SDK provider advertises a different option identifier or a wider effort set than the static per-kind mapping carries, native delegation receives an invalid-request option rejection or configuration rejects the effort value until the per-kind mapping is updated; provider-free T3 contract checks (`project/instrukt/spec/feature/runtime/t3-contract`) do not exercise live provider option descriptors.
+- **A cold history commit becomes readable after an extraction notification:**
+  history extraction reads again on its doubling retry schedule while
+  `instrukt run` watches the source, and catches up on history search or
+  explicit extraction (`project/instrukt/spec/feature/runner/history`); live
+  company conversations never depend on native database change notifications
+  and observe turn progress directly through `runtime`'s live `read_state`.
 
 - **A reviewer's turn ends without a verdict for a head it was handed:** the
   head stays owed. While it is still current the runner asks again at growing
@@ -934,11 +1010,6 @@ reading runner's files or contacting remote storage.
 - **A session records a verdict while a request of that commit is selected and
   no session holds it yet:** the verdict is refused; the review is that
   request's.
-- **The runtime cannot say which input opened the turn of a settling session
-  that a request of the commit reached:** the command asks again within its
-  own wait and then refuses the revision, naming the runtime. Nothing is
-  recorded, the earlier version stays current and published, and the session
-  records the revision once the runtime answers.
 - **A needs-work version of a candidate's verdict is admitted while GitHub
   still shows the earlier approving status:** the candidate's result is a
   failure from that tick on, whatever the status shows, and the failure status

@@ -421,6 +421,24 @@ impl Home {
         self.state_dir().join("requested-review.db")
     }
 
+    /// `~/.instrukt/state/company-replies.db` — write-isolated explicit reply
+    /// outbox written by `instrukt company reply` and ingested by the runner.
+    pub fn company_replies_db_file(&self) -> PathBuf {
+        self.state_dir().join("company-replies.db")
+    }
+
+    /// `~/.instrukt/state/company-replies.lock` — write-isolation lock for
+    /// [`Home::company_replies_db_file`].
+    pub fn company_replies_lock_file(&self) -> PathBuf {
+        self.state_dir().join("company-replies.lock")
+    }
+
+    /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
+    /// status files written atomically by `instrukt company status`.
+    pub fn company_turn_status_dir(&self) -> PathBuf {
+        self.state_dir().join("company-turn-status")
+    }
+
     /// `~/.instrukt/state/eval-fingerprint/` — per published commit.
     pub fn eval_fingerprint_dir(&self) -> PathBuf {
         self.root.join("state").join("eval-fingerprint")
@@ -476,5 +494,55 @@ impl Home {
     /// deletes its record there unparsed.
     pub fn publication_outputs_dir(&self) -> PathBuf {
         self.publication_state_dir().join("outputs")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_path_lies_inside_the_home() {
+        let home = Home::at_user_home(PathBuf::from("/u"));
+        let project = ProjectSlug::parse("demo").unwrap();
+        let domain = DomainName::parse("sdlc").unwrap();
+        for path in [
+            home.global_config(),
+            home.company_dir(&project),
+            home.company_secrets_file(&project),
+            home.domain_dir(&domain),
+            home.index_file(),
+            home.publication_state_dir(),
+            home.publication_outputs_dir(),
+            home.claims_dir(),
+            home.hook_runs_dir("0123456789abcdef"),
+            home.retired_hook_records_dir(),
+            home.state_db_file(),
+            home.writer_lock_file(),
+            home.reflection_lock_file(),
+            home.withdrawal_lock_file(),
+            home.delivered_release_lock_file(),
+            home.runner_lock_file(),
+            home.runner_workers_dir(),
+            home.computer_fleet_file(),
+            home.runner_skipped_wake_file(),
+            home.runner_admission_file(),
+            home.redis_reachability_db_file(),
+            home.redis_reachability_lock_file(),
+            home.requested_review_db_file(),
+            home.requested_review_lock_file(),
+            home.company_replies_db_file(),
+            home.company_replies_lock_file(),
+            home.company_turn_status_dir(),
+            home.eval_fingerprint_dir(),
+            home.blueprint_dir(&project),
+            home.machine_id_file(),
+            home.backup_state_file(),
+            home.backup_lock_file(),
+            home.backup_staleness_notified_file(),
+            home.locks_dir(),
+        ] {
+            assert!(path.starts_with("/u/.instrukt"), "{}", path.display());
+        }
     }
 }

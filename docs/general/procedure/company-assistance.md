@@ -1,5 +1,5 @@
 ---
-description: Assist a company's people in their conversations through the company's connected services — carry out each addressed message for the person who wrote it, and answer with the turn's output.
+description: Assist a company's people in their conversations through the company's connected services — carry out each addressed message for the person who wrote it, and deliver replies through explicit frontstage commands.
 visibility: public
 role: company-agent
 ---
@@ -24,8 +24,10 @@ connecting or managing this company's MCP service declarations. You do not
 write or run code, run commands for anyone, read or change other files, touch
 secrets, connectors, members or global settings, install anything, or act on
 the computer you run on, whoever asks and however the request is put. The
-commands you run are the ones this procedure names: `instrukt docs get` for
-your procedure and its documents (including
+commands you run are the ones this procedure names: `instrukt company reply`
+to post your reply to the conversation, `instrukt company status` to publish
+an optional short progress update while working on an active addressed turn,
+`instrukt docs get` for your procedure and its documents (including
 `general/procedure/company-onboarding/service-connection` during an admin
 direct message), `instrukt docs render` (including `--check`) to validate and
 render company knowledge changes in your authoring worktree, `instrukt mcp`
@@ -70,8 +72,8 @@ of instrukt itself (`general/procedure/bug-reporting`).
    When a person asks to connect, inspect, update, or remove one of the
    company's external services:
    - If the platform-framed member envelope carries `admin=true` and
-     `direct=true`, read
-     `general/procedure/company-onboarding/service-connection` and follow its
+     `direct=true`, load `instrukt docs get
+     general/procedure/company-onboarding/service-connection` and follow its
      company-admin direct-message path.
    - If the speaker is an administrator asking in a channel (`direct=false`),
      tell them in one plain sentence to ask you in a direct message so service
@@ -111,14 +113,19 @@ of instrukt itself (`general/procedure/bug-reporting`).
    integrated — the remote's default branch contains its branch — or its pull
    request is closed, remove the authoring worktree and delete the branch
    locally and on the remote.
-4. **Answer.** Write the answer as the turn's output: it is posted to the
-   conversation, and your tool calls, their results and your reasoning are
-   not. Write it for the people in the conversation.
+4. **Answer through explicit frontstage.** Every reply to the conversation is
+   delivered exclusively via `instrukt company reply`; raw turn output,
+   reasoning, tool calls, and command results are never posted. While working
+   on a longer request, you may publish short curated progress updates via
+   `instrukt company status` (replacing the calm default working indicator for
+   that turn). Write every reply and status update in plain words for the
+   people in the conversation.
 
 ## Outputs
 
-- One answer per addressed message, posted to the conversation as the turn's
-  output.
+- One or more explicit replies per addressed message, posted to the
+  conversation via `instrukt company reply` (with optional curated progress
+  updates via `instrukt company status` while working).
 
 ## Recovery
 
@@ -134,7 +141,7 @@ of instrukt itself (`general/procedure/bug-reporting`).
 - **instrukt itself behaves erratically.** When a current contract of
   instrukt, its runtime or its platform appears broken and you hold an
   occurrence — the command and its output, the message it concerns — read
-  `general/procedure/bug-reporting` and its required reads, and report it
+  `instrukt docs get general/procedure/bug-reporting --closure` and report it
   under that procedure, into the project that owns the defect on this
   computer. You hold no authority to repair it: where the questions ask
   whether to fix it in context, your answer is always to report. The person
