@@ -28,6 +28,8 @@ pub(super) struct LoadingKey {
 pub(super) struct Destination {
     /// The runtime, as its adapter and `agents` name it.
     pub cli: &'static str,
+    /// The vendor's per-file byte cap; absent when no such cap is declared.
+    pub max_bytes: Option<usize>,
     /// The instruction file it loads, relative to its home.
     pub file: &'static str,
     /// The setting it needs to load project instruction files; `None` when
@@ -39,6 +41,7 @@ pub(super) struct Destination {
 pub(super) const DESTINATIONS: [Destination; 9] = [
     Destination {
         cli: "claude",
+        max_bytes: None,
         file: "CLAUDE.md",
         loading: Some(LoadingKey {
             settings: "settings.json",
@@ -53,41 +56,49 @@ pub(super) const DESTINATIONS: [Destination; 9] = [
     },
     Destination {
         cli: "codex",
+        max_bytes: None,
         file: "AGENTS.md",
         loading: None,
     },
     Destination {
         cli: "pi",
+        max_bytes: None,
         file: "AGENTS.md",
         loading: None,
     },
     Destination {
         cli: "opencode",
+        max_bytes: None,
         file: "AGENTS.md",
         loading: None,
     },
     Destination {
         cli: "kiro",
+        max_bytes: None,
         file: "steering/instrukt.md",
         loading: None,
     },
     Destination {
         cli: "antigravity",
+        max_bytes: Some(24_000),
         file: "AGENTS.md",
         loading: None,
     },
     Destination {
         cli: "cursor",
+        max_bytes: None,
         file: "rules/instrukt.mdc",
         loading: None,
     },
     Destination {
         cli: "grok",
+        max_bytes: None,
         file: "AGENTS.md",
         loading: None,
     },
     Destination {
         cli: "fx",
+        max_bytes: None,
         file: "AGENTS.md",
         loading: None,
     },

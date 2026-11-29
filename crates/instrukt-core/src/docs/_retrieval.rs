@@ -694,7 +694,8 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     };
     let mut out = vec![format!("# instrukt docs get --domain {domain}")];
     out.extend(entry_warnings(&dropped));
-    let Some(selection) = reader.domain_index(&domain)? else {
+    let units = crate::publication::HomeUnitResolver::new(req.home, &index);
+    let Some(selection) = units.index(&domain).map_err(unit_error)? else {
         out.push(format!(
             "# The domain `{domain}` has no {INDEX_FILE}: list its snippets with \
              `instrukt docs index --domain {domain}`."
@@ -709,11 +710,25 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     reader.expand(selection.expanded(), &mut expansion)?;
     let mut unresolved = false;
     let mut in_full = Vec::new();
+    let mut held_units = false;
+    let mut unit_findings = BTreeSet::new();
     for loaded in &expansion.order {
         let View::Visible { version, .. } = loaded.snippet.view(Lens::Current) else {
             continue;
         };
-        let rendered = version.render(Lens::Current, &reader.context(loaded))?;
+        let rendered = match units.read(&domain, &loaded.entry.id).map_err(unit_error)? {
+            crate::publication::DomainUnit::Held(body) => {
+                held_units = true;
+                super::render_unit_body(&body, &reader.context(loaded))?
+            }
+            crate::publication::DomainUnit::Prose => {
+                version.render(Lens::Current, &reader.context(loaded))?
+            }
+            crate::publication::DomainUnit::Fallback(findings) => {
+                unit_findings.extend(findings);
+                version.render(Lens::Current, &reader.context(loaded))?
+            }
+        };
         unresolved |= !rendered.config_refusals.is_empty();
         in_full.push(InFull {
             id: loaded.entry.id.clone(),
@@ -751,7 +766,16 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
         ));
     }
     out.extend(behind_warning(req.home, &caller)?);
+    out.extend(
+        unit_findings
+            .into_iter()
+            .map(|finding| format!("# WARNING: {finding}")),
+    );
     out.push(String::new());
+    if held_units {
+        out.push(crate::publication::UNIT_LEGEND.to_owned());
+        out.push(String::new());
+    }
     let section = Selection {
         position: domain.as_str().to_owned(),
         in_full: in_full
@@ -993,17 +1017,7 @@ impl<'i> Reader<'i> {
     /// The published index of the position `domain` addresses; `None` when
     /// it has none.
     fn domain_index(&self, domain: &DomainName) -> Result<Option<PositionIndex>, DocsError> {
-        let rel = Path::new(domain.as_str()).join(INDEX_FILE);
-        let docs = self.home.docs_dir();
-        let Some(text) = read_confined(&docs, &rel, outside_home)? else {
-            return Ok(None);
-        };
-        PositionIndex::parse(&Position::of_domain(domain), &text)
-            .map(Some)
-            .map_err(|source| DocsError::PositionIndexInvalid {
-                path: docs.join(rel),
-                source,
-            })
+        crate::publication::home_position_index(self.home, domain).map_err(unit_error)
     }
 
     /// Follows required reads from `roots`, transitively, by what each
@@ -1263,6 +1277,21 @@ impl<'i> Reader<'i> {
 /// The source a header names when publication recorded no checkout for
 /// the snippet's owner.
 const NOT_RECORDED: &str = "(not recorded)";
+
+fn unit_error(error: crate::publication::PublicationError) -> DocsError {
+    match error {
+        crate::publication::PublicationError::Io { path, source } => {
+            DocsError::Read { path, source }
+        }
+        crate::publication::PublicationError::Parse { path, source } => {
+            DocsError::PositionIndexInvalid { path, source }
+        }
+        crate::publication::PublicationError::Unconfined { path } => {
+            DocsError::OutsideHome { path }
+        }
+        other => DocsError::UnitResolution(Box::new(other)),
+    }
+}
 
 fn outside_home(path: PathBuf) -> DocsError {
     DocsError::OutsideHome { path }

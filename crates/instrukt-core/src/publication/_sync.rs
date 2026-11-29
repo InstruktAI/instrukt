@@ -11,12 +11,11 @@ use super::_agents::{MergeRefusal, merge_key, targets};
 use super::_editor::{EditorChange, EditorChangeKind, write_editor_schemas};
 use super::_fingerprint;
 use super::_patch::{Claim, Contribution, patch};
-use super::_render::{GENERATED_LINE, Renderer, UnitRendering};
+use super::_render::{Renderer, UnitRendering, global_file_text};
 use super::_source::{self, Committed, Project};
 use super::_tree::{self, ClaimRecord, ProjectClaimRecord};
 use super::_tx::{LinkOutcome, STAGING_PREFIX, Transaction, destination, own_destination, sweep};
 use super::_units;
-use super::_units::LEGEND;
 use super::{PublicationError, PublishedRecord, record_path};
 use crate::config::{self, Configuration, Layer, Module};
 use crate::docs::{
@@ -686,15 +685,9 @@ pub(super) fn position_indexes(
         if owner == project {
             continue;
         }
-        let position = Position::of_domain(domain);
-        let path = home.domain_dir(domain).join(INDEX_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(PublicationError::Io { path, source }),
+        let Some(index) = super::home_position_index(home, domain)? else {
+            continue;
         };
-        let index = PositionIndex::parse(&position, &text)
-            .map_err(|source| PublicationError::Parse { path, source })?;
         indexes.insert(domain.clone(), index);
     }
     for domain in held {
@@ -1022,29 +1015,6 @@ fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, PublicationError> {
         .map_err(|_| PublicationError::Unconfined {
             path: path.to_path_buf(),
         })
-}
-
-/// The text written to the global file of the agent runtime `cli`: the
-/// generated line, then, for a file that holds a unit, the line naming its
-/// uncompressed `copy` and how to read a snippet in full followed by the
-/// units' legend, then `rendering`. Where the runtime's file format puts
-/// something of its own first, as Cursor's rule file does with its
-/// frontmatter, the generated line follows it.
-fn global_file_text(cli: &str, rendering: &str, copy: Option<&Path>) -> String {
-    let opening = match copy {
-        Some(copy) => format!(
-            "{GENERATED_LINE}\nFull prose: `{}` (no runtime loads it); any snippet: `instrukt docs get <id>`.\n\n{LEGEND}\n\n",
-            copy.display()
-        ),
-        None => format!("{GENERATED_LINE}\n"),
-    };
-    if cli == "cursor" {
-        format!(
-            "---\ndescription: Instrukt doctrine\nglobs: \"\"\nalwaysApply: true\n---\n\n{opening}{rendering}"
-        )
-    } else {
-        format!("{opening}{rendering}")
-    }
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use super::_layer::{Layer, read_usable};
 use super::_merge::overlay;
 use super::_module::Module;
 use super::_regenerable::{REGENERABLE_KEY, RegenerablePath};
-use super::_runtime::{Env, Runtime};
+use super::_runtime::{Env, RuntimeDeclaration, resolve_runtime, runtime_declarations};
 use super::_schema::{self, DEFAULT_GITHUB_API_URL, LayerKind};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
@@ -76,6 +76,51 @@ pub enum Notify {
     Command(String),
     /// Unset: the selected runtime's own notification capability.
     RuntimeDefault,
+}
+
+/// A defaults-only project view with no machine, home or write capability.
+#[derive(Debug, Clone)]
+pub struct OfflineDefaults {
+    value: Value,
+}
+
+impl OfflineDefaults {
+    /// Shipped defaults with an optional project layer, inspected in memory.
+    pub fn from_project_bytes(bytes: Option<&[u8]>) -> Result<Self, ConfigError> {
+        let project = bytes
+            .map(super::_layer::inspect_project_bytes)
+            .transpose()?;
+        Ok(Self {
+            value: effective_value(None, project.as_ref())?,
+        })
+    }
+
+    /// The same redacted, interpolated lookup as live configuration.
+    pub fn get(&self, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
+        lookup(&self.value, path, env)
+    }
+}
+
+/// Redaction and interpolation for every configuration read capability.
+fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
+    let mut value = value.clone();
+    super::_redis::redact(&mut value, "");
+    super::_webhooks::redact(&mut value);
+    super::_backup::redact(&mut value);
+    if let Some(apps) = value
+        .get_mut("github")
+        .and_then(|g| g.get_mut("apps"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for app in apps.values_mut() {
+            if let Some(key) = app.get_mut("private_key")
+                && !key.as_str().is_some_and(super::is_secret_reference)
+            {
+                *key = Value::String("<protected-file reference>".into());
+            }
+        }
+    }
+    Interpolator::new(&value, Mode::Expand(env)).get(path)
 }
 
 /// The configuration a caller reads: the global layer with the project
@@ -252,24 +297,7 @@ impl Configuration {
     /// credentials are masked before expansion; typed accessors resolve them
     /// for I/O. `runtime.session_id` uses the selected adapter.
     pub fn get(&self, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
-        let mut value = self.value.clone();
-        super::_redis::redact(&mut value, "");
-        super::_webhooks::redact(&mut value);
-        super::_backup::redact(&mut value);
-        if let Some(apps) = value
-            .get_mut("github")
-            .and_then(|g| g.get_mut("apps"))
-            .and_then(Value::as_mapping_mut)
-        {
-            for app in apps.values_mut() {
-                if let Some(key) = app.get_mut("private_key")
-                    && !key.as_str().is_some_and(super::is_secret_reference)
-                {
-                    *key = Value::String("<protected-file reference>".into());
-                }
-            }
-        }
-        Interpolator::new(&value, Mode::Expand(env)).get(path)
+        lookup(&self.value, path, env)
     }
 
     /// Read machine-owned Redis settings, resolving credential references for I/O.
@@ -501,14 +529,10 @@ impl Configuration {
         Interpolator::new(&self.value, Mode::Expand(env)).expand_text(template, None)
     }
 
-    /// The runtime `runner.runtime` names; the one compiled runtime when it
+    /// The runtime `runner.runtime` names; the sole compiled runtime when it
     /// is unset. Installed tools and caller context never select one.
-    pub fn runner_runtime(&self) -> Result<Runtime, ConfigError> {
-        match self.str_at(&["runner", "runtime"])? {
-            Some(name) => Runtime::named(name)
-                .ok_or_else(|| invalid("runner.runtime", "unknown compiled runtime adapter")),
-            None => Ok(Runtime::COMPILED),
-        }
+    pub fn runner_runtime(&self) -> Result<&'static RuntimeDeclaration, ConfigError> {
+        resolve_runtime(self.str_at(&["runner", "runtime"])?)
     }
 
     pub fn caller(&self, env: &Env) -> Result<Option<crate::ids::SessionRef>, ConfigError> {
@@ -853,14 +877,19 @@ pub(crate) fn effective_value(
     project: Option<&Value>,
 ) -> Result<Value, ConfigError> {
     let mut value = _schema::defaults(LayerKind::Global);
-    let shipped: Value =
-        serde_yaml_ng::from_str(include_str!("shipped/t3.yaml")).map_err(|source| {
-            ConfigError::Parse {
-                path: "shipped/t3.yaml".into(),
-                source,
-            }
-        })?;
-    overlay(&mut value, &shipped);
+    for declaration in runtime_declarations() {
+        if declaration.shipped_yaml.trim().is_empty() {
+            continue;
+        }
+        let shipped: Value =
+            serde_yaml_ng::from_str(declaration.shipped_yaml).map_err(|source| {
+                ConfigError::Parse {
+                    path: format!("shipped/{}.yaml", declaration.name).into(),
+                    source,
+                }
+            })?;
+        overlay(&mut value, &shipped);
+    }
     if let Some(global) = global {
         overlay(&mut value, &_schema::permitted(global, LayerKind::Global));
     }
@@ -875,11 +904,45 @@ pub(crate) fn effective_value(
 mod tests {
     use super::*;
 
+    #[test]
+    fn offline_project_reads_upcycle_the_layer_before_lookup() {
+        let defaults = OfflineDefaults::from_project_bytes(Some(
+            b"schema_version: 1\nproject: demo\nmodules: {todos: false}\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            defaults
+                .get(Some("modules.todos"), &Env::default())
+                .unwrap()
+                .as_bool(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn offline_project_reads_refuse_an_unknown_schema() {
+        assert!(matches!(
+            OfflineDefaults::from_project_bytes(Some(b"project: demo\n")),
+            Err(ConfigError::UnknownSchema { .. })
+        ));
+    }
+
+    #[test]
+    fn offline_project_reads_refuse_machine_owned_settings() {
+        assert!(matches!(
+            OfflineDefaults::from_project_bytes(Some(
+                b"schema_version: 6\nproject: demo\nagents: {order: [claude]}\n"
+            )),
+            Err(ConfigError::Invalid(_))
+        ));
+    }
+
     fn yaml(text: &str) -> Value {
         serde_yaml_ng::from_str(text).unwrap()
     }
 
     fn config(global: &str, project: Option<&str>) -> Configuration {
+        crate::config::_runtime::install_fixture();
         let project = project.map(yaml);
         Configuration::from_value(
             effective_value(Some(&yaml(global)), project.as_ref()).unwrap(),
@@ -963,7 +1026,7 @@ mod tests {
             cfg.get(Some("board"), &Env::default()),
             Err(ConfigError::MissingKey { .. })
         ));
-        assert_eq!(cfg.runner_runtime().unwrap(), Runtime::COMPILED);
+        assert_eq!(cfg.runner_runtime().unwrap().name(), "t3");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Docs commands: `instrukt docs validate|schema|fold|index|get|render|plugin|units`.
+//! Docs commands: `instrukt docs validate|schema|fold|index|get|render|plugin|units|budget`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -115,7 +115,7 @@ enum DocsCommand {
     ///
     /// Reads the working tree alone — no home, publication, configuration,
     /// database or network, so a fresh clone and the binary are enough — and
-    /// writes nothing. Names each source an entrypoint index inlines whose
+    /// writes nothing. Names each source in compression scope whose
     /// unit under `docs/_compressed/` is stale or missing, with the source's
     /// canonical id or company document path, its file, where its unit
     /// belongs and the `source_sha256` a renewed unit declares; each
@@ -135,6 +135,21 @@ enum DocsCommand {
     /// `finding` is one of `unreadable`, `link`, `reserved-folder`,
     /// `forbidden-directive`, `configured-values` and `references`.
     Units(UnitsArgs),
+    /// Measure capped runtime entrypoints from this checkout alone.
+    ///
+    /// Uses project defaults with no machine layer, runtime session, home or
+    /// network, and writes nothing. Reports byte sizes and declared caps;
+    /// structural or configuration findings suppress invalid measurements.
+    /// Exits non-zero for any finding or cap overrun, independently of units,
+    /// validation and rendering. With --json, prints the complete report.
+    Budget(BudgetArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct BudgetArgs {
+    /// Print the report as one JSON object.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -250,7 +265,63 @@ pub fn run(args: DocsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         DocsCommand::Render(args) => render(&args, ctx),
         DocsCommand::Plugin(args) => plugin(&args, ctx),
         DocsCommand::Units(args) => units(&args, ctx),
+        DocsCommand::Budget(args) => budget(&args, ctx),
     }
+}
+
+fn budget(args: &BudgetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
+    let report = publication::check_budget(&root)?;
+    if args.json {
+        ctx.out.json(&serde_json::json!({
+            "passed": report.passed(),
+            "entrypoints": report.entrypoints.iter().map(|entry| serde_json::json!({
+                "runtime": entry.runtime,
+                "bytes": entry.bytes,
+                "cap": entry.cap,
+                "over_budget": entry.over_budget(),
+            })).collect::<Vec<_>>(),
+            "findings": report.findings.iter().map(|finding| serde_json::json!({
+                "runtime": finding.runtime,
+                "path": finding.path,
+                "finding": finding.kind.code(),
+                "detail": finding.kind.detail(),
+            })).collect::<Vec<_>>(),
+        }))?;
+    } else {
+        for entry in &report.entrypoints {
+            let status = if entry.over_budget() {
+                "over budget"
+            } else {
+                "fits"
+            };
+            ctx.out.line(&format!(
+                "{}: {} B / {} B ({status})",
+                entry.runtime, entry.bytes, entry.cap
+            ))?;
+        }
+        for finding in &report.findings {
+            let runtime = finding
+                .runtime
+                .as_ref()
+                .map(|runtime| format!("{runtime}: "))
+                .unwrap_or_default();
+            ctx.out.line(&format!(
+                "{runtime}{}: {}: {}",
+                finding.path,
+                finding.kind.code(),
+                finding.kind.detail()
+            ))?;
+        }
+        if report.entrypoints.is_empty() && report.findings.is_empty() {
+            ctx.out.line("No capped runtime entrypoints.")?;
+        }
+    }
+    Ok(if report.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// The exit status of an inspection that names work and no finding.
