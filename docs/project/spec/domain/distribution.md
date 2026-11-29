@@ -81,12 +81,14 @@ beyond the skill the `skills` command installs.
 
 <!-- planned:unify-company-docs-to-taxonomy -->
 The release binary carries publication's company-base source as compiled
-build data (`project/instrukt/spec/domain/publication`). Building a release
+build data (`project/instrukt/spec/domain/publication`), together with
+configuration's prepared new-home overview source
+(`project/instrukt/spec/domain/configuration`). Building a release
 takes that source from the same committed checkout as the binary; installing
 its archive requires no accompanying documentation checkout, home
 publication, asset download or additional installation step. Distribution
 packages that binary through the ordinary release and checksum path.
-Publication owns the source inventory, parsing and consumer interface.
+Each source owner retains its inventory and consumer interface.
 <!-- /planned:unify-company-docs-to-taxonomy -->
 
 #### Installed binary
