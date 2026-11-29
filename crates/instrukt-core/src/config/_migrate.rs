@@ -179,7 +179,29 @@ pub(super) fn upcycle(value: Value, from: u64, kind: LayerKind) -> Value {
     value
 }
 
+pub(super) fn retention_notice(value: &Value, from: u64, kind: LayerKind) -> Option<String> {
+    (kind == LayerKind::Global
+        && from < 9
+        && value
+            .get("runner")
+            .and_then(|runner| runner.get("archive_finished_after"))
+            .is_some_and(|old| old.as_str() != Some("off")))
+    .then(super::_thread_retention::upgrade_notice)
+}
+
 fn global(mut value: Value, from: u64) -> Value {
+    if let Some(notice) = retention_notice(&value, from, LayerKind::Global) {
+        tracing::warn!(event = "archive_preference_retired", notice);
+    }
+    if from < 9
+        && let Some(runner) = value.get_mut("runner").and_then(Value::as_mapping_mut)
+    {
+        let retired = runner.remove("archive_finished_after").is_some();
+        if retired || runner.contains_key("purge_finished_after") {
+            runner.insert("purge_finished_after".into(), "off".into());
+        }
+    }
+
     if from < 6
         && let Some(Value::Mapping(modules)) = value.get_mut("modules")
     {
@@ -367,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn golden_v7_global_document_migrates_losslessly_to_v8_configuration() {
+    fn golden_v7_global_document_preserves_other_settings_and_withholds_destructive_retention() {
         crate::config::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
         let home = crate::home::Home::at_user_home(dir.path().to_path_buf()).for_inspection();
@@ -395,10 +417,13 @@ github:
         assert_eq!(cfg.runner_runtime().unwrap().name(), "t3");
         assert!(cfg.backup().unwrap().is_none());
         let upcycled = upcycle(yaml(golden_v7), 7, LayerKind::Global);
-        assert_eq!(upcycled["schema_version"].as_u64(), Some(8));
         assert_eq!(
-            upcycled["runner"]["archive_finished_after"].as_str(),
-            Some("14d")
+            upcycled["schema_version"].as_u64(),
+            Some(super::super::GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(
+            upcycled["runner"]["purge_finished_after"].as_str(),
+            Some("off")
         );
     }
 

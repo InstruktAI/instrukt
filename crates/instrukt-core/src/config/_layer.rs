@@ -352,6 +352,12 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
                 path.display(),
                 layer.kind().current_schema_version()
             ));
+            if let Some(notice) = super::_migrate::retention_notice(&value, from, layer.kind())
+                && let Some(migration) = &mut view.migration
+            {
+                migration.push_str("; ");
+                migration.push_str(&notice);
+            }
         }
         view.value = Some(inspected(layer, &path, value)?);
     }

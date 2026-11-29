@@ -27,7 +27,7 @@ fn retaining() -> (Crew, RedisServer) {
     std::fs::write(
         crew.project.env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', archive_finished_after: 90d}}\nmodules: {{events: true}}\nredis:\n  cluster:\n    url: '{}'\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', purge_finished_after: 90d}}\nmodules: {{events: true}}\nredis:\n  cluster:\n    url: '{}'\n",
             crew.project.github.url(),
             redis.url
         ),

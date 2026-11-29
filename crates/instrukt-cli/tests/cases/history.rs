@@ -154,10 +154,10 @@ fn human_dialogue_survives_source_removal_and_disable() {
             .is_empty()
     );
     assert!(!env.instrukt_home().join("state/history.db").exists());
-    let first_runner = fixture::local_runner(&env);
+    env.run(env.home(), ["tick"]).success();
     let mut retained = None;
     common::wait_until(
-        "periodic cold capture from the actual runner",
+        "periodic cold capture arranged by the actual history-only tick",
         Duration::from_secs(30),
         || {
             let output = env.run(env.home(), ["history", "search", "Useritemtoken", "--json"]);
@@ -173,7 +173,6 @@ fn human_dialogue_survives_source_removal_and_disable() {
         },
     );
     let retained = retained.unwrap();
-    drop(first_runner);
     let source_id = retained["matches"][0]["source"].as_str().unwrap();
     assert_eq!(
         retained["matches"]

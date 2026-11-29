@@ -47,6 +47,8 @@ pub(super) struct Demand {
     pub blueprint: Vec<String>,
     pub events: Vec<String>,
     pub history: Vec<String>,
+    pub history_search: Vec<String>,
+    pub maintenance: Vec<String>,
     pub history_owned_redis: Vec<String>,
     pub sources: Vec<SourceDemand>,
     /// Company homes declaring a connector while conversations are on, as
@@ -69,6 +71,8 @@ impl Demand {
     pub fn projects(&self) -> Vec<String> {
         let mut names = self.todos.clone();
         names.extend(self.events.clone());
+        names.extend(self.history.clone());
+        names.extend(self.maintenance.clone());
         names.sort();
         names.dedup();
         names
@@ -78,6 +82,7 @@ pub(super) fn read(
     home: &Home,
     cwd: &std::path::Path,
     report: &mut Report,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
 ) -> anyhow::Result<Demand> {
     let mut demand = Demand {
         work: vec![],
@@ -85,6 +90,8 @@ pub(super) fn read(
         blueprint: vec![],
         events: vec![],
         history: vec![],
+        history_search: vec![],
+        maintenance: vec![],
         history_owned_redis: vec![],
         sources: vec![],
         conversations: vec![],
@@ -95,6 +102,39 @@ pub(super) fn read(
         redis_references: Vec::new(),
         runtime_projects: Vec::new(),
     };
+    let scope = match company
+        .map(|company| company.history_scope(home))
+        .transpose()
+    {
+        Ok(scope) => scope,
+        Err(error) => {
+            tracing::warn!(event="history_installation_scope_unavailable",%error);
+            None
+        }
+    };
+    let operator = scope == Some(crate::interfaces::HistoryScope::Operator);
+    let records = PublishedRecord::load_all(home)?;
+    if records.is_empty() && Configuration::load_global(home)?.module_enabled(Module::History)? {
+        let label = match &scope {
+            Some(crate::interfaces::HistoryScope::Company(company)) => format!("company:{company}"),
+            _ => "machine".into(),
+        };
+        demand.history.push(label.clone());
+        if operator
+            && Configuration::load_global(home)?
+                .cluster_redis_url()?
+                .as_deref()
+                .map(|url| owned_server(url, &home.redis_socket()))
+                .transpose()?
+                .unwrap_or(false)
+        {
+            demand.history_owned_redis.push(label.clone());
+            demand.redis_references.push(label);
+        }
+    }
+    if Configuration::load_global(home)?.purge_window()?.is_some() {
+        demand.maintenance.push("retention".into());
+    }
     let current = instrukt_core::git::worktree_root(cwd)?;
     let current_project = current
         .as_ref()
@@ -102,7 +142,7 @@ pub(super) fn read(
         .transpose()?
         .and_then(|c| c.project().transpose())
         .transpose()?;
-    for record in PublishedRecord::load_all(home)? {
+    for record in records {
         let result = (|| -> anyhow::Result<()> {
             let config = if home.is_inspection() {
                 if current_project.as_ref() == Some(&record.project) {
@@ -138,12 +178,13 @@ pub(super) fn read(
             let events = config.module_enabled(Module::Events)?;
             if config.module_enabled(Module::History)? {
                 demand.history.push(record.project.to_string());
-                if config
-                    .cluster_redis_url()?
-                    .as_deref()
-                    .map(|url| owned_server(url, &home.redis_socket()))
-                    .transpose()?
-                    .unwrap_or(false)
+                if operator
+                    && config
+                        .cluster_redis_url()?
+                        .as_deref()
+                        .map(|url| owned_server(url, &home.redis_socket()))
+                        .transpose()?
+                        .unwrap_or(false)
                 {
                     demand.history_owned_redis.push(record.project.to_string());
                     demand.redis_references.push(record.project.to_string());
@@ -223,6 +264,9 @@ pub(super) fn read(
             demand.complete = false;
             report.finding(format!("project {}", record.project), error);
         }
+    }
+    if operator {
+        demand.history_search = demand.history.clone();
     }
     companies(home, &mut demand, report)?;
     Ok(demand)

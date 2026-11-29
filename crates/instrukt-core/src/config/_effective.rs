@@ -735,6 +735,27 @@ impl Configuration {
         }
     }
 
+    /// Current destructive-retention policy with compiled capability admission;
+    /// reading it resolves none of another module's credentials or prerequisites.
+    pub fn purge_window(&self) -> Result<Option<jiff::SignedDuration>, ConfigError> {
+        use super::_thread_retention::{self, RetentionWindow};
+        let raw = self
+            .str_at(&["runner", "purge_finished_after"])?
+            .unwrap_or(_thread_retention::OFF);
+        match _thread_retention::parse(raw).map_err(|refusal| {
+            invalid(
+                _thread_retention::PURGE_FINISHED_AFTER_KEY,
+                &refusal.reason(),
+            )
+        })? {
+            RetentionWindow::Off => Ok(None),
+            RetentionWindow::After(window) if self.runner_runtime()?.purges_threads => {
+                Ok(Some(window))
+            }
+            RetentionWindow::After(_) => Ok(None),
+        }
+    }
+
     /// The cockpit reference. Absent or legacy `false` means automatic
     /// setup is owed; a reference selects the existing board to reconcile.
     pub fn board(&self) -> Result<Option<BoardRef>, ConfigError> {

@@ -255,7 +255,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     if let Ok(candidate) = &candidate {
         _proposals::findings(request, candidate, &mut report);
     }
-    let demand = _demand::read(request.home, request.cwd, &mut report)
+    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
     let infrastructure = converge(&Request {
         check: true,

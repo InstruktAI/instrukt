@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 8;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 9;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -191,7 +191,7 @@ enum Shape {
     Identity,
     /// Paths inside a checkout (`regenerable`).
     Regenerable,
-    /// `off` or a retention window (`runner.archive_finished_after`).
+    /// `off` or a retention window (`runner.purge_finished_after`).
     RetentionWindow,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
@@ -316,7 +316,7 @@ fn schema() -> Node {
                 ("runtime", Leaf(GlobalOnly, Shape::Str)),
                 ("autostart", Leaf(Both, Shape::Autostart)),
                 (
-                    "archive_finished_after",
+                    "purge_finished_after",
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
             ]),
@@ -451,7 +451,7 @@ fn check_node(node: &Node, value: &Value, path: &str, layer: LayerKind, out: &mu
                     None => out.push(KeyFinding::new(
                         &child_path,
                         FindingKind::UnknownKey,
-                        "unknown key",
+                        if child_path=="runner.archive_finished_after" {"retired setting; configure runner.purge_finished_after explicitly to enable destructive retention"} else {"unknown key"},
                     )),
                 }
             }
@@ -829,7 +829,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             insert_at(&mut root, &["runner", "autostart"], Value::Bool(false));
             insert_at(
                 &mut root,
-                &["runner", "archive_finished_after"],
+                &["runner", "purge_finished_after"],
                 text(super::_thread_retention::OFF),
             );
         }
@@ -879,7 +879,7 @@ mod tests {
     }
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: true, archive_finished_after: 7d}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: true, purge_finished_after: 90d}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         requires: [todos]\n\
@@ -1050,7 +1050,7 @@ mod tests {
     /// Whether validation and the published global schema each admit
     /// `window` as the retention window.
     fn window_admitted(window: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\nrunner: {{archive_finished_after: {window}}}\n");
+        let doc = format!("schema_version: 1\nrunner: {{purge_finished_after: {window}}}\n");
         (
             check(&yaml(&doc), LayerKind::Global).is_empty(),
             fits(&layer_json_schema(LayerKind::Global), &as_json(&doc)),
@@ -1059,7 +1059,7 @@ mod tests {
 
     #[test]
     fn validation_and_the_global_schema_admit_a_counted_window() {
-        assert_eq!(window_admitted("7d"), (true, true));
+        assert_eq!(window_admitted("90d"), (true, true));
     }
 
     #[test]
@@ -1277,7 +1277,7 @@ mod tests {
                 ("ticks", N),
                 ("runner.notify", N),
                 ("runner.runtime", N),
-                ("runner.archive_finished_after", N),
+                ("runner.purge_finished_after", N),
                 ("github.api_url", N),
             ]
         );

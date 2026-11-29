@@ -243,7 +243,7 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     {
         report.notices.push("alternate LaunchAgents directory is loaded explicitly; it is not automatically scanned at login".into());
     }
-    let demand = _demand::read(request.home, request.cwd, &mut report)
+    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
     if request.check
         && !request.conversations
@@ -312,8 +312,13 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         boot_prerequisite(request, &demand, &mut report);
         return Ok(report);
     }
-    if request.module != Some(Module::History)
-        && (request.module != Some(Module::Events) || !demand.events.is_empty())
+    if request.module.is_none()
+        || (request.module == Some(Module::History)
+            && (!demand.history.is_empty() || demand.projects().is_empty()))
+        || (request.module == Some(Module::Events)
+            && (!demand.events.is_empty() || demand.projects().is_empty()))
+        || (request.module == Some(Module::Todos)
+            && (!demand.todos.is_empty() || demand.projects().is_empty()))
     {
         let required = !demand.projects().is_empty() && global.ticks_enabled()?;
         let projects = demand.projects();
@@ -357,8 +362,9 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             report.finding("Redis", error);
         }
         if request.module != Some(Module::Events)
-            && !demand.history.is_empty()
-            && let Err(error) = _redis::history(request, &demand.history, &mut report)
+            && !demand.history_search.is_empty()
+            && global.cluster_redis_url()?.is_some()
+            && let Err(error) = _redis::history(request, &demand.history_search, &mut report)
         {
             report.finding("history Redis", error);
         }
@@ -630,11 +636,12 @@ fn fleet_permissions(
         if global.cluster_redis_url()?.is_none() {
             return Ok(false);
         }
-        let history = !demand.history.is_empty();
+        let history = !demand.history_search.is_empty();
         let events = !demand.events.is_empty()
             || (global.module_enabled(Module::Events)? && global.ingress_url()?.is_some());
         let sign_in = !demand.sign_in.is_empty();
-        let wake_up = !demand.projects().is_empty() && global.ticks_enabled()?;
+        let wake_up =
+            (!demand.todos.is_empty() || !demand.events.is_empty()) && global.ticks_enabled()?;
         let service = !demand.conversations.is_empty();
         Ok(if request.conversations {
             service
@@ -897,8 +904,13 @@ pub fn ticks_status(
     now: jiff::Timestamp,
 ) -> Result<TickStatus, InstallationError> {
     let mut demand_report = Report::default();
-    let demand = _demand::read(request.home, request.cwd, &mut demand_report)
-        .map_err(|e| InstallationError::Demand(e.to_string()))?;
+    let demand = _demand::read(
+        request.home,
+        request.cwd,
+        &mut demand_report,
+        request.company,
+    )
+    .map_err(|e| InstallationError::Demand(e.to_string()))?;
     ticks_status_with_demand(request, &demand, now)
 }
 
