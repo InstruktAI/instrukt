@@ -68,6 +68,14 @@ pub enum Authorship {
     Unknown,
 }
 
+/// Whether a retained native document proves it was produced by this runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyOrigin {
+    Native,
+    Imported,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageProvenance {
     pub authorship: Authorship,
@@ -254,5 +262,8 @@ pub trait ColdTextSource: Send {
     /// Translates retained native records without reading the source store.
     fn legacy_provenance(&self, _record: &Value) -> Result<MessageProvenance, SourceError> {
         Ok(MessageProvenance::default())
+    }
+    fn legacy_origin(&self, _record: &Value) -> LegacyOrigin {
+        LegacyOrigin::Unknown
     }
 }

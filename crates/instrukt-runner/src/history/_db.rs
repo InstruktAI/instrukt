@@ -86,7 +86,21 @@ CREATE TABLE history_reclaim (id INTEGER PRIMARY KEY CHECK(id=1));
 "#;
 
 /// Every migration the history store ships; its schema version is their count.
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1), Migration::Step(version_2)];
+const MIGRATIONS: &[Migration] = &[
+    Migration::Sql(V1),
+    Migration::Step(version_2),
+    Migration::Sql(V3),
+];
+
+const V3: &str = r#"
+CREATE TABLE history_captures (
+ source TEXT NOT NULL,native_id TEXT NOT NULL,selection TEXT NOT NULL,
+ complete INTEGER NOT NULL,coverage TEXT,PRIMARY KEY(source,native_id)
+);
+CREATE TABLE history_source_selections (source TEXT PRIMARY KEY,selection TEXT NOT NULL);
+CREATE TABLE history_selection_move (id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,after_id INTEGER,complete INTEGER NOT NULL);
+CREATE TABLE history_maintenance_outcomes (request TEXT PRIMARY KEY,outcome TEXT NOT NULL);
+"#;
 
 /// Version 2: every retained text stored once. In one transaction: a copy
 /// from the state database an earlier version left unfinished is removed,
@@ -173,7 +187,7 @@ pub(super) fn open(home: &Home) -> Result<StoreDb, HistoryError> {
 /// Reclaims the space a migration freed while that is recorded pending,
 /// and records it done once the rewrite has committed. A failure leaves it
 /// pending for the next write-open.
-fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
+pub(super) fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     let pending: bool =
         db.conn()
             .query_row("SELECT EXISTS(SELECT 1 FROM history_reclaim)", [], |r| {
@@ -194,6 +208,26 @@ fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
         "the space a history store migration freed is reclaimed"
     );
     Ok(())
+}
+
+/// Strict query-only acquisition. Maintenance alone advances the on-disk schema.
+pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
+    let Some(conn) = instrukt_core::state_db::inspect_file(&home.history_db_file())? else {
+        return Ok(None);
+    };
+    let version: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != MIGRATIONS.len() || progress(&conn)? != Some(Progress::Complete) {
+        return Err(HistoryError::MaintenanceRequired);
+    }
+    let selected: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_selection_move WHERE complete=1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !selected {
+        return Err(HistoryError::MaintenanceRequired);
+    }
+    Ok(Some(conn))
 }
 
 /// Opens the store for reading without the history lock. An inspection home

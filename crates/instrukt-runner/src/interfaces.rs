@@ -962,6 +962,10 @@ impl MembershipRevision {
     pub fn new(reference: String) -> Self {
         Self(reference)
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

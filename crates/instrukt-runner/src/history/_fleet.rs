@@ -118,7 +118,7 @@ pub(crate) fn search_worker(
     home: &Home,
     env: &Env,
     current: Current,
-    runtimes: crate::runtime::RuntimeRegistry,
+    sources: super::Sources,
     transport: &ScopedTransport,
 ) -> Result<Responder, StartError> {
     Responder::start(
@@ -134,7 +134,7 @@ pub(crate) fn search_worker(
             home: home.clone(),
             env: env.clone(),
             current,
-            runtimes,
+            sources,
         },
         FailureFile::worker(home, SEARCH, std::sync::Arc::new(jiff::Timestamp::now)),
     )
@@ -146,7 +146,7 @@ struct Searching {
     home: Home,
     env: Env,
     current: Current,
-    runtimes: crate::runtime::RuntimeRegistry,
+    sources: super::Sources,
 }
 
 impl Answering for Searching {
@@ -167,7 +167,7 @@ impl Answering for Searching {
         let answer = match local_search(
             &self.home,
             &self.env,
-            &self.runtimes,
+            &self.sources,
             &request.query,
             request.limit,
         ) {

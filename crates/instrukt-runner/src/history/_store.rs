@@ -212,6 +212,45 @@ fn key(db: &Connection, source: &str, native_id: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// Removes only positively excluded retained messages; unknown records stay.
+pub(super) struct Pruning<'a> {
+    pub excluded: &'a [String],
+    pub replacements: &'a [(String, String)],
+    pub remove_empty: bool,
+}
+
+pub(super) fn prune(tx: &Transaction<'_>, key: i64, pruning: Pruning<'_>) -> rusqlite::Result<()> {
+    let Pruning {
+        excluded,
+        replacements,
+        remove_empty,
+    } = pruning;
+    unindex(tx, key)?;
+    for id in excluded {
+        tx.execute(
+            "DELETE FROM history_messages WHERE conversation=?1 AND native_id=?2",
+            params![key, id],
+        )?;
+    }
+    for (id, text) in replacements {
+        tx.execute(
+            "UPDATE history_messages SET text=?3 WHERE conversation=?1 AND native_id=?2",
+            params![key, id, text],
+        )?;
+    }
+    let empty: bool = tx.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM history_messages WHERE conversation=?1)",
+        [key],
+        |r| r.get(0),
+    )?;
+    if remove_empty && empty && !excluded.is_empty() {
+        tx.execute("DELETE FROM history_conversations WHERE id=?1", [key])?;
+    } else {
+        index(tx, key)?;
+    }
+    Ok(())
+}
+
 /// Writes `c`, a conversation of `source`, and its texts, and replaces its
 /// index entry. An existing row is updated in place and keeps its key; a
 /// new row takes `key` when one is given. A retained text `c` does not
@@ -222,7 +261,23 @@ pub(super) fn write_conversation(
     key_for_new: Option<i64>,
     c: &Conversation,
 ) -> Result<(), HistoryError> {
-    let aliases = serde_json::to_string(&c.aliases)?;
+    let retained_aliases: Option<String> = tx
+        .query_row(
+            "SELECT aliases FROM history_conversations WHERE source=?1 AND native_id=?2",
+            params![source, c.native_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut aliases = retained_aliases
+        .map(|value| serde_json::from_str::<Vec<String>>(&value))
+        .transpose()?
+        .unwrap_or_default();
+    for alias in &c.aliases {
+        if !aliases.contains(alias) {
+            aliases.push(alias.clone());
+        }
+    }
+    let aliases = serde_json::to_string(&aliases)?;
     let limitations = serde_json::to_string(&c.limitations)?;
     let key = match key(tx, source, &c.native_id)? {
         Some(key) => {

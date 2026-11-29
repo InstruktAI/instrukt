@@ -42,6 +42,75 @@ fn search(env: &TestEnv, query: &str) -> Value {
     serde_json::from_slice(&out.get_output().stdout).unwrap()
 }
 
+// Required schema-2 golden fixture for evidence-based selection migration (TQ-11).
+#[test]
+fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_proven_a2a() {
+    use instrukt_core::state_db::rusqlite::Connection;
+    use serde_json::json;
+    let env = TestEnv::new();
+    let source = fixture::T3Store::new(&env);
+    source.remove_threads();
+    let path = env.instrukt_home().join("state/history.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!(
+        "../fixtures/history-before-dialogue-selection.sql"
+    ))
+    .unwrap();
+    drop(db);
+    extracted(&env);
+    let identities = |query: &str| {
+        search(&env, query)["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["conversation"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        identities("Automationonlytoken"),
+        vec!["imported", "unknown"]
+    );
+    assert_eq!(identities("Humangoldtoken"), vec!["coached"]);
+    assert_eq!(identities("Unknowngoldtoken"), vec!["coached"]);
+    assert_eq!(identities("Legacygoldtoken"), vec!["legacy-key"]);
+    let document = |source: &str, id: &str| {
+        let result = env
+            .run(env.home(), ["history", "show", source, id])
+            .success();
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
+    };
+    assert_eq!(
+        document("mirror:legacy", "archive-alias"),
+        json!({"archive":"legacy-key","text":"Legacygoldtoken human archive."})
+    );
+    let coached = document("t3:former-source", "coached-alias");
+    assert_eq!(
+        coached,
+        json!({"thread":{"id":"coached","historyOrigin":"native"},"messages":[
+            {"id":"answer","role":"assistant","createdBy":"agent","creationSource":"provider","runId":"human-run","text":"Humangoldtoken answer."},
+            {"id":"human","role":"user","createdBy":"user","creationSource":"web","runId":"human-run","text":"Humangoldtoken request."},
+            {"id":"unattributed","role":"user","createdBy":null,"creationSource":null,"runId":null,"text":"Unknowngoldtoken legacy text."}
+        ]})
+    );
+    // Resume committed selection progress with a still-pending reclamation marker.
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE history_selection_move SET after_id=2,complete=0;INSERT OR IGNORE INTO history_reclaim VALUES(1);").unwrap();
+    drop(db);
+    extracted(&env);
+    assert_eq!(document("t3:former-source", "coached-alias"), coached);
+    assert_eq!(identities("Legacygoldtoken"), vec!["legacy-key"]);
+    let db = Connection::open(&path).unwrap();
+    let progress: (bool, bool) = db
+        .query_row(
+            "SELECT complete,NOT EXISTS(SELECT 1 FROM history_reclaim) FROM history_selection_move",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(progress, (true, true));
+}
+
 // spec: project/instrukt/spec/feature/runner/history UC-HI1
 #[test]
 fn extracted_conversations_survive_restart_and_source_deletion() {
