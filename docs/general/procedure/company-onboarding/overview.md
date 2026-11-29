@@ -126,6 +126,7 @@ onboarded company runs step 11, then step 7, then step 10.
    invitation. Lead them to accept it: one action, from GitHub's email or
    their GitHub notifications for `company-<key>`; their part is done when the
    repository opens for them. Run `instrukt config validate --company <key>`.
+<!-- planned-change:domain-skill-publication -->
 3. **Write the company's knowledge.** Author it in a separate worktree of the
    company's repository on a new branch, never in the home itself, so the home
    stays on the reviewed default branch (`general/policy/commits`). Place the
@@ -138,6 +139,20 @@ onboarded company runs step 11, then step 7, then step 10.
    `general/policy/snippet-value-contract`: present-tense current truth with
    no history, and no reference outside the company's own documents. Commit
    in the worktree with `instrukt repo commit`.
+<!-- change:domain-skill-publication -->
+3. **Write the company's knowledge.** Work on a branch in a separate
+   worktree of the company repository, keeping the serving home on its reviewed
+   default branch (`general/policy/commits`). Use the ordinary project position,
+   index and optional schema under `general/spec/snippet-authoring-schema`.
+   Record the company's purpose, work, people, documented service routes and
+   access rules there. Shared company instructions remain release-owned; author
+   no company copy. Apply `general/policy/snippet-value-contract`, validate the
+   documents, render/check the root entrypoint and commit the reviewed source.
+   For an existing flat company corpus, retain its current outputs while its
+   owner prepares and independently reviews the ordinary sources and compatible
+   binary/workflow pins. Follow the shipping release's upgrade guide; no
+   automatic semantic converter or permission change is part of onboarding.
+<!-- /planned-change:domain-skill-publication -->
 4. **Choose the agent's profiles, where the company needs its own.** When the
    company's agent is to run on other agent profiles than the computer's,
    declare `profiles` as `instrukt config schema --company <key> profiles`
@@ -193,7 +208,7 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree. Where the head cannot be integrated yet, keep the reviewed
    worktree and report it as open in step 10. The proof of step 9 runs on the
    home once it holds the knowledge.
-
+<!-- planned-change:domain-skill-publication -->
    The integrator renders the company's skill with its catalog entry, and the
    `AGENTS.md`, into every candidate it promotes, under the company identity
    the home's committed `instrukt.yaml` declares with `company_name`; nothing
@@ -212,6 +227,17 @@ onboarded company runs step 11, then step 7, then step 10.
    - A repository that carries the shared workflows repository's publishing
      workflow keeps it, and that workflow then writes the default branch
      beside the integrator. Report it in step 10 when you find it.
+<!-- change:domain-skill-publication -->
+   The integrator reproduces and checks the root entrypoint only, through
+   `sdlc/procedure/lifecycle/integrate`. Skill/catalog updates come from the
+   compatible released shared publication workflow under the bounded writer
+   contract in `general/policy/commits`. Arrange that target's source conversion
+   and workflow adoption with its owner before replacing its previous outputs;
+   inspect its actual Actions result and installed output after publication.
+   A missing identity or source finding stays open in step 10 with the prior
+   outputs preserved. This procedure grants no writes to another company's
+   repository and imposes no all-company release gate.
+<!-- /planned-change:domain-skill-publication -->
 9. **Prove that a person is answered.** With a person of the company present,
    have them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;

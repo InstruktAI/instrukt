@@ -129,7 +129,17 @@ frontmatter cannot be read or lacks its source digest or model:
   rendering that is written despite a finding, as a global agent file is
   with a reference left for an agent program, holds the source's prose in
   that unit's place and reports the finding.
+<!-- planned:domain-skill-publication -->
+### Authored framing delivery
 
+Publication's authored release reading asset supplies Navigation and Notation
+text across final output kinds; the source home, selected regions and final
+placement are `project/instrukt/spec/feature/publication/domain-plugin`.
+The notation and unit-state decisions stay with this spec. The company
+composition and its output-specific source addresses are
+`project/instrukt/spec/domain/publication`; reading the embedded base's prose
+uses the explicit docs query rather than a fictional company checkout path.
+<!-- /planned:domain-skill-publication -->
 ### Inspecting units
 
 An agent or a pipeline asks instrukt, in a repository's checkout, which of
@@ -160,10 +170,17 @@ home's global index: the digest of the snippet's delivered prose and, when
 the snippet has a unit, the source digest the unit declares and the digest
 of the unit's body. They are computed once, by the sync that publishes the
 commit, and read from there afterwards. The index holds these facts and no
-verdict on whether a unit is current. A company's knowledge is not published
+verdict on whether a unit is current.
+<!-- planned-change:domain-skill-publication -->
+A company's knowledge is not published
 (`project/instrukt/spec/feature/configuration/company-homes`); its units carry
 their own source digests in its repository.
-
+<!-- change:domain-skill-publication -->
+Company-owned ordinary project knowledge uses the same publication lineage.
+The embedded release base remains read-only source data, identified by its
+release/source provenance, never another company's publication claim
+(`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:domain-skill-publication -->
 Which units the eval fingerprint covers is
 `project/instrukt/spec/feature/publication/eval-fingerprint`'s.
 

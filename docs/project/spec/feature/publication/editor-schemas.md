@@ -25,7 +25,7 @@ names a home path.
 | `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
 | `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
-
+<!-- planned-change:domain-skill-publication -->
 The table lists the files that carry a modeline, each with the schema it
 names. The generated set holds one schema more: `company-index.schema.json`,
 generated from the type publication reads a company home's `docs/index.yaml`
@@ -38,7 +38,14 @@ are, and no file carries a modeline naming it: in a project a file at
 project is, so its `.instrukt/schemas/` is written there, and its committed
 project layer carries its modeline from the commit that creates it, so a sync
 of the home changes no committed file.
-
+<!-- change:domain-skill-publication -->
+The table lists the files carrying modelines. Company repositories use the
+ordinary project index and snippet schemas. The obsolete company-only index
+schema is retired at ordinary-model activation. Domain keys are generated from
+the one docs-owned typed index model, including its structural skill field;
+this feature adds no second grammar or authored schema table
+(`project/instrukt/spec/feature/docs/position-index`).
+<!-- /planned-change:domain-skill-publication -->
 - Each schema is generated from the same type the validator reads that file
   with — the position index and snippet schema types of the docs context
   (`project/instrukt/spec/feature/docs/position-index`,

@@ -192,7 +192,6 @@ A `no_ci` result identifies the exact candidate and the absence of CI
 evidence. Local verification outcomes apply to the commit tested.
 
 ### A company home's candidate
-
 <!-- planned-change:domain-skill-publication -->
 Every candidate of a company home carries the repository's agent material,
 the home's rendered `AGENTS.md`
@@ -230,7 +229,6 @@ remain in force. Proposal admission is still the company context's answer
 (`project/instrukt/spec/domain/company`), including its explicit root rendered
 entrypoint case; changing company source format adds no proposal authority.
 <!-- /planned-change:domain-skill-publication -->
-
 The commit that carries the rendering is covered by reproduction (Review
 coverage of a candidate) and owes no review of its own, as a mechanical change
 owes none (`general/policy/commits`).
@@ -288,7 +286,7 @@ or automatic hold. Mechanical synchronization and new phase-base fetching add
 no red-main hold and do not interpret the event as a second gate.
 
 ## Use cases
-
+<!-- planned-change:domain-skill-publication -->
 ### UC-IG1: A developer's integrator learns each candidate's own verification result
 
 ```gherkin
@@ -303,7 +301,22 @@ Then the integrator is woken with the repaired candidate's own result
 But when the project has no CI
 Then the integrator is woken with the exact candidate and told the project has no CI
 ```
+<!-- change:domain-skill-publication -->
+### UC-IG1: A developer's integrator learns each candidate's own verification result
 
+```gherkin
+Given a developer has finalized work ready for integration
+When the work is finalized
+Then the integrator is woken to integrate it
+When its candidate's CI completes
+Then the integrator is woken with that exact candidate and its result
+And while the candidate's CI is still running, nobody is woken for it
+When a red candidate is replaced by a repaired one
+Then the integrator is woken with the repaired candidate's own result
+But when the project has no CI
+Then the integrator is woken with the exact candidate and told the project has no CI
+```
+<!-- /planned-change:domain-skill-publication -->
 ### UC-IG2: A revert is verified as its own candidate
 
 ```gherkin

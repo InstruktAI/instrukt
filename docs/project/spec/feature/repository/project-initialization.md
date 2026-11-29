@@ -62,12 +62,19 @@ the sync of the project that owns `docs/general/` writes them whole
 - Run again on an adopted repository, it changes nothing.
 - Init installs no git filter and writes no `.gitattributes` line;
   documentation references are snippet ids that the CLI resolves when read.
+<!-- planned-change:domain-skill-publication -->
 - In a repository whose project layer declares `company_repository`
   (`project/instrukt/spec/feature/configuration/layered-configuration`),
   init writes no `docs/project/`, no project index and no project schema:
   the repository's documentation is the company's knowledge. Every other
   part is established as in any repository.
-
+<!-- change:domain-skill-publication -->
+- Company repositories use ordinary project docs/index/schema adoption.
+  Configuration's company-home contract supplies NEW-home source data;
+  init does not convert an existing authored company corpus or overwrite it.
+  Local generation/adoption renders entrypoints only; skill/catalog updates
+  belong to publication CI (`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:domain-skill-publication -->
 ### The project schema
 
 - Created with the copy, init reports "given the sdlc schema; change it as you

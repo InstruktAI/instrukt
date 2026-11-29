@@ -7,7 +7,23 @@ visibility: public
 # Commits — Policy
 
 ## Rules
+<!-- planned:domain-skill-publication -->
+### Generated documentation CI writer
 
+A reviewed post-merge shared workflow may directly commit generated skill
+outputs, their catalog projection and compressed units to the default branch.
+This is a bounded exception to the integrator-only writer and exact-candidate
+admission rules below, never authority for an agent or an arbitrary CI job.
+The workflow uses a dedicated minimal-privilege GitHub App and actor-scoped
+ruleset bypass, refuses changes outside its declared generated paths, and
+consumes a released shared workflow under `sdlc/policy/ci-pipeline-conventions`.
+The App bypass withdraws prior required-check and `instrukt/review` coverage
+from the new mechanical SHA. A CI environment flag alone grants no authority.
+Ordinary authored changes retain the reviewed integrator path. Local hooks,
+generation and integration render entrypoints only; CI alone writes skills
+and their catalog. Enabling this exception in an external repository remains
+that repository owner's reviewed rollout.
+<!-- /planned:domain-skill-publication -->
 Main has one writer: the integrator. Every other agent authors and commits in a worktree, placed by these rules alone:
 
 - **A todo's work** is done by its orchestrator and the workers it dispatches in the todo's single `<slug>/work` worktree, which exists once the orchestrator starts its work: the configured `runtime.start_thread` places it. Pending documentation edits authored there are reviewed alongside implementation and folded by the integrator at delivery.
@@ -158,7 +174,13 @@ that invite the author to imitate platform output (`general/principle/priming`).
   (or a named disposition file on an unchanged head) keeps review input
   durable and visibly untrusted, while keeping the reviewer's assignment
   strictly coordinates-only so author framing cannot masquerade as mandate.
-
+<!-- planned:domain-skill-publication -->
+The generated-output exception puts the mechanical publication at one writer
+without making CI an author of knowledge or an unbounded default-branch actor.
+Its explicit withdrawn coverage and path confinement keep the accepted exposure
+visible; applying ordinary authored-change admission to those new mechanical
+SHAs would recreate the conflicting writer sequence.
+<!-- /planned:domain-skill-publication -->
 ## Scope
 
 - Applies to all repositories and all contributors.

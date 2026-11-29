@@ -10,12 +10,26 @@ load. A repository carries at most one rendered instruction file, the
 `AGENTS.md` at its root: instrukt renders it at each commit from what the
 commit holds and stages it into it, so every checkout carries it — on a
 computer without instrukt, in a linked worktree, and in a cloud agent's clone.
-A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`; a
+A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`;
+<!-- planned-change:domain-skill-publication -->
+a
 company home's `AGENTS.md` is the selection its `docs/index.yaml` makes from
-the company's own documents. No instruction file below a repository's root is
-rendered. A company's repository also carries the company's plugin, which
+the company's own documents.
+<!-- change:domain-skill-publication -->
+a
+company home's `AGENTS.md` composes the mandatory release base and its ordinary
+project selection under Company home entrypoint.
+<!-- /planned-change:domain-skill-publication -->
+ No instruction file below a repository's root is
+rendered.
+<!-- planned-change:domain-skill-publication -->
+A company's repository also carries the company's plugin, which
 instrukt renders from the same index when asked and which is no instruction
 file: it is installed from the repository as a plugin catalog
+<!-- change:domain-skill-publication -->
+A company's repository also carries its CI-published skill, which is no
+instruction file: it is installed from the repository's plugin catalog
+<!-- /planned-change:domain-skill-publication -->
 (`project/instrukt/spec/feature/publication/company-plugin`).
 The project that owns `docs/general/` also renders a user-scope global file
 for each agent runtime the user has configured, found by asking the selected
@@ -103,7 +117,12 @@ source's prose where its unit is stale or missing
 
 A repository's rendered `AGENTS.md` is committed, and it stands at the
 repository's root, where the repository holds its entry index:
+<!-- planned-change:domain-skill-publication -->
 `docs/project/index.yaml` in a project, `docs/index.yaml` in a company home.
+<!-- change:domain-skill-publication -->
+`docs/project/index.yaml` in both projects and company homes; the company
+composition follows Company home entrypoint.
+<!-- /planned-change:domain-skill-publication -->
 instrukt renders it from the repository's committed content alone: that index
 and the documentation the repository holds. Nothing from the computer enters
 that rendering — not the documentation other repositories publish, not the
@@ -219,7 +238,7 @@ Where the company's standing integrator renders each candidate
 (`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
 candidate), that workflow is a second writer of the default branch beside the
 integrator (`general/policy/commits`).
-
+<!-- planned-change:domain-skill-publication -->
 ### Company home entrypoint
 
 A company home (`project/instrukt/spec/feature/configuration/company-homes`)
@@ -387,7 +406,38 @@ The compressed units a company's repository keeps
 documents: no index entry, required read or reference names one, the
 company's knowledge rules do not read one as a document, and their presence
 is no finding.
+<!-- change:domain-skill-publication -->
+### Company home entrypoint
 
+Committed company identity selects the company rendering through configuration.
+The entry index is the ordinary project index; company source grammar and
+validation follow `project/instrukt/spec/domain/docs`. The release's authored
+company base is mandatory, followed by company-project selection under
+`project/instrukt/spec/feature/publication/domain-plugin`. This composition
+changes no ordinary non-company entrypoint selection.
+
+The company entrypoint uses publication's final company selection and authored
+framing, with actual local read addresses from
+`project/instrukt/spec/feature/docs/progressive-retrieval`. Listed and triggered
+knowledge stays on demand. Every compressed source's prose and prerequisites
+remain accessible through those addresses with the embedded-base expectation;
+no skill files or prior home publication are assumed. Generic reading text is
+consumed from the release asset, never a competing instructional Rust literal.
+
+The committed-entrypoint configured-value restriction above still applies.
+An unready or invalid ordinary company source preserves the existing root
+entrypoint; it is not absence authorizing deletion. The old flat index,
+company-only parser and fixed company passage are retired with this consumer
+activation, once their authored replacements serve all callers. Publication's
+entrypoint operation is used by hooks, local rendering and integration;
+none of those callers renders skills or the catalog. The runner starts from
+the committed entrypoint without rendering it.
+
+Unit decisions belong to
+`project/instrukt/spec/feature/publication/compressed-units`; source composition
+and final-output framing belong to
+`project/instrukt/spec/domain/publication`.
+<!-- /planned-change:domain-skill-publication -->
 ### Global agent files
 
 Rendered from what is published on the computer, and written only by the sync
@@ -643,7 +693,7 @@ And the domain's snippets are still found by listing that domain
 ### UC-AE6: An agent in a linked worktree receives the published baseline (retired)
 
 ### UC-AE7: A fresh primary checkout bootstraps publication once (retired)
-
+<!-- planned-change:domain-skill-publication -->
 ### UC-AE8: An operator gives every agent working for a company the company's own knowledge
 
 ```gherkin
@@ -654,7 +704,18 @@ And an agent started in the home once the home holds that commit, and an agent t
 But when the operator's change selects doctrine outside the company's own documents
 Then the rendering reports the index and the entry, and the committed instruction file is not changed
 ```
+<!-- change:domain-skill-publication -->
+### UC-AE8: An operator gives every agent working for a company the company's own knowledge
 
+```gherkin
+Given an operator keeps a company's knowledge as ordinary project snippets in its home, which is the company's repository, with an index that selects some in full and lists others
+When the operator commits through instrukt's hook
+Then the commit carries one instruction file holding the authored company base and selected company knowledge, and one line naming each listed document with its description
+And an agent started in the home once the home holds that commit, and an agent that checks the repository out elsewhere, each start with it
+But when the operator's change selects doctrine outside the declared company body
+Then the rendering reports the index and the entry, and the committed instruction file is not changed
+```
+<!-- /planned-change:domain-skill-publication -->
 ### UC-AE9: A developer's CI catches instructions a commit left stale
 
 ```gherkin
@@ -709,6 +770,7 @@ And no agent runtime loads it
 - The rendering depends on the instrukt release that renders it. A CI check
   running another release than the developer's hook may report a difference
   the developer's commit did not cause; CI pins the release it installs.
+<!-- planned-change:domain-skill-publication -->
 - In a company repository that carries the shared workflows repository's
   publisher, instrukt and that publisher each write its `AGENTS.md` whole,
   and no contract makes the two renderings the same bytes. The publisher
@@ -729,6 +791,12 @@ And no agent runtime loads it
   `docs/index.yaml` and no master; a company's repository moves to a
   publisher release that reads the index in the change that removes its
   master.
+<!-- change:domain-skill-publication -->
+- Company skill publication uses the released shared workflow and the unified
+  operation. A target's authored sources and workflow pin are prepared together
+  before its previous outputs are replaced; external rollout is not performed
+  by entrypoint rendering.
+<!-- /planned-change:domain-skill-publication -->
 - Between a commit made without the hook and the commit that repairs it,
   every checkout carries the stale rendering, and a company home started from
   it reads the previous knowledge.
@@ -754,6 +822,7 @@ And no agent runtime loads it
 - How a runtime combines the rendering with other instruction files in a
   home, and whether it reads it again during a session or when it resumes
   one, is that runtime's.
+<!-- planned-change:domain-skill-publication -->
 - A company home's knowledge is the documents its `docs/index.yaml` selects
   and the documents their required reads reach. Documentation positions
   inside the home are not rendered or published.
@@ -762,14 +831,26 @@ And no agent runtime loads it
   but a company's `docs/index.yaml` carries no modeline
   (`project/instrukt/spec/feature/publication/editor-schemas`): an editor
   there is pointed at that schema by hand.
+<!-- change:domain-skill-publication -->
+- Company local discovery/prose uses its explicit source addresses; home
+  publication and installed skill files are separate outputs. Company sources
+  use ordinary project editor schemas, not a company-only index schema.
+<!-- /planned-change:domain-skill-publication -->
 - No entrypoint is rendered from an `AGENTS.master.md`. A project whose
   purpose is still in a master commits a root `AGENTS.md` without it at its
   next commit through the hook, until the purpose is a snippet its index
   selects.
+<!-- planned-change:domain-skill-publication -->
 - A `listed` company document is named, not held: an agent reads it from the
   checkout it works in. Where a runtime reads a company's knowledge from a
   copy of `AGENTS.md` alone, without the repository, a listed document is out
   of its reach.
+<!-- change:domain-skill-publication -->
+- Company on-demand material requires the committed company checkout and a
+  compatible pinned binary for the generated explicit source address. The
+  source query reports missing input or digest mismatch rather than substituting
+  another publication.
+<!-- /planned-change:domain-skill-publication -->
 - A start in a company home renders nothing and takes no docs lock, so it
   never waits on a sync that is publishing; it reads the `AGENTS.md` the
   home holds.
