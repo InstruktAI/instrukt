@@ -143,12 +143,24 @@ running, history-enabled participant. The computer hosting a history store
 remains distinct from original source-computer provenance. Redis transports
 bounded queries and answers and holds no central durable archive.
 
+<!-- planned-change:fleet-cross-version-interop -->
 Failed catch-up and unavailable participants remain explicit in the result.
 Successful retained matches still return, with unsuccessful completion status
 when any part is incomplete. Public errors provide safe operation diagnostics;
 detailed internal errors remain in the responding computer's logs. Each committed
 extraction batch emits a DEBUG operation summary identifying its source, loaded
 count, committed position and duration, without conversation content.
+<!-- change:fleet-cross-version-interop -->
+Failed catch-up, unavailable participants, and runner wire-compatibility
+refusals (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`)
+remain explicit in the result, naming the outdated side or missing required
+capability when the runner's refusal identifies one. Successful retained
+matches still return, with unsuccessful completion status when any part is
+incomplete. Public errors provide safe operation diagnostics; detailed
+internal errors remain in the responding computer's logs. Each committed
+extraction batch emits a DEBUG operation summary identifying its source, loaded
+count, committed position and duration, without conversation content.
+<!-- /planned-change:fleet-cross-version-interop -->
 
 ### History store
 
