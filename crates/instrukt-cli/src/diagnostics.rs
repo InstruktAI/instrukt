@@ -17,7 +17,16 @@ static LOG_DESTINATION: OnceLock<LogDestination> = OnceLock::new();
 /// A panic ends the command with one line naming the log, never the panic's
 /// message, location or backtrace; those go to the log.
 pub(crate) fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
+    install_hook(false);
+}
+
+/// Inspection failures name no file log that the invocation did not create.
+pub(crate) fn file_free() {
+    install_hook(true);
+}
+
+fn install_hook(file_free: bool) {
+    std::panic::set_hook(Box::new(move |info| {
         let location = info.location().map_or_else(String::new, |location| {
             format!(
                 "{}:{}:{}",
@@ -32,7 +41,7 @@ pub(crate) fn install_panic_hook() {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("a panic without a message");
-        if matches!(LOG_DESTINATION.get(), Some(LogDestination::Stderr)) {
+        if file_free || matches!(LOG_DESTINATION.get(), Some(LogDestination::Stderr)) {
             let _ = writeln!(std::io::stderr(), "instrukt stopped unexpectedly");
             return;
         }
@@ -124,5 +133,6 @@ pub(crate) fn init(source: &'static str, suppress_third_party: bool) -> anyhow::
         }
     };
     let _ = LOG_DESTINATION.set(destination);
+    install_panic_hook();
     Ok(())
 }

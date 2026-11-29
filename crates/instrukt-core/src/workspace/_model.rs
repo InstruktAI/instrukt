@@ -43,23 +43,30 @@ pub enum Status {
     Archived,
 }
 
-impl fmt::Display for Status {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Status {
+    pub const ALL: &'static [Self] = &[Self::Active, Self::Archived];
+    pub const fn name(self) -> &'static str {
+        match self {
             Self::Active => "active",
             Self::Archived => "archived",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
 impl FromStr for Status {
     type Err = Error;
     fn from_str(value: &str) -> Result<Self, Error> {
-        match value {
-            "active" => Ok(Self::Active),
-            "archived" => Ok(Self::Archived),
-            _ => Err(Error::Input("status must be active or archived".into())),
-        }
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|status| status.name() == value)
+            .ok_or_else(|| Error::Input("invalid workspace status".into()))
     }
 }
 
@@ -69,6 +76,19 @@ pub enum StatusFilter {
     Only(Status),
 }
 
+impl StatusFilter {
+    pub const ALL: &'static [Self] = &[
+        Self::Only(Status::Active),
+        Self::Only(Status::Archived),
+        Self::All,
+    ];
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Only(status) => status.name(),
+        }
+    }
+}
 impl Default for StatusFilter {
     fn default() -> Self {
         Self::Only(Status::Active)
@@ -76,10 +96,7 @@ impl Default for StatusFilter {
 }
 impl fmt::Display for StatusFilter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::All => f.write_str("all"),
-            Self::Only(status) => status.fmt(f),
-        }
+        f.write_str(self.name())
     }
 }
 impl FromStr for StatusFilter {
@@ -110,9 +127,9 @@ impl Tag {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         {
-            return Err(Error::Input(format!(
-                "invalid tag {value:?}; use lowercase ASCII kebab-case"
-            )));
+            return Err(Error::Input(
+                "invalid tag; use lowercase ASCII kebab-case".into(),
+            ));
         }
         Ok(Self(normalized))
     }
@@ -149,9 +166,10 @@ impl Repository {
                         .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | ':'))
             })
         {
-            return Err(Error::Input(format!(
-                "invalid repository {value:?}; use a path-safe host/owner/repository triple without a scheme"
-            )));
+            return Err(Error::Input(
+                "invalid repository; use a path-safe host/owner/repository triple without a scheme"
+                    .into(),
+            ));
         }
         Ok(Self(value.to_owned()))
     }
