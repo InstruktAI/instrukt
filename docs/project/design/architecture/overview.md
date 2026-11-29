@@ -321,11 +321,10 @@ each setting it touches is for, and when to choose it. `instrukt -h` lists the
 commands. Docs name `-h`.
 
 <!-- planned:edge-release-channel -->
-`instrukt --version` prints `instrukt <version>` on `stable` and ordinary local
-builds, and `instrukt <version>+edge.<sha12>` when the binary is compiled for a
-rolling `edge` release with validated commit metadata (`INSTRUKT_EDGE_SHA`),
-identifying consecutive green `main` builds without altering `instrukt status`'s
-published `instrukt.version` contract (`project/instrukt/spec/domain/distribution`).
+`instrukt --version` prints `instrukt <version>`; a binary built for the `edge`
+release prints its edge build identity instead
+(`project/instrukt/spec/domain/distribution`). The build receives that commit
+from the release workflow, and a malformed commit fails the build.
 <!-- /planned:edge-release-channel -->
 
 A command that fails ends with one readable line on stderr, `instrukt: `
@@ -382,15 +381,15 @@ the command-line parser's own text and exit status 2.
 | --- | --- | --- |
 | git | publication, repository, blueprint, work, workflow, runner, company | the `git` CLI; hooks; work publishes a todo's work branch to the remote the default branch tracks |
 | GitHub | work, workflow, runner; configuration and repository through work's GitHub boundary | its API (address configurable, `github.api_url`) through one writer per computer; for adding a company, whether a login names an organisation, and the company repository's creation, administrator and default branch under the project identity; for a company's knowledge proposals, the readiness of the proposal pull-request credential, whether any pull request has a commit as its head and opening the proposal's pull request as the identity the `company-agent` role selects (`project/instrukt/spec/feature/work/github-apps`) |
-| Configured agent runtimes | publication | rendered global files in each configured runtime's home, written whole on every sync and never removed, and the entrypoint-loading settings each requires; the configured runtimes are read through the selected runtime's adapter |
-| Configured runtime | runner | Rust adapter trait; compiled `t3` implementation over host `t3 thread start`, `send`, `list`, `show`, plus read-only durable T3 projection-database reads with native change notifications; `runner.runtime`, unset meaning the compiled adapter, never detected; unattended operations only, native agent operations rendered from runtime instruction configuration |
+| Configured agent runtimes | publication (via runtime) | rendered global files in each configured runtime's home, written whole on every sync and never removed, and the entrypoint-loading settings each requires; the configured runtimes are read through the selected runtime's adapter (`project/instrukt/spec/domain/runtime`) |
+| Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and `Archive` (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
 | Configured graph engine | blueprint | an adapter emitting the node-link contract |
 | Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
 | OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
 | OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
-| Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history and posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
-| GitHub Releases | distribution | immutable `stable` tags `v<version>` (owning `/releases/latest`) and rolling `edge` prerelease `edge` (`prerelease: true`, `make_latest: "false"`): per-target archives, current-build `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`) |
+| Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
+| GitHub Releases | distribution | per `stable` tag, and on the rolling `edge` prerelease that is never the latest release: an archive per target, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`) |
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
 | Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
 <!-- /planned-change:edge-release-channel -->
@@ -465,17 +464,15 @@ flowchart LR
   E --> F["cockpit: instrukt status, then the interview"]
 ```
 
-The release installer is the one way the binary is installed or updated across
-both channels (`stable` default via `/releases/latest`, pinned `--version <tag>`,
-or rolling `--channel edge` via `edge`'s `SHA256SUMS`-anchored build identity),
-from any agent or none, with no Rust toolchain or git checkout: it writes only
-`instrukt` into the install directory (`$INSTRUKT_INSTALL_DIR`, else
-`$XDG_BIN_HOME`, else `~/.local/bin`) and touches no profile, home or agent
-setting. The skill carries no binary and upgrades none on its own; a `stable`
-skill and binary of the same release share one version, while `edge` installs
-emit `instrukt -h` without a non-existent SemVer skill tag. Everything set up
-afterwards goes through the CLI into the configuration layers, never into the
-skill (`project/instrukt/spec/domain/distribution`).
+The release installer is the one way the binary is installed or updated, from
+either channel, from any agent or none: it writes only `instrukt` into the
+install directory and touches no profile, home or agent setting, and an `edge`
+install's next steps name no SemVer skill release
+(`project/instrukt/spec/feature/distribution/release-installer`). The skill
+carries no binary and upgrades none on its own; a `stable` skill and binary of
+the same release share one version. Everything set up afterwards goes through
+the CLI into the configuration layers, never into the skill
+(`project/instrukt/spec/domain/distribution`).
 <!-- /planned-change:edge-release-channel -->
 
 ### Publish
