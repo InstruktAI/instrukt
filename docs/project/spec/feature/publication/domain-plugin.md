@@ -246,13 +246,10 @@ the live competing injection at the coordinated activation.
   shipped generic/skill value set
   (`project/instrukt/spec/feature/configuration/layered-configuration`), never
   the rendering computer's configuration, published home, or runtime session.
-- **Fail fast on missing generic key.** When any carried document references a
-  `@config` key absent from that shipped value set, skill rendering, checking,
-  and validation report a finding naming the document and key and write
-  nothing (`sdlc/principle/design-fundamentals`). Pre-merge validation of
-  carried `@config` keys against the shipped value set is owned by
-  `project/instrukt/spec/feature/docs/snippet-validation` and consumed by the
-  hidden plumbing command's validation mode for both company and domain skills.
+- **Admission before output.** Publication consumes the docs-owned admission
+  verdict from `project/instrukt/spec/feature/docs/snippet-validation` for
+  both company and domain skills. It applies no output plan when that verdict
+  contains findings.
 - **Deterministic inputs.** Rendering depends on the repository checkout,
   existing catalog/version state and the instrukt release, including its
   committed company-base and common reading assets. The same inputs produce
@@ -318,15 +315,12 @@ And the listed document's required reads point to the main file for the inlined 
 And the plugin catalog lists the domain's skill at the repository's root and the hand-written skill is untouched
 ```
 
-### UC-DP2: An operator resolves configured placeholders generically across skills and is stopped when a generic value is missing
+### UC-DP2: An operator receives generic configured text across skills
 
 ```gherkin
 Given an operator keeps a skill-enabled documentation body whose document carries a configured-value placeholder with a shipped generic value
 When the operator has the repository's skills rendered
 Then the rendered skill holds the shipped generic text and carries no value from the local computer's configuration
-When a carried document references a configured-value key that has no shipped generic value
-And the operator has the repository's skills rendered
-Then the rendering fails naming the document and the unresolved key and changes no file
 ```
 
 ### UC-DP3: An operator opts a previously rendered domain position out of skill publication

@@ -35,18 +35,25 @@ can promote to Tier 2 (isolated container) under
 
 ### The home
 
+<!-- planned-change:domain-skill-publication -->
 | Part | Where | Contract |
 | --- | --- | --- |
 | Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
 | Settings document | `company.yaml` in the home folder | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`. |
 | Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton: the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 | Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
-<!-- planned-change:domain-skill-publication -->
 | Company knowledge | The company's documents in the home's `docs/` folder, and the index `docs/index.yaml` that selects from them | Optional. What every agent working for the company starts with, rendered into the home's committed `AGENTS.md` and, on request, into the company's skill, which also holds a document's `visibility` to its rules. It references only the company's own documents (`project/instrukt/spec/feature/publication/agent-entrypoints`, `project/instrukt/spec/feature/publication/company-plugin`), and it is never published to the computer's documentation (`project/instrukt/spec/feature/publication/project-publication`). |
-<!-- change:domain-skill-publication -->
-| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
-<!-- /planned-change:domain-skill-publication -->
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
+<!-- change:domain-skill-publication -->
+| Part | Where | Contract |
+| --- | --- | --- |
+| Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
+| Settings document | `company.yaml` in the home folder | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`. |
+| Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton: the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+| Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
+| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
+| Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
+<!-- /planned-change:domain-skill-publication -->
 
 - A folder under `companies/` without a valid settings document is not a
   company: nothing is served or run for it, and validation names the folder
