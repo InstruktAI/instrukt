@@ -115,7 +115,7 @@ fn retained(
     Ok((record, metadata))
 }
 
-/// Deletes opaque expired content without following links; the record goes last.
+/// Deletes retained content without following links; the record goes last.
 fn purge(store: &Workspaces<'_>, relative: &Path) -> Result<(), Error> {
     let content = store.path(&relative.join(CONTENT))?;
     fsx::remove_dir_all(&content).map_err(|error| Error::io(&content, error))?;

@@ -14,13 +14,12 @@ enum LogDestination {
 
 static LOG_DESTINATION: OnceLock<LogDestination> = OnceLock::new();
 
-/// A panic ends the command with one line naming the log, never the panic's
-/// message, location or backtrace; those go to the log.
+/// Install redacted panic reporting for the active diagnostic destination.
 pub(crate) fn install_panic_hook() {
     install_hook(false);
 }
 
-/// Inspection failures name no file log that the invocation did not create.
+/// Use stderr-only panic reporting before any file logger exists.
 pub(crate) fn file_free() {
     install_hook(true);
 }

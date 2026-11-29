@@ -17,7 +17,7 @@ use crate::{
 
 use super::{Error, Init, Metadata, Repository, Scope, StatusFilter, Tag, Update};
 
-pub(super) const METADATA_FILE: &str = ".meta.yaml";
+pub const METADATA_FILE: &str = ".meta.yaml";
 const ENTRY_FILE: &str = "index.md";
 const ENVELOPE_BYTES: usize = 16 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -287,7 +287,7 @@ impl<'a> Workspaces<'a> {
             temporary
                 .write_all(
                     format!(
-                        "# {}\n\n{}\n\n## Files\n\n- index.md — living entry point and file map.\n",
+                        "# {}\n\n{}\n\n## Files\n\n- {ENTRY_FILE} — living entry point and file map.\n",
                         metadata.title(),
                         metadata.summary()
                     )
