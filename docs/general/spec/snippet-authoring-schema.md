@@ -69,7 +69,7 @@ the position's rendering carries; depth below that comes from required reads.
 | Position | Allowed keys |
 | --- | --- |
 | `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
 | `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 
 - `expanded` — snippet ids rendered in full, each with its closure: its

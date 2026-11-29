@@ -12,6 +12,9 @@ use crate::ids::{DomainName, ProjectSlug};
 /// The directory name of the home below the user's home directory.
 pub const HOME_DIR_NAME: &str = ".instrukt";
 
+pub const WORKSPACES_DIR_NAME: &str = "workspaces";
+pub const WORKSPACE_LOCK_FILE_NAME: &str = "workspace.lock";
+
 /// The home could not be located.
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
@@ -470,9 +473,14 @@ impl Home {
         self.state_dir().join("backup-staleness-notified.json")
     }
 
-    /// `~/.instrukt/git/` — ingested external repositories.
-    pub fn git_dir(&self) -> PathBuf {
-        self.root.join("git")
+    /// Durable living work, including its retained removals.
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join(WORKSPACES_DIR_NAME)
+    }
+
+    /// Serializes workspace mutations and excludes live-home restore.
+    pub fn workspace_lock_file(&self) -> PathBuf {
+        self.state_dir().join(WORKSPACE_LOCK_FILE_NAME)
     }
 
     /// `~/.instrukt/locks/` — home-wide lock files (the docs lock, the
@@ -532,7 +540,6 @@ mod tests {
             home.backup_state_file(),
             home.backup_lock_file(),
             home.backup_staleness_notified_file(),
-            home.git_dir(),
             home.locks_dir(),
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());

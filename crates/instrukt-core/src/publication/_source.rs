@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use super::PublicationError;
+use super::{_company_base, PublicationError};
 use crate::config::{self, CONFIG_FILE_NAME};
 use crate::docs::SourceFile;
 use crate::fsx::atomic_write;
@@ -143,10 +143,10 @@ pub(super) fn canonical_main(primary: &Path) -> Result<(String, CommitSha), Publ
     Ok((branch, commit))
 }
 
-/// The files of one view of a repository that publication reads: every
-/// file below `docs/`, by its place and whatever its name, the root
-/// `instrukt.yaml`, and every `AGENTS.md` and `AGENTS.override.md`. Regular files only; symbolic links
-/// and submodules are never followed. A symbolic link is recorded by its
+/// The ordinary files of one view of a repository that publication reads:
+/// admitted files below `docs/`, the root `instrukt.yaml`, and admitted
+/// `AGENTS.md` and `AGENTS.override.md` files. Regular files only; symbolic
+/// links and submodules are never followed. An admitted link is recorded by its
 /// path and nothing is read through it, itself or a folder above a file,
 /// so what names a file through one can say so.
 #[derive(Debug, Clone, Default)]
@@ -199,7 +199,7 @@ impl Committed {
             else {
                 continue;
             };
-            if kind == "blob" && mode == LINK_MODE {
+            if kind == "blob" && mode == LINK_MODE && ordinary_source(path) {
                 links.insert(path.to_owned());
             }
             if kind != "blob" || !matches!(mode, "100644" | "100755") || !is_read(path) {
@@ -232,7 +232,7 @@ impl Committed {
             else {
                 continue;
             };
-            if stage == "0" && mode == LINK_MODE {
+            if stage == "0" && mode == LINK_MODE && ordinary_source(path) {
                 links.insert(path.to_owned());
             }
             if stage != "0" || !matches!(mode, "100644" | "100755") || !is_read(path) {
@@ -275,7 +275,7 @@ impl Committed {
         })
     }
 
-    /// The files of the working tree whose root is `root`: in a git
+    /// The admitted files of the working tree whose root is `root`: in a git
     /// working tree, the tracked files and the untracked ones git does not
     /// ignore, with the root `instrukt.yaml` and every `AGENTS.md` and
     /// `AGENTS.override.md` read whether ignored or not; elsewhere every
@@ -365,7 +365,9 @@ impl Committed {
             for entry in walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| e.file_name() != ".git")
+                .filter_entry(|entry| {
+                    entry.file_name() != ".git" && ordinary_entry(root, entry.path())
+                })
             {
                 let entry = match entry {
                     Ok(entry) => entry,
@@ -396,6 +398,9 @@ impl Committed {
         let mut files = BTreeMap::new();
         let mut links = BTreeSet::new();
         for path in paths {
+            if !ordinary_source(&path) {
+                continue;
+            }
             // A link is recorded wherever it stands, a linked `docs` folder
             // included, so a read through it can say so.
             if !read(&path) {
@@ -614,17 +619,17 @@ fn links_at_or_above(root: &Path, place: &str) -> Result<Vec<String>, Publicatio
     Ok(links)
 }
 
-/// Each symbolic link anywhere inside the folder `folder` below `root`, by
-/// its repository-relative path; none when the folder is absent or is
-/// itself no folder.
 fn is_budget_read(path: &str) -> bool {
-    path == CONFIG_FILE_NAME
-        || path.starts_with("docs/general/")
-        || path.starts_with("docs/domain/")
-        || path.starts_with("docs/_compressed/general/")
-        || path.starts_with("docs/_compressed/domain/")
+    ordinary_source(path)
+        && (path == CONFIG_FILE_NAME
+            || path.starts_with("docs/general/")
+            || path.starts_with("docs/domain/")
+            || path.starts_with("docs/_compressed/general/")
+            || path.starts_with("docs/_compressed/domain/"))
 }
 
+/// Each admitted symbolic link inside `folder`, by repository-relative path;
+/// none when the folder is absent or is itself no folder.
 fn links_inside(root: &Path, folder: &str) -> Result<Vec<String>, PublicationError> {
     let dir = root.join(safe_relative(folder)?);
     match std::fs::symlink_metadata(&dir) {
@@ -634,7 +639,12 @@ fn links_inside(root: &Path, folder: &str) -> Result<Vec<String>, PublicationErr
         Err(source) => return Err(PublicationError::Io { path: dir, source }),
     }
     let mut links = Vec::new();
-    for entry in walkdir::WalkDir::new(&dir).follow_links(false).min_depth(1) {
+    for entry in walkdir::WalkDir::new(&dir)
+        .follow_links(false)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| ordinary_entry(root, entry.path()))
+    {
         let entry = entry.map_err(|err| PublicationError::Io {
             path: err.path().unwrap_or(&dir).to_path_buf(),
             source: err.into(),
@@ -700,12 +710,35 @@ pub(super) fn safe_relative(path: &str) -> Result<PathBuf, PublicationError> {
 }
 
 fn is_read(path: &str) -> bool {
-    path == CONFIG_FILE_NAME
-        || path.starts_with("docs/")
-        || path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| ENTRYPOINT_FILE_NAMES.contains(&name))
+    ordinary_source(path)
+        && (path == CONFIG_FILE_NAME
+            || path.starts_with("docs/")
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| ENTRYPOINT_FILE_NAMES.contains(&name)))
+}
+
+/// Release-only company knowledge is supplied by its explicit compiler source.
+fn ordinary_source(path: &str) -> bool {
+    ![_company_base::ROOT, _company_base::UNIT_ROOT]
+        .iter()
+        .any(|root| {
+            path == *root
+                || path
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+pub(super) fn ordinary_entry(root: &Path, path: &Path) -> bool {
+    ordinary_source(
+        &path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    )
 }
 
 /// Splits one `cat-file --batch` record off `output`: its contents and

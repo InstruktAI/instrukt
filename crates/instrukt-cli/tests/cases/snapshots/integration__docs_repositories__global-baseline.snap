@@ -27,6 +27,10 @@ Review.
 
 None.
 
+# Company-base-extra
+
+The company-base-extra doctrine — `instrukt docs get --domain company-base-extra`
+
 # Sdlc
 
 The sdlc doctrine — `instrukt docs get --domain sdlc`

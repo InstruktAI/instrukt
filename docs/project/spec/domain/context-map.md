@@ -5,8 +5,8 @@ description: Instrukt's bounded contexts, their module placement and directed re
 
 ## What it is
 
-The semantic map of instrukt: twelve bounded contexts with separate ownership,
-eleven assembled into modules with downward dependencies and one, distribution,
+The semantic map of instrukt: thirteen bounded contexts with separate ownership,
+twelve assembled into modules with downward dependencies and one, distribution,
 outside the binary. Contexts own behavior;
 modules determine which capabilities are enabled. The map indexes their domain
 contracts and the designs governing their relationships.
@@ -28,8 +28,9 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
 | repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
 | specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
-| blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
 | runtime | Vendor-neutral runtime adapter boundary, universal live spine, structured turn correlation, progressive optional capabilities, runtime declarations, and concrete runtime adapters (starting with T3) | `project/instrukt/spec/domain/runtime` |
+| workspace | Living-workspace envelopes, scoped discovery and recoverable lifecycle | `project/instrukt/spec/domain/workspace` |
+| blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
 | work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
 | runner | Runtime dispatch, standing agents, event sources, scheduled ticks, agents' MCP access, per-computer searchable history, and encrypted home backup with guarded restore | `project/instrukt/spec/domain/runner` |
@@ -41,7 +42,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
-| core | docs, configuration, publication, repository, specs | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
+| core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
 | blueprint | blueprint | Switchable; uses core repository information and a graph engine |
 | todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
 | history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no Redis; uses runtime's non-live `ColdTextSource` for extraction; merged search independently demands cluster Redis, with no events dependency |
@@ -219,6 +220,14 @@ Home backup adds these crossings; its contract is
 | configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
+Living workspaces add these crossings; their contract is
+`project/instrukt/spec/feature/workspace/living-workspaces`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+| workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
+
 Per-position compression scope, domain-baseline unit rendering, and the offline
 runtime entrypoint budget check add these crossings; their contracts are
 `project/instrukt/spec/feature/publication/compressed-units` and
@@ -259,6 +268,23 @@ the `skills` command and GitHub's release assets.
 Publication is **Conformist** to Claude's plugin, skill and plugin catalog
 formats, for the company plugin it renders into a company's repository
 (`project/instrukt/spec/domain/publication`).
+
+### Company-base release source
+
+The docs-to-publication source contract also carries the ordinary source
+values used by the company-base release interface for CI company-skill
+publication. Publication supplies its
+authored base inventory to distribution's release build, which compiles it
+into the binary. This is a build-data relationship, not a runtime service or
+module dependency (`project/instrukt/spec/domain/publication`,
+`project/instrukt/spec/domain/distribution`). Runtime composition remains a
+publication-consumer responsibility under
+`project/instrukt/design/architecture/overview`.
+Publication owns the company-only source admission boundary; the docs source
+model and validation do not add the base to ordinary publication or baselines.
+Configuration supplies the prepared new-home overview through this same
+release-data boundary (`project/instrukt/spec/domain/configuration`);
+repository consumes it only through the generation activation contract.
 
 ## Governing designs and decisions
 

@@ -2,6 +2,46 @@
 
 ## 0.1.0
 
+### Living workspaces and the plain-git clone cache
+
+After installing the release that supplies `instrukt workspace`, durable
+research, brainstorms, designs and handoffs use its global or project scope.
+They live in the Instrukt home across checkout removal. External source clones
+use `~/.instrukt/cache/git/<host>/<owner>/<repo>/`; plain git manages them,
+and home backup excludes that cache. Home backup includes living workspaces
+instead of legacy `git/` and `explore/` research roots. Existing material is
+not relocated automatically.
+
+Relocate existing material in this order:
+
+1. Inventory your old project scratchpads and home `explore/` and `git/`
+   directories. Separate authored notes from reproducible repository clones,
+   and keep a verified copy of the notes before moving anything. Leave
+   tracked project files and work's task-execution directories alone.
+2. Read `instrukt workspace --help`, choose project scope for project-bound
+   work or global scope for cross-project work, and list existing workspaces.
+   Join the relevant workspace or initialize one with a title and summary.
+   Copy only authored documents into its reported directory using native file
+   tools; preserve its CLI-owned metadata and reconcile its entry map with
+   existing content. Use `instrukt workspace update` for metadata changes.
+3. For each clone, verify repository identity and local changes before moving
+   it to the fixed cache location. Preserve an occupied destination and resolve
+   the duplicate with its owner. Use `git worktree move` for a linked worktree;
+   an ordinary clone may be moved as a whole after checking its worktree list.
+   Notes and research files beside a clone belong in the selected workspace.
+4. Verify the relocated notes and the next backup's workspace inclusion before
+   removing their old copies. Preserve any unresolved files for their owner.
+   Backup of an earlier generation remains available under its existing
+   retention contract.
+5. Update links to generated eval HTML: `instrukt eval report` now defaults to
+   `.instrukt/eval/index.html`. Regenerate the report there; an explicit
+   `--out` still selects its destination.
+
+Shipped capability bundles gain workspace read/write grants. Existing explicit
+bundle overrides keep their meaning: inspect effective grants and add the
+workspace actions at the intended scope if an overridden bundle needs them.
+Company-assigned sessions remain refused all workspace commands.
+
 ### Thin live runtime boundary and universal explicit company frontstage
 
 Live runtime operations now run exclusively over the runtime adapter's live
@@ -51,8 +91,7 @@ single gitignored `.instrukt/` namespace instead of top-level repository
 folders:
 
 - task workspaces: `.instrukt/workspace/<slug>/`
-- project scratchpads and default `instrukt eval report` output:
-  `.instrukt/scratchpad/` (`.instrukt/scratchpad/eval/index.html`)
+- generated `instrukt eval report` output: `.instrukt/eval/index.html`
 - persistent integration worktree: `.instrukt/trees/_integration/`
 
 Adopting repositories require only `.instrukt/` in `.gitignore`, which
@@ -74,10 +113,9 @@ whether an integration worktree exists):
 3. Relocate existing task workspaces so recurring tasks retain checkpoints and
    ranked lists:
    `mkdir -p .instrukt/workspace && mv workspace/* .instrukt/workspace/ && rmdir workspace`.
-4. Relocate any active shared scratchpads:
-   `mkdir -p .instrukt/scratchpad && mv scratchpad/* .instrukt/scratchpad/ && rmdir scratchpad`
-   (or remove disposable `scratchpad/eval/index.html` and `rmdir` the empty
-   directories).
+4. Relocate active research and shared working material using the living
+   workspace steps above. Regenerate disposable eval HTML at its current
+   output destination.
 5. Once every checkout on the machine has moved its root directories, remove
    any manual `/workspace/`, `/scratchpad/`, or `/trees/` lines added to
    `.gitignore`, keeping `.instrukt/`.
