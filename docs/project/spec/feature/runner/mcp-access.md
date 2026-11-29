@@ -98,8 +98,8 @@ missing `url` or `description`.
 ### Whose declarations a call sees
 
 The command takes its caller from the selected runtime's caller identity
-(`project/instrukt/spec/feature/runner/session-continuity`), and reads the
-runner's recorded assignment for that session.
+(`project/instrukt/spec/feature/runtime/adapter`), and reads the runner's
+recorded assignment for that session.
 
 | Caller | Declarations |
 | --- | --- |
@@ -118,14 +118,20 @@ a role or a login.
 
 ### The login a call carries
 
-The speaker is the person the company context recorded as the sender of the
-addressed message that started the calling session's current turn
-(`project/instrukt/spec/domain/company`). The current turn is the
-one the session has in progress when the command runs: a command an agent
-leaves running beyond its turn is judged by the turn then in progress, and is
-refused when the session has none or the runtime cannot say. A session with no
-such record has no speaker. No argument and no value the agent passes selects
-a speaker or a member.
+The speaker is obtained at point of use from the company context's published
+fail-closed active-speaker lookup (`project/instrukt/spec/domain/company`,
+`project/instrukt/spec/feature/company/conversations`):
+
+- When the lookup returns a verified active member speaker, the call carries
+  that speaker's login per the table below.
+- When the lookup refuses or errors, the call is refused and never falls
+  through to the company's service-account `login`.
+- When the lookup confirms no addressed member speaker, or the calling session
+  has no company conversation binding, the call has no speaker and is served
+  per the table below without inheriting any prior member's identity or
+  credentials.
+
+No argument and no value the agent passes selects a speaker or a member.
 
 A speaker's stored logins are those of the one member entry of that company
 (`project/instrukt/spec/feature/configuration/company-homes`) whose email
@@ -582,12 +588,14 @@ The caller identity is the runtime's statement of which session a process
 belongs to, and instrukt does not authenticate a caller beyond it. Every
 process of the same operating-system user is trusted: a caller presenting
 another session's identity is served as that session, and that user can read a
-company home's files, its secrets file among them. A session working for a
-company runs in that company's container, which holds no other company's
-home, logins or sessions
-(`project/instrukt/spec/feature/company/company-containers`); inside one
-company's container, every process is trusted alike. The `--company` path
-is the local operator's.
+company home's files, its secrets file among them. Under Tier-1 shared-host
+onboarding, companies share one OS user with folder separation only; hard OS
+and filesystem confinement between companies is provided at Tier 2, where each
+company runs in its own isolated Linux container holding no other company's
+home, logins, or sessions
+(`project/instrukt/spec/feature/company/company-containers`). Inside one
+company's environment, every process is trusted alike. The `--company` path is
+the local operator's.
 
 ### Commands
 

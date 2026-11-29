@@ -436,8 +436,9 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   configured and which home each reports, and writes a file for each of
   those runtimes with an established native loader; every other enabled
   instance receives an explicit non-delivery outcome. For T3 the adapter
-  reports its enabled
-  provider instances (`project/instrukt/spec/feature/runner/session-continuity`).
+  reports its enabled provider instances
+  (`project/instrukt/spec/feature/runtime/adapter`,
+  `project/instrukt/spec/feature/runtime/t3`).
 - **Each instance's own home.** A destination is taken only from what the
   runtime reports. A runtime's file is written in the home an enabled
   instance reports. An enabled instance that reports no home receives its
@@ -461,7 +462,8 @@ frontmatter of Cursor's rule file does, the generated line follows it.
 - **Links where an instance reads through another folder.** Besides the home
   that receives the file, the runtime reports, per instance, each folder in
   which a link to that file must exist for the instance to read it
-  (`project/instrukt/spec/feature/runner/session-continuity`). Publication
+  (`project/instrukt/spec/feature/runtime/adapter`,
+  `project/instrukt/spec/feature/runtime/t3`). Publication
   ensures there the link the runtime itself makes: the file's name, pointing
   at the file in the home. A file there under that name, or a link pointing
   elsewhere, is replaced by that link; no link is ever removed, and nothing
@@ -777,6 +779,8 @@ And no agent runtime loads it
 ## See Also
 
 - [project/instrukt/spec/domain/publication](../../domain/publication.md) — the publication context.
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runtime/t3](../runtime/t3.md)
 - [project/instrukt/spec/feature/publication/project-publication](project-publication.md) — the sync the global files are part of.
 - [project/instrukt/spec/feature/repository/hook-sections](../repository/hook-sections.md) — the `pre-commit` section that stages the renderings.
 - [project/instrukt/spec/domain/docs](../../domain/docs.md) — the `index.yaml` model these renderings follow.
