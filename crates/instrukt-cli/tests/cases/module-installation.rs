@@ -112,6 +112,15 @@ fn json(env: &TestEnv, args: &[&str]) -> serde_json::Value {
 fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let mut env = TestEnv::new();
     manager(&mut env);
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
     let _core = project(&env, "core", "{todos: false, events: false}");
     std::fs::write(
@@ -215,7 +224,6 @@ fn event_config(env: &TestEnv, local: Option<&str>, cluster: &str, ingress: Opti
         .unwrap_or_default();
     std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 8\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{cluster}'}}\n{local}{}",ingress.unwrap_or(""))).unwrap();
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn events_reuse_operator_local_redis_prepare_readers_and_check_without_writes() {
@@ -674,7 +682,6 @@ impl OwnedRedisFixture {
         (file, current, old)
     }
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
 #[test]
 fn owned_redis_requires_secret_authentication_and_withdrawal_retains_its_data() {
@@ -871,98 +878,6 @@ fn shared_local_cluster_identity_still_checks_local_socket_permissions() {
             .is_empty()
     );
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o700)).unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn redis_older_than_seven_is_an_unmet_prerequisite_without_mutating_transport() {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
-    env.run(env.home(), ["install"]).success();
-    let old = common::redis_proxy::DeliveryGate::reporting_version(&redis, "6.2.16");
-    event_config(&env, Some(&old.url), &old.url, None);
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    let result = env
-        .run(env.home(), ["install", "--check", "--json"])
-        .failure();
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!(report["findings"], @r#"
-    [
-      "Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation",
-      "fleet Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation"
-    ]
-    "#);
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(before, after);
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("on")
-        .arg(">test-password")
-        .arg("~instrukt:*")
-        .arg("+@all")
-        .arg("-SET")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    for (name, value) in [
-        ("PROBE_USER", "probe-user"),
-        ("PROBE_PASSWORD", "test-password"),
-    ] {
-        env.instrukt(env.home())
-            .args(["secrets", "set", name])
-            .write_stdin(value)
-            .assert()
-            .success();
-    }
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 8\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{}', username: '${{PROBE_USER}}', password: '${{PROBE_PASSWORD}}'}}\n  local: {{url: '{}', username: '${{PROBE_USER}}', password: '${{PROBE_PASSWORD}}'}}\n",redis.url,redis.url)).unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("+SET")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-    for denied in ["-EVALSHA", "-SCRIPT|LOAD"] {
-        redis::cmd("ACL")
-            .arg("SETUSER")
-            .arg("probe-user")
-            .arg("+@all")
-            .arg(denied)
-            .query::<()>(&mut redis.connection())
-            .unwrap();
-        env.run(env.home(), ["install", "--check"]).failure();
-    }
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("-@all")
-        .arg("+@all")
-        .arg("-XADD")
-        .arg("clearselectors")
-        .arg("(+XADD ~instrukt:diagnostic:*)")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("+@all")
-        .arg("clearselectors")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
 }
 
@@ -2063,53 +1978,174 @@ fn history_cluster_fixture() -> (TestEnv, Repo, common::redis::RedisServer) {
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
-fn history_converges_cluster_without_event_resources_or_local_credentials() {
-    let (env, _repo, redis) = history_cluster_fixture();
-    let report = json(&env, &["install", "--json"]);
-    assert!(report["findings"].as_array().unwrap().is_empty());
-    assert_eq!(report["resources"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!(report["resources"][0]["projects"], @r#"
-    [
-      "history"
-    ]
-    "#);
-    assert!(!env.path("runtime-bin/mutations").exists());
-    assert!(!env.instrukt_home().join("state/redis").exists());
-    let keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:*")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert!(keys.is_empty());
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn history_inspection_checks_only_cluster_without_changing_files() {
+fn background_maintenance_installs_only_its_dependencies() {
+    use serde_json::{Value, json};
     let (env, repo, redis) = history_cluster_fixture();
-    let guard = common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
-    let result = env
-        .run(
-            repo.path(),
-            ["install", "--module", "history", "--check", "--json"],
-        )
-        .success();
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(report["findings"].as_array().unwrap().is_empty());
-    assert_eq!(report["resources"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!(report["resources"][0]["projects"], @r#"
-    [
-      "history"
-    ]
-    "#);
-    assert!(guard.changed().is_empty());
-    let keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:*")
+    // Event mode consumes its transport and reader capabilities, with no receiver.
+    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: false, events: true, todos: false}\n");
+    event_config(&env, Some(&redis.url), &redis.url, None);
+    let events = json(&env, &["install", "--module", "events", "--json"]);
+    assert!(events["findings"].as_array().unwrap().is_empty());
+    assert!(
+        events["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|resource| resource["name"] != "receiver")
+    );
+    let groups: redis::Value = redis::cmd("XINFO")
+        .arg("GROUPS")
+        .arg("instrukt:events")
         .query(&mut redis.connection())
         .unwrap();
-    assert!(keys.is_empty());
+    let old = common::redis_proxy::DeliveryGate::reporting_version(&redis, "6.2.16");
+    event_config(&env, Some(&old.url), &old.url, None);
+    let rejected = env
+        .run(
+            env.home(),
+            ["install", "--module", "events", "--check", "--json"],
+        )
+        .failure();
+    let rejected: Value = serde_json::from_slice(&rejected.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(rejected["findings"],@r#"
+    [
+      "Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation",
+      "fleet Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation"
+    ]
+    "#);
+    assert_eq!(
+        redis::cmd("XINFO")
+            .arg("GROUPS")
+            .arg("instrukt:events")
+            .query::<redis::Value>(&mut redis.connection())
+            .unwrap(),
+        groups
+    );
+
+    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: true, events: false, todos: false}\n");
+    let global = env.instrukt_home().join("instrukt.yaml");
+    std::fs::write(&global,format!("schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true, events: false, todos: false}}\n",instrukt_core::config::GLOBAL_SCHEMA_VERSION)).unwrap();
+    let calls = env.path("t3-state/calls");
+    let before = std::fs::read(&calls).unwrap();
+    let history = json(&env, &["install", "--module", "history", "--json"]);
+    assert_eq!(history["findings"], json!([]));
+    assert_eq!(
+        history["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|resource| resource["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["wake-up"]
+    );
+    assert_eq!(std::fs::read(&calls).unwrap(), before);
+    let tick = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.timer"))
+    };
+    assert!(tick.is_file());
+    assert!(env.path("runtime-bin/active").exists());
+    if cfg!(target_os = "macos") {
+        let output = env
+            .command(&common::tool_executable("python3"), env.home())
+            .args([
+                "-c",
+                "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
+            ])
+            .arg(&tick)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let definition: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            definition["ProgramArguments"],
+            json!([
+                std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
+                    .canonicalize()
+                    .unwrap()
+                    .display()
+                    .to_string(),
+                "tick"
+            ])
+        );
+        assert_eq!(definition["StartInterval"], 60);
+        assert_eq!(
+            definition["EnvironmentVariables"]["INSTRUKT_HOME"],
+            env.instrukt_home().display().to_string()
+        );
+    } else {
+        let text = std::fs::read_to_string(&tick).unwrap();
+        assert_eq!(
+            text.lines()
+                .find_map(|line| line.strip_prefix("OnCalendar=")),
+            Some("*-*-* *:*:00")
+        );
+    }
+    let snapshot = common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
+    env.run(repo.path(), ["install", "--module", "history", "--check"])
+        .success();
+    assert!(snapshot.changed().is_empty());
+    assert!(!env.instrukt_home().join("state/redis").exists());
+    assert_eq!(
+        redis::cmd("XINFO")
+            .arg("GROUPS")
+            .arg("instrukt:events")
+            .query::<redis::Value>(&mut redis.connection())
+            .unwrap(),
+        groups
+    );
+
+    // Private operator-node search can be checked independently of event resources.
+    event_config(&env, None, &redis.url, None);
+    let operator = json(&env, &["install", "--module", "history", "--json"]);
+    assert!(operator["findings"].as_array().unwrap().is_empty());
+    assert!(
+        operator["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|resource| resource["name"] != "receiver")
+    );
+    let mut connection = redis.connection();
+    let count = |connection: &mut redis::Connection| -> u64 {
+        let info: String = redis::cmd("INFO").arg("stats").query(connection).unwrap();
+        info.lines()
+            .find_map(|line| {
+                line.strip_prefix("total_connections_received:")
+                    .map(|value| value.trim().parse().unwrap())
+            })
+            .unwrap()
+    };
+    let connections = count(&mut connection);
+    std::fs::write(
+        env.home().join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let company = json(&env, &["install", "--module", "history", "--json"]);
+    assert_eq!(company["findings"], json!([]));
+    assert_eq!(
+        company["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|resource| resource["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["wake-up"]
+    );
+    assert_eq!(count(&mut connection), connections);
+    assert_eq!(std::fs::read(&calls).unwrap(), before);
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
 fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     let mut env = TestEnv::new();
@@ -2124,14 +2160,9 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
         .success();
     let full = env
         .run(env.home(), ["install", "--check", "--json"])
-        .failure();
+        .success();
     let result: serde_json::Value = serde_json::from_slice(&full.get_output().stdout).unwrap();
-    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!(result["findings"], @r#"
-    [
-      "history Redis: `redis.cluster.url` required for enabled Redis transport"
-    ]
-    "#);
+    assert_eq!(result["findings"], serde_json::json!([]));
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
@@ -2228,32 +2259,6 @@ fn history_acl_upgrade_inspection_leaves_legacy_files_and_services_unchanged() {
         std::fs::read(f.env.path("runtime-bin/mutations")).unwrap(),
         calls
     );
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn events_filtered_install_does_not_repair_history_only_redis() {
-    let f = owned_redis_fixture();
-    f.history_cluster(&f.url);
-    let (file, _, old) = f.legacy_acl();
-    let calls = std::fs::read(f.env.path("runtime-bin/mutations")).unwrap();
-    f.env
-        .run(f.env.home(), ["install", "--module", "events"])
-        .success();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), old);
-    assert_eq!(
-        std::fs::read(f.env.path("runtime-bin/mutations")).unwrap(),
-        calls
-    );
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn events_filtered_inspection_does_not_check_history_only_redis() {
-    let f = owned_redis_fixture();
-    f.history_cluster(&f.url);
-    f.legacy_acl();
-    f.env
-        .run(f.repo.path(), ["install", "--module", "events", "--check"])
-        .success();
 }
 
 fn blueprint_machine() -> TestEnv {

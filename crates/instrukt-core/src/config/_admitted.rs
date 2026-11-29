@@ -806,7 +806,7 @@ mod tests {
     fn retention_capability() -> Finding {
         Finding {
             kind: FindingKind::RuntimeCapabilityMissing,
-            ..finding("runner.archive_finished_after")
+            ..finding("runner.purge_finished_after")
         }
     }
 
@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn a_machine_layer_with_any_other_finding_beside_it_is_refused() {
-        let shape = finding("runner.archive_finished_after");
+        let shape = finding("runner.purge_finished_after");
         assert_eq!(
             admit_machine_layer(vec![retention_capability(), shape.clone()]),
             MachineLayer::Refused(vec![retention_capability(), shape])

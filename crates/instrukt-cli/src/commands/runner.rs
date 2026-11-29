@@ -369,7 +369,13 @@ where
 /// in every published project's.
 fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
-    if command == "run" && instrukt_runner::history::enabled(&ctx.home)? {
+    if matches!(command, "run" | "tick")
+        && (instrukt_runner::history::enabled(&ctx.home)?
+            || instrukt_core::config::Admitted::load(&ctx.home)?
+                .generation
+                .thread_retention()
+                .is_some())
+    {
         return Ok(());
     }
     // Conversations are `run`'s alone: a company home's declared connector
@@ -402,7 +408,7 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
         );
     }
     bail!(
-        "`instrukt {command}` serves the todos and events modules, and both are off; switch on `modules.todos` or `modules.events`"
+        "`instrukt {command}` serves history, todos, events and enabled retention, and all are off; switch on an owning module or explicitly configure retention"
     )
 }
 

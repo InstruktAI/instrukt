@@ -286,10 +286,8 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let env = TestEnv::new();
     // The machine's runtime entry overrides a supported action beside one
     // the runtime entry no longer defines.
-    let global = format!(
-        "{MACHINE}ticks: 'off'\nmodules:\n  blueprint: true\n  conversations: false\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n    retire_thread: Archive it.\n"
-    );
-    write_global(&env, &global);
+    let global = include_str!("../fixtures/global-before-purge.yaml");
+    write_global(&env, global);
     // A company home an earlier instrukt wrote, whose member named a Slack
     // identity.
     let company = env.instrukt_home().join("companies/acme");
@@ -305,7 +303,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
     insta::assert_snapshot!(stderr(&env, &validated), @r"
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 1 inspected as 8; file migrates on the next writing command
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 1 inspected as 9; file migrates on the next writing command; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available
     instrukt: [TMP]/kept/instrukt.yaml: schema_version 1 inspected as 6; file migrates on the next writing command
     ");
     assert_eq!(
@@ -336,6 +334,18 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
+    assert!(machine["runner"].get("archive_finished_after").is_none());
+    assert_eq!(
+        machine["runner"]["purge_finished_after"].as_str(),
+        Some("off")
+    );
+    let read_purge = env
+        .run(
+            repo.path(),
+            ["config", "get", "--global", "runner.purge_finished_after"],
+        )
+        .success();
+    insta::assert_snapshot!(stdout(&env,&read_purge),@"off");
     assert!(machine["modules"].get("conversations").is_none());
     assert_eq!(machine["modules"]["blueprint"].as_bool(), Some(true));
     // The action the runtime entry no longer defines is gone; the
@@ -349,6 +359,23 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         machine["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
     );
+    // The converted preference is inert. Only a deliberate current-model
+    // patch admits the shared destructive window.
+    let revision = read(&["config", "get", "--global", "--revision"]);
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            revision.trim(),
+            "--yaml",
+            "{runner: {purge_finished_after: 90d}} ",
+        ],
+    )
+    .success();
+    insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"90d");
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();
     env.run(repo.path(), ["config", "init", "--company", "acme"])
