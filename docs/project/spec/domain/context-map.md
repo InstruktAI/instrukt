@@ -67,6 +67,7 @@ Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
 not permission for an upstream module to depend on its consumer.
 
+<!-- planned-change:domain-skill-publication -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
@@ -106,6 +107,47 @@ not permission for an upstream module to depend on its consumer.
 | repository → publication | Customer / Supplier | Hook-section state read by `instrukt status` |
 | publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
 | configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
+<!-- change:domain-skill-publication -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
+| configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
+| blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
+| configuration → blueprint | Customer / Supplier | Module switch and engine selection |
+| configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
+| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
+| company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
+| runner → company | Customer / Supplier | Runtime adapter, native conversation source and turn relay, keyed start, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner, implemented by company and wired by the CLI; a connector's direct message to one person, which MCP sign-in sends its links through |
+| work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the conversation tables |
+| work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
+| work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
+| docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
+| publication → docs | Customer / Supplier | Published corpus/index/commit for retrieval and immutable company release-source values for ordinary-model validation |
+| publication → work | Customer / Supplier | Eval fingerprint recorded per published commit, copied into stamps |
+| publication → repository | Customer / Supplier | Sync and committed-entrypoint rendering invoked by repository hook sections |
+| runner → publication | Customer / Supplier | Configured agent runtimes and their homes from the selected runtime's adapter, for the global agent files; core-declared interface wired by the CLI |
+| blueprint → repository | Customer / Supplier | Graph generation invoked by hooks for a push or pull advancing main; CLI wires the core-declared interface |
+| docs → specs | Customer / Supplier | Feature-spec use-case inventory and pending markers |
+| specs → blueprint | Customer / Supplier | Use-case inventory and test bindings joined to the graph for traces (trace is blueprint's) |
+| configuration → specs | Customer / Supplier | Project slug identifying the repository inventory |
+| workflow → docs | Customer / Supplier | Declared flavor roles validated through a core interface when todos is enabled |
+| work → docs | Customer / Supplier | Existence of todo slugs named by pending docs, only with todos enabled |
+| work → repository | Customer / Supplier | Todo existence through a core-declared interface wired by the CLI when todos is enabled |
+| work → workflow | Customer / Supplier | Artifacts, stamps and facts from which state is derived |
+| workflow → runner | Customer / Supplier; Published language | Computed state, transitions and finalize-ready event used for dispatch |
+| work → runner | Customer / Supplier | Work reads and command-contract writes: claims and reflection flushes, last-fired stamps, automatic holds, expired-record purge and per-role session bindings |
+| runner → work | Customer / Supplier | Event-log append used when the finalize-ready stamp records `workflow.finalized` |
+| docs → runner | Customer / Supplier | Procedures and their event subscriptions |
+| publication → workflow | Customer / Supplier | Published flavor manifest (`workflow.yaml`: orchestrator, requires, roles) from the selected domain's `docs/domain/<x>/workflow/` |
+| publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
+| repository → workflow | Customer / Supplier | Candidate integration branch and exact-commit main advancement |
+| runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` and `runner.dependency_failing` supply their respective failed-check evidence |
+| repository → publication | Customer / Supplier | Hook-section state read by `instrukt status` |
+| publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
+| configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
+<!-- /planned-change:domain-skill-publication -->
 
 Automatic review adds these crossings; their composition is the review gate in
 `project/instrukt/design/architecture/overview`.
@@ -173,6 +215,7 @@ Adding a company adds these crossings; its contract is
 `project/instrukt/spec/feature/configuration/company-homes` (Generation), and
 repository's company home adoption carries it out.
 
+<!-- planned-change:domain-skill-publication -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | work GitHub boundary → configuration | Customer / Supplier | Whether a login names an organisation, a personal account or nothing, through an interface configuration declares and the CLI wires |
@@ -180,6 +223,15 @@ repository's company home adoption carries it out.
 | configuration → repository | Customer / Supplier | The generation decision for a company's key, the skeleton's project layer and ignore lines, and the operation that writes the home's settings document |
 | publication → repository | Customer / Supplier | The skeleton's rendered `AGENTS.md`, skill and catalog, its project layer's modeline, and the sync of the new home |
 | publication → docs | Customer / Supplier | Whether a repository is a company's, consumed by validation, which then reads nothing under its `docs/` |
+<!-- change:domain-skill-publication -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| work GitHub boundary → configuration | Customer / Supplier | Whether a login names an organisation, a personal account or nothing, through an interface configuration declares and the CLI wires |
+| work GitHub boundary → repository | Customer / Supplier | Creating the company's private repository in the owning organisation, making its GitHub administrator an administrator and setting its default branch, through an interface core declares and the CLI wires |
+| configuration → repository | Customer / Supplier | Generation decision, skeleton project layer/ignore lines, prepared authored overview source and settings-document operation |
+| publication → repository | Customer / Supplier | The skeleton's entrypoint-only rendering, modeline and sync; CI separately owns skill/catalog output |
+| publication → docs | Customer / Supplier | Company release-source values; ordinary project validation uses the same docs-owned source model |
+<!-- /planned-change:domain-skill-publication -->
 
 Carrying a company's knowledge to its default branch adds these crossings;
 their contracts are `project/instrukt/spec/feature/runner/pull-request-review`
@@ -238,11 +290,35 @@ Publication is **Conformist** to Claude's plugin, skill and plugin catalog
 formats, for the company plugin it renders into a company's repository
 (`project/instrukt/spec/domain/publication`).
 
+<!-- planned:domain-skill-publication -->
+### Standalone knowledge publication crossings
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-only shipped skill values for declared-key validation/substitution |
+| configuration → publication | Customer / Supplier | Committed identity/catalog metadata without local configuration |
+| docs → publication | Customer / Supplier | Ordinary source model and standalone admitted selection/structured slots |
+| publication → company | Customer / Supplier | Ordinary knowledge-source classification; company owns admission |
+| publication → repository, workflow | Customer / Supplier | Entrypoint-only operation for generation and parent-tree reproduction |
+| publication → external skill clients | Conformist | Agent Skills main/references and Claude root catalog entry |
+
+The relationships compose through
+`project/instrukt/design/architecture/knowledge-publication`.
+Release sources are read-only values within publication, not another domain's
+store or a new project publication. Standalone export creates no subscription
+or event.
+<!-- /planned:domain-skill-publication -->
+
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
+
+<!-- planned:domain-skill-publication -->
+- `project/instrukt/design/architecture/knowledge-publication` — ordinary
+  documentation, release-source and output-consumer composition.
+<!-- /planned:domain-skill-publication -->
 
 ## Ubiquitous language
 

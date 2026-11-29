@@ -105,6 +105,19 @@ its local work branch and its work branch on origin, each for as long as git
 lists it for the project on that computer. It finds them from what git lists
 there, never by reading through delivered work.
 
+<!-- planned:domain-skill-publication -->
+### Company entrypoint reproduction
+
+Company rendering coverage invokes publication's entrypoint-only operation on
+the parent tree with the same rendering release and compares the complete
+resulting tree with the proposed rendering commit. Skill/catalog changes are
+outside that operation; equality supplies no coverage for an extra changed path.
+Company proposal admission remains the company owner's answer and exact-head
+candidate rules remain
+`project/instrukt/spec/feature/workflow/integration-gate`.
+CI-generated output authority is the separate commit-policy contract.
+<!-- /planned:domain-skill-publication -->
+
 ## Event subjects and origins
 
 - **Name:** `workflow.finalized` (occurrence).

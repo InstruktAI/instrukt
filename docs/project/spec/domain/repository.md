@@ -233,10 +233,17 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
     publication keeps at the top of the files it describes.
   - Adoption publishes and claims nothing; its claims report only reads.
   - Running it again on an adopted repository changes nothing.
+<!-- planned-change:domain-skill-publication -->
   - In a company repository
     (`project/instrukt/spec/domain/configuration`), adoption writes no
     `docs/project/`, no project index and no schema copy: the repository's
     documentation is the company's knowledge.
+<!-- change:domain-skill-publication -->
+- Company source readiness uses the ordinary project model. New-home
+    generation receives the prepared company overview from configuration's
+    read-only company-home source contract. Existing adoption seeds no starter
+    over company facts and performs no semantic source conversion.
+<!-- /planned-change:domain-skill-publication -->
 - **Identifier:** the repository.
 - **Lifecycle:** created by `instrukt init`; completed by a later run when a
   part is missing.
@@ -328,6 +335,23 @@ Independent review binds the complete worktree head before integration. Work
 records preparation and build review evidence; repository owns no per-commit
 notes ref or direct-main review exemption. Only the integrator advances main
 through the verified candidate gate.
+
+<!-- planned:domain-skill-publication -->
+### Company generation consumer
+
+Creation writes the ordinary company project skeleton supplied by the company
+source contract and invokes publication's entrypoint-only operation. The
+embedded base supplies shared instructions; no independently maintained company
+copy is seeded. Creation renders no skill or catalog. Root commit composition,
+creation intent, generation lock, identity and resumption retain this context's
+adoption contract.
+
+Existing adoption preserves authored sources. It neither converts arbitrary
+company prose into taxonomy nor invokes a legacy renderer. An unready target's
+source findings preserve prior instructions and publication. Preparing those
+sources is its repository's reviewed operational change
+(`project/instrukt/spec/feature/configuration/company-homes`).
+<!-- /planned:domain-skill-publication -->
 
 ### Domain events emitted
 

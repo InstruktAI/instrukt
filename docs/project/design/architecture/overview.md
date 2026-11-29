@@ -357,6 +357,16 @@ flowchart LR
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
 
+<!-- planned:domain-skill-publication -->
+### Knowledge output composition
+
+Standalone skills and activated company entrypoints compose owner-supplied
+ordinary sources, release data and committed identity through
+`project/instrukt/design/architecture/knowledge-publication`.
+CI skill publication is separate from local entrypoint rendering and home sync;
+candidate reproduction consumes only the entrypoint operation.
+<!-- /planned:domain-skill-publication -->
+
 ### Compress
 
 ```mermaid
