@@ -210,14 +210,39 @@ idempotent-command contract; an adapter lacking a conclusive reconciliation
 path leaves the intent uncertain rather than inventing success.
 
 Compiled declarations distinguish cold-source support and guarded purge
-support from archiving. Installed-runtime compatibility is checked before
-destructive submission against the concrete adapter's consumed-surface
-contract. Capability absence does not disable the universal live spine or
-existing retained-history reads. A runtime supporting sidebar deletion but
-not native content cleanup does not advertise the purge capability. Its
-compatibility door is an independently checked runtime upgrade, never direct
-mutation of its database. Native content cleanup and file compaction remain
+support from archiving. Universal live-spine readiness keeps release and
+migration numbers diagnostic. Optional purge admission additionally establishes
+the addressed running realization before destructive submission under the
+concrete adapter's consumed-surface contract. Capability absence withholds
+purge alone; the universal live spine and retained-history reads keep their
+own admission contracts. Native content cleanup and file compaction remain
 external runtime responsibilities.
+
+The T3 adapter selects the independently evaluated pinned realization using
+the running server's advertised vendor release and platform identity, obtained
+through its authenticated server descriptor. That identity is used together
+with current protocol and consumed command, projection and cleanup checks.
+The existing pinned release-contract substrate owns qualification and its
+platform-specific result
+(`project/instrukt/spec/feature/runtime/t3-contract`); a result on one platform
+qualifies no other platform. The adapter uses that single pin and its existing
+evaluation evidence, without a second verification registry.
+
+Admission is an inference under ordinary vendor-release trust, not executable
+attestation. A version string alone, installed CLI identity, local discovery
+metadata, unchanged protocol/schema, unrelated cleanup capability or source
+inspection does not establish the running purge realization. Missing,
+contradictory or unmatched identities, including unevaluated newer and nightly
+releases, leave purge unsupported. There is no numeric compatibility range or
+live destructive canary. An unsupported realization receives the independently
+checked runtime-upgrade door; native database mutation supplies no substitute.
+
+The adapter re-establishes admission when the addressed environment,
+connection generation or advertised realization changes and uses current
+native checks at pre-submission revalidation. Qualification records the
+authenticated descriptor actually observed and the native behavior exercised
+by the checksummed release suite; packaging inputs and runtime evidence stay
+distinct under `sdlc/policy/preparation-artifact-quality`.
 
 These contracts use runtime-owned types and typed errors under
 `sdlc/policy/domain-ownership` and `sdlc/principle/architectural-defaults`.
