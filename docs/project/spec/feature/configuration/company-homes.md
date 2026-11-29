@@ -15,23 +15,6 @@ its home folder holds a valid settings document, and it is listed nowhere
 else. A project belongs to no company, and a company home carries no roles and
 no authorization.
 
-<!-- planned-change:thin-live-runtime-boundary -->
-A company's home is generated. An operator declares once, for the computer,
-the GitHub organisation that owns company homes; from then on an agent asked
-to add a company creates the company's private repository in that
-organisation with the one company skeleton every company receives, makes the
-company's GitHub administrator an administrator of it, and checks it out as the
-company's home. A company whose repository already exists there is one by
-contract: adding it to another computer checks that repository out as its home
-and changes nothing on GitHub. Nothing about a company is customised: two
-companies' homes differ only where each company's identity enters them. A
-company's repository is also a project like any other adopted on the computer,
-one whose documentation is the company's knowledge alone, so everything an
-adopted project receives works for it from the moment its home exists. Where
-the runtime is T3, the home's runtime project is created titled with the
-repository's name, `company-<name>`, while the folder keeps the company's name
-(`project/instrukt/spec/feature/runner/t3-contract`).
-<!-- change:thin-live-runtime-boundary -->
 A company's home is generated. An operator declares once, for the computer,
 the GitHub organisation that owns company homes; from then on an agent asked
 to add a company creates the company's private repository in that
@@ -47,7 +30,6 @@ adopted project receives works for it from the moment its home exists. A
 company home starts on Tier 1 (shared host with per-company BYOS profiles) and
 can promote to Tier 2 (isolated container) under
 `project/instrukt/spec/feature/company/company-containers`.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 ## Canonical fields
 
@@ -246,16 +228,6 @@ never in the home (`project/instrukt/spec/feature/runner/mcp-access`).
 profiles: [sunfield-claude, sunfield-codex]
 ```
 
-<!-- planned-change:thin-live-runtime-boundary -->
-`profiles` is an ordered list of profile names the machine's `agents.yaml`
-declares. Every session that runs in the company's home is started on that
-order in place of the machine-wide one, under the selection rule of
-`project/instrukt/spec/feature/configuration/agent-selection`. A company home
-declares no profile, provider instance or credential of its own. A name the
-machine's `agents.yaml` does not declare is a validation finding naming the
-company and the profile; an empty list is a finding naming the company. A home
-without `profiles` uses the machine-wide mapping.
-<!-- change:thin-live-runtime-boundary -->
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
 declares. Every session that runs in the company's home is started on that
 order in place of the machine-wide one, under the selection rule of
@@ -268,7 +240,6 @@ profile, provider instance, or credential of its own. A name the machine's
 `agents.yaml` does not declare is a validation finding naming the company and
 the profile; an empty list is a finding naming the company. A home without
 `profiles` uses the machine-wide mapping.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 ## Use cases
 
@@ -348,22 +319,6 @@ And nothing of the repository on GitHub is changed
   is.
 - A home folder that exists is never adopted: a home made by hand, or one that
   is not a checkout, stays as it is.
-<!-- planned-change:thin-live-runtime-boundary -->
-- Company homes on one computer are separate folders of one operating-system
-  user. What keeps a session working for one company from reading another
-  company's home is that company's container
-  (`project/instrukt/spec/feature/company/company-containers`), not the
-  folders.
-- There are no person homes.
-
-## See Also
-
-- [project/instrukt/spec/domain/configuration](../../domain/configuration.md)
-- [project/instrukt/spec/feature/configuration/layered-configuration](layered-configuration.md)
-- [project/instrukt/spec/feature/configuration/owned-files](owned-files.md)
-- [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)
-- [project/instrukt/spec/feature/runner/procedure-standing-agent](../runner/procedure-standing-agent.md)
-<!-- change:thin-live-runtime-boundary -->
 - Tier-1 company homes on one computer are separate folders of one
   operating-system user, with per-company BYOS account isolation via
   `profiles`. Hard OS and filesystem confinement between companies belongs to
@@ -380,4 +335,3 @@ And nothing of the repository on GitHub is changed
 - [project/instrukt/spec/feature/configuration/owned-files](owned-files.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)
 - [project/instrukt/spec/feature/runner/procedure-standing-agent](../runner/procedure-standing-agent.md)
-<!-- /planned-change:thin-live-runtime-boundary -->

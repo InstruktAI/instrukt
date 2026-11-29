@@ -61,13 +61,11 @@ meaning and the writes of the conversation tables.
   (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
-<!-- planned:thin-live-runtime-boundary -->
 - **Company explicit reply outbox and curated turn status stay outside it:**
   explicit reply pieces queued by `instrukt company reply` live in
   `state/company-replies.db` under `state/company-replies.lock`, and curated
   active-turn status files live under `state/company-turn-status/`, each
   isolated from `state/writer.lock` (`project/instrukt/spec/domain/company`).
-<!-- /planned:thin-live-runtime-boundary -->
 
 
 
@@ -309,7 +307,6 @@ in the remaining tables is kept.
 Version 44 adds `agent_execution_capacity` (Agent capacity), initially empty.
 Snapshot-derived and manual restrictions remain in their existing tables.
 
-<!-- planned:thin-live-runtime-boundary -->
 Version 45 ensures the execution-capacity table exists for databases created
 by the prepared frontstage schema, preserving any retained capacity rows, and
 moves company conversations to unconditional explicit frontstage and
@@ -335,7 +332,6 @@ live turn correlation:
   `message = opening`).
 - `conversation_answers` adds nullable `source_message` linking explicit reply
   and terminal error pieces back to their originating `conversation_messages.message`.
-<!-- /planned:thin-live-runtime-boundary -->
 
 
 
@@ -782,19 +778,6 @@ acceptance state and visible failure/outcome. A duplicate key returns its existi
 acceptance. Submission failures leave the consumer unsettled; accepted rows precede the final consumer-outcome, handled-mark and cursor transaction before Redis ACK. Later runtime handover and entry consumption are separate boundaries under
 `project/instrukt/spec/feature/runner/procedure-event-delivery`.
 
-<!-- planned-change:thin-live-runtime-boundary -->
-**`procedure_responsibilities`** — continuing procedure/home[/subject] assignments.
-Key: `(procedure, exact_home, subject_or_none)`, with typed home and subject
-identity, next enqueue position and current session generation. One per-procedure/
-home resolution guard covers all its subjects. Generation history retains the
-runtime key, native session, execution checkout, system-origin assignment evidence,
-initialized role, attendance and interruptibility, and confirmed
-terminal/continuation disposition. Human settling does not retire a T3 standing
-assignment; later input retains its initialized settings;
-a successor adopts current publication. This is assignment bookkeeping, not a
-runtime session, transcript or lifecycle store. Conflicting semantic-key evidence or uncertain
-observation cannot advance the generation.
-<!-- change:thin-live-runtime-boundary -->
 **`procedure_responsibilities`** — continuing procedure/home[/subject] assignments.
 Key: `(procedure, exact_home, subject_or_none)`, with typed home and subject
 identity, next enqueue position and current session generation. One per-procedure/
@@ -806,7 +789,6 @@ standing assignment; later input retains its initialized settings;
 a successor adopts current publication. This is assignment bookkeeping, not a
 runtime session, transcript or lifecycle store. Conflicting semantic-key evidence or uncertain
 observation cannot advance the generation.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 **`procedure_generations`** — retired standing assignment evidence keyed by
 responsibility and generation, retaining native identity, key, initialized
@@ -1110,62 +1092,20 @@ is `(company, connector, conversation)`.
 the address (`(company, connector, conversation)`, with `conversation = ''` for
 the shared standing session of a `session_scope: company` connector).
 
-<!-- planned-change:thin-live-runtime-boundary -->
 | Column | Meaning |
 | --- | --- |
 | `semantic_key` | The key its one session is started and woken by (`instrukt:conversation:<company>:<connector>:<conversation>` for `conversation` scope; `instrukt:conversation:<company>:<connector>` for `company` scope). |
 | `role` | The role recorded from the connector declaration when the binding was created (default `'company-agent'`); caller assignment lookup reads this column to grant the connector's role. |
 | `session_scope` | `'conversation'` (default) or `'company'`. |
-| `reply_mode` | `'turn_output'` (default) or `'explicit'`, recorded from the connector declaration when the binding was created so a running session stays aligned with its opening assignment. Migration 35 adds the column defaulting existing rows to `'turn_output'`. |
-| `opening`, `opening_conversation`, `request` | The addressed message (and its originating conversation when `session_scope = 'company'`) whose delivery starts the session, and the start request captured for that message before the runtime is called. |
-| `session` | The bound session; `NULL` until a start is bound. An operator-confirmed replacement can rebind the conversation and reset its source position. |
-| `source_identity`, `position_json` | The fixed identity of the bound native source and its opaque read position. A mismatch or missing identity on an existing binding is a configuration error; it advances neither the position nor native work. Initial binding and confirmed replacement establish the identity. |
-| `display_title` | Readable title captured for the session. |
-| `failure` | Cause of a source read failure or a blocked bound session, with its recovery door where applicable. Cleared when work can resume. |
-<!-- change:thin-live-runtime-boundary -->
-| Column | Meaning |
-| --- | --- |
-| `semantic_key` | The key its one session is started and woken by (`instrukt:conversation:<company>:<connector>:<conversation>` for `conversation` scope; `instrukt:conversation:<company>:<connector>` for `company` scope). |
-| `role` | The role recorded from the connector declaration when the binding was created (default `'company-agent'`); caller assignment lookup reads this column to grant the connector's role. |
-| `session_scope` | `'conversation'` (default) or `'company'`. |
-| `needs_explicit_rollover` | Boolean (`0` or `1`, default `0`). Set to `1` by migration 44 for live pre-upgrade `turn_output` bindings; cleared to `0` atomically once a successor generation carrying the freshly rendered explicit-frontstage opening brief is adopted (either via present-idle rollover or via terminal-presence `Absent`/`Archived` succession). |
+| `needs_explicit_rollover` | Boolean (`0` or `1`, default `0`). Set to `1` by migration 45 for live pre-upgrade `turn_output` bindings; cleared to `0` atomically once a successor generation carrying the freshly rendered explicit-frontstage opening brief is adopted (either via present-idle rollover or via terminal-presence `Absent`/`Archived` succession). |
 | `opening`, `opening_conversation`, `request` | The addressed message (and its originating conversation when `session_scope = 'company'`) whose delivery starts the session, and the start request captured for that message before the runtime is called. |
 | `session` | The bound session; `NULL` until a start is bound. |
 | `display_title` | Readable title captured for the session. |
 | `failure` | Cause of a live observation failure or a blocked bound session, with its recovery door where applicable. Cleared when work can resume. |
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 **`conversation_messages`** — one row per addressed message. Key: the address
 and `message`, the connector's identity of that message.
 
-<!-- planned-change:thin-live-runtime-boundary -->
-| Column | Meaning |
-| --- | --- |
-| `sender` | The connector identity of the person who wrote it, stored with the message before it is acknowledged. It decides nothing: admission reads the provider's record for it. |
-| `sender_name`, `sender_email` | The name and email address the provider gave for the sender when the message was admitted: `NULL` until then, and the address `NULL` when the provider gave none. Once written they do not change. |
-| `sender_is_admin`, `is_direct` | Booleans (`0` or `1`) recorded at admission: whether the provider reported the sender as a workspace administrator (`sender_is_admin`) and whether the conversation is a direct message (`is_direct`). Migrated rows default to `0`. Once written they do not change. |
-| `conversation_display` | Optional provider-supplied channel or DM label captured for this message (e.g. `#channel` or `DM with Name`), used to tag turns delivered to a company-scoped shared session. |
-| `thread` | Optional connector-supplied thread identifier when the message belongs to a thread (`NULL` for direct messages or unthreaded conversations). Keeps conversation IDs opaque to the company layer. Migration 35 adds the column. |
-| `written_us`, `written_at` | When it was written: in microseconds, which orders a conversation's messages, and as a timestamp. |
-| `arrived_at` | When it was stored. |
-| `state` | `received` once stored; `refused` once admission refused the sender (`not_own` or `not_admin`); `pending` once the sender is admitted, what accompanies the message is captured and its input is framed; `sent` once the runtime accepted it; `failed` once its turn ended unsuccessfully, keeping its status and notice eligibility without blocking later messages; `answered` once its turn finished with an answer or completed successfully with nothing to post. |
-| `text` | The message's text as written. |
-| `context_json`, `boundary`, `content` | The captured earlier messages with provider IDs and the context limit, how far an early read was complete, whether more context must be read, the delivery boundary, and the framed input. These fields are null until capture. The framed input is set to the selected context before an attempt and retained through uncertain acceptance. |
-| `context_delivery_ids` | The provider IDs selected for the most recent attempted input. The delivery transaction uses these IDs to write the receipts. |
-| `attempted_at` | When the current attempt began, recorded with the boundary that identifies it before the runtime can accept it. `NULL` before an attempt, after confirmed non-acceptance, or when its turn settles. An acknowledgement applies only while its boundary identifies the outstanding attempt. |
-| `dispatch_command_id` | The durable T3 command ID for the current send attempt, recorded before dispatch. An uncertain retry reuses its ID and framed input. The ID is cleared with the attempt when it settles. A retained CLI attempt without an ID cannot be replayed. Migration 25 adds the column. |
-| `dispatch_write_at` | When writing the first request byte could have begun under the recorded command ID. Recorded before writing and cleared if zero bytes were written and no earlier write made delivery uncertain. The first byte starts the reconciliation bound. Cleared when the attempt settles. Migration 25 adds it. |
-| `send_unknown_at` | When an unresolved send stopped blocking later work at `SEND_RECONCILE_BOUND`. The original frame, attempt boundary and time remain for a late match. The row is not dispatched again and produces no further waiting indication or notice. A match clears this field. Migration 25 adds it. |
-| `retry_at`, `failed_turns` | The next eligible redelivery time on the operator clock and the failed-turn count used for its bounded delay. The company relay records them with the failure, updates the attempt boundary before sending, and clears retry eligibility when the message is served or superseded. Migration 24 leaves earlier rows intact. An earlier failed row without a schedule first receives one when the relay reads it. |
-| `turn` | The native turn that answered it; `NULL` until then. |
-| `failure` | Cause of its last failed capture, delivery, or turn. `NULL` once the message is served. A superseded message keeps its cause. |
-| `admitted_at` | When its sender was admitted; `NULL` until then, and for a message admitted before it was recorded. |
-| `admission_position` | Durable sequence assigned at admission. Migration 23 seeds older admitted messages in retained row order. |
-| `superseded_at` | The operator clock time when a later-admitted message from the same sender in the same conversation settles and supersedes this failed row. `NULL` until then. Supersession closes the interval and removes the row from status and unfinished work while retaining its failure record. |
-| `unavailable_since` | Start of the current interval in which no observable turn does the work this message waits on, `NULL` outside one; started and ended as `project/instrukt/spec/feature/company/conversations` states, for this message only. |
-| `turn_update` | The newest message the agent has written in its turn, as the runtime records it, which its status shows; `NULL` until the agent has written one, and once its answer is posted or its turn completed with nothing to post. |
-| `turn_ended_at` | When its turn was read as ended, recorded before any post of its answer; a post of that answer that fails opens its interval from this time. `NULL` until then. |
-<!-- change:thin-live-runtime-boundary -->
 | Column | Meaning |
 | --- | --- |
 | `sender` | The connector identity of the person who wrote it, stored with the message before it is acknowledged. It decides nothing: admission reads the provider's record for it. |
@@ -1193,25 +1133,15 @@ and `message`, the connector's identity of that message.
 | `superseded_at` | The operator clock time when a later-admitted message from the same sender in the same conversation settles cleanly (`state = 'answered'`, `terminal_error_queued_at IS NULL`, with all answer pieces posted) and supersedes this failed row. `NULL` until then. Terminal-error-settled rows (`terminal_error_queued_at IS NOT NULL`) never supersede earlier `state = 'failed'` messages from the same sender. Supersession closes the interval and removes the row from status and unfinished work while retaining its failure record. |
 | `unavailable_since` | Start of the current interval in which no observable turn does the work this message waits on, `NULL` outside one; started and ended as `project/instrukt/spec/feature/company/conversations` states, for this message only. |
 | `turn_ended_at` | When its turn was observed as ended, recorded before any post of its answer; a post of that answer that fails opens its interval from this time. `NULL` until then. |
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 Superseded failed rows are retained for at least seven days from
 `superseded_at`, measured on the runner's operator clock. Each conversation
 relay pass prunes at most 100 eligible rows older than that bound, oldest first.
 Only rows in state `failed` with a recorded `superseded_at` are eligible.
 
-<!-- planned-change:thin-live-runtime-boundary -->
-Migration retires the former source-uncertainty flag while preserving message
-states, boundaries, command ids, attempts and failures. An old unmatched-input
-finding is retained in the message failure record and its binding identity is
-made unavailable without clearing its session or position. The original source
-identity cannot be reconstructed from that flag; ordinary bindings keep their
-identity and position.
-<!-- change:thin-live-runtime-boundary -->
-Migration 44 drops the retired `source_identity`, `position_json`, `reply_mode`,
+Migration 45 drops the retired `source_identity`, `position_json`, `reply_mode`,
 and `turn_update` columns while preserving message states, boundaries, command
 ids, attempts, and failures.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 **`conversation_context_receipts`** — the messages the agent has already
 received, with one row per conversation address and provider message ID.
@@ -1225,20 +1155,6 @@ of pruning. The relay prunes at most 100 expired receipts per pass.
 Migration 25 seeds the IDs of already delivered addressed messages.
 Older accompanying messages have no stored provider IDs to recover.
 
-<!-- planned-change:thin-live-runtime-boundary -->
-**`conversation_answers`** — retained ordered answer pieces (from finished
-turns under `reply_mode: turn_output` and explicit replies queued by
-`instrukt company reply` under `turn = 'reply:<id>'`). Key: the address,
-`turn` and `piece`. Columns: `text`, `admission_position`, `attempted_at`,
-`provider_post_id`, `posted_at` and `failure`. The attempt timestamp records the
-most recent posting attempt for status; it imposes no uncertainty deadline.
-A NULL `posted_at` keeps a piece pending regardless of its age or prior outcome.
-Only a successful post response confirms acceptance, with the provider's optional
-opaque id and its posting time or the observed response time. No local id is
-invented when the response omits one. Failure remains visible until confirmed
-posting. The normal relay retries unconfirmed pieces in order, allowing duplicates
-when a prior successful effect was not recorded before a restart.
-<!-- change:thin-live-runtime-boundary -->
 **`conversation_answers`** — retained ordered answer pieces (explicit replies
 ingested idempotently from `state/company-replies.db` under `turn = 'reply:<id>'`
 and terminal error replies under `turn = 'error:<message>'`). Key: the address,
@@ -1259,7 +1175,6 @@ time or the observed response time. No local id is invented when the response
 omits one. Failure remains visible until confirmed posting. The normal relay
 retries unconfirmed pieces in order, allowing duplicates when a prior
 successful effect was not recorded before a restart.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 Migration preserves text, order, admission associations, failures and confirmed
 posting times, with an unknown provider id for old confirmed pieces. Old reserved
@@ -1284,17 +1199,10 @@ and admission coverage; an old unattempted notice remains eligible.
 `(company, connector)`. Columns: `state`, one of `connecting`, `connected`,
 `failed` or `stopped`; `failure`, its cause; `updated_at`.
 
-<!-- planned-change:thin-live-runtime-boundary -->
-**`conversation_relay`** — one row: `failure`, the cause while the relay that
-serves conversations is not running or cannot acquire its source, `NULL` while it
-reads; `updated_at`, the start of the current failure, kept while the failure
-persists across retries.
-<!-- change:thin-live-runtime-boundary -->
 **`conversation_relay`** — one row: `failure`, the cause while the relay that
 serves conversations is not running or cannot resolve the runtime adapter / run
 a relay pass, `NULL` while healthy; `updated_at`, the start of the current
 failure, kept while the failure persists across retries.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 **`connector_read_back_seed`** — migration 26 records the earliest
 retained message time for each existing connector. It supplies a first
@@ -1348,22 +1256,12 @@ A message is stored, with its sender's connector identity, before the
 connector acknowledges it to its provider, so admission is taken up again
 after a restart. A message's `refused` state and the reply owed to its sender
 are written in one transaction.
-<!-- planned-change:thin-live-runtime-boundary -->
-Reading a finished turn and the connector accepting a post are separate
-boundaries: an answer's pieces are stored in the same transaction as the
-position that read them and the message's `answered` state, and `posted_at`
-is set only when the connector accepted that piece. Recording the final
-piece's receipt closes the message's no-work interval and clears its turn
-update in the same transaction. These tables hold no
-credential.
-<!-- change:thin-live-runtime-boundary -->
 Ingesting explicit replies (or queueing a terminal error reply) and the
 connector accepting a post are separate boundaries: answer pieces commit in
 `conversation_answers` before connector I/O, and `posted_at` is set only when
 the connector accepted that piece. Recording the final piece's receipt closes
 the originating message's no-work interval in the same transaction. These
 tables hold no credential.
-<!-- /planned-change:thin-live-runtime-boundary -->
 
 **`connector_private_messages`** — the messages a connector posted for one
 person alone, such as a sign-in link

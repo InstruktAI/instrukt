@@ -1,8 +1,6 @@
 ---
 description: Deterministic release checks of instrukt's consumed T3 surfaces and its test double, with a verified stable pin and unattended nightly warning.
 visibility: public
-delivered_by:
-  - thin-live-runtime-boundary
 ---
 # T3 Contract — Spec
 

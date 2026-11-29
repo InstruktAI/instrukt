@@ -1,8 +1,6 @@
 ---
 description: Runtime-neutral adapter facade — universal live spine for unattended start, send, live state and turn observation, execution roots, listing, and caller identity, plus declared optional progressive capabilities with zero live runtime-database reads.
 visibility: public
-delivered_by:
-  - thin-live-runtime-boundary
 ---
 # Runtime Adapter — Spec
 
