@@ -91,6 +91,7 @@ pub struct NativeCapabilities {
 pub struct RuntimeDeclaration {
     pub name: &'static str,
     pub archives_threads: bool,
+    pub purges_threads: bool,
     pub worktree_create: bool,
     pub worktree_attach: bool,
     pub cold_text_source: bool,
@@ -249,6 +250,7 @@ pub(crate) fn install_fixture() {
     static FIXTURE: RuntimeDeclaration = RuntimeDeclaration {
         name: "t3",
         archives_threads: true,
+        purges_threads: false,
         worktree_create: true,
         worktree_attach: true,
         cold_text_source: true,
@@ -365,6 +367,7 @@ mod tests {
     static ALPHA: RuntimeDeclaration = RuntimeDeclaration {
         name: "alpha",
         archives_threads: true,
+        purges_threads: false,
         worktree_create: true,
         worktree_attach: true,
         cold_text_source: true,
@@ -383,6 +386,7 @@ mod tests {
     static BETA: RuntimeDeclaration = RuntimeDeclaration {
         name: "beta",
         archives_threads: false,
+        purges_threads: false,
         worktree_create: false,
         worktree_attach: false,
         cold_text_source: false,

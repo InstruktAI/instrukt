@@ -28,7 +28,7 @@ const LONG_LIVED_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct T3 {
     timeout: Duration,
-    env: Env,
+    pub(crate) env: Env,
     read_lease: Option<Arc<ReadTokenLease>>,
 }
 
@@ -65,7 +65,7 @@ impl T3 {
         }
     }
 
-    fn operation_home(&self) -> Result<Home, RuntimeError> {
+    pub(crate) fn operation_home(&self) -> Result<Home, RuntimeError> {
         let user_home = self
             .env
             .get("HOME")
@@ -551,6 +551,7 @@ impl RuntimeAdapter for T3 {
     fn supports(&self, capability: Capability) -> bool {
         match capability {
             Capability::Archive => crate::T3_DECLARATION.archives_threads,
+            Capability::Purge => crate::T3_DECLARATION.purges_threads,
             Capability::ColdTextSource => crate::T3_DECLARATION.cold_text_source,
             Capability::AttachWorktree => crate::T3_DECLARATION.worktree_attach,
             Capability::CreateWorktree
@@ -712,6 +713,10 @@ impl RuntimeAdapter for T3 {
     }
 
     fn archive_capability(&self) -> Result<&dyn Archive, RuntimeError> {
+        Ok(self)
+    }
+
+    fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
         Ok(self)
     }
 

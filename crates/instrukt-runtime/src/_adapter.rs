@@ -215,6 +215,13 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         })
     }
 
+    fn purge_capability(&self) -> Result<&dyn crate::purge::Purge, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::Purge,
+        })
+    }
+
     fn finished_threads(&self, checkout: &Path) -> Result<Vec<FinishedThread>, RuntimeError> {
         self.archive_capability()?.finished_threads(checkout)
     }
