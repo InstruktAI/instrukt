@@ -1,7 +1,6 @@
 ---
 description: The runtime bounded context — thin vendor-neutral adapter boundary between instrukt and any agent runtime, progressive capability catalog, composition-root wiring, and concrete runtime adapters.
 visibility: public
-delivered_by: [thin-live-runtime-boundary]
 ---
 
 # Runtime — Spec
