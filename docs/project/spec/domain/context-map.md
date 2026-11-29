@@ -121,7 +121,7 @@ Two-channel release distribution adds one crossing from the CLI composition root
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| CLI binary (`instrukt-cli`) → distribution | Published language | `instrukt --version`, reporting `instrukt <version>` on `stable` and ordinary builds and `instrukt <version>+edge.<sha12>` on `edge` builds, consumed by `install.sh` to verify the unpacked binary against the release-anchored build identity and detect idempotent re-installs |
+| CLI binary (`instrukt-cli`) → distribution | Published language | `instrukt --version`, the version or edge build identity the installer compares with the release |
 <!-- /planned:edge-release-channel -->
 
 Automatic review adds these crossings; their composition is the review gate in
