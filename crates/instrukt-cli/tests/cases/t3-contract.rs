@@ -42,6 +42,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "real" => release::real(root),
             "overlay" => release::overlay(root),
             "fake" => (|| -> anyhow::Result<()> {
+                let advertised = release::authenticated_environment()?;
                 let readiness = release::readiness()?;
                 release::cli(
                     &["thread", "send", "--", "contract-thread", "-"],
@@ -61,7 +62,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 let projects = release::project_boundary(root, &root.join("project"))?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects}).to_string(),
+                    json!({"authenticated_environment":advertised,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -72,6 +73,13 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
     }
     let version = release::VERSION.trim();
     let mut manifest = json!({"version":version,"instrukt_revision":option_env!("GITHUB_SHA"),"upstream_sha":std::env::var("T3_CONTRACT_UPSTREAM_SHA").ok(),"outcome":"failure","operation":"fixture prerequisites","exclusions":["provider execution and successful CLI start","ready-thread consumption and completed-turn relay","provider-generated assistant/reasoning/tool/diff/subagent payloads","authenticated provider quota/account behavior","worktree launch with an opening model turn"],"fake_operations":{"readiness translation":"not verified","version":"not verified","auth session issue/revoke":"not verified","thread list/show":"not verified","thread send":"not verified","thread start":"provider-dependent success path unverified","consume/finish":"provider-entry/completion fixture control, not live verified","fault flags":"fault injection, not vendor behavior","worktree preparation":"fixture control: a new-worktree launch answers preparing and T3 finishes only at the test's explicit step, never on reads; completed preparation is not live verified"}});
+    manifest["original_code_revision"] = json!(std::env::var("T3_CONTRACT_ORIGINAL_REVISION").ok());
+    manifest["candidate_inputs"] = std::env::var("T3_CONTRACT_CANDIDATE_INPUTS")
+        .ok()
+        .map(|input| {
+            serde_json::from_str::<Value>(&input).expect("candidate input provenance JSON")
+        })
+        .unwrap_or(Value::Null);
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut env = TestEnv::new();
         manifest["operation"] = json!("release acquisition/checksum");
@@ -145,6 +153,9 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     .expect("overlay contract worker thread"),
             )
         });
+        if let Ok(bytes) = fs::read(env.path("release.json")) {
+            manifest["release"] = serde_json::from_slice(&bytes).expect("actual release evidence");
+        }
         match (real_result, overlay_result) {
             (Ok(()), Ok(())) => {}
             (Err(real_err), Ok(())) => {
@@ -172,7 +183,9 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let fake = FakeT3::create(&fake_env);
         fake.release(&format!("t3 v{version}"));
         common::t3_readiness::update(&fake_env, |value| {
-            value["providers"] = real["readiness"]["providers"].clone()
+            value["providers"] = real["readiness"]["providers"].clone();
+            value["environment"] = real["authenticated_environment"].clone();
+            value["environment"]["environmentId"] = json!("fake-contract-environment");
         });
         let project = fake_env.git_repo("project");
         project.commit("feat: fake boundary project");
@@ -231,14 +244,15 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["fake_operations"]["WebSocket dispatch"] = json!(
             "compared queued acceptance, duplicate suppression and rejection of omitted provenance"
         );
-        manifest["operation"] = json!("thread archiving through finished threads and archive");
+        manifest["operation"] =
+            json!("production purge admission, fixed-command replay and content cleanup");
         assert_eq!(real["retention"], emulated["retention"]);
         manifest["retention"] = real["retention"].clone();
-        manifest["fake_operations"]["thread archiving"] = json!(
-            "compared the finished, quiet, pinned and opening facts the listing and projection decode to, the archive with its table re-read, the listing afterwards, and the refused second archive with the archived row"
+        manifest["fake_operations"]["thread purge"] = json!(
+            "compared production admission and full observation, deletion, fixed-command replay/restart reconciliation and marker-plus-row-absence cleanup; unsupported platforms earn no purge qualification"
         );
         manifest["fake_operations"]["settle/pin/open"] = json!(
-            "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the archiving check"
+            "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
         );
         let mut observed = real["adapter"].clone();
         let mut fake_observed = emulated["adapter"].clone();
@@ -274,7 +288,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["overlay_links"] = overlay_links;
         manifest["steering_fixture"] = emulated["steering"].clone();
         manifest["fake_operations"]["version"] = json!(
-            "diagnostic response only; content is not compared and release equality is not an adapter gate"
+            "CLI diagnostic response only; optional purge separately selects the authenticated advertised evaluated pin/platform"
         );
         manifest["fake_operations"]["auth session issue/revoke"] = json!(
             "compared read-scoped acquisition and revoked credential denial on both boundaries; fake signature is fixture-only"
