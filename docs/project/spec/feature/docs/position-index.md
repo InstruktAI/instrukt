@@ -156,6 +156,7 @@ Then they are told the domain has no index and is reachable only by listing its 
 And the run does not fail on that alone
 ```
 
+<!-- planned-change:domain-skill-publication -->
 ### UC-PI3: An operator validating a company's repository is told nothing about its index
 
 ```gherkin
@@ -166,6 +167,19 @@ Given a developer's project that holds an index at that same place
 When they validate the project's documentation
 Then that index is reported as sitting at no position's root
 ```
+<!-- change:domain-skill-publication -->
+### UC-PI3: An operator validating a company repository receives ordinary project-index findings
+
+```gherkin
+Given an operator's clone of a company's repository whose knowledge is selected by its ordinary project index
+And that index holds a key the project position does not allow
+When they validate the repository's documentation
+Then the project index and the offending key are reported and the run fails
+Given that company repository holds an index outside every position's root
+When they validate the repository's documentation
+Then that index is reported as sitting at no position's root and the run fails
+```
+<!-- /planned-change:domain-skill-publication -->
 
 ## Known caveats
 
