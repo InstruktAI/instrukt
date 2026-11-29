@@ -1,6 +1,5 @@
 //! Compile the release-authored sources owned by publication and configuration.
 
-use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -26,8 +25,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     track(&watched)?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-check-cfg=cfg(company_base_units)"
+    )?;
     match fs::symlink_metadata(root.join(UNITS)) {
-        Ok(_) => inventory(&root, UNITS, &mut paths)?,
+        Ok(_) => {
+            inventory(&root, UNITS, &mut paths)?;
+            writeln!(io::stdout(), "cargo::rustc-cfg=company_base_units")?;
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(source_error(UNITS, error).into()),
     }
@@ -39,15 +45,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::read(root.join(&required)).map_err(|error| source_error(&required, error))?;
     }
 
-    let mut assets = BTreeMap::new();
     for path in paths {
-        let bytes = fs::read(root.join(&path)).map_err(|error| source_error(&path, error))?;
-        assets.insert(path, bytes);
+        fs::read(root.join(&path)).map_err(|error| source_error(&path, error))?;
     }
     writeln!(
         io::stdout(),
-        "cargo::rustc-env=INSTRUKT_COMPANY_BASE_SOURCE={}",
-        serde_json::to_string(&assets)?
+        "cargo::rustc-env=INSTRUKT_COMPANY_BASE_DIRECTORY={}",
+        root.join(BASE).display()
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_COMPANY_BASE_UNIT_DIRECTORY={}",
+        root.join(UNITS).display()
     )?;
     writeln!(
         io::stdout(),
