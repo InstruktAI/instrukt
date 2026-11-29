@@ -137,17 +137,6 @@ pub fn inspect_units(
     _units::inspect(&view, lens)
 }
 
-/// Whether `rel`, a path relative to the root of the working tree at `root`,
-/// is that repository's company index, which rendering reads and the
-/// documentation's validation leaves alone
-/// (`project/instrukt/spec/feature/publication/agent-entrypoints`): it is
-/// `docs/index.yaml`, and the tree renders as a company home by the rule
-/// rendering decides by, with the root `instrukt.yaml` read as a view of the
-/// tree reads it.
-pub fn is_company_index(root: &Path, rel: &str) -> Result<bool, PublicationStateError> {
-    Ok(rel == _company::COMPANY_INDEX && is_company_repository(root)?)
-}
-
 /// Whether the working tree whose root is `root` is a company's repository:
 /// its root `instrukt.yaml` and its `docs/index.yaml` decide it by the rule
 /// rendering decides by — a project layer declaring `company_repository`, a

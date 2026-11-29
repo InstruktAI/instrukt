@@ -1155,7 +1155,7 @@ pub(super) fn render_tree(
 /// `company_repository`, a company's settings document, or no root document
 /// beside a `docs/index.yaml` that is there, read or linked. Any other
 /// project layer is a project, whatever `docs/` holds. The one rule
-/// rendering and [`super::is_company_index`] decide by.
+/// rendering and [`super::is_company_repository`] decide by.
 pub(super) fn company_home(root: &RootDocument, company_index_absent: bool) -> bool {
     match root {
         RootDocument::ProjectLayer {
