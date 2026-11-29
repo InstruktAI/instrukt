@@ -1,0 +1,251 @@
+//! Provider-free retention controls for the real-release comparison.
+use super::{get_thread_projection, now, record, save_thread_json};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub(super) fn family(dir: &Path, id: &str) -> Value {
+    let state = dir.parent().unwrap().join("t3-state");
+    let raw = std::fs::read(state.join(format!("{id}.json")))
+        .or_else(|_| std::fs::read(state.join(format!("{id}.deleted"))));
+    let mut threads = Vec::new();
+    if let Ok(raw) = raw {
+        let target: Value = serde_json::from_slice(&raw).unwrap();
+        let root = target["lineage"]["rootThreadId"].as_str().unwrap_or(id);
+        for entry in std::fs::read_dir(&state).unwrap() {
+            let file = entry.unwrap().path();
+            if file.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            let raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let member = raw["threadId"].as_str().unwrap();
+            if raw["lineage"]["rootThreadId"].as_str().unwrap_or(member) != root {
+                continue;
+            }
+            let projection = get_thread_projection(dir, member);
+            assert_eq!(projection["_tag"], "Success");
+            let mut shell = projection["value"]["thread"].clone();
+            shell["pendingRuntimeRequest"] = projection["value"]["runtimeRequests"]
+                .as_array()
+                .and_then(|requests| requests.first())
+                .cloned()
+                .unwrap_or(Value::Null);
+            threads.push(shell);
+        }
+    }
+    json!({"_tag":"Success","value":{"snapshotSequence":1,"threads":threads}})
+}
+
+/// Provider-free deletion fixture. Native asynchronous scheduling is exercised
+/// by the real worker; this fake commits its cleanup synchronously.
+pub(super) fn delete(dir: &Path, payload: &Value) -> Value {
+    use instrukt_core::state_db::rusqlite::OptionalExtension as _;
+    let refused = || json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":"invalid thread.delete request"}}]});
+    let (Some(command), Some(thread)) = (
+        payload["commandId"]
+            .as_str()
+            .filter(|value| !value.is_empty()),
+        payload["threadId"]
+            .as_str()
+            .filter(|value| !value.is_empty()),
+    ) else {
+        return refused();
+    };
+    let environment: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&std::fs::read(dir.join("fixture-environment.json")).unwrap())
+            .unwrap();
+    let state = dir.parent().unwrap().join("t3-state");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state.join("state.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let mut db = instrukt_core::state_db::rusqlite::Connection::open(
+        Path::new(&environment["T3CODE_HOME"]).join("userdata/statev2.sqlite"),
+    )
+    .unwrap();
+    let transaction = db.transaction().unwrap();
+    let receipt: Option<(String,String)> = transaction.query_row(
+        "SELECT aggregate_id,command_type FROM orchestration_command_receipts WHERE command_id=?1",
+        [command], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional().unwrap();
+    if let Some((root, kind)) = receipt {
+        assert_eq!((root.as_str(), kind.as_str()), (thread, "thread.delete"));
+        return json!({"_tag":"Success","value":{"sequence":1}});
+    }
+    let file = state.join(format!("{thread}.json"));
+    if !file.exists() {
+        return refused();
+    }
+    let native: std::collections::BTreeMap<String, Value> = transaction
+        .prepare("SELECT thread_id,payload_json FROM orchestration_v2_projection_threads")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .map(|row| {
+            let (id, raw) = row.unwrap();
+            (id, serde_json::from_str(&raw).unwrap())
+        })
+        .collect();
+    let mut deleting = std::collections::BTreeSet::from([thread.to_owned()]);
+    let side_ids:Vec<String>=transaction.prepare("SELECT target_thread_id FROM orchestration_v2_projection_context_transfers WHERE source_thread_id=?1 AND type='fork'").unwrap()
+        .query_map([thread],|row|row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+    for id in side_ids {
+        if native[&id]["lineage"]["sideChat"] == true && native[&id]["deletedAt"].is_null() {
+            deleting.insert(id);
+        }
+    }
+    let source = |value: &Value| {
+        (value["forkedFrom"]["type"] == "run")
+            .then(|| value["forkedFrom"]["threadId"].as_str().unwrap().to_owned())
+    };
+    let mut shown: std::collections::BTreeSet<String> = native
+        .iter()
+        .filter(|(id, value)| value["deletedAt"].is_null() && !deleting.contains(*id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    loop {
+        let ancestors: Vec<_> = shown.iter().filter_map(|id| source(&native[id])).collect();
+        let mut added = false;
+        for ancestor in ancestors {
+            added |= shown.insert(ancestor);
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut candidates = deleting.clone();
+    loop {
+        let ancestors: Vec<_> = candidates
+            .iter()
+            .filter_map(|id| source(&native[id]))
+            .filter(|id| !native[id]["deletedAt"].is_null() || deleting.contains(id))
+            .collect();
+        let mut added = false;
+        for ancestor in ancestors {
+            added |= candidates.insert(ancestor);
+        }
+        if !added {
+            break;
+        }
+    }
+    for id in &deleting {
+        transaction.execute("UPDATE orchestration_v2_projection_threads SET deleted_at=?2,payload_json=json_set(payload_json,'$.deletedAt',?2) WHERE thread_id=?1",[id,&now(dir).to_string()]).unwrap();
+    }
+    for cleaned in candidates.difference(&shown) {
+        for table in [
+            "orchestration_v2_turn_item_positions",
+            "orchestration_v2_projection_turn_items",
+            "orchestration_v2_projection_messages",
+            "orchestration_v2_projection_nodes",
+            "orchestration_v2_projection_runs",
+            "orchestration_v2_projection_subagents",
+            "orchestration_v2_projection_context_handoffs",
+            "orchestration_v2_projection_runtime_requests",
+            "orchestration_v2_projection_plans",
+            "mcp_app_model_context",
+            "projection_thread_messages",
+        ] {
+            transaction
+                .execute(
+                    &format!("DELETE FROM {table} WHERE thread_id=?1"),
+                    [cleaned],
+                )
+                .unwrap();
+        }
+        transaction
+            .execute(
+                "DELETE FROM orchestration_events WHERE stream_id=?1",
+                [cleaned],
+            )
+            .unwrap();
+        transaction
+            .execute(
+                "DELETE FROM orchestration_v2_effect_outbox WHERE thread_id=?1",
+                [cleaned],
+            )
+            .unwrap();
+        transaction.execute("UPDATE orchestration_v2_projection_threads SET title='Deleted thread',payload_json=json_remove(json_set(payload_json,'$.title','Deleted thread'),'$.guestShare') WHERE thread_id=?1",[cleaned]).unwrap();
+    }
+    transaction.execute("INSERT INTO orchestration_command_receipts VALUES (?1,'thread',?2,'thread.delete','accepted')",[command,thread]).unwrap();
+    transaction.commit().unwrap();
+    for id in deleting {
+        std::fs::rename(
+            state.join(format!("{id}.json")),
+            state.join(format!("{id}.deleted")),
+        )
+        .unwrap();
+    }
+    record(dir, "delete-commands", &format!("{command} {thread}"));
+    json!({"_tag":"Success","value":{"sequence":1}})
+}
+
+/// Management controls whose persisted pin, settlement and visit facts are
+/// compared against the real release through production purge observation.
+pub(super) fn metadata(dir: &Path, payload: &Value) -> Value {
+    let state = dir.parent().unwrap().join("t3-state");
+    let id = payload["threadId"].as_str().unwrap();
+    let file = state.join(format!("{id}.json"));
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let environment: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&std::fs::read(dir.join("fixture-environment.json")).unwrap())
+            .unwrap();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        Path::new(&environment["T3CODE_HOME"]).join("userdata/statev2.sqlite"),
+    )
+    .unwrap();
+    let original: String = db
+        .query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut native: Value = serde_json::from_str(&original).unwrap();
+    let at = now(dir).to_string();
+    match payload["type"].as_str().unwrap() {
+        "thread.visit" => {
+            let at = payload["visitedAt"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                .as_millisecond();
+            native["opens"] = json!({"openedAt":at,"score":1,"picks":[]});
+        }
+        "thread.pin" => {
+            native["pinnedAt"] = json!(at);
+            native["settledOverride"] = json!("active");
+            native["settledAt"] = Value::Null;
+            raw["settled"] = json!(false);
+        }
+        "thread.settle" => {
+            native["pinnedAt"] = Value::Null;
+            native["settledOverride"] = json!("settled");
+            native["settledAt"] = json!(at);
+            raw["settled"] = json!(true);
+            raw["settledAt"] = json!(at);
+        }
+        _ => unreachable!(),
+    }
+    if payload["type"] != "thread.visit" {
+        native["updatedAt"] = json!(at);
+        raw["updatedAt"] = json!(at);
+        db.execute(
+            "UPDATE orchestration_v2_projection_threads SET updated_at=?2 WHERE thread_id=?1",
+            [id, &at],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE orchestration_v2_projection_threads SET payload_json=?2 WHERE thread_id=?1",
+        [id, &native.to_string()],
+    )
+    .unwrap();
+    save_thread_json(&state, id, &raw);
+    db.execute("INSERT OR IGNORE INTO orchestration_command_receipts VALUES (?1,'thread',?2,?3,'accepted')",
+        [payload["commandId"].as_str().unwrap(),id,payload["type"].as_str().unwrap()]).unwrap();
+    json!({"_tag":"Success","value":{"sequence":1}})
+}

@@ -183,6 +183,7 @@ def sync_inputs(updated: Thread | None = None) -> None:
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, command_type TEXT, status TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
+        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT)')
         def upsert(table, values):
             columns=[row[1] for row in connection.execute('PRAGMA table_info('+table+')') if row[1] in values]
             updates=','.join(column+'=excluded.'+column for column in columns)
@@ -196,6 +197,11 @@ def sync_inputs(updated: Thread | None = None) -> None:
         threads=[t for t in all_threads() if not updated or t['threadId']!=updated['threadId']]
         if updated: threads.append(updated)
         for thread in threads:
+            at=thread.get('updatedAt') or '2026-11-06T10:00:00Z'
+            native=dict(thread,id=thread['threadId'],createdAt=thread.get('createdAt',at),updatedAt=at,deletedAt=None)
+            native.pop('messages',None);native.pop('checkout',None);native.pop('threadId',None)
+            native.setdefault('lineage',{'parentThreadId':None,'relationshipToParent':None})
+            connection.execute('INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES(?,?,?,?,?,NULL,NULL,?)',(thread['threadId'],thread['projectId'],thread['title'],native['createdAt'],at,json.dumps(native)))
             if thread.get('commandId'):
                 connection.execute("INSERT OR IGNORE INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,status) VALUES (?,'thread',?,'thread.create','accepted')",(thread['commandId'],thread['threadId']))
             runs=set()
@@ -947,9 +953,38 @@ impl FakeT3 {
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);",
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers(context_transfer_id TEXT PRIMARY KEY,source_thread_id TEXT,target_thread_id TEXT,type TEXT,status TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_events(sequence INTEGER PRIMARY KEY,application_event_version INTEGER,aggregate_kind TEXT,stream_id TEXT,event_type TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox(effect_id TEXT PRIMARY KEY,thread_id TEXT,effect_type TEXT,status TEXT,payload_json TEXT);",
         )
         .unwrap();
+        for table in [
+            "orchestration_v2_turn_item_positions",
+            "orchestration_v2_projection_turn_items",
+            "orchestration_v2_projection_nodes",
+            "orchestration_v2_projection_context_handoffs",
+            "orchestration_v2_projection_plans",
+            "mcp_app_model_context",
+            "projection_thread_messages",
+        ] {
+            db.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {table}(thread_id TEXT,payload_json TEXT)"
+            ))
+            .unwrap();
+        }
+        for column in ["origin", "completion_delivery_state"] {
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orchestration_v2_projection_subagents') WHERE name=?1)",
+                [column], |row| row.get(0),
+            ).unwrap();
+            if !exists {
+                db.execute_batch(&format!(
+                    "ALTER TABLE orchestration_v2_projection_subagents ADD COLUMN {column} TEXT"
+                ))
+                .unwrap();
+            }
+        }
         let messages = db
             .prepare("SELECT name FROM pragma_table_info('orchestration_v2_projection_messages')")
             .unwrap()
@@ -1079,6 +1114,18 @@ impl FakeT3 {
             "'$.opens',json_object('openedAt',?2,'score',1,'picks',json_array())",
             &millis,
         );
+    }
+    /// The persisted dependency shape exercised by the real provider-free
+    /// fork contract; this control performs no provider work.
+    pub fn fork_from(&self, id: &str, source: &str, side_chat: bool) {
+        let lineage = serde_json::json!({"parentThreadId":source,"rootThreadId":source,"relationshipToParent":"fork","sideChat":side_chat});
+        let fork = serde_json::json!({"type":"run","threadId":source,"runId":self.read(source)["latestRunId"]});
+        self.change(id, "lineage", lineage.clone());
+        self.change(id, "forkedFrom", fork.clone());
+        self.project_payload(id, "'$.lineage',json(?2)", &lineage.to_string());
+        self.project_payload(id, "'$.forkedFrom',json(?2)", &fork.to_string());
+        self.store().execute("INSERT INTO orchestration_v2_projection_context_transfers VALUES (?1,?2,?3,'fork','pending','{}')",
+            [format!("fork:{id}"),source.to_owned(),id.to_owned()]).unwrap();
     }
     /// The native ids `t3 thread list --project <checkout> --json` lists.
     pub fn listed(&self, checkout: &std::path::Path) -> Vec<String> {

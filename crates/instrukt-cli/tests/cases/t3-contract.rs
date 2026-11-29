@@ -58,11 +58,12 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     root,
                     shown["thread"]["projectId"].as_str().unwrap(),
                 )?;
+                let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(root, &root.join("project"))?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -221,11 +222,26 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let retained = fake.developer_starts_in(project.path());
         fake.settle_at(&retained, "2026-11-10T12:00:00Z");
         fake.opened_at(&retained, "2026-11-10T12:30:00Z");
+        if real["retention"]["purge_qualified"] == true {
+            for (id, side) in [
+                (release::RETENTION_SIDE, true),
+                (release::RETENTION_FORK, false),
+            ] {
+                fake.seed(id, project.path(), "contract fork", "");
+                fake.change(id, "messages", json!([]));
+                fake.settle_at(id, "2026-11-10T12:00:00Z");
+                fake.fork_from(id, &retained, side);
+            }
+        }
         manifest["operation"] =
             json!("fake readiness, queued input, transcript and steering boundaries");
-        release::worker(&fake_env, "fake", &fake_env.path("")).unwrap();
+        let fake_result = release::worker(&fake_env, "fake", &fake_env.path(""));
+        manifest["worker_failures"]["fake"] =
+            json!(fake_result.as_ref().err().map(|error| format!("{error:#}")));
+        fake_result.unwrap();
         let emulated: Value =
             serde_json::from_slice(&fs::read(fake_env.path("fake.json")).unwrap()).unwrap();
+        manifest["controlled_admission_refusals"] = emulated["admission_refusals"].clone();
         manifest["operation"] = json!("fake thread show transcript comparison");
         assert!(
             real["adapter"]["transcript"] == emulated["adapter"]["transcript"],
@@ -255,7 +271,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         assert_eq!(real["retention"], emulated["retention"]);
         manifest["retention"] = real["retention"].clone();
         manifest["fake_operations"]["thread purge"] = json!(
-            "compared production admission and full observation, deletion, fixed-command replay/restart reconciliation and marker-plus-row-absence cleanup; unsupported platforms earn no purge qualification"
+            "compared production admission, changed-activity/pin refusal, side-chat loss, live-fork content preservation, deleted-source release, fixed-command replay/restart and marker-plus-row-absence cleanup; fake cleanup scheduling is synchronous; unsupported platforms earn no purge qualification"
         );
         manifest["fake_operations"]["settle/pin/open"] = json!(
             "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
