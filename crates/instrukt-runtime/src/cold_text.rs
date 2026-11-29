@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use instrukt_core::ids::SessionId;
+use instrukt_core::ids::{InputId, RunId, SessionId};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,6 +35,64 @@ pub enum Role {
     System,
 }
 
+/// Identity of one durable source generation, independent of its location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SourceIncarnation(String);
+
+impl SourceIncarnation {
+    pub fn new(reference: String) -> Self {
+        Self(reference)
+    }
+}
+
+/// Opaque state of the complete consumed conversation, never an incremental position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DialogueRevision(String);
+
+impl DialogueRevision {
+    pub fn new(reference: String) -> Self {
+        Self(reference)
+    }
+}
+
+/// Structured input authorship, translated by the source rather than inferred from role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Authorship {
+    DirectHuman,
+    Automation,
+    Agent,
+    Operational,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageProvenance {
+    pub authorship: Authorship,
+    pub input: Option<InputId>,
+    pub run: Option<RunId>,
+}
+
+impl Default for MessageProvenance {
+    fn default() -> Self {
+        Self {
+            authorship: Authorship::Unknown,
+            input: None,
+            run: None,
+        }
+    }
+}
+
+/// Coverage observed across every page of one stable, non-streaming conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompleteDialogue {
+    pub incarnation: SourceIncarnation,
+    pub conversation: SessionId,
+    pub revision: DialogueRevision,
+}
+
 /// One batch of the cold text read: what a text mirror of conversations receives.
 pub struct TextChanges {
     pub conversations: Vec<ConversationText>,
@@ -49,6 +107,7 @@ pub struct ConversationText {
     conversation: SessionId,
     record: Option<ConversationOwnRecord>,
     messages: Vec<MessageText>,
+    complete: Option<CompleteDialogue>,
 }
 
 impl ConversationText {
@@ -61,11 +120,26 @@ impl ConversationText {
             conversation,
             record,
             messages,
+            complete: None,
         })
     }
 
     pub fn conversation(&self) -> &SessionId {
         &self.conversation
+    }
+
+    pub fn with_complete(mut self, complete: CompleteDialogue) -> Result<Self, SourceError> {
+        if complete.conversation != self.conversation {
+            return Err(SourceError::Shape(
+                "complete dialogue identifies another conversation",
+            ));
+        }
+        self.complete = Some(complete);
+        Ok(self)
+    }
+
+    pub fn complete(&self) -> Option<&CompleteDialogue> {
+        self.complete.as_ref()
     }
 
     pub fn into_parts(self) -> (SessionId, Option<ConversationOwnRecord>, Vec<MessageText>) {
@@ -89,6 +163,7 @@ pub struct MessageText {
     created_at: Option<Timestamp>,
     updated_at: Option<Timestamp>,
     record: Value,
+    provenance: MessageProvenance,
 }
 
 /// The parts of a [`MessageText`], taken apart by its consumer.
@@ -99,6 +174,7 @@ pub struct MessageParts {
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
     pub record: Value,
+    pub provenance: MessageProvenance,
 }
 
 impl MessageText {
@@ -119,7 +195,13 @@ impl MessageText {
             created_at,
             updated_at,
             record,
+            provenance: MessageProvenance::default(),
         })
+    }
+
+    pub fn with_provenance(mut self, provenance: MessageProvenance) -> Self {
+        self.provenance = provenance;
+        self
     }
 
     pub fn into_parts(self) -> MessageParts {
@@ -130,6 +212,7 @@ impl MessageText {
             created_at: self.created_at,
             updated_at: self.updated_at,
             record: self.record,
+            provenance: self.provenance,
         }
     }
 }
