@@ -134,6 +134,7 @@ model change stays distinguishable from a process-document change.
 Every computer the report covers appears in it, either among the computers
 whose answer it holds or as a limitation of the report with its reason,
 whatever made its answer missing or unusable, a named computer included when
+<!-- planned-change:fleet-cross-version-interop -->
 no cluster connection is configured here or the cluster store cannot be
 reached. One without an answer carries the report's reason for what the
 fleet query observed: that the fleet could not be reached, that its request
@@ -142,6 +143,19 @@ or that it answered after the wait ends; together with when the
 membership record last saw it where the record holds it and could be read at
 report time. One whose answer this computer cannot read
 is named as answering in a form it cannot read. Each
+<!-- change:fleet-cross-version-interop -->
+no cluster connection is configured here or the cluster store cannot be
+reached. One without an answer carries the report's reason for what the
+fleet query observed: that the fleet could not be reached, that its request
+could not be delivered, that the store failed while its answer was awaited,
+that it answered after the wait ends, or that the query was refused as
+wire-incompatible
+(`project/instrukt/spec/feature/runner/computer-fleet-compatibility`), naming
+the outdated side or the missing required capability when the refusal
+identifies one; together with when the membership record last saw it where
+the record holds it and could be read at report time. One whose answer this
+computer cannot read is named as answering in a form it cannot read. Each
+<!-- /planned-change:fleet-cross-version-interop -->
 limitation a computer reports appears under that computer's identity. The
 reason that the fleet could not be reached is given only when no cluster
 connection is configured here or the cluster store cannot be reached; when the

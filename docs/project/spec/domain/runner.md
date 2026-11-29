@@ -805,10 +805,17 @@ never wait on, or hold, the writer lock that work commands wait on
 inbound webhook relay and the history-search responder keep each logical Redis's
 one reachability record in `state/redis-reachability.db`, outside the state
 database and its writer lock, logging loss and return once per transition
+<!-- planned-change:fleet-cross-version-interop -->
 (`project/instrukt/spec/feature/runner/event-transport`); interactive paths
 (`instrukt history search`, `instrukt mcp`, `instrukt install`, `instrukt eval`
 and synchronous OAuth/OIDC callbacks) record no reachability so they never
 contend on `state/redis-reachability.lock`.
+<!-- change:fleet-cross-version-interop -->
+(`project/instrukt/spec/feature/runner/event-transport`); interactive paths
+(`instrukt history search`, `instrukt mcp`, `instrukt install`, `instrukt eval`,
+`instrukt fleet` and synchronous OAuth/OIDC callbacks) record no reachability so
+they never contend on `state/redis-reachability.lock`.
+<!-- /planned-change:fleet-cross-version-interop -->
 Whether the cluster user permits the fleet query is checked where the
 connection enters, at installation
 (`project/instrukt/spec/feature/runner/module-installation`).
@@ -979,10 +986,18 @@ write-isolation unit. Steady-state commands perform a lock-free WAL read and
 return immediately when reachability is unchanged. On a transition or missing
 row, background writers serialize on `state/redis-reachability.lock`, re-read
 under the lock, upsert the row and emit `redis_reachable` or
+<!-- planned-change:fleet-cross-version-interop -->
 `redis_unreachable` once. Interactive paths (`instrukt history search`,
 `instrukt eval`, `instrukt mcp`, `instrukt install` and synchronous OAuth/OIDC
 ingress callbacks) use unrecorded transport and never write this store or wait
 on its lock. Existing rows left in an older state database's
+<!-- change:fleet-cross-version-interop -->
+`redis_unreachable` once. Interactive paths (`instrukt history search`,
+`instrukt eval`, `instrukt fleet`, `instrukt mcp`, `instrukt install` and
+synchronous OAuth/OIDC ingress callbacks) use unrecorded transport and never
+write this store or wait on its lock. Existing rows left in an older state
+database's
+<!-- /planned-change:fleet-cross-version-interop -->
 `redis_reachability` table move forward into `state/redis-reachability.db`
 before the legacy table is dropped, preserving transition continuity across
 upgrade (`project/instrukt/spec/feature/work/state-database`). On each runner
