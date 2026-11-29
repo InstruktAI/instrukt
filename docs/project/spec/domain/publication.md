@@ -5,6 +5,7 @@ description: Publication — a project publishes its general, domain and project
 
 ## What it is
 
+<!-- planned-change:domain-skill-publication -->
 The publication context turns a project's committed documentation into what
 agents on this computer read. `instrukt sync` publishes the project the caller
 stands in, and only that project: from the committed state of its canonical
@@ -58,6 +59,27 @@ reads units, decides their currency and structural admissibility, renders
 with them, publishes them with their positions, records their lineage and
 reports their state through `instrukt docs units`; it never writes a unit's
 text, calls a model or judges whether a unit means what its source means.
+<!-- change:domain-skill-publication -->
+Publication turns committed documentation into local published knowledge and
+rendered outputs. Home publication uses the owner-scoped sync transaction from
+`project/instrukt/spec/feature/publication/project-publication`.
+Company-owned project sources follow that ordinary model. The embedded company
+base is a release value consumed during company composition.
+
+Local entrypoint generation and CI skill publication are separate operations.
+Committed entrypoints use
+`project/instrukt/spec/feature/publication/agent-entrypoints`;
+skills use the shared assembly model and
+`project/instrukt/spec/feature/publication/domain-plugin`.
+Publication owns their planning, output paths, catalog/version lifecycle and
+confinement. Docs owns source models and admission; configuration owns identity
+and values. Neither operation commits or pushes its result.
+
+Unit state, scope and framing remain
+`project/instrukt/spec/feature/publication/compressed-units`.
+Publication consumes those decisions and authored reading assets rather than
+authoring instructional sections in Rust.
+<!-- /planned-change:domain-skill-publication -->
 
 ## Ubiquitous language
 
@@ -122,6 +144,7 @@ text, calls a model or judges whether a unit means what its source means.
 **Retraction**
 :  Removal of what a project published before and no longer owns.
 
+<!-- planned-change:domain-skill-publication -->
 **Entry index**
 :  The `index.yaml` a committed entrypoint is rendered from:
    `docs/project/index.yaml` in a project, `docs/index.yaml` in a company
@@ -139,6 +162,16 @@ text, calls a model or judges whether a unit means what its source means.
    admits no configured value. Producing a company plugin from the company
    index is a rendering too: the same selection, held as the files of the
    plugin.
+<!-- change:domain-skill-publication -->
+**Entry index**
+: The ordinary project index selecting a repository's root instructions,
+  composed with the release-base index in company output.
+
+**Rendering**
+: A planned instruction output from owner-supplied source selection,
+  representation decisions, authored framing and output-specific locations.
+  Entrypoint and skill surfaces retain their own configured-value contracts.
+<!-- /planned-change:domain-skill-publication -->
 
 **Committed entrypoint**
 :  The `AGENTS.md` at the root of a repository that holds its entry index, a
@@ -147,6 +180,7 @@ text, calls a model or judges whether a unit means what its source means.
    repository's committed content and the rendering instrukt release only. A
    repository has at most one.
 
+<!-- planned-change:domain-skill-publication -->
 **Company plugin**
 :  The Claude plugin a company's repository carries: the company's skill in
    `skills/<key>/` at the repository's root, `<key>` being the company's key,
@@ -168,6 +202,20 @@ text, calls a model or judges whether a unit means what its source means.
 :  A company document's `visibility`: `internal` or `public`. Not the
    `visibility` of a snippet, which is docs'
    (`project/instrukt/spec/domain/docs`).
+<!-- change:domain-skill-publication -->
+**Company plugin**
+: The company's standalone skill and its entry in the repository's root
+  catalog, assembled by the shared skill publication routine.
+
+**Plugin catalog**
+: The repository-owned Claude marketplace document shared by managed and
+  unmanaged entries.
+
+**Catalog entry**
+: One named plugin definition; publication changes only its managed values
+  for a body it owns. Company identity changes no ordinary snippet visibility
+  rule.
+<!-- /planned-change:domain-skill-publication -->
 
 **Configured agent runtime**
 :  An agent runtime the runtime `runner.runtime` selects reports as configured
@@ -212,6 +260,7 @@ text, calls a model or judges whether a unit means what its source means.
    `_compressed` is a reserved folder name inside a position: a position
    that holds a folder of that name, at any depth, is a finding.
 
+<!-- planned-change:domain-skill-publication -->
 **Source**
 :  What an entrypoint rendering holds in full: a delivered snippet in the
    closure of the `expanded` ids or of an `agents` list of
@@ -225,6 +274,15 @@ text, calls a model or judges whether a unit means what its source means.
    a company document's body after its frontmatter, required reads included,
    the same way. Nothing the computer supplies enters it, so it depends on
    the source's bytes alone.
+<!-- change:domain-skill-publication -->
+**Source**
+: A delivered ordinary snippet with its owning position, canonical identity,
+  current-contract body and source provenance.
+
+**Delivered prose**
+: The docs-owned current-contract body with normalized line endings, prior to
+  output transformations or configured-value substitution.
+<!-- /planned-change:domain-skill-publication -->
 
 **Source digest**
 :  The SHA-256 of a source's delivered prose, in lowercase hexadecimal. A
@@ -245,6 +303,7 @@ text, calls a model or judges whether a unit means what its source means.
    plugin's main file, a line under that heading names the plugin file that
    carries the document's prose. Framing reads nothing of the unit's prose.
 
+<!-- planned-change:domain-skill-publication -->
 **Legend**
 :  One fixed passage of the release explaining the units' notation. A
    rendering that holds at least one unit carries it once, in visible text,
@@ -253,6 +312,11 @@ text, calls a model or judges whether a unit means what its source means.
    copy), and in a company rendering after the company passage. A rendering
    that holds none carries none. Publication assembles it with the file;
    the docs context's section rendering and the domain read never carry it.
+<!-- change:domain-skill-publication -->
+**Legend**
+: The authored Notation region of publication's common reading asset, inserted
+  by the final assembler according to the unit-framing contract.
+<!-- /planned-change:domain-skill-publication -->
 
 **Uncompressed copy**
 :  The rendering of one runtime's global agent file with every source in its
@@ -266,12 +330,28 @@ text, calls a model or judges whether a unit means what its source means.
    digest the unit declares, and `compressed_content_sha256`, the SHA-256 of
    the unit's body. Raw facts, never a verdict on currency.
 
+<!-- planned:domain-skill-publication -->
+**Skill body**
+: A domain position or the declared company composition selected for standalone
+  export. Its admission verdict and ordinary source model belong to docs.
+
+**Full-prose map**
+: One output-scoped map from canonical carried identity to its actual prose
+  representation, after compression decisions.
+
+**Skill publication plan**
+: An immutable repository-scoped result containing findings or the complete
+  owned writes/removals and one catalog update for all enabled bodies and
+  present opted-out domains. Planning writes nothing.
+<!-- /planned:domain-skill-publication -->
+
 **Docs lock**
 :  The home-wide lock under which every write to the home's publication
    happens, so syncs of different projects never interleave.
 
 ## Ownership boundary
 
+<!-- planned-change:domain-skill-publication -->
 - **Owns** — reading a project's committed main for publication; the
   published-commit and checkout-path record and convergence; the ownership
   record and its refusals (a second claimant, a reserved domain name);
@@ -340,9 +420,36 @@ text, calls a model or judges whether a unit means what its source means.
   customer).
 - **Implementation roots** — `crates/instrukt-core/` (publication);
   `crates/instrukt-cli/` (command surface).
+<!-- change:domain-skill-publication -->
+- **Owns** — committed source views; home publication, owner claims, index
+  patching, retraction and published-commit records; entrypoint rendering and
+  standalone skill assembly; output namespaces and full-prose maps; catalog
+  merge/version state; source/output confinement; unit inspection and consumption
+  of compression decisions; editor-schema output from owner types, global agent
+  targets and entrypoint-loading keys; eval fingerprints and status.
+- **Does not own** — ordinary snippet/index/schema models, reference grammar,
+  lens or standalone admission (docs); identity, configured/generic values and
+  role/action vocabulary (configuration); hook/adoption sequencing (repository);
+  proposal admission (company); candidate review/coverage (workflow); committing
+  generated files and CI authority (the invoking writer under
+  `general/policy/commits`); external client loading/update behavior.
+- **Published contracts** — the owner-scoped home and global-index outputs;
+  `instrukt sync`; committed root `AGENTS.md` and its entrypoint-only
+  plan/apply operation; the hidden CI skill operation with render/check/validate
+  modes and the root skill/catalog layout from
+  `project/instrukt/spec/feature/publication/domain-plugin`; compressed-unit
+  inspection, editor schemas, fingerprint and status contracts indexed below.
+- **Allowed dependencies** — docs' ordinary model/admitted selection; configuration's
+  supplied-document identity and generic lookup; repository hook state for status;
+  runner's configured-runtime targets and backup-standing interfaces wired through
+  core-declared ports. Rendering imports no runner/company/workflow implementation.
+- **Implementation roots** — publication in `crates/instrukt-core/` and its
+  command adapter in `crates/instrukt-cli/`.
+<!-- /planned-change:domain-skill-publication -->
 
 Rendering a company's knowledge at integration extends this boundary:
 
+<!-- planned-change:domain-skill-publication -->
 - **Owns** — the one operation that renders a tree's agent material: a
   function of the tree and the rendering instrukt release that writes into
   the tree it is given and reads nothing else. It enumerates that material,
@@ -350,15 +457,28 @@ Rendering a company's knowledge at integration extends this boundary:
   company's plugin with its catalog entry; elsewhere, the entrypoints alone.
   The integrator reaches it through `instrukt docs render --plugin`, and
   workflow's coverage calls it on a copy of a parent commit's tree.
+<!-- change:domain-skill-publication -->
+- **Owns** — the entrypoint-only operation consumed by local rendering,
+  generation and workflow reproduction. Its result is a function of the supplied
+  tree and rendering release, including embedded base/reading assets. It reads
+  no ambient publication and mutates no skill or catalog. Workflow calls this
+  same operation on a parent tree.
+<!-- /planned-change:domain-skill-publication -->
 - **Does not own** — the company identity, its keys and its finding, which a
   plugin rendering takes from configuration and refuses with
   (`project/instrukt/spec/domain/configuration`, The company identity); when
   a candidate is rendered and committed
   (`project/instrukt/spec/feature/workflow/integration-gate`); whether a
   rendering commit is covered (workflow).
+<!-- planned-change:domain-skill-publication -->
 - **Published contracts** — the rendering operation, taken by workflow;
   `instrukt docs render --plugin [--check]`; `instrukt docs plugin` without
   identity flags.
+<!-- change:domain-skill-publication -->
+- **Published contracts** — the entrypoint-only plan/apply operation consumed
+  by repository and workflow; `instrukt docs render [--check]`; the separate
+  hidden skill plan/render/check/validate surface consumed by CI.
+<!-- /planned-change:domain-skill-publication -->
 - **Allowed dependencies** — configuration (the company identity read from a
   tree's project-layer document, as customer).
 
@@ -392,6 +512,118 @@ Compressed units extend each part of that boundary:
   which unit checks compare with the unit's.
 
 ## Canonical fields
+
+<!-- planned:domain-skill-publication -->
+### Standalone skill publication model
+
+Publication selects enabled bodies from one repository view. Company selection
+uses committed company identity and always includes the read-only company-base
+from the release-source interface. Domain selection consumes docs' single typed
+skill field. General and non-company project positions contribute no skill.
+A present opted-out domain contributes its owned output cleanup, not standalone
+body admission.
+
+Each enabled body passes through docs' standalone admission interface, then one
+shared assembly pipeline. Company/domain presentation is a closed choice of
+metadata, namespace and compression policy, not of parser or admission rules
+(`project/instrukt/spec/feature/publication/domain-plugin`).
+
+#### Final representations
+
+Publication consumes compression's per-source decisions through its existing
+unit contract: owning position, canonical source bytes and source-owned unit
+inventory
+(`project/instrukt/spec/feature/publication/compressed-units`).
+A company project's off decision applies to both layers before unit selection.
+Otherwise each source's eligibility/state decides its representation.
+Domain skill representation is always prose.
+
+One full-prose map is built from the entire admitted selection and final
+representations. Canonical identities, including project slug, are its keys;
+owning source layers determine destination namespaces. Root and reference
+locations follow
+`project/instrukt/spec/feature/publication/domain-plugin`.
+Duplicate destinations or identities are planning findings, not overwrites.
+Every destination names a file in the same plan. Baseline prose resolves to the
+main file; compressed baseline and on-demand sources resolve to their one
+packaged full-prose file. Packaging on-demand prerequisites promotes no baseline.
+
+Structured slot transformation, listed/triggered links, navigation rows and
+compressed-source prose pointers all consume this map. Inline prose is unchanged.
+
+#### Authored reading material
+
+Publication embeds the reading asset defined by
+`project/instrukt/spec/feature/publication/domain-plugin` as release data,
+reading its named Navigation and Notation regions. Missing, duplicate or
+unreadable regions are source findings. Code supplies labels, escaped identity
+values, location rows and serialization, with no instructional-prose fallback.
+Company metadata substitution follows the source API's declared slot contract
+and configuration's committed identity; it is no general template engine.
+
+The final assembler emits Navigation once with actual identity/location data.
+It emits Notation once before the first actual unit only when the assembled
+output contains a unit. Local entrypoints use actual source/retrieval locations;
+skills use their packaged map. Output adapters borrow no unavailable destination.
+
+#### Plan, compare and apply
+
+A repository-scoped plan assesses every enabled body, cleanup target, committed
+metadata input, catalog and owned output tree before mutation. Its reader records
+links without traversing them; a link at, above or inside any source, metadata,
+catalog, output or cleanup boundary is a finding. Release-asset embedding uses
+the same no-link source boundary. A finding in any body prevents application of
+the whole skill plan.
+
+Catalog comparison and content-change versioning reuse
+`project/instrukt/spec/feature/publication/company-plugin`.
+Content comparison precedes version decisions. All managed entries are merged in
+one catalog value, preserving unmanaged entries, fields and order. No catalog
+is created when no skill renders and none exists. Cleanup targets only a present
+opted-out domain's owned folder and entry, not deleted domains or unrelated files.
+
+Render applies a finding-free plan. Check compares without writing. Validate
+reports source/admission/metadata/version/confinement findings without requiring
+output equality. One hidden CI command exposes those modes and stages or commits
+nothing. Local generation, hooks and integration invoke entrypoint rendering only.
+
+Source/destination findings are established before writes. Application reuses
+per-file atomic writes; a later I/O failure reports completed effects and fails.
+There is no cross-file transaction guarantee. A rerun captures actual repository
+and catalog state and recomputes the plan.
+
+#### External format boundary
+
+The output adapter validates skill names/descriptions against the Agent Skills
+and Claude formats referenced by
+`project/instrukt/spec/feature/publication/domain-plugin`.
+The parsed skill name matches its destination folder; malformed values are
+findings, never silently renamed or truncated. YAML and catalog JSON use their
+existing serializers. Unmanaged plugin manifests/components remain governed by
+the vendor's loading rules; a root catalog entry confers no content isolation
+from other root components.
+
+The hidden command is `instrukt docs skills` with mutually exclusive check
+and validate modes and render as its default mode. It uses the existing
+repository-local rendering's docs-write action and existing object/assignment
+admission in every mode. Hiding it from general help changes no role grant. CI invokes it with its pinned renderer; the command
+does not derive CI writer authority from environment variables or act as an App.
+
+#### State and lifetime
+
+Authored sources, indexes, release assets and committed identity are
+authoritative git data changed by their owners' reviewed commits. Existing
+catalog version series and unmanaged fields are repository-owned authoritative
+state; publication updates only its managed projection and patch component.
+Deleting the catalog loses version continuity or unmanaged intent.
+
+Skill text, managed catalog fields and published copies are derived outputs,
+rebuilt from the named source/release plus existing catalog state. Selection,
+maps, findings and plans are transient within one invocation. No new registry,
+database, past-writes manifest or source-version store is created. CI serializes
+repository output writers through job concurrency and ordinary non-force git
+push; a changed branch requires a fresh source view and recomputation.
+<!-- /planned:domain-skill-publication -->
 
 ### Aggregates
 
@@ -439,8 +671,14 @@ Compressed units extend each part of that boundary:
   - A sync that is refused or fails leaves the previous publication readable
     and records no commit.
   - Nothing the project published before and no longer owns remains.
+<!-- planned-change:domain-skill-publication -->
   - A company repository's published part holds no position, no claim and
     no index entry: only its published commit and checkout path.
+<!-- change:domain-skill-publication -->
+  - A company repository's project position uses the same owner-scoped
+    publication transaction and identity as other projects. Embedded base
+    consumption creates no additional project claim.
+<!-- /planned-change:domain-skill-publication -->
 - **Identifier:** the project slug from the project's `instrukt.yaml`.
 - **Lifecycle:** created by the project's first sync; replaced by each sync
   whose main differs from the published commit.
@@ -487,8 +725,14 @@ Compressed units extend each part of that boundary:
     longer exists, only while it is instrukt's rendering.
   - At most one per repository, at its root; a rendering of instrukt's below
     the root is removed.
+<!-- planned-change:domain-skill-publication -->
   - A company home's rendering is the selection its index makes from the
     company's own documents and references nothing outside them.
+<!-- change:domain-skill-publication -->
+- A company home's rendering composes ordinary project sources with the
+    embedded base through the declared company-body contract. A source finding
+    preserves its previous root entrypoint.
+<!-- /planned-change:domain-skill-publication -->
   - It has no published commit, no claim and no index entry, and belongs to
     no project's published part.
 - **Identifier:** the file's path in its repository or home.
@@ -497,6 +741,7 @@ Compressed units extend each part of that boundary:
   workflow; removed with its entry index
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
+<!-- planned-change:domain-skill-publication -->
 #### Company plugin (aggregate)
 
 - **Root:** the folder `skills/<key>/` at the root of a company's repository,
@@ -539,7 +784,22 @@ Compressed units extend each part of that boundary:
   --plugin`; committed by that caller; left as it is where the repository
   holds no company index
   (`project/instrukt/spec/feature/publication/company-plugin`).
+<!-- change:domain-skill-publication -->
+#### Published skills and catalog (aggregate)
 
+- **Root:** one repository's owned skill outputs and shared catalog.
+- **Contains:** each managed skill's main/reference files, its catalog entry,
+  existing version state, and the unmanaged catalog values that publication
+  preserves.
+- **Invariants:** the standalone publication model above and the external
+  contracts in `project/instrukt/spec/feature/publication/domain-plugin`
+  and `project/instrukt/spec/feature/publication/company-plugin`.
+- **Identifier:** repository plus canonical skill name. Duplicate body names
+  are findings before comparison or mutation.
+- **Lifecycle:** CI plans and applies output changes from the captured view.
+  Opt-out cleanup acts only on present domain positions. No home sync, local
+  generation or integrator writes these outputs.
+<!-- /planned-change:domain-skill-publication -->
 
 #### Compressed units of a repository (aggregate)
 
@@ -595,6 +855,38 @@ What each reader does with a finding:
 | a global agent file, rendered by the sync of the `docs/general/` owner | a rendering-rule finding on any unit, and an unreadable or link finding on a unit read from the home, never fails the sync: the file holds that source's prose in the unit's place and the sync reports the finding (`project/instrukt/spec/feature/publication/project-publication`, `project/instrukt/spec/feature/publication/agent-entrypoints`); a unit that is absent is missing, not a finding |
 | the eval fingerprint | from the home's published bytes alone: a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
 
+<!-- planned:domain-skill-publication -->
+### Activated ordinary company consumers
+
+Company project sources use the normal copying, index-patching, discovery and
+retrieval contracts. The embedded base remains a release input for company
+composition; it is not another project publication or a replacement of a local
+domain claim. Structural validation has no company bypass.
+
+Company entrypoints and skills share the admitted source model and selection.
+Their adapters retain distinct contracts: entrypoints enforce the committed
+configured-value restriction and use actual local reading locations; skills
+use generic values and packaged prose locations. Unit inspection enumerates
+ordinary canonical sources and consumes compression's state contract. Its
+repository-maintenance results distinguish writable company-owned sources from
+read-only release-base inventory; a company checkout is never instructed to
+renew an embedded base unit in a company-owned path.
+
+Publication supplies ordinary company knowledge-source classification to
+company proposals: company-owned taxonomy sources, project index and optional
+schema. The company owner separately admits its explicit root rendered entrypoint.
+The classifier is source-format data, not role/path permission policy; proposal
+authority remains `project/instrukt/spec/domain/company`.
+
+Source loading, entrypoints, units, validation, committed publication, generation
+and candidate reproduction activate the ordinary model together. Source-ready
+data alone switches no live consumer. The active runtime has no legacy company
+parser/selection/passage path or alternate renderer. Each target's ordinary
+authored sources are ready when that target adopts it. Source findings preserve
+existing committed/generated/published outputs. An unready or missing ordinary
+company index never silently replaces company instructions with base-only output.
+<!-- /planned:domain-skill-publication -->
+
 ### Domain events emitted
 
 None. A sync's outcome is its exit status, its output and the state it
@@ -629,6 +921,7 @@ This context emits no events.
 
 ## Context map position
 
+<!-- planned-change:domain-skill-publication -->
 - **docs** — Customer / Supplier, both ways. Docs supplies the snippet model,
   the `index.yaml` and `schema.yaml` model and validation publication renders
   and refuses by; publication supplies the home's published tree and global
@@ -636,6 +929,12 @@ This context emits no events.
   warning compares with, and whether a repository is a company's, in which
   validation reads nothing under `docs/` and leaves the company's knowledge
   to publication.
+<!-- change:domain-skill-publication -->
+- **docs** — Customer / Supplier, both ways. Docs supplies ordinary source
+  models and standalone admission; publication supplies committed published
+  positions/indexes and source values. Company identity changes neither docs'
+  ownership nor ordinary project retrieval.
+<!-- /planned-change:domain-skill-publication -->
 - **configuration** — Customer / Supplier. Configuration supplies the project
   slug, the runtime choice and the migration operation invoked before
   publication.

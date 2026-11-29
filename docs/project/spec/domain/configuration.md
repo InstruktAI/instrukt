@@ -192,6 +192,42 @@ supplies a role, never a model preference. Global runtime entries carry native a
 instructions, resolved by `@config`; instrukt executes no instruction prose. `get --revision` prints the layer revision; `get --json` renders
 JSON.
 
+<!-- planned:domain-skill-publication -->
+### Prepared company-home source consumption
+
+The company-home source contract supplies the prepared company-owned overview
+as embedded read-only authored data
+(`project/instrukt/spec/feature/configuration/company-homes`).
+Repository consumes that source for new-home generation and publication selects
+it under the ordinary project model. It is distinct from publication's shared
+company-base source and creates no third company layer. Existing company corpus
+conversion is not a generation operation.
+
+### Shipped skill values and committed metadata
+
+Configuration owns a read-only skill-value resolver whose source is authored
+generic value data compiled with the release. It uses the runtime agent-action
+key vocabulary owned by
+`project/instrukt/spec/feature/configuration/layered-configuration` and is
+complete over those action keys. Lookup returns shipped text as data or a typed
+refusal naming an absent key. It accepts no environment, caller identity,
+selected runtime, home or override layer and performs no environment/session
+interpolation.
+
+Docs consumes this interface for standalone key validation and substitution.
+Publication defines no generic values. Local read-time lookup and committed
+entrypoint restrictions remain the separate contracts of
+`project/instrukt/spec/feature/configuration/interpolation` and
+`project/instrukt/spec/feature/publication/agent-entrypoints`.
+
+Configuration's typed project-document interface decodes committed identity and
+catalog initialization metadata from root bytes supplied by publication. That
+read validates the supplied document without loading, migrating or writing
+machine settings. Publication receives the declared company identity or
+project/repository-owner metadata and its findings; remotes, folders and process
+state supply no identity.
+<!-- /planned:domain-skill-publication -->
+
 ### Aggregates
 
 #### Company home (aggregate)

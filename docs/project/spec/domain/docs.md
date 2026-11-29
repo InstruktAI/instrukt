@@ -196,6 +196,7 @@ recorded by publication.
   `general/spec/snippet-authoring-schema`, the position index model and the
   listing-line shape, which publication relies on to derive index entries and
   render agent files.
+<!-- planned-change:domain-skill-publication -->
 - **Allowed dependencies** — publication (reads the home it writes and the
   published commit it records, and asks whether a repository's
   `docs/index.yaml` is its company index, which validation leaves to
@@ -204,9 +205,18 @@ recorded by publication.
   interface core declares and the CLI wires only when `todos` is enabled);
   workflow (declared flavor roles through a core-declared lookup interface
   wired by the CLI when `todos` is enabled).
+<!-- change:domain-skill-publication -->
+- **Allowed dependencies** — publication's published positions/index/commit
+  and supplied company release-source values; configuration's project identity,
+  local interpolation and read-only shipped skill-value resolver; work's
+  todo-existence interface and workflow's declared-role interface wired by CLI
+  when the owning modules are enabled. Docs imports no rendering internals to
+  decide its standalone reference boundary.
+<!-- /planned-change:domain-skill-publication -->
 - **Implementation roots** — the docs module of the `instrukt-core` crate;
   its module layout is set by the architecture design.
 
+<!-- planned-change:domain-skill-publication -->
 A company repository's `docs/` folder is the company's knowledge, not
 documentation positions. Validation asks publication whether the repository
 it validates is a company's (`project/instrukt/spec/domain/publication`);
@@ -215,6 +225,15 @@ places none of them and reports no finding or notice on them. The company's
 index and documents are judged by publication's company rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 In every other repository a `docs/index.yaml` stays a misplaced index, as
 `project/instrukt/spec/feature/docs/position-index` states.
+<!-- change:domain-skill-publication -->
+Company repositories use the ordinary project position for validation,
+discovery and reads. Company identity supplies no snippet/index/schema
+exemption. Publication supplies the embedded base as ordinary source values
+when docs checks the declared company body. Local project publication and
+read-time interpolation retain their ordinary contracts. The obsolete flat
+company index is no alternate input; source findings preserve prior outputs
+(`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:domain-skill-publication -->
 
 Nor does docs own compressed units: `docs/_compressed/`, the units in it,
 their currency and their structural rules are publication's
@@ -293,6 +312,45 @@ scans source documents to reconstruct subscriptions. General/domain declarations
 reach their declared home kind; project-local declarations answer only that
 project. Pending entries remain inactive. Declaration validation does not change
 the session when a procedure is read as supporting knowledge.
+
+<!-- planned:domain-skill-publication -->
+### Standalone body admission
+
+Docs exposes a typed standalone-body request and a validated selection to
+publication and pre-merge validation. A domain request supplies one ordinary
+position; a company request supplies the release-base domain and its own project
+position. Publication selects which body is enabled; docs decides whether its
+declared sources and references satisfy
+`project/instrukt/spec/feature/docs/snippet-validation`.
+
+The CLI composition seam supplies publication's release values as ordinary
+docs-owned inputs to validation; docs never calls a renderer to obtain a verdict.
+The request carries source inventories, parsed owning indexes, optional schemas,
+the company project slug where applicable, and configuration's shipped
+skill-value resolver. It carries neither a home nor an outside-source resolver.
+Docs applies the current-contract lens before selecting roots. Its result
+separates the ordered expanded closure from the full carried set, with canonical
+identities, provenance, structured reference slots and prerequisite edges.
+Company expanded roots are traversed base first, then project; prerequisites
+precede dependents and identity deduplication preserves first traversal order.
+Listed and activation-trigger roots extend only the carried set and their
+required closure. Subscription metadata adds no root.
+
+A successful selection contains only delivered admitted sources. Bare-position
+reads expand through the supplied owning index. An outside, missing,
+pending-only or cyclic Required read is a finding with its source, written
+reference and dependency chain. See Also references must resolve to carried
+documents or an admitted baseline; they add neither a layer nor selection.
+Missing generic keys are findings from the same pass. These checks precede
+section removal or reference rewriting. Render, check, validate and pre-merge
+checks consume the same verdict.
+
+Docs supplies current bodies and section/reference spans to publication, which
+provides destinations for transforming structured slots. Free prose is preserved;
+its completeness is intelligence-reviewed
+(`general/principle/intelligence-boundaries`). Local reference and read-time
+interpolation contracts continue outside standalone admission.
+<!-- /planned:domain-skill-publication -->
 
 ### Domain events emitted
 

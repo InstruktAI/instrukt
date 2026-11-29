@@ -121,6 +121,19 @@ person.
   not yet pushed therefore stays current for as long as a branch or worktree
   carries it.
 
+<!-- planned:domain-skill-publication -->
+### Knowledge source classification
+
+The proposal admission core consumes publication's ordinary company source
+classification and separately retains its explicit rendered root entrypoint
+case. The source-format input covers company-owned project taxonomy sources,
+project index and optional schema; it admits neither base release-data edits
+nor arbitrary generated/configuration/runtime paths. Existing company identity,
+recorded speaker/admin, proposal evidence and whole-head invariants apply.
+Classification activates with the ordinary company consumers under
+`project/instrukt/spec/feature/publication/domain-plugin`.
+<!-- /planned:domain-skill-publication -->
+
 ## Ubiquitous language
 
 **Connector**
