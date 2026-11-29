@@ -20,6 +20,8 @@
 
 mod _adoption;
 mod _agents;
+mod _budget;
+pub use _budget::{BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, check_budget};
 mod _company;
 mod _compression;
 mod _editor;
