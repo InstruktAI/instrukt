@@ -1276,9 +1276,10 @@ pub fn admission_refusals(root: &Path) -> Result<Value> {
             id: PurgeCommandId::parse("contract-refuse-realization")?,
             observed: baseline,
         };
+        let effect = purge.submit(&command, jiff::Timestamp::now())?;
         ensure!(
-            purge.submit(&command, jiff::Timestamp::now())? == PurgeOutcome::Changed,
-            "a changed addressed realization reused destructive permission"
+            effect == PurgeOutcome::Changed,
+            "a changed addressed realization reused destructive permission: {effect:?}"
         );
         ensure!(
             input_database()?.query_row(
