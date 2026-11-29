@@ -53,7 +53,8 @@ Publication turns committed documentation into local published knowledge and
 rendered outputs. Home publication uses the owner-scoped sync transaction from
 `project/instrukt/spec/feature/publication/project-publication`.
 Company-owned project sources follow that ordinary model. The embedded company
-base is a release value consumed during company composition.
+base is compiler data consumed only for the CI company skill and its skill-target
+validation, under the release-source owner's admission contract.
 
 Local entrypoint generation and CI skill publication are separate operations.
 Committed entrypoints use
@@ -168,7 +169,7 @@ means what its source means.
 <!-- change:domain-skill-publication -->
 **Entry index**
 : The ordinary project index selecting a repository's root instructions,
-  composed with the release-base index in company output.
+  including company-owned project knowledge in a company repository.
 
 **Rendering**
 : A planned instruction output from owner-supplied source selection,
@@ -205,8 +206,8 @@ means what its source means.
    (`project/instrukt/spec/domain/docs`).
 <!-- change:domain-skill-publication -->
 **Company plugin**
-: The company's standalone skill and its entry in the repository's root
-  catalog, assembled by the shared skill publication routine.
+: The company's CI-delivered standalone skill and its root catalog entry,
+  assembled by the shared skill routine from the declared base/project body.
 
 **Plugin catalog**
 : The repository-owned Claude marketplace document shared by managed and
@@ -508,7 +509,8 @@ Rendering a company's knowledge at integration extends this boundary:
 <!-- change:domain-skill-publication -->
 - **Owns** — the entrypoint-only operation consumed by local rendering,
   generation and workflow reproduction. Its result is a function of the supplied
-  tree and rendering release, including embedded base/reading assets. It reads
+  tree and rendering release, including the common generic reading asset. Its
+  company selection contains only company-owned project knowledge. It reads
   no ambient publication and mutates no skill or catalog. Workflow calls this
   same operation on a parent tree.
 <!-- /planned-change:domain-skill-publication -->
@@ -597,12 +599,14 @@ Compressed units extend each part of that boundary:
 <!-- planned:domain-skill-publication -->
 ### Standalone skill publication model
 
-Publication selects enabled bodies from one repository view. Company selection
-uses committed company identity and always includes the read-only company-base
-from the release-source interface. Domain selection consumes docs' single typed
-skill field. General and non-company project positions contribute no skill.
-A present opted-out domain contributes its owned output cleanup, not standalone
-body admission.
+Publication selects enabled skill bodies from one repository view. The CI
+company-skill selection uses committed company identity and always includes the
+explicit company-base release value followed by company-project selection.
+Domain selection consumes docs' single typed skill field. Normal source inputs
+come through the source owner's admitted-inventory contract; this consumer adds
+no source filter or independent company-base export. General and non-company
+project positions contribute no skill. A present opted-out ordinary domain
+contributes its owned output cleanup, not standalone body admission.
 
 Each enabled body passes through docs' standalone admission interface, then one
 shared assembly pipeline. Company/domain presentation is a closed choice of
@@ -615,7 +619,8 @@ Publication consumes compression's per-source decisions through its existing
 unit contract: owning position, canonical source bytes and source-owned unit
 inventory
 (`project/instrukt/spec/feature/publication/compressed-units`).
-A company project's off decision applies to both layers before unit selection.
+For the CI company skill, the company project's off decision applies to both
+skill layers before unit selection.
 Otherwise each source's eligibility/state decides its representation.
 Domain skill representation is always prose.
 
@@ -642,37 +647,13 @@ values, location rows and serialization, with no instructional-prose fallback.
 Company metadata substitution follows the source API's declared slot contract
 and configuration's committed identity; it is no general template engine.
 
-The final assembler emits Navigation once with actual identity/location data.
-It emits Notation once before the first actual unit only when the assembled
-output contains a unit. Skills use their packaged map. Local company
-entrypoints use the local reading-address map below. Output adapters borrow
-no unavailable destination.
-
-#### Local company reading addresses
-
-Publication exposes a read-only company-source capture operation independently
-of rendering or home publication. It captures the current company's committed
-HEAD, identity, ordinary project index/schema/sources and the running binary's
-CompanyBaseSource through the existing source-view reader. It supplies that
-snapshot as ordinary docs-owned values; docs owns discovery, prerequisite
-resolution and prose reads
-(`project/instrukt/spec/domain/docs`).
-
-Every carried company identity has a local reading address through docs'
-explicit company-source mode. On-demand listed/triggered documents and each
-compressed source's full prose use that address, including the release-base
-maintenance document and its prerequisite. The address carries the canonical
-ID and the existing source bundle digest; prerequisite reads retain the same
-source context. No address assumes a source file in the company checkout or
-a CI skill output. Inlined prose remains already loaded.
-
-The entrypoint assembler supplies these actual query addresses to the common
-authored Navigation region, listing/triggered rows and compressed-source prose
-pointers. It neither inlines on-demand maintenance to hide an absent address
-nor publishes/extracts the base into a mutable home. The capture operation
-creates no claim/index entry, writes no file and performs no full validation
-inside the release-source loading query. Shared docs-owned admission remains
-the consumer verdict for the captured body.
+The final assembler emits Navigation once with that output's actual available
+identity/location data. It emits Notation once before the first actual unit
+only when that output contains a unit. The CI company skill uses its complete
+source-qualified packaged map. Normal local entrypoints use ordinary project
+source/retrieval locations for company-owned project knowledge only.
+The generic framing asset is not company-base content.
+Output adapters borrow no absent skill file or embedded-base location.
 
 #### Plan, compare and apply
 
@@ -843,9 +824,9 @@ push; a changed branch requires a fresh source view and recomputation.
   - A company home's rendering is the selection its index makes from the
     company's own documents and references nothing outside them.
 <!-- change:domain-skill-publication -->
-- A company home's rendering composes ordinary project sources with the
-    embedded base through the declared company-body contract. A source finding
-    preserves its previous root entrypoint.
+  - A company home's rendering contains only company-owned ordinary project
+    knowledge selected by its project index. A source finding preserves its
+    previous root entrypoint.
 <!-- /planned-change:domain-skill-publication -->
   - It has no published commit, no claim and no index entry, and belongs to
     no project's published part.
@@ -990,36 +971,32 @@ What each reader does with a finding:
 <!-- planned:domain-skill-publication -->
 ### Activated ordinary company consumers
 
-Company project sources use the normal copying, index-patching, discovery and
-retrieval contracts. The embedded base remains a release input for company
-composition; it is not another project publication or a replacement of a local
-domain claim. Ordinary published reads keep that source. The explicit company
-source-read mode additionally supplies the complete local reading graph from
-the company checkout and binary, through docs' existing reader. Structural
-validation has no company bypass.
+Company-owned project sources use ordinary validation, copying, index-patching,
+discovery, reads and local entrypoint contracts. These consumers receive only
+normal admitted source inputs through the release-source owner's inventory
+contract. Company-base contributes no normal baseline, advertisement, discovery
+or local read address. This consumer defines no second source inclusion predicate.
 
-Company entrypoints and skills share the admitted source model and selection.
-Their adapters retain distinct contracts: entrypoints enforce the committed
-configured-value restriction and use actual local reading locations; skills
-use generic values and packaged prose locations. Unit inspection enumerates
-ordinary canonical sources and consumes compression's state contract. Its
-repository-maintenance results distinguish writable company-owned sources from
-read-only release-base inventory; a company checkout is never instructed to
-renew an embedded base unit in a company-owned path.
+Local entrypoints render the company-project selection, using ordinary
+compression controls, read-time/committed-value rules and local prose locations.
+Local unit inspection covers company-owned ordinary sources only. The CI
+company skill separately composes the explicit release-base and project inputs
+through the docs-owned skill verdict and packaged full-prose map. The same docs
+model serves both surfaces without making their selected bodies identical.
 
 Publication supplies ordinary company knowledge-source classification to
 company proposals: company-owned taxonomy sources, project index and optional
-schema. The company owner separately admits its explicit root rendered entrypoint.
-The classifier is source-format data, not role/path permission policy; proposal
-authority remains `project/instrukt/spec/domain/company`.
+schema. The company owner separately admits its explicit root rendered
+entrypoint. The classifier is source-format data, not role/path permission
+policy; proposal authority remains `project/instrukt/spec/domain/company`.
 
-Source loading, entrypoints, units, validation, committed publication, generation
-and candidate reproduction activate the ordinary model together. Source-ready
-data alone switches no live consumer. The active runtime has no legacy company
-parser/selection/passage path or alternate renderer. Each target's ordinary
-authored sources are ready when that target adopts it. Source findings preserve
-existing committed/generated/published outputs. An unready or missing ordinary
-company index never silently replaces company instructions with base-only output.
+Source loading, entrypoints, units, validation, committed project publication,
+generation and candidate reproduction activate the ordinary company model
+together. Source readiness alone switches no live consumer. Obsolete company
+parser/selection/passage paths retire with replacement availability for the
+company-owned project instructions. The target has no local base reader or
+fallback. Per-target source findings preserve existing committed/generated/
+published outputs under their ordinary owner contracts.
 <!-- /planned:domain-skill-publication -->
 
 ### Domain events emitted

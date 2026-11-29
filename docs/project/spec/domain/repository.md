@@ -340,10 +340,12 @@ through the verified candidate gate.
 ### Company generation consumer
 
 Creation writes the ordinary company project skeleton supplied by the company
-source contract and invokes publication's entrypoint-only operation. The
-embedded base supplies shared instructions; no independently maintained company
-copy is seeded. Creation renders no skill or catalog. Root commit composition,
-creation intent, generation lock, identity and resumption retain this context's
+source contract and invokes publication's entrypoint-only operation on the
+company-owned project selection. Shared company-base instructions enter only
+CI skill delivery, not the new home's root entrypoint or local unit inventory.
+No copy of that base is seeded. Creation renders no skill or catalog. Root
+commit composition, creation intent, generation lock, identity and resumption
+retain this context's
 adoption contract.
 
 Existing adoption preserves authored sources. It neither converts arbitrary

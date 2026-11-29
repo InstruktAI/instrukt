@@ -11,8 +11,9 @@ delivered_by:
 
 ## Purpose
 
-Compose standalone skill publication and company entrypoints through the
-ordinary documentation model. Each participating rule remains in its owning
+Compose CI standalone skill publication and project-only local company
+entrypoints through the ordinary documentation model. Each participating rule
+remains in its owning
 domain spec; this design owns the crossings and their sequence
 (`sdlc/policy/domain-ownership`).
 
@@ -21,7 +22,7 @@ domain spec; this design owns the crossings and their sequence
 | Supplier | Consumer input | Owning contract |
 | --- | --- | --- |
 | Configuration | Committed identity/metadata and shipped generic values | `project/instrukt/spec/domain/configuration` |
-| Publication release source | Read-only company-base inventory, index, schema/units and usage metadata | `project/instrukt/spec/domain/publication` |
+| Publication release source | Explicit compiler company-base inventory/index/schema/units/metadata for CI skill targets | `project/instrukt/spec/domain/publication` |
 | Docs | Ordinary source model and admitted selection with structured reference slots | `project/instrukt/spec/domain/docs` |
 | Publication | Entry-point-only operation and separate skill publication plan | `project/instrukt/spec/domain/publication` |
 | Company | Proposal admission using the ordinary source classification | `project/instrukt/spec/domain/company` |
@@ -31,9 +32,11 @@ domain spec; this design owns the crossings and their sequence
 ## Invariants
 
 The supplier relationship is source readiness followed by consumer activation.
-Release-source availability alone changes no live company consumer. All active
-company consumers use the same ordinary source model; each source, admission,
-state and output rule is owned once by its domain
+Release-source availability alone changes no live company consumer. Normal local
+outputs use only company-owned project knowledge; the CI skill operation alone
+consumes the explicit base/project composition. Consumers use the same ordinary
+source model without equating these source sets. Each source, admission, state
+and output rule is owned once by its domain
 (`sdlc/principle/domain-driven-design`).
 
 CI consumes the skill operation. Local generation, hooks and integration consume
@@ -46,8 +49,9 @@ the reviewed shared workflow, not the rendering library.
 
 ### Standalone output
 
-1. Publication captures the repository view and obtains configuration's committed
-   identity facts and release-value inputs.
+1. Publication captures admitted ordinary repository sources and configuration's
+   committed identity facts. The CI company-skill target additionally receives
+   the explicit compiler release value through its source contract.
 2. Publication selects the enabled body and supplies its ordinary source values
    to docs. Docs returns its admitted selection or findings.
 3. Publication consumes unit decisions, constructs the output's final prose map,
@@ -57,19 +61,15 @@ the reviewed shared workflow, not the rendering library.
 
 ### Company entrypoint and publication
 
-Repository generation supplies ordinary company project sources to publication's
-entrypoint operation. Local commits and workflow reproduction call that same
-operation against their own tree views. Home sync validates and publishes the
-company-owned project position through the normal owner-scoped transaction;
-ordinary docs discovery and reads consume that published position. Local
-company entrypoints also supply explicit company-source read addresses:
-publication captures the committed project and running release's base as ordinary
-source values, then docs discovers and reads them through its normal reader.
-This path reaches on-demand knowledge and prerequisite/full-prose reads before
-any home publication and without CI skill files. It creates no new source layer,
-publication claim or mutable source copy. The owning query and address contracts
-are `project/instrukt/spec/domain/docs` and
-`project/instrukt/spec/domain/publication`.
+Repository generation supplies company-owned ordinary project sources to
+publication's local entrypoint operation. Local commits and workflow reproduction
+call that operation against their own tree views. Home sync validates and
+publishes that project position through the ordinary owner-scoped transaction;
+normal discovery and reads use its existing published source contract.
+Local unit inspection and compression decisions consume the same project-only
+input. No company-base source or description enters these crossings.
+Normal inventory admission is supplied by its one source owner; consumers add
+no duplicate inclusion rule or alternative reader.
 
 ### Knowledge proposals
 

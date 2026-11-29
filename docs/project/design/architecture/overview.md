@@ -418,8 +418,9 @@ flowchart LR
 <!-- planned:domain-skill-publication -->
 ### Knowledge output composition
 
-Standalone skills and activated company entrypoints compose owner-supplied
-ordinary sources, release data and committed identity through
+CI standalone skills compose admitted ordinary sources and explicit release
+data; activated company entrypoints select only company-owned ordinary project
+knowledge. Both use committed identity and common generic framing through
 `project/instrukt/design/architecture/knowledge-publication`.
 CI skill publication is separate from local entrypoint rendering and home sync;
 candidate reproduction consumes only the entrypoint operation.
