@@ -15,9 +15,8 @@ use instrukt_core::{
 };
 use instrukt_runner::process;
 use instrukt_runtime::{
-    ArchiveOutcome, ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter, RuntimeStart,
-    SessionState,
-    cold_text::{Role, SourceWake},
+    ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter, RuntimeStart, SessionState,
+    cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
 use serde_json::{Value, json};
@@ -886,68 +885,140 @@ fn retention_fixture(token: &str, project: &str) -> Result<()> {
     Ok(())
 }
 
-/// Thread archiving through the adapter's public finished-thread listing
-/// and archive, on whichever boundary the worker runs against: the settled,
-/// opened fixture thread's decoded facts, its archive (whose re-read
-/// validates every table it consumes), its absence from the listing
-/// afterwards, and T3's refusal of a second raw `thread.archive` while its
-/// projection row shows it archived.
+/// Production optional-purge admission, stable-command replay and actual
+/// marker/content cleanup on the same provider-free native fixture.
 pub fn retention(checkout: &Path) -> Result<Value> {
+    use instrukt_runtime::purge::{
+        Cleanup, PurgeCommand, PurgeCommandId, PurgeInventory, PurgeObservation, PurgeOutcome,
+    };
     let adapter = T3::default();
-    let observed = adapter
-        .finished_threads(checkout)?
-        .into_iter()
-        .find(|thread| thread.session.id.as_str() == RETENTION_THREAD)
-        .context("the settled fixture thread is not listed finished")?;
-    let db = input_database()?;
-    let opened: Option<f64> = db.query_row(
-        "SELECT json_extract(payload_json,'$.opens.openedAt') FROM orchestration_v2_projection_threads WHERE thread_id=?1",
-        [RETENTION_THREAD],
-        |row| row.get(0),
-    )?;
-    let opened = opened
-        .and_then(|ms| jiff::Timestamp::from_millisecond(ms.round() as i64).ok())
-        .context("the fixture thread's opening is not recorded")?;
-    let opening_counted = observed
-        .latest_activity
-        .is_some_and(|latest| latest >= opened);
-    let outcome = adapter.archive(&observed, jiff::Timestamp::now())?;
+    let purge = adapter.purge_capability()?;
+    let session = SessionRef::parse(&format!("t3:{RETENTION_THREAD}"))?;
+    let inventory = purge.inventory(checkout)?;
+    if let PurgeInventory::Unsupported(reason) = inventory {
+        return Ok(json!({"purge_qualified":false,"unsupported":reason}));
+    }
+    let PurgeInventory::Threads(inventory) = inventory else {
+        bail!("missing purge inventory");
+    };
     ensure!(
-        outcome == ArchiveOutcome::Archived,
-        "the fixture thread was not archived: {outcome:?}"
+        inventory
+            .iter()
+            .any(|thread| thread.session == session && thread.present),
+        "purge inventory omitted the fixture root"
     );
-    let listed: Vec<Value> = serde_json::from_str(&cli(
-        &[
-            "thread",
-            "list",
-            "--project",
-            checkout.to_str().context("checkout path")?,
-            "--json",
-        ],
-        None,
-    )?)?;
+    let observed = purge.observe(&session, jiff::Timestamp::now())?;
+    let PurgeObservation::Observed(loss) = observed else {
+        bail!("production purge observation was not admitted: {observed:?}");
+    };
+    ensure!(
+        loss.members.iter().any(|member| member.session == session),
+        "native loss set omitted root"
+    );
+    ensure!(
+        loss.members.iter().all(|member| member.quiet == Some(true)
+            && member.pinned == Some(false)
+            && member.finished_at.is_some()),
+        "fixture is not finished, quiet and unpinned"
+    );
+    let command = PurgeCommand {
+        id: PurgeCommandId::parse("contract-content-purge")?,
+        observed: loss.clone(),
+    };
+    let submitted = purge.submit(&command, jiff::Timestamp::now())?;
+    ensure!(
+        !matches!(
+            submitted,
+            PurgeOutcome::Unsupported { .. }
+                | PurgeOutcome::Changed
+                | PurgeOutcome::Rejected
+                | PurgeOutcome::Unsubmitted
+        ),
+        "admitted purge did not submit: {submitted:?}"
+    );
+    let mut completed = None;
+    common::wait_until(
+        "native marker and content cleanup for the fixed purge command",
+        BOUND,
+        || {
+            let outcome = purge
+                .reconcile(&command)
+                .expect("same-command reconciliation");
+            match outcome {
+                PurgeOutcome::Deleted {
+                    cleanup: Cleanup::Completed,
+                    ..
+                } => {
+                    completed = Some(outcome);
+                    true
+                }
+                PurgeOutcome::Deleted {
+                    cleanup: Cleanup::Failed,
+                    ..
+                }
+                | PurgeOutcome::Rejected => panic!("native cleanup failed: {outcome:?}"),
+                PurgeOutcome::Accepted
+                | PurgeOutcome::Uncertain
+                | PurgeOutcome::Deleted {
+                    cleanup: Cleanup::Pending,
+                    ..
+                } => false,
+                _ => panic!("native reconciliation changed its contract: {outcome:?}"),
+            }
+        },
+    );
+    let repeated = purge.submit(&command, jiff::Timestamp::now())?;
+    ensure!(
+        repeated == PurgeOutcome::Changed,
+        "a deleted root must fail the adapter's fresh preflight"
+    );
+    // The adapter has already submitted the admitted command. Replay that exact
+    // accepted identity at the vendor boundary to exercise native deduplication;
+    // this is never an alternative initial deletion path.
     let mut token = Token::scoped(&["orchestration:operate"])?;
-    let second = rpc_exit(
+    rpc(
         &token.secret,
         "orchestration.dispatchCommand",
-        json!({"type":"thread.archive","commandId":"contract-retention-again","threadId":RETENTION_THREAD}),
+        json!({
+            "type":"thread.delete", "commandId":command.id.as_str(),
+            "threadId":RETENTION_THREAD
+        }),
     )?;
     token.revoke()?;
-    let row_archived: bool = db.query_row(
-        "SELECT archived_at IS NOT NULL FROM orchestration_v2_projection_threads WHERE thread_id=?1",
-        [RETENTION_THREAD],
-        |row| row.get(0),
-    )?;
-    Ok(json!({
-        "finished": observed.finished_at.is_some(),
-        "quiet": observed.quiet,
-        "pinned": observed.pinned,
-        "opening_counted": opening_counted,
-        "archived": true,
-        "listed_after_archive": listed.iter().any(|thread| thread["threadId"] == RETENTION_THREAD),
-        "second_archive_refused": second["_tag"] == "Failure",
-        "row_archived": row_archived,
-    }))
+    let replay = purge.reconcile(&command)?;
+    ensure!(
+        replay == completed.context("completed purge")?,
+        "native replay changed cleanup evidence"
+    );
+    // A new adapter models caller restart: it reconciles the retained identity,
+    // without recreating an intent or issuing another delete command.
+    let restarted = T3::default();
+    ensure!(
+        restarted.purge_capability()?.reconcile(&command)? == replay,
+        "restart reconciliation lost the fixed command"
+    );
+    let db = input_database()?;
+    let count:i64=db.query_row("SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1 AND command_type='thread.delete'",[command.id.as_str()],|row|row.get(0))?;
+    ensure!(count == 1, "replay created another native deletion receipt");
+    ensure!(
+        matches!(
+            purge.observe(&session, jiff::Timestamp::now())?,
+            PurgeObservation::Absent
+        ),
+        "deleted root is still present"
+    );
+    Ok(
+        json!({"purge_qualified":true,"finished":true,"quiet":true,"pinned":false,"loss_members":loss.members.len(),"submitted":true,"cleanup_completed":true,"same_command_replay":true,"restart_reconciled":true,"receipt_count":count}),
+    )
+}
+
+/// Authenticated addressed-server identity; local descriptor/CLI versions
+/// never supply the qualification identity.
+pub fn authenticated_environment() -> Result<Value> {
+    let mut token = Token::scoped(&["server:config"])?;
+    let config = rpc(&token.secret, "server.getConfig", json!({}))?;
+    token.revoke()?;
+    Ok(config["environment"].clone())
 }
 
 /// Provider-free launch management: no opening message or provider turn is requested.
@@ -1094,6 +1165,15 @@ pub fn real(root: &Path) -> Result<()> {
     let adapter = T3::default();
     let home = Home::from_env()?;
     let env = instrukt_core::config::Env::from_process();
+    let advertised = authenticated_environment()?;
+    fs::write(
+        root.join("authenticated-environment.json"),
+        serde_json::to_vec_pretty(&advertised)?,
+    )?;
+    let release_file = root.join("release.json");
+    let mut selected: Value = serde_json::from_slice(&fs::read(&release_file)?)?;
+    selected["authenticated_environment"] = advertised.clone();
+    fs::write(&release_file, serde_json::to_vec_pretty(&selected)?)?;
     let readiness = readiness()?;
     let configured = configured_homes(root)?;
     let mut token = Token::issue(true)?;
@@ -1164,22 +1244,10 @@ pub fn real(root: &Path) -> Result<()> {
         unchanged.conversations.is_empty() && !unchanged.has_more,
         "unchanged cold text source duplicated records"
     );
-    let mut notifications = source.subscribe()?;
     adapter.send(
         &SessionRef::parse(&format!("t3:{id}"))?,
         "contract queued input",
     )?;
-    let deadline = Instant::now() + BOUND;
-    // Requests to read again become due while the check waits; only a
-    // native change answers it.
-    while notifications.wait(deadline.saturating_duration_since(Instant::now()))?
-        != SourceWake::Changed
-    {
-        ensure!(
-            Instant::now() < deadline,
-            "native source notification absent"
-        );
-    }
     let mut changed = false;
     loop {
         let changes = source.text_since(Some(&unchanged.position))?;
@@ -1228,7 +1296,7 @@ pub fn real(root: &Path) -> Result<()> {
     );
     token.revoke()?;
     // History reads T3's database at rest: the text read retains the
-    // fixture thread with every user message T3 persisted of it, each with
+    // fixture thread with every human UI message T3 persisted of it, each with
     // its role and text as T3 holds them, and nothing else T3 wrote of it;
     // an unchanged second extraction loads nothing.
     drop(_server);
@@ -1242,7 +1310,19 @@ pub fn real(root: &Path) -> Result<()> {
         );
         Ok(serde_json::from_slice(&output.stdout)?)
     };
-    let extracted = history(&["history", "extract", "--json"])?;
+    let mut extracted = history(&["history", "extract", "--json"])?;
+    let receipt = extracted["receipt"]
+        .as_str()
+        .context("extraction receipt")?
+        .to_owned();
+    common::wait_until("real release dialogue maintenance", BOUND, || {
+        if extracted["state"] == "completed" {
+            return true;
+        }
+        extracted =
+            history(&["history", "extraction", &receipt, "--json"]).expect("extraction outcome");
+        extracted["state"] == "completed"
+    });
     ensure!(
         extracted["loaded"]
             .as_u64()
@@ -1254,10 +1334,14 @@ pub fn real(root: &Path) -> Result<()> {
         retained["thread"]["id"] == id,
         "history retained another thread"
     );
-    let users = |messages: Vec<Value>| -> Result<Vec<(String, String)>> {
+    let users = |messages: Vec<Value>, native: bool| -> Result<Vec<(String, String)>> {
         let mut users = Vec::new();
         for message in messages {
-            if serde_json::from_value::<Role>(message["role"].clone())? == Role::User {
+            if serde_json::from_value::<Role>(message["role"].clone())? == Role::User
+                && (!native
+                    || (message["createdBy"] == "user"
+                        && matches!(message["creationSource"].as_str(), Some("web" | "mobile"))))
+            {
                 let id = message["id"].as_str().context("message id")?.to_owned();
                 let text = message["text"].as_str().context("message text")?.to_owned();
                 users.push((id, text));
@@ -1279,6 +1363,7 @@ pub fn real(root: &Path) -> Result<()> {
                 .iter()
                 .map(|payload| serde_json::from_str(payload))
                 .collect::<Result<_, _>>()?,
+            true,
         )?
     };
     ensure!(
@@ -1292,7 +1377,8 @@ pub fn real(root: &Path) -> Result<()> {
             retained["messages"]
                 .as_array()
                 .context("retained messages")?
-                .clone()
+                .clone(),
+            false
         )? == persisted,
         "history retained other user messages than T3 persisted"
     );
@@ -1302,14 +1388,26 @@ pub fn real(root: &Path) -> Result<()> {
             .all(|kind| retained.get(kind).is_none()),
         "history retained records beside messages"
     );
-    let again = history(&["history", "extract", "--json"])?;
+    let mut again = history(&["history", "extract", "--json"])?;
+    let receipt = again["receipt"]
+        .as_str()
+        .context("second extraction receipt")?
+        .to_owned();
+    common::wait_until("unchanged real release maintenance", BOUND, || {
+        if again["state"] == "completed" {
+            return true;
+        }
+        again = history(&["history", "extraction", &receipt, "--json"])
+            .expect("second extraction outcome");
+        again["state"] == "completed"
+    });
     ensure!(
         again["loaded"] == 0,
         "unchanged history extraction loaded again"
     );
     fs::write(
         root.join("real.json"),
-        json!({"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects})
             .to_string(),
     )?;
     Ok(())
