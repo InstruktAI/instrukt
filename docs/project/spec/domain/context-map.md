@@ -219,6 +219,18 @@ Home backup adds these crossings; its contract is
 | configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
+Per-position compression scope, domain-baseline unit rendering, and the offline
+runtime entrypoint budget check add these crossings; their contracts are
+`project/instrukt/spec/feature/publication/compressed-units` and
+`project/instrukt/spec/feature/docs/position-index`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| publication → docs | Published language | Ordered compression-scope vocabulary and default owned by publication, hosted as the optional `compression` key on each documentation position's `index.yaml` and validated by docs (`project/instrukt/spec/domain/publication`, `project/instrukt/spec/domain/docs`) |
+| publication → docs | Customer / Supplier | Home-side domain-read compressed-unit resolution (owning-position in-scope enforcement, symlink-confined unit read, digest and content checks, unit framing, legend, and structured non-fatal home unit findings) consumed by `instrukt docs get --domain <x>` (`project/instrukt/spec/domain/publication`) |
+| docs → publication | Customer / Supplier | Compressed-unit body rendering and offline evaluation consumed by publication (`project/instrukt/spec/domain/docs`) |
+| configuration → publication | Customer / Supplier | Offline project-layer configuration view consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
+
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator
@@ -252,13 +264,16 @@ formats, for the company plugin it renders into a company's repository
 ### Company-base release source
 
 The docs-to-publication source contract also carries the ordinary source
-values used by the company-base release interface. Publication supplies its
+values used by the company-base release interface for CI company-skill
+publication. Publication supplies its
 authored base inventory to distribution's release build, which compiles it
 into the binary. This is a build-data relationship, not a runtime service or
 module dependency (`project/instrukt/spec/domain/publication`,
 `project/instrukt/spec/domain/distribution`). Runtime composition remains a
 publication-consumer responsibility under
 `project/instrukt/design/architecture/overview`.
+Publication owns the company-only source admission boundary; the docs source
+model and validation do not add the base to ordinary publication or baselines.
 Configuration supplies the prepared new-home overview through this same
 release-data boundary (`project/instrukt/spec/domain/configuration`);
 repository consumes it only through the generation activation contract.

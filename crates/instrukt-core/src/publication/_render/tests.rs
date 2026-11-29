@@ -213,6 +213,11 @@ fn foreign_holding_recorded(
     let position = home.docs_dir().join("general");
     std::fs::create_dir_all(position.join("policy")).unwrap();
     std::fs::write(position.join("policy/care.md"), published).unwrap();
+    std::fs::write(
+        position.join(INDEX_FILE),
+        "expanded: [general/policy/care]\n",
+    )
+    .unwrap();
     if link_units {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir_all(elsewhere.join("policy")).unwrap();
@@ -235,6 +240,7 @@ fn foreign_holding_recorded(
         ))
         .unwrap();
     let source = Published {
+        home_units: HomeUnitResolver::new(&home, &index),
         home: &home,
         project: &project,
         tree: &tree,
