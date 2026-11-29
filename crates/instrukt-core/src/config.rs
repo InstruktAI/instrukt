@@ -181,7 +181,7 @@ pub fn company_homes(home: &Home) -> Result<Vec<CompanyHome>, ConfigError> {
 /// The folders below `~/.instrukt/companies/` whose name is a valid company
 /// name, sorted, each with why it cannot be inspected; nothing in them is
 /// read.
-pub(crate) fn company_folders(
+pub fn company_folders(
     home: &Home,
 ) -> Result<Vec<(ProjectSlug, Option<ConfigError>)>, ConfigError> {
     let dir = home.companies_dir();

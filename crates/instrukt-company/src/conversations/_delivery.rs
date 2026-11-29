@@ -15,6 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use std::path::PathBuf;
 
 use super::_availability::{retire_notices, unavailable};
+use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::framed;
 use super::_intake::{context_exclusions, conversation_title};
 use super::_store::{
@@ -720,16 +721,12 @@ pub(super) fn send(
         .ok_or_else(|| ConversationError::Refused("the message has no delivery boundary".into()))?;
     let boundary = envelopes::delivery_boundary(&[&content])?;
     let content = content.replace(old_boundary, &boundary);
-    use sha2::{Digest, Sha256};
-    let id = format!(
-        "instrukt-company-{}",
-        hex::encode(Sha256::digest(serde_json::to_vec(&(
-            &c.semantic_key,
-            &next.conversation,
-            &next.message,
-            &boundary
-        ))?))
-    );
+    let id = addressed_input_id(
+        &c.semantic_key,
+        &next.conversation,
+        &next.message,
+        &boundary,
+    )?;
     let recorded = state.write::<_, StateError>(|tx| {
         tx.execute(
             "UPDATE conversation_messages SET attempted_at=?5,content=?6,boundary=?7,dispatch_command_id=?9

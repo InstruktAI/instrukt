@@ -605,7 +605,7 @@ pub trait OpenWorkSessions: Send + Sync {
     /// The native sessions work associates with `project`'s todos that have
     /// not reached a terminal outcome, delivered or withdrawn: every session
     /// their bindings hold, whatever the state of each role attempt, and
-    /// each one's execution-claim session. Answered from the local record,
+    /// each one's execution-claim and recorded creator session. Answered from the local record,
     /// with no provider call and no write; none when there is no record.
     fn open_work_sessions(
         &self,
@@ -946,11 +946,89 @@ pub enum CompanyRelayPass {
     Retry,
 }
 
-/// The company as the runner hosts it: its connections, the conversation
-/// work the relay serves beside links, and its section of the inspection
-/// report. The runner names no company type; the CLI wires the
-/// implementation.
+/// The environment whose cold dialogue a company owner can classify.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryScope {
+    Operator,
+    Company(instrukt_core::ids::ProjectSlug),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct MembershipRevision(String);
+
+impl MembershipRevision {
+    pub fn new(reference: String) -> Self {
+        Self(reference)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Membership {
+    Confirmed,
+    NotMember,
+    Unavailable,
+}
+
+pub trait ColdMembership: Send + Sync {
+    fn home(&self) -> &std::path::Path;
+    fn scope(&self) -> &HistoryScope;
+    fn revision(&self) -> &MembershipRevision;
+    fn session(&self, session: &instrukt_core::ids::SessionRef) -> Membership;
+    fn input(
+        &self,
+        session: &instrukt_core::ids::SessionRef,
+        input: Option<&instrukt_core::ids::InputId>,
+        run: Option<&instrukt_core::ids::RunId>,
+    ) -> Membership;
+    fn input_text<'a>(
+        &self,
+        session: &instrukt_core::ids::SessionRef,
+        input: Option<&instrukt_core::ids::InputId>,
+        run: Option<&instrukt_core::ids::RunId>,
+        source_text: &'a str,
+    ) -> Option<&'a str>;
+}
+
+#[derive(Debug, Clone)]
+pub struct HostedHistoryHome {
+    pub company: instrukt_core::ids::ProjectSlug,
+    pub target: HostedHistoryTarget,
+}
+
+#[derive(Debug, Clone)]
+pub enum HostedHistoryTarget {
+    Available(instrukt_core::home::Home),
+    Unavailable(String),
+}
+
+/// Company-owned observations and work, composed by the CLI.
 pub trait CompanyPorts: Send + Sync {
+    fn history_scope(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<HistoryScope, CompanyError> {
+        Err(CompanyError("company history scope is unavailable".into()))
+    }
+    fn cold_membership(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Arc<dyn ColdMembership>, CompanyError> {
+        Err(CompanyError(
+            "company history membership is unavailable".into(),
+        ))
+    }
+
+    fn hosted_history_homes(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Vec<HostedHistoryHome>, CompanyError> {
+        Err(CompanyError(
+            "hosted company history catalog is unavailable".into(),
+        ))
+    }
     /// Retires old offline coverage when the runner starts, even with no
     /// admitted connectors.
     fn maintain_read_back(
