@@ -26,10 +26,12 @@ checkout and grounding the answer in the revision read
    preserve it (`general/principle/trust-and-guardrails`).
 2. **Use plain git.** Clone into that location when absent. For an existing
    checkout, inspect its status and remotes. Preserve local changes and report
-   them before updating. For a clean checkout, record HEAD, use
-   `git fetch --all --prune` and `git pull --ff-only`, and record the resulting
-   HEAD. When HEAD is detached, select the upstream default branch before
-   pulling; preserve a revision the research explicitly needs.
+   them before updating. For a clean checkout, record HEAD, refresh upstream
+   references with `git fetch`, update by fast-forward only with `git pull`,
+   and record the resulting HEAD. Read the current command contracts for option
+   syntax (`general/policy/command-contract-read`). When HEAD is detached,
+   select the upstream default branch before pulling; preserve a revision the
+   research explicitly needs.
 3. **Read the source directly.** Use native file and search tools against
    README, documentation, examples and the implementation relevant to the
    question. Record source paths and the revision supporting the answer
