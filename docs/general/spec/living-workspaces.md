@@ -1,6 +1,5 @@
 ---
 description: Route durable evolving work to scoped living workspaces, native working notes to the agent's environment, and workflow deliverables to their canonical store.
-delivered_by: [project-third-party-and-global-research]
 ---
 
 # Living Workspaces — Spec

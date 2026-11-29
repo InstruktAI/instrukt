@@ -1,6 +1,5 @@
 ---
 description: Living non-contract workspaces under `~/.instrukt/workspaces/{global,project/<slug>}/<name>/` managed through `instrukt workspace init|update|show|list|rm|restore` with CLI-owned per-folder `.meta.yaml` envelopes, explicit non-mixing scopes, reversible soft removal, and native prose editing.
-delivered_by: [project-third-party-and-global-research]
 ---
 
 # Living Workspaces — Spec

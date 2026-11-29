@@ -1,6 +1,5 @@
 ---
 description: The workspace bounded context — scoped living-workspace envelopes, typed atomic metadata, confined storage and recoverable removal.
-delivered_by: [project-third-party-and-global-research]
 ---
 
 # Workspace — Spec

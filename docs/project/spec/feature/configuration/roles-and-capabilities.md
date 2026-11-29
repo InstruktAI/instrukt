@@ -169,7 +169,6 @@ every `instrukt backup` command whatever its class, naming the operator's door,
 and nothing runs (`project/instrukt/spec/feature/runner/home-backup`,
 `sdlc/policy/security-awareness`).
 
-<!-- planned:project-third-party-and-global-research -->
 `instrukt workspace` belongs to the Workspaces family
 (`project/instrukt/spec/feature/workspace/living-workspaces`):
 `instrukt workspace list` and `instrukt workspace show` are `workspace-read`,
@@ -187,7 +186,6 @@ refused every `instrukt workspace` command whatever its class, naming the
 operator's door, and nothing runs
 (`project/instrukt/spec/feature/configuration/company-homes`,
 `sdlc/policy/security-awareness`).
-<!-- /planned:project-third-party-and-global-research -->
 
 ### Caller and object resolution
 
