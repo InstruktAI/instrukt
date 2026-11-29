@@ -63,10 +63,24 @@ not the capture-free category.
 The pre-deletion boundary composes with periodic extraction of compact
 behavioral facts before the source content disappears. Retention exposes that
 boundary; the extraction owner decides which facts are retained and whether
-their extraction is complete. This handoff is distinct from history's durable
-dialogue capture. It does not copy agent-to-agent communication, raw tool
+their extraction is complete. Only that owner's durable completion matching
+the exact home, source incarnation, full native loss set and execution
+revisions releases deletion. Changed revisions require a new matching answer.
+An absent implementation or store, absent wiring, disabled or unsupported
+extraction, pending or failed extraction, and unavailable or nonmatching
+completion all defer deletion with their cause. Completion with no facts
+still requires the extraction owner to have examined the matching revision;
+absence is not empty successful extraction.
+
+This handoff applies to dialogue and background-only threads independently
+of history's durable dialogue capture. Retention queries completion read-only;
+it neither starts extraction work nor opens the activity stores. It does not
+copy agent-to-agent communication, raw tool
 payloads or behavioral facts into cold conversation history, and retention
-implements no activity collector or evaluation report.
+implements no activity collector or evaluation report. Completion-query
+ownership and the independently supplied extractor are
+`project/instrukt/spec/domain/runner`, Behavioral-extraction handoff. An
+unavailable extractor is a runtime deferral, not a reverse work prerequisite.
 
 ### Protected threads
 
