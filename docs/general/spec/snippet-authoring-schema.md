@@ -98,7 +98,16 @@ absent from the global file and found only through `instrukt docs index`.
 What each rendering carries — the global agent files, `instrukt docs get
 --domain <x>`, the project's root `AGENTS.md` — is owned by
 `general/policy/agent-artifact-governance`.
+<!-- planned:domain-skill-publication -->
+### Company source position
 
+Company-owned knowledge uses the ordinary project taxonomy, identities, index
+and optional schema. The release-base composition and local source-reading
+forms follow `project/instrukt/spec/domain/docs` and
+`project/instrukt/spec/feature/publication/agent-entrypoints`. This creates no
+company-only snippet/index grammar. The domain-only skill field remains the
+owning position-index contract; company inclusion is publication's decision.
+<!-- /planned:domain-skill-publication -->
 ### `schema.yaml` and section shape
 
 The seven types, their required and optional sections, and the generic rules

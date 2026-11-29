@@ -550,7 +550,14 @@ or number. Its UTF-8 percent-encoded value qualifies the source's ordinary
 produce a client error with no relay. Other names remain occurrences. Ingress
 records `inbound_delivery: state` as producer metadata independently of payload
 text. Pending-state replacement is owned by procedure-event-delivery.
+<!-- planned:domain-skill-publication -->
+### Static skill values
 
+The runtime-action vocabulary remains owned here. The shipped generic skill
+value set covers that vocabulary; its isolated resolver and missing-key
+behavior are `project/instrukt/spec/feature/configuration/interpolation`.
+It creates no user configuration key, layer or runtime-selection fallback.
+<!-- /planned:domain-skill-publication -->
 ## Use cases
 
 ### UC-CL1: A developer overrides a machine default for one project

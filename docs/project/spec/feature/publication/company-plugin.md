@@ -4,7 +4,7 @@ description: Company plugin — a company's repository carries the company's kno
 # Company Plugin — Spec
 
 ## What it is
-
+<!-- planned-change:domain-skill-publication -->
 A person or an agent that works for a company through Claude without a
 checkout of the company's repository receives the company's knowledge as a
 Claude plugin. The repository that is the company's home
@@ -17,9 +17,16 @@ listed document by its path in the checkout, the plugin carries every
 document it names, since it is installed without the repository. The plugin
 is rendered when a caller asks for it, and its version is raised exactly when
 its rendering changes.
-
+<!-- change:domain-skill-publication -->
+A company offers its knowledge to people and agents through one skill in its
+repository's root catalog. Selection, declared-body assembly and CI-only
+publication follow `project/instrukt/spec/feature/publication/domain-plugin`.
+This spec owns the company release source and the shared catalog/version
+contract. The company source is consumed when the ordinary company model is
+activated, rather than replacing instructions before consumers are ready.
+<!-- /planned-change:domain-skill-publication -->
 ## Canonical fields
-
+<!-- planned-change:domain-skill-publication -->
 ### What the plugin holds
 
 The company's skill is the folder `skills/<key>/` at the repository's root,
@@ -100,7 +107,23 @@ naming the document and what is wrong:
   one is a finding naming both.
 
 With a finding, no file is written or removed.
+<!-- change:domain-skill-publication -->
+### Company output
 
+The unified operation consumes the authored company base and committed company
+identity described by this spec, together with the company's ordinary project
+selection. The shared output and reference-boundary contract is
+`project/instrukt/spec/feature/publication/domain-plugin`. No flat company
+index, inline-reference scanner, visibility admission branch or fixed company
+passage supplies a competing source model. Source-format findings leave the
+previous skill and catalog intact.
+
+Company-specific display wording comes from the release source's typed authored
+metadata. Substitution and vendor-format admission belong to publication's
+adapter. The source contract above remains source-owned; final composition,
+source-qualified destinations and authored generic framing belong to the
+unified consumer.
+<!-- /planned-change:domain-skill-publication -->
 ### The version
 
 - The manifest's version is three numbers. In a repository whose catalog
@@ -118,7 +141,7 @@ With a finding, no file is written or removed.
   such a manifest of three numbers, is a finding naming it.
 - A file git ignores is no part of what `skills/<key>/` holds: it is neither
   compared nor removed.
-
+<!-- planned-change:domain-skill-publication -->
 ### What the rendering is a function of
 
 The plugin and its catalog entry are a function of the repository's index,
@@ -140,7 +163,16 @@ format. A repository without a company identity has configuration's finding,
 and a rendering, a check and a validation refuse with it and write nothing,
 as a missing prerequisite is refused where it enters
 (`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- change:domain-skill-publication -->
+### Rendering inputs
 
+The unified operation captures repository sources and existing output/catalog
+state together with the rendering release's authored assets, under
+`project/instrukt/spec/feature/publication/domain-plugin`. Company identity
+comes from the committed project layer through configuration. A home, ambient
+publication, local settings or source checkout of instrukt supplies no base or
+identity fallback.
+<!-- /planned-change:domain-skill-publication -->
 ### The catalog entry
 
 `.claude-plugin/marketplace.json` at the repository's root is the
@@ -167,7 +199,7 @@ nothing else in it:
 - A repository without a catalog receives one named by the company's key,
   with the company as its owner, listing the company's plugin alone. A
   catalog that cannot be read as one is a finding, and is left as it is.
-
+<!-- planned-change:domain-skill-publication -->
 ### Rendering, checking and validating
 
 A caller asks for one of three things in a company's repository:
@@ -200,9 +232,19 @@ material, its entrypoints and this plugin, as one operation, and with
 `--check` checks it as a check does
 (`project/instrukt/spec/domain/publication`). A commit on a branch carries the
 plugin its base held.
+<!-- change:domain-skill-publication -->
+### Rendering, checking and validating
 
+The hidden CI operation exposes the render/check/validate modes of
+`project/instrukt/spec/domain/publication`. Render compares all selected bodies
+before applying one repository plan; check and validate write nothing.
+Local generation, hooks and integration render entrypoints only. The public
+company plugin command and `docs render --plugin` are retired. Catalog/version
+semantics above remain the shared owner contract; the renderer stages and
+commits nothing.
+<!-- /planned-change:domain-skill-publication -->
 ## Use cases
-
+<!-- planned-change:domain-skill-publication -->
 ### UC-CP1: An operator gives people who work with Claude the company's own knowledge
 
 ```gherkin
@@ -216,7 +258,22 @@ And the catalog lists the company's plugin with that skill, with every other ent
 But when a document refers to something outside the company's own documents
 Then the rendering reports the document and the reference, and no file is changed
 ```
+<!-- change:domain-skill-publication -->
+### UC-CP1: An operator gives people who work with Claude the company's own knowledge
 
+```gherkin
+Given an operator keeps a company's knowledge as ordinary project snippets in the company's repository, with an index that selects some in full and lists others
+And the repository holds a plugin catalog that lists other plugins
+When the operator has the company's plugin rendered
+Then the repository holds the company's skill at its root, carrying the authored company base and selected company knowledge
+And the skill carries each listed document as a file of its own, named in its main file with its description
+And nothing the skill names lies outside it
+And the catalog lists the company's plugin with that skill, with every other entry as it was
+But when a document refers to something outside its declared company body
+Then the rendering reports the document and the reference, and no file is changed
+```
+<!-- /planned-change:domain-skill-publication -->
+<!-- planned-change:domain-skill-publication -->
 ### UC-CP2: An operator publishes a new version of the company's plugin exactly when its knowledge changed
 
 ```gherkin
@@ -227,7 +284,19 @@ When the operator changes a document and has the plugin rendered
 Then the plugin holds the change and its version is one step higher
 And rendering it once more changes nothing
 ```
+<!-- change:domain-skill-publication -->
+### UC-CP2: An operator publishes a new version of the company's plugin exactly when its knowledge changed
 
+```gherkin
+Given a company's repository holds the plugin rendered from its documents
+When the operator has the plugin rendered again and no document changed
+Then no file is changed and the plugin's version is as it was
+When the operator changes a document and has the plugin rendered
+Then the plugin holds the change and its version is one step higher
+And rendering it once more changes nothing
+```
+<!-- /planned-change:domain-skill-publication -->
+<!-- planned-change:domain-skill-publication -->
 ### UC-CP3: An operator learns before a change merges whether the company's knowledge still renders
 
 ```gherkin
@@ -239,7 +308,20 @@ And no file is changed
 But when the change makes a public document depend on an internal one
 Then the validation fails naming both documents, and no file is changed
 ```
+<!-- change:domain-skill-publication -->
+### UC-CP3: An operator learns before a change merges whether the company's knowledge still renders
 
+```gherkin
+Given a company's repository whose plugin was rendered from the documents its default branch holds
+And a branch that changes a document without rendering the plugin
+When the operator has the branch's documents validated
+Then the validation passes although the branch's plugin is behind its documents
+And no file is changed
+But when the change names a missing declared prerequisite
+Then the validation fails naming the source and prerequisite, and no file is changed
+```
+<!-- /planned-change:domain-skill-publication -->
+<!-- planned-change:domain-skill-publication -->
 ### UC-CP4: An operator learns whether the plugin the repository holds still matches its documents
 
 ```gherkin
@@ -250,7 +332,19 @@ When a document changes and the operator has the plugin checked again
 Then the check fails naming each file of the plugin that is behind the documents
 And no file is changed
 ```
+<!-- change:domain-skill-publication -->
+### UC-CP4: An operator learns whether the plugin the repository holds still matches its documents
 
+```gherkin
+Given a company's repository holds the plugin rendered from its documents
+When the operator has the plugin checked
+Then the check passes and no file is changed
+When a document changes and the operator has the plugin checked again
+Then the check fails naming each file of the plugin that is behind the documents
+And no file is changed
+```
+<!-- /planned-change:domain-skill-publication -->
+<!-- planned-change:domain-skill-publication -->
 ## Known caveats
 
 - One plugin is rendered, and it holds every document: a document's
@@ -284,7 +378,16 @@ And no file is changed
 - Whether Claude accepts a plugin under the company's key is Claude's (See
   Also): the key is held to the grammar of a company's key and to nothing
   else.
+<!-- change:domain-skill-publication -->
+## Known caveats
 
+The catalog serves the last successful CI publication until the compatible
+released shared workflow runs again. A rendering release can change output
+without an authored knowledge change, so the existing content comparison still
+determines the patch version. Client installation/update behavior remains the
+vendor's. External company-source and workflow adoption follow the upgrade
+sequence; this renderer performs no semantic corpus conversion.
+<!-- /planned-change:domain-skill-publication -->
 ## See Also
 
 - [project/instrukt/spec/feature/publication/agent-entrypoints](agent-entrypoints.md) — the company index, the company's documents, their findings and the company passage.

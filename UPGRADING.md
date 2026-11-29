@@ -1,7 +1,38 @@
 # Upgrading instrukt
 
 ## 0.1.0
+<!-- planned:domain-skill-publication -->
+### Unified company and domain skill publication
 
+This section applies when the delivering release activates the ordinary
+company model. Prepare a target's conversion through its own reviewed branch;
+keep its committed entrypoint, skills, catalog and previous publication until
+its ordinary sources validate. There is no automatic semantic converter.
+
+1. Pin a released instrukt containing the source and consumer capability and a
+   compatible released `InstruktAI/workflows` publisher. The source prerequisite
+   alone does not switch live company consumers. These are per-target adoption
+   steps, not a condition that every company migrate before this release ships.
+2. Convert that company's authored knowledge to ordinary project snippets,
+   index and optional schema, with its committed company identity. Keep shared
+   base instructions in the rendering release and preserve settings/secrets.
+   Review this semantic conversion in the owning company repository.
+3. Validate ordinary sources and check the root entrypoint with that pinned
+   binary before replacing output. Generated local addresses use the release
+   base expectation; a mismatched binary refuses rather than selecting a
+   substitute. No home publication or CI skill files are needed for the
+   explicit source read.
+4. Replace former local/integrator plugin calls with entrypoint rendering and
+   checking. Adopt the released shared CI publisher for skill/catalog output;
+   configure its App and ruleset under the bounded exception in
+   `general/policy/commits`, including generated-path confinement and withdrawn
+   check/review coverage for its mechanical commits. Check the target's actual
+   Actions result and generated output after integration/publication.
+
+The shared-workflows and ERPNext cutovers are separately owned repository work.
+Do not perform them through this instrukt change or treat the previous flat
+company migration section as a taxonomy conversion recipe.
+<!-- /planned:domain-skill-publication -->
 ### Ephemeral project working directories move under `.instrukt/`
 
 All instrukt-owned ephemeral project working directories now live under the

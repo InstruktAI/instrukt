@@ -457,7 +457,6 @@ An interrupted scan resumes its saved window and provider page before
 covering the interval since that window began. Scan failures and older
 missed messages are visible to the operator without posting a diagnostic in
 the conversation.
-
 <!-- planned:domain-skill-publication -->
 ### Company knowledge source-format admission
 
@@ -477,7 +476,6 @@ Independent review and integration remain the existing proposal route
 (`project/instrukt/spec/feature/runner/pull-request-review`), rather than a new
 path-based permission policy.
 <!-- /planned:domain-skill-publication -->
-
 ## Use cases
 
 ### UC-CV1: Ask a company's agent where the team talks and be answered there
@@ -703,7 +701,7 @@ When the active conversation session runs instrukt company reply for an admitted
 Then the command outputs only the queued reply summary without the reply text
 And the connector posts the explicit reply to that conversation through the durable answer outbox exactly as the agent wrote it, without searching for or replacing any secret value
 ```
-
+<!-- planned-change:domain-skill-publication -->
 ### UC-CV25: Change the company's knowledge by asking its agent
 
 ```gherkin
@@ -715,7 +713,19 @@ Then that change is not admitted and waits for a person
 But when the administrator's change also touches a file outside the company's knowledge
 Then that change is not admitted and waits for a person
 ```
+<!-- change:domain-skill-publication -->
+### UC-CV25: Change the company's knowledge by asking its agent
 
+```gherkin
+Given a workspace administrator asks the company's agent to change the company's knowledge
+When the agent commits the change to the company's documents in the company's repository
+Then the change is admitted to reach review and integration with no person moving it
+But when a member who is not an administrator asks for the change
+Then that change is not admitted and waits for a person
+But when the administrator's change also touches a file outside the company's knowledge
+Then that change is not admitted and waits for a person
+```
+<!-- /planned-change:domain-skill-publication -->
 ## Known caveats
 
 - An old unmatched-input finding from an automatically adopted source cannot

@@ -288,7 +288,16 @@ conversation sessions; none of the three is an undeclared-procedure finding. Con
 inspection shows the effective class, expanded grants, selection and App
 reference without secrets. Procedure names remain open: an unconfigured
 declared role uses `default` rather than being rejected as an unknown role.
+<!-- planned:domain-skill-publication -->
+### Publication and company-source commands
 
+Explicit company-source get/index use the existing docs-read action and object
+checks; their read-only startup is not an exemption from authorization. Hidden
+skill plumbing uses the existing repository-local docs-write action in every mode.
+Hiding help grants nothing. Neither operation changes role grants, company
+speaker admission, assignment scope or source ownership
+(`project/instrukt/spec/domain/configuration`).
+<!-- /planned:domain-skill-publication -->
 ## Use cases
 
 ### UC-RCAP1: Delegate focused work with an inspectable command scope
