@@ -200,13 +200,13 @@ impl Renderer<'_> {
 
 /// One rendering of a repository's selections, through one [`Source`]:
 /// selection, closure and headings, whatever the source.
-struct Rendering<'r> {
-    source: &'r dyn Source,
+pub(super) struct Rendering<'r> {
+    pub(super) source: &'r dyn Source,
     /// The project whose own snippets the root `AGENTS.md` lists.
-    project: Option<&'r ProjectSlug>,
+    pub(super) project: Option<&'r ProjectSlug>,
     /// The entries listing lines, triggers and configured
     /// responsibilities are read from.
-    index: &'r GlobalIndex,
+    pub(super) index: &'r GlobalIndex,
 }
 
 impl Rendering<'_> {
@@ -216,7 +216,7 @@ impl Rendering<'_> {
     /// The global file of `cli`, with the references it keeps for an agent
     /// program to resolve: a global file is written as rendered and each
     /// such reference is a finding of the sync, never a refusal.
-    fn global_file(
+    pub(super) fn global_file(
         &self,
         cli: &str,
         indexes: &BTreeMap<DomainName, PositionIndex>,
@@ -370,14 +370,16 @@ impl Rendering<'_> {
         into: &mut Expansion,
     ) -> Result<(), PublicationError> {
         for id in ids {
-            self.follow(
+            if let Err(error) = self.follow(
                 &Reference {
                     raw: id.as_str().to_owned(),
                     target: Some(RefTarget::Snippet(id.clone())),
                 },
                 file,
                 into,
-            )?;
+            ) {
+                self.source.problem(error)?;
+            }
         }
         Ok(())
     }
@@ -413,7 +415,9 @@ impl Rendering<'_> {
                     return Ok(());
                 };
                 for nested in &rendered.required_reads {
-                    self.follow(nested, &source, into)?;
+                    if let Err(error) = self.follow(nested, &source, into) {
+                        self.source.problem(error)?;
+                    }
                 }
                 let body = match self.source.unit(id)? {
                     UnitText::Held(framed) => {
@@ -473,9 +477,13 @@ impl Rendering<'_> {
                 }
                 continue;
             }
-            let entry = self
-                .entry(id)
-                .ok_or_else(|| render_error(file, &format!("`{id}` names no published snippet")))?;
+            let Some(entry) = self.entry(id) else {
+                self.source.problem(render_error(
+                    file,
+                    &format!("`{id}` names no published snippet"),
+                ))?;
+                continue;
+            };
             if entry.delivered_by.is_empty() {
                 listed.push(listing(entry));
             }
@@ -507,7 +515,13 @@ impl Rendering<'_> {
 }
 
 /// Where a rendering's snippets and domain indexes come from.
-trait Source {
+pub(super) trait Source {
+    /// A rendering failure: ordinary readers refuse; inspection can record it
+    /// and continue discovering independent findings.
+    fn problem(&self, error: PublicationError) -> Result<(), PublicationError> {
+        Err(error)
+    }
+
     /// Whether the rendering holds `id` in full; one it does not hold is
     /// named by its reference line.
     fn holds(&self, _id: &SnippetId) -> bool {
@@ -549,7 +563,7 @@ trait Source {
 
 /// How a rendering holds one snippet it holds in full.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum UnitText {
+pub(super) enum UnitText {
     /// As its unit, framed under its id and rendered.
     Held(String),
     /// In its prose: its unit is stale or missing, or units are not held.
@@ -1362,7 +1376,7 @@ pub(super) struct GlobalFile {
 
 /// The references the docs model sees in a rendered `text`, as
 /// `@<target>`; a reference inside code is none.
-fn kept_references(text: &str) -> Vec<String> {
+pub(super) fn kept_references(text: &str) -> Vec<String> {
     docs::visible_references(text)
         .into_iter()
         .map(|reference| format!("@{reference}"))
