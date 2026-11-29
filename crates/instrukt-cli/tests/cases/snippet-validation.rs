@@ -115,7 +115,7 @@ fn valid_tree(repo: &Repo) {
     )
     .write(
         "docs/domain/acme/index.yaml",
-        "description: The acme way of working.\nexpanded: [acme/policy/rules]\n\
+        "description: The acme way of working.\nskill: false\nexpanded: [acme/policy/rules]\n\
              listed: [acme/procedure/listen, acme/procedure/work/overview]\n",
     )
     .write(
@@ -184,13 +184,38 @@ fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
 #[test]
-fn documentation_that_keeps_the_contract_validates_successfully() {
+fn standalone_prerequisites_are_checked_before_reference_sections_are_removed() {
     let env = TestEnv::new();
     let repo = project(&env);
-    valid_tree(&repo);
-    let run = validate(&env, &repo, &[]);
-    assert!(run.success, "{}", run.err);
-    insta::assert_snapshot!("clean_run", run.out);
+    repo.write(
+        "docs/general/index.yaml",
+        "expanded: [general/concept/base]\n",
+    )
+    .write("docs/general/concept/base.md", &snippet("concept", "", ""))
+    .write(
+        "docs/domain/acme/index.yaml",
+        "description: Acme knowledge.\nexpanded: [acme/concept/root]\n",
+    )
+    .write(
+        "docs/domain/acme/concept/root.md",
+        &referring("concept", "- acme/concept/dependency\n", ""),
+    )
+    .write(
+        "docs/domain/acme/concept/dependency.md",
+        &referring("concept", "- general/concept/base\n", "")
+            .replace("## Why", "<!-- @config: missing.generic -->\n\n## Why"),
+    )
+    .write(
+        "docs/domain/local/index.yaml",
+        "description: Local knowledge.\nskill: false\nexpanded: [local/concept/work]\n",
+    )
+    .write(
+        "docs/domain/local/concept/work.md",
+        &referring("concept", "- general/concept/base\n", ""),
+    );
+    let run = validate(&env, &repo, &["--json"]);
+    assert!(!run.success, "{}{}", run.out, run.err);
+    insta::assert_snapshot!("standalone_prerequisite_findings", run.out);
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1

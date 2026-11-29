@@ -90,6 +90,71 @@ pub(super) fn link(raw: &str) -> Option<(&str, &str)> {
     Some((text, target.strip_suffix(')')?))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotSection {
+    Required,
+    SeeAlso,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Slot {
+    pub span: Range<usize>,
+    pub reference: Reference,
+    pub section: SlotSection,
+}
+
+/// Structured reference entries before any output-specific transformation.
+pub(super) fn slots(body: &str) -> Vec<Slot> {
+    let lines = _text::lines(body);
+    let headings = _text::headings(&lines);
+    let mut section = None;
+    let mut slots = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(heading) = headings.iter().find(|h| h.line == index && h.level <= 2) {
+            section = match (
+                heading.level,
+                _text::normalize_title(&heading.title).as_str(),
+            ) {
+                (2, "required reads") => Some(SlotSection::Required),
+                (2, "see also") => Some(SlotSection::SeeAlso),
+                _ => None,
+            };
+        }
+        let Some(section) = section.filter(|_| !line.fenced) else {
+            continue;
+        };
+        let visible = _text::without_comments(line.text);
+        let Some(item) = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|bullet| visible.trim().strip_prefix(bullet))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        let token = item.split_whitespace().next().unwrap_or("");
+        let raw = if section == SlotSection::Required {
+            item
+        } else {
+            token
+        };
+        let reference = entry(raw.trim_matches('`'));
+        // Non-document external links in See Also retain their original form.
+        if section == SlotSection::SeeAlso && reference.target.is_none() {
+            continue;
+        }
+        let Some(offset) = line.text.find(raw) else {
+            continue;
+        };
+        let start = line.span.start + offset;
+        slots.push(Slot {
+            span: start..start + raw.len(),
+            reference,
+            section,
+        });
+    }
+    slots
+}
+
 /// A link occupying a Required reads or See Also list entry. Its span
 /// covers only the markup, so rendering preserves the rest of the line.
 pub(super) struct ReferenceLink {

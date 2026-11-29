@@ -127,6 +127,17 @@ pub(super) struct Schemas {
 }
 
 impl Schemas {
+    pub(super) fn insert(&mut self, position: Position, schema: PositionSchema) {
+        let file = format!("{}/{SCHEMA_FILE}", position.dir());
+        self.by_position.insert(
+            position,
+            LocatedSchema {
+                file,
+                schema: Some(schema),
+                error: None,
+            },
+        );
+    }
     /// Reads every `schema.yaml` below `<repo_root>/docs/`, skipping
     /// directories whose name starts with `_`.
     pub(super) fn load(repo_root: &Path) -> Result<Self, DocsError> {
