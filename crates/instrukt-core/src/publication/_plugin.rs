@@ -12,7 +12,7 @@ mod _skills;
 
 pub(super) use _catalog::is_earlier_manifest;
 
-pub use _skills::{SkillDrift, SkillFinding, SkillPlan};
+pub use _skills::{SkillCleanup, SkillDrift, SkillFinding, SkillPlan};
 pub(super) use _skills::{plan as plan_skills, skill_folder};
 
 /// The folder below a repository's root that holds its skills.

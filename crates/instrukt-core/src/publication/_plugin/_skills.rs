@@ -126,35 +126,35 @@ impl std::fmt::Display for SkillFinding {
 pub struct SkillPlan {
     /// What leaves every file as it is.
     pub findings: Vec<SkillFinding>,
-    /// Each managed skill's changes, by skill name: a rendered skill's
-    /// version and changed files, or an opted-out domain's removals.
+    /// Each rendered skill's version and changes, by skill name.
     pub skills: Vec<SkillDrift>,
+    /// Each present opted-out domain's folder cleanup.
+    pub cleanups: Vec<SkillCleanup>,
     /// The catalog with every managed entry set or removed, when that
     /// differs from what the view holds.
     pub catalog: Option<PlannedFile>,
 }
 
-impl SkillPlan {
-    /// Whether applying the plan would change any file.
-    pub fn differs(&self) -> bool {
-        self.catalog.is_some()
-            || self
-                .skills
-                .iter()
-                .any(|skill| !skill.writes.is_empty() || !skill.removals.is_empty())
-    }
-}
-
-/// One managed skill's changes against what the view holds.
+/// One rendered skill's changes against what the view holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillDrift {
     /// The skill's name, its folder below `skills/`.
     pub name: String,
-    /// The version once applied; `None` for an opted-out domain's cleanup.
-    pub version: Option<PluginVersion>,
+    /// The version its catalog entry carries once applied.
+    pub version: PluginVersion,
     /// Each file whose content differs from what the view holds.
     pub writes: Vec<PlannedFile>,
     /// Each file under the skill's folder the rendering does not hold.
+    pub removals: Vec<PathBuf>,
+}
+
+/// The folder of a present domain whose index turns skill publication off:
+/// every file the view holds under it, removed with the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillCleanup {
+    /// The domain's name, its former skill folder below `skills/`.
+    pub name: String,
+    /// Each file the view holds under that folder.
     pub removals: Vec<PathBuf>,
 }
 
@@ -294,19 +294,20 @@ pub(in crate::publication) fn plan(tree: &Committed) -> Result<SkillPlan, Public
         entries.push((skill, drift.version.clone()));
         skills.push(drift);
     }
-    for name in disabled.iter().filter(|name| !linked.contains(*name)) {
-        let prefix = format!("{}/", skill_folder(name));
-        let removals: Vec<PathBuf> = tree
-            .below(&prefix)
-            .map(|(rel, _)| PathBuf::from(format!("{prefix}{rel}")))
-            .collect();
-        skills.push(SkillDrift {
-            name: name.clone(),
-            version: None,
-            writes: Vec::new(),
-            removals,
-        });
-    }
+    let cleanups = disabled
+        .iter()
+        .filter(|name| !linked.contains(*name))
+        .map(|name| {
+            let prefix = format!("{}/", skill_folder(name));
+            SkillCleanup {
+                name: name.clone(),
+                removals: tree
+                    .below(&prefix)
+                    .map(|(rel, _)| PathBuf::from(format!("{prefix}{rel}")))
+                    .collect(),
+            }
+        })
+        .collect();
     let catalog = match catalog {
         Some(read) if findings.is_empty() => {
             catalog_file(tree, read, &entries, &disabled, &mut findings)?
@@ -316,6 +317,7 @@ pub(in crate::publication) fn plan(tree: &Committed) -> Result<SkillPlan, Public
     Ok(SkillPlan {
         findings,
         skills,
+        cleanups,
         catalog,
     })
 }
@@ -742,7 +744,7 @@ fn drift(
         .collect();
     SkillDrift {
         name: name.to_owned(),
-        version: Some(version),
+        version,
         writes,
         removals,
     }
@@ -754,7 +756,7 @@ fn drift(
 fn catalog_file(
     tree: &Committed,
     read: Option<(Json, &[u8])>,
-    entries: &[(&Rendered, Option<PluginVersion>)],
+    entries: &[(&Rendered, PluginVersion)],
     disabled: &[String],
     findings: &mut Vec<SkillFinding>,
 ) -> Result<Option<PlannedFile>, PublicationError> {
@@ -783,9 +785,6 @@ fn catalog_file(
     });
     changed |= plugins.len() != before;
     for (skill, version) in entries {
-        let Some(version) = version else {
-            continue;
-        };
         let author = skill.author.clone().or_else(|| owner.clone());
         let wanted = wanted_entry(skill, version, author.as_deref());
         let listed = plugins

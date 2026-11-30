@@ -60,7 +60,7 @@ pub use _editor::{
 };
 pub use _fingerprint::EvalFingerprint;
 pub use _patch::Claim;
-pub use _plugin::{PluginVersion, SkillDrift, SkillFinding, SkillPlan};
+pub use _plugin::{PluginVersion, SkillCleanup, SkillDrift, SkillFinding, SkillPlan};
 pub use _render::{
     GENERATED_LINE, PlannedFile, RenderFinding, RenderFindingKind, RenderPlan, is_rendering,
 };
@@ -240,33 +240,17 @@ pub fn write_skills(root: &Path, plan: &SkillPlan) -> Result<Vec<SkillEffect>, S
     };
     for skill in &plan.skills {
         let folder = PathBuf::from(_plugin::skill_folder(&skill.name));
-        for path in &skill.removals {
-            let target = match _tx::own_destination(root, path) {
-                Ok(target) => target,
-                Err(error) => return Err(fail(completed, error)),
-            };
-            match crate::fsx::remove_file(&target) {
-                Ok(()) => completed.push(SkillEffect::Removed(path.clone())),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(fail(
-                        completed,
-                        PublicationError::Io {
-                            path: target,
-                            source,
-                        },
-                    ));
-                }
-            }
-            if let Err(error) = remove_emptied_folders(root, &folder, path) {
-                return Err(fail(completed, error));
-            }
+        if let Err(error) = remove_skill_files(root, &folder, &skill.removals, &mut completed) {
+            return Err(fail(completed, error));
         }
-        if skill.version.is_none() && !skill.removals.is_empty() {
-            // An opted-out domain's folder goes with its last file.
-            if let Err(error) = remove_emptied_folder(root, &folder) {
-                return Err(fail(completed, error));
-            }
+    }
+    for cleanup in &plan.cleanups {
+        let folder = PathBuf::from(_plugin::skill_folder(&cleanup.name));
+        // An opted-out domain's folder goes with its last file.
+        if let Err(error) = remove_skill_files(root, &folder, &cleanup.removals, &mut completed)
+            .and_then(|()| remove_emptied_folder(root, &folder))
+        {
+            return Err(fail(completed, error));
         }
     }
     for file in plan
@@ -285,6 +269,32 @@ pub fn write_skills(root: &Path, plan: &SkillPlan) -> Result<Vec<SkillEffect>, S
         completed.push(SkillEffect::Written(file.path.clone()));
     }
     Ok(completed)
+}
+
+/// Removes each of `removals` inside the skill folder `folder`, with each
+/// folder inside it a removal leaves empty, recording each removed file in
+/// `completed`; a file already gone is no error.
+fn remove_skill_files(
+    root: &Path,
+    folder: &Path,
+    removals: &[PathBuf],
+    completed: &mut Vec<SkillEffect>,
+) -> Result<(), PublicationError> {
+    for path in removals {
+        let target = _tx::own_destination(root, path)?;
+        match crate::fsx::remove_file(&target) {
+            Ok(()) => completed.push(SkillEffect::Removed(path.clone())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(PublicationError::Io {
+                    path: target,
+                    source,
+                });
+            }
+        }
+        remove_emptied_folders(root, folder, path)?;
+    }
+    Ok(())
 }
 
 /// Removes the folder `folder` once it holds nothing; a folder that still

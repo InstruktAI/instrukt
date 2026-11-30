@@ -463,16 +463,20 @@ fn skills(args: &SkillsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 failed = true;
             }
         }
+        for cleanup in &plan.cleanups {
+            for line in check_lines([], &cleanup.removals, COMMAND) {
+                ctx.out.line(&line)?;
+                failed = true;
+            }
+        }
         for line in check_lines(&plan.catalog, &[], COMMAND) {
             ctx.out.line(&line)?;
             failed = true;
         }
     } else if !args.validate && !failed {
         for skill in &plan.skills {
-            if let Some(version) = &skill.version {
-                ctx.out
-                    .line(&format!("skills/{}: version {version}", skill.name))?;
-            }
+            ctx.out
+                .line(&format!("skills/{}: version {}", skill.name, skill.version))?;
         }
         let (effects, failure) = match publication::write_skills(&root, &plan) {
             Ok(effects) => (effects, None),
