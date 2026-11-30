@@ -19,7 +19,7 @@ script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 targets=$("$script_dir/release-targets.sh")
 own_target=x86_64-unknown-linux-gnu
 
-# P1: the inputs and the complete archive set.
+# Validate the inputs and the complete archive set.
 is_sha "$head_sha" || fail "HEAD_SHA is not 40 lowercase hexadecimal characters: $head_sha"
 [ -z "$tag_sha" ] || is_sha "$tag_sha" || fail "TAG_SHA is neither empty nor 40 lowercase hexadecimal characters: $tag_sha"
 short=$(printf '%s' "$head_sha" | cut -c1-12)
@@ -43,7 +43,7 @@ tmp=$(mktemp -d) || fail 'cannot create private temporary directory'
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
-# P2: the packaged binary carries the edge build identity, so a build that
+# The packaged binary carries the edge build identity, so a build that
 # lost its edge_sha cannot be published under edge archive names.
 name=instrukt-$label-$own_target
 tar -xzf "$name.tar.gz" -C "$tmp" || fail "cannot unpack $name.tar.gz"
@@ -72,14 +72,14 @@ edge_builds() {
     ' "$3"
 }
 
-# S1: the edge release, drafts included (fetching by tag omits drafts).
+# Find the edge release, drafts included (fetching by tag omits drafts).
 state=$(gh api --paginate "repos/$repository/releases?per_page=100" --jq '.[] | select(.tag_name == "edge") | if .draft then "draft" else "published" end') || fail 'cannot list releases'
 case $state in
     ''|draft|published) ;;
     *) fail "more than one edge release: $state" ;;
 esac
 
-# S2: only a published release has a live SHA256SUMS; it names prev_build.
+# Only a published release has a live SHA256SUMS; it names prev_build.
 prev_build=
 if [ "$state" = published ]; then
     gh release view edge --repo "$repository" --json assets --jq '.assets[].name' > "$tmp/assets" || fail 'cannot list edge assets'
@@ -97,7 +97,7 @@ if [ "$state" = published ]; then
     fi
 fi
 
-# T1: move the tag from the commit prepare read; any other move refuses.
+# Move the tag from the commit prepare read; any other move refuses.
 swap_tag() {
     listed=$(git ls-remote --tags origin refs/tags/edge) || fail 'cannot read the remote edge tag'
     current=$(printf '%s\n' "$listed" | awk '$2 == "refs/tags/edge" {print $1}')
