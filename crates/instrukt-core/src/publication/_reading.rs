@@ -28,23 +28,49 @@ pub(crate) fn reading() -> Result<Reading, String> {
     })
 }
 
-/// The body of the H2 section `title` of `text`, without its heading and
-/// trimmed; an absent or empty section is the reason.
+/// The body of the H2 section `title` of `text`, without its heading: its
+/// paragraphs, each authored line wrap joined into one line, separated by
+/// one blank line. An absent or empty section is the reason.
 fn section(text: &str, title: &str) -> Result<String, String> {
     let heading = format!("## {title}");
     let mut lines = text.lines();
     if !lines.by_ref().any(|line| line.trim_end() == heading) {
         return Err(format!("{ASSET_PATH}: holds no `{heading}` section"));
     }
-    let body = lines
+    let body: Vec<&str> = lines
         .take_while(|line| !line.starts_with("## ") && !line.starts_with("# "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let body = body.trim();
-    if body.is_empty() {
+        .collect();
+    let paragraphs: Vec<String> = body
+        .split(|line| line.trim().is_empty())
+        .filter(|paragraph| !paragraph.is_empty())
+        .map(|paragraph| {
+            paragraph
+                .iter()
+                .map(|line| line.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if paragraphs.is_empty() {
         return Err(format!("{ASSET_PATH}: its `{heading}` section is empty"));
     }
-    Ok(body.to_owned())
+    Ok(paragraphs.join("\n\n"))
+}
+
+/// The authored notation explanation, emitted once before an output's first
+/// compressed unit.
+pub(crate) fn notation() -> Result<String, String> {
+    section(ASSET, "Notation")
+}
+
+/// [`notation`] for the outputs whose failure is a rendering error: the
+/// legend an entrypoint, a global file or a domain read carries once before
+/// its first unit.
+pub(crate) fn legend() -> Result<String, super::PublicationError> {
+    notation().map_err(|reason| super::PublicationError::Rendering {
+        file: ASSET_PATH.to_owned(),
+        reason,
+    })
 }
 
 #[cfg(test)]
@@ -52,9 +78,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_section_is_its_body_up_to_the_next_heading() {
-        let text = "# Title\n\n## One\n\nfirst\nline\n\n## Two\n\nsecond\n";
-        assert_eq!(section(text, "One").unwrap(), "first\nline");
+    fn a_section_is_its_paragraphs_up_to_the_next_heading() {
+        let text = "# Title\n\n## One\n\nfirst\nline\n\nnext\n\n## Two\n\nsecond\n";
+        assert_eq!(section(text, "One").unwrap(), "first line\n\nnext");
         assert_eq!(section(text, "Two").unwrap(), "second");
     }
 

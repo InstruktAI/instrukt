@@ -9,10 +9,7 @@ description: How the shop takes and fulfils orders.
 
 # shop
 
-Documents expanded here in full prose are already loaded. Read listed or
-triggered knowledge when it applies. Use the document locations shown in this
-output to find each document and the full prose of any compressed source.
-Canonical document identities distinguish sources that share a relative path.
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
 
 - `shop/policy/orders`: `SKILL.md`
 - `shop/concept/stock`: `references/concept/stock.md`

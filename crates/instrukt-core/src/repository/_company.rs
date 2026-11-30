@@ -440,18 +440,6 @@ fn compose_root(
         });
     }
     publication::write_rendering(skeleton, &rendering)?;
-    let plugin = publication::plan_plugin(skeleton)?;
-    if !plugin.findings.is_empty() {
-        return Err(RepositoryError::Skeleton {
-            findings: plugin
-                .findings
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; "),
-        });
-    }
-    publication::write_plugin(skeleton, &plugin)?;
     let sha = super::_commit::root_commit(
         home,
         skeleton,

@@ -1,6 +1,6 @@
 //! Publication of a project's own documentation within a sync: its
-//! position and the index the sync leaves. A
-//! company's repository publishes none of them.
+//! position and the index the sync leaves, a company's repository's as
+//! every project's.
 
 use std::path::Path;
 

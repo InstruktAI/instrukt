@@ -773,7 +773,10 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     );
     out.push(String::new());
     if held_units {
-        out.push(crate::publication::UNIT_LEGEND.to_owned());
+        out.push(
+            crate::publication::unit_legend()
+                .map_err(|error| DocsError::UnitResolution(Box::new(error)))?,
+        );
         out.push(String::new());
     }
     let section = Selection {
