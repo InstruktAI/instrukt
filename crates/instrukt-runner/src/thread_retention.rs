@@ -128,22 +128,41 @@ pub struct Reported {
     last: BTreeMap<String, String>,
 }
 impl Reported {
+    /// A pass in its own process continues from the last published report, so
+    /// an outcome unchanged since then is not announced again.
+    pub fn resume(home: &Home) -> Self {
+        match _store::read(home) {
+            Ok(retained) => Self {
+                last: retained.last_pass.as_ref().map(causes).unwrap_or_default(),
+            },
+            Err(error) => {
+                tracing::debug!(event="thread_retention_last_pass_unread",%error);
+                Self::default()
+            }
+        }
+    }
     fn publish(&mut self, report: &Report) {
-        let mut current = BTreeMap::new();
         for entry in &report.outcomes {
-            let subject = entry
-                .session
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "pass".into());
-            let cause = format!("{:?}", entry.outcome);
-            if self.last.get(&subject) != Some(&cause) {
+            if self.last.get(&subject(entry)) != Some(&format!("{:?}", entry.outcome)) {
                 tracing::info!(event="thread_retention_outcome",session=?entry.session,command=?entry.command,outcome=?entry.outcome);
             }
-            current.insert(subject, cause);
         }
-        self.last = current;
+        self.last = causes(report);
     }
+}
+fn subject(entry: &Entry) -> String {
+    entry
+        .session
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "pass".into())
+}
+fn causes(report: &Report) -> BTreeMap<String, String> {
+    report
+        .outcomes
+        .iter()
+        .map(|entry| (subject(entry), format!("{:?}", entry.outcome)))
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -818,6 +837,25 @@ mod tests {
             },
         },
     };
+    #[test]
+    fn a_pass_in_a_new_process_resumes_the_outcomes_already_published() {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        assert!(Reported::resume(&home).last.is_empty());
+        let report = Report {
+            at: Timestamp::UNIX_EPOCH,
+            outcomes: vec![Entry {
+                session: None,
+                command: None,
+                outcome: Outcome::Deferred {
+                    cause: Deferral::ExtractionUnavailable,
+                },
+            }],
+        };
+        Journal::open(&home).unwrap().publish(&report).unwrap();
+        assert_eq!(Reported::resume(&home).last, causes(&report));
+    }
     fn intent(phase: Phase) -> Intent {
         let session = SessionRef::parse("t3:root").unwrap();
         let old = "2026-05-01T00:00:00Z".parse().unwrap();
