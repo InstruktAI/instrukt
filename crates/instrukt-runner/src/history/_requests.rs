@@ -14,9 +14,18 @@ use instrukt_core::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(
-    "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);",
-)];
+const MIGRATIONS: &[Migration] = &[
+    Migration::Sql("CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);"),
+    // A terminal receipt stays readable until its holder acknowledges it, while
+    // a later request for the same source records a new outstanding receipt.
+    Migration::Sql(
+        "CREATE TABLE requests_by_receipt(receipt TEXT PRIMARY KEY,source TEXT NOT NULL);
+         INSERT INTO requests_by_receipt SELECT receipt,source FROM requests;
+         DROP TABLE requests;
+         ALTER TABLE requests_by_receipt RENAME TO requests;
+         CREATE INDEX requests_source ON requests(source);",
+    ),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -114,7 +123,7 @@ pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
         return Ok(None);
     };
     let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != 1 {
+    if version != store(home).version() {
         return Err(HistoryError::MaintenanceRequired);
     }
     Ok(Some(db))
@@ -141,56 +150,68 @@ pub fn request(
         return Err(HistoryError::Disabled);
     }
     let source = super::source(home, env, &sources.runtimes)?;
-    // A terminal result observed by this command can retire its old request.
-    let terminal = _inspection::query(
+    // Only an outstanding receipt coalesces; a finished one stays its holder's
+    // until acknowledged. Unknown outcomes coalesce nothing: a new request is
+    // always correct, a finished receipt never is.
+    let finished = _inspection::query(
         home,
         &mut Budget::new(Duration::from_secs(2)),
         Readiness::Outcomes,
         |db| {
-            let mut statement = db.prepare(
-                "SELECT request FROM history_maintenance_outcomes ORDER BY request LIMIT 128",
-            )?;
+            let mut statement = db.prepare("SELECT request FROM history_maintenance_outcomes")?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
-                .map(|row| Receipt::parse(&row?))
-                .collect::<Result<Vec<_>, _>>()
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()
+                .map_err(HistoryError::from)
         },
     );
-    let terminal = match terminal {
-        Ok(Some(receipts)) => receipts,
-        Ok(None) | Err(HistoryError::MaintenanceRequired) => Vec::new(),
+    let finished = match finished {
+        Ok(Some(receipts)) => Some(receipts),
+        Ok(None) | Err(HistoryError::MaintenanceRequired) => Some(Default::default()),
         Err(error) => {
-            tracing::warn!(event="history_request_retirement_deferred",%error);
-            Vec::new()
+            tracing::warn!(event="history_request_outcomes_unavailable",%error);
+            None
         }
     };
-    let mut db = StoreDb::open(&store(home))?;
-    let receipt = db.write(|tx| -> Result<Receipt, HistoryError> {
-        for receipt in terminal {
-            tx.execute("DELETE FROM requests WHERE receipt=?1", [receipt.as_str()])?;
-        }
-        if let Some(receipt) = tx
-            .query_row(
-                "SELECT receipt FROM requests WHERE source=?1",
-                [source.identity()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            return Receipt::parse(&receipt);
-        }
-        let receipt = Receipt::new()?;
-        tx.execute(
-            "INSERT INTO requests VALUES(?1,?2)",
-            params![receipt.as_str(), source.identity()],
-        )?;
-        Ok(receipt)
-    })?;
+    let receipt = record_request(
+        &mut StoreDb::open(&store(home))?,
+        source.identity(),
+        finished.as_ref(),
+    )?;
     Ok(ExtractionOutcome {
         receipt,
         source: source.identity().to_owned(),
         status: ExtractionStatus::Pending,
         observation_failure: None,
+    })
+}
+
+/// Coalesces onto the source's outstanding receipt when `finished` is known,
+/// else records a new one; it never retires a receipt.
+fn record_request(
+    db: &mut StoreDb,
+    source: &str,
+    finished: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Receipt, HistoryError> {
+    db.write(|tx| -> Result<Receipt, HistoryError> {
+        if let Some(finished) = finished {
+            let mut statement = tx.prepare("SELECT receipt FROM requests WHERE source=?1")?;
+            let outstanding = statement
+                .query_map([source], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .find(|receipt| !finished.contains(receipt));
+            drop(statement);
+            if let Some(receipt) = outstanding {
+                return Receipt::parse(&receipt);
+            }
+        }
+        let receipt = Receipt::new()?;
+        tx.execute(
+            "INSERT INTO requests VALUES(?1,?2)",
+            params![receipt.as_str(), source],
+        )?;
+        Ok(receipt)
     })
 }
 
@@ -300,4 +321,60 @@ pub(super) fn record(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn home() -> (tempfile::TempDir, Home) {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn a_finished_receipt_survives_a_later_request_until_its_holder_acknowledges_it() {
+        let (_dir, home) = home();
+        let mut db = StoreDb::open(&store(&home)).unwrap();
+        let first = record_request(&mut db, "source", Some(&BTreeSet::new())).unwrap();
+        assert_eq!(
+            record_request(&mut db, "source", Some(&BTreeSet::new())).unwrap(),
+            first
+        );
+        let finished = BTreeSet::from([first.as_str().to_owned()]);
+        let second = record_request(&mut db, "source", Some(&finished)).unwrap();
+        assert_ne!(second, first);
+        let unknown = record_request(&mut db, "source", None).unwrap();
+        assert_ne!(unknown, second);
+        let held = read_requests(db.conn())
+            .unwrap()
+            .into_iter()
+            .map(|(receipt, _)| receipt)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(held, BTreeSet::from([first, second, unknown]));
+    }
+
+    #[test]
+    fn a_version_1_store_keeps_its_receipts_and_admits_a_second_one_per_source() {
+        let (_dir, home) = home();
+        let earlier = Store {
+            migrations: &MIGRATIONS[..1],
+            ..store(&home)
+        };
+        let first = record_request(&mut StoreDb::open(&earlier).unwrap(), "source", None).unwrap();
+        let mut db = StoreDb::open(&store(&home)).unwrap();
+        let finished = BTreeSet::from([first.as_str().to_owned()]);
+        let second = record_request(&mut db, "source", Some(&finished)).unwrap();
+        let held = read_requests(db.conn())
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            held,
+            BTreeSet::from([(first, "source".to_owned()), (second, "source".to_owned())])
+        );
+    }
 }
