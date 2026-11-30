@@ -560,6 +560,8 @@ fn observe_snapshot(
             finished_at,
             latest_activity,
             quiet: native_quiet,
+            // T3's thread schema makes `pinnedAt` optional and nullable: an unset
+            // key and null both mean unpinned, as T3 itself reads them.
             pinned: Some(!thread.payload["pinnedAt"].is_null()),
             parent_dependency: if dependent {
                 ParentDependency::Required
