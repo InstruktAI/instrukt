@@ -8,6 +8,14 @@ fn script(file: &Path, text: &str) {
     std::fs::write(file, text).unwrap();
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+/// The supported targets, in the order the publishers write `SHA256SUMS`.
+const TARGETS: [&str; 3] = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+];
+/// The target the fixture's `uname` reports.
+const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 struct Release {
     env: TestEnv,
     bin: PathBuf,
@@ -47,38 +55,42 @@ impl Release {
     fn stable(&self, version: &str, reported: &str) {
         self.asset(&format!("v{version}"), &format!("v{version}"), reported);
     }
-    /// Publishes an archive labelled `label` in the release `tag`, whose
-    /// binary reports `instrukt <reported>`, and points that release's
-    /// `SHA256SUMS` at it.
+    /// Publishes the release `tag` as the publishers do: an archive labelled
+    /// `label` for every supported target and a `SHA256SUMS` line for each,
+    /// in their order. The fixture computer's archive holds a binary that
+    /// reports `instrukt <reported>`; the others hold one that cannot run on
+    /// it, as a binary built for another target cannot.
     fn asset(&self, tag: &str, label: &str, reported: &str) {
-        let name = format!("instrukt-{label}-x86_64-unknown-linux-gnu");
-        let folder = self.env.path(&format!("payload/{name}"));
-        std::fs::create_dir_all(&folder).unwrap();
-        script(
-            &folder.join("instrukt"),
-            &format!("#!/bin/sh\necho 'instrukt {reported}'\n"),
-        );
-        std::fs::write(folder.join("README.md"), "release\n").unwrap();
-        std::fs::create_dir_all(self.env.path(&format!("assets/{tag}"))).unwrap();
-        let archive = self.env.path(&format!("assets/{tag}/{name}.tar.gz"));
-        assert!(
-            std::process::Command::new("tar")
-                .args(["-czf"])
-                .arg(&archive)
-                .arg("-C")
-                .arg(folder.parent().unwrap())
-                .arg(&name)
-                .status()
-                .unwrap()
-                .success()
-        );
         use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(std::fs::read(archive).unwrap()));
-        std::fs::write(
-            self.env.path(&format!("assets/{tag}/SHA256SUMS")),
-            format!("{digest}  {name}.tar.gz\n"),
-        )
-        .unwrap();
+        std::fs::create_dir_all(self.env.path(&format!("assets/{tag}"))).unwrap();
+        let mut sums = String::new();
+        for target in TARGETS {
+            let name = format!("instrukt-{label}-{target}");
+            let folder = self.env.path(&format!("payload/{name}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let binary = if target == HOST_TARGET {
+                format!("#!/bin/sh\necho 'instrukt {reported}'\n")
+            } else {
+                "#!/bin/sh\nexit 126\n".to_owned()
+            };
+            script(&folder.join("instrukt"), &binary);
+            std::fs::write(folder.join("README.md"), "release\n").unwrap();
+            let archive = self.env.path(&format!("assets/{tag}/{name}.tar.gz"));
+            assert!(
+                std::process::Command::new("tar")
+                    .args(["-czf"])
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(folder.parent().unwrap())
+                    .arg(&name)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let digest = hex::encode(Sha256::digest(std::fs::read(archive).unwrap()));
+            sums.push_str(&format!("{digest}  {name}.tar.gz\n"));
+        }
+        std::fs::write(self.env.path(&format!("assets/{tag}/SHA256SUMS")), sums).unwrap();
     }
     fn install(&self, args: &[&str]) -> std::process::Output {
         let selected = Path::new(
