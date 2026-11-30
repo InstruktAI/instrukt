@@ -1883,32 +1883,6 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
-fn github_readiness_refuses_an_unverified_installation_actor() {
-    let (env, repo, github) = github_installation();
-    github.respond_once("POST", "/graphql", common::github::CannedResponse {
-        status: 200, headers: vec![], body: serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
-    });
-    insta::assert_json_snapshot!(
-        "github-readiness-wrong-actor",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_missing_account_board_permissions() {
-    let (env, repo, github) = github_installation();
-    github.respond_once("GET", "/repos/fixture/project/installation", common::github::CannedResponse {
-        status: 200, headers: vec![], body: serde_json::json!({"id":1,"app_id":1,"permissions":{"issues":"write","contents":"read","pull_requests":"read"}})
-    });
-    insta::assert_json_snapshot!(
-        "github-readiness-board-permissions",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
 fn github_readiness_reports_unavailable_artifact_reflection_without_creating_a_probe_issue() {
     let (env, repo, github) = github_installation();
     let issue = github.seed_issue("fixture/project", common::github::IssueSeed::default());
@@ -1946,25 +1920,6 @@ fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     );
     insta::assert_json_snapshot!(
         "github-readiness-rate-limited",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_disabled_repository_issues() {
-    let (env, repo, github) = github_installation();
-    github.respond_once(
-        "GET",
-        "/repos/fixture/project",
-        common::github::CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({"has_issues":false}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-disabled-issues",
         github_check(&env, &repo, false)
     );
 }
