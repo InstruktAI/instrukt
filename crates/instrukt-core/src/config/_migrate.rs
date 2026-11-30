@@ -181,7 +181,7 @@ pub(super) fn upcycle(value: Value, from: u64, kind: LayerKind) -> Value {
 
 pub(super) fn retention_notice(value: &Value, from: u64, kind: LayerKind) -> Option<String> {
     (kind == LayerKind::Global
-        && from < 9
+        && from < 10
         && value
             .get("runner")
             .and_then(|runner| runner.get("archive_finished_after"))
@@ -193,7 +193,9 @@ fn global(mut value: Value, from: u64) -> Value {
     if let Some(notice) = retention_notice(&value, from, LayerKind::Global) {
         tracing::warn!(event = "archive_preference_retired", notice);
     }
-    if from < 9
+    // Schema 9 added the screening setting and still accepted the archive
+    // preference; schema 10 retires it.
+    if from < 10
         && let Some(runner) = value.get_mut("runner").and_then(Value::as_mapping_mut)
     {
         let retired = runner.remove("archive_finished_after").is_some();
@@ -419,7 +421,7 @@ github:
         let upcycled = upcycle(yaml(golden_v7), 7, LayerKind::Global);
         assert_eq!(
             upcycled["schema_version"].as_u64(),
-            Some(super::super::GLOBAL_SCHEMA_VERSION)
+            Some(GLOBAL_SCHEMA_VERSION)
         );
         assert_eq!(
             upcycled["runner"]["purge_finished_after"].as_str(),
@@ -493,5 +495,85 @@ connectors:
             }),
             "{findings:?}"
         );
+    }
+
+    #[test]
+    fn a_schema_9_archive_preference_converts_to_retention_off() {
+        let upcycled = upcycle(
+            yaml("schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\n"),
+            9,
+            LayerKind::Global,
+        );
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert!(upcycled["runner"].get("archive_finished_after").is_none());
+        assert_eq!(
+            upcycled["runner"]["purge_finished_after"].as_str(),
+            Some("off")
+        );
+        assert!(
+            super::retention_notice(
+                &yaml("schema_version: 9\nrunner: {archive_finished_after: 14d}\n"),
+                9,
+                LayerKind::Global
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn golden_v8_global_document_migrates_losslessly_to_v9_configuration() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf()).for_inspection();
+        let recipient = age::x25519::Identity::generate().to_public().to_string();
+        let golden_v8 = format!(
+            "\
+schema_version: 8
+ticks: 'off'
+modules:
+  todos: true
+  events: false
+  history: true
+runner:
+  runtime: t3
+  notify: echo notify
+  archive_finished_after: 14d
+github:
+  api_url: https://api.github.com
+backup:
+  endpoint: https://s3.example.test
+  region: auto
+  bucket: machine-backups
+  access_key_id: ${{BACKUP_KEY}}
+  secret_access_key: ${{BACKUP_SECRET}}
+  age_recipient: {recipient}
+"
+        );
+        crate::fsx::atomic_write(&home.global_config(), golden_v8.as_bytes()).unwrap();
+        let view = crate::config::inspect_layer(&home, &crate::config::Layer::Global).unwrap();
+        assert_eq!(view.schema_version, Some(8));
+        assert!(view.migration.is_some());
+        let cfg = crate::config::Configuration::load_global(&home).unwrap();
+        assert!(!cfg.ticks_enabled().unwrap());
+        assert!(cfg.module_enabled(crate::config::Module::Todos).unwrap());
+        assert_eq!(cfg.runner_runtime().unwrap().name(), "t3");
+        assert!(cfg.llm_screening().unwrap().is_none());
+        assert!(matches!(
+            crate::config::inspect_global_screening(&home).unwrap(),
+            crate::config::LlmAdmission::Unconfigured
+        ));
+        let upcycled = upcycle(yaml(&golden_v8), 8, LayerKind::Global);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(
+            upcycled["backup"]["endpoint"].as_str(),
+            Some("https://s3.example.test")
+        );
+        assert!(upcycled.get("llm").is_none());
     }
 }
