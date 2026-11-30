@@ -252,3 +252,17 @@ fn a_failed_recovery_send_retries_the_same_thread_without_starting_another() {
     assert_eq!(project.rt.started_count(), 1);
     assert!(project.rt.notifications().is_empty());
 }
+
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
+#[test]
+fn a_confirmed_gone_thread_is_replaced_for_an_eligible_execution() {
+    let mut project = dispatched_task();
+    let fake = crate::fixtures::t3::FakeT3::create(&project.env);
+    let old = fake.native_id("s1");
+    fake.delete("s1");
+    project.tick_at("2030-01-06T09:01:20Z");
+    project.tick_at("2030-01-06T09:02:20Z");
+    assert_eq!(project.rt.started_count(), 1);
+    assert_ne!(fake.native_id("s2"), old);
+    assert!(project.rt.notifications().is_empty());
+}

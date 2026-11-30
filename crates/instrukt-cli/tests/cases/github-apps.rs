@@ -89,6 +89,19 @@ fn an_app_identity_mismatch_keeps_accepted_work_pending() {
 
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
+fn missing_permissions_keep_accepted_work_pending() {
+    insta::assert_snapshot!(
+        "rejected-missing-permissions",
+        rejected_credential(
+            "POST",
+            "/app/installations/1/access_tokens",
+            serde_json::json!({"token":"must-not-leak","expires_at":"2099-01-01T00:00:00Z","permissions":{}})
+        )
+    );
+}
+
+// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
+#[test]
 fn an_installation_actor_mismatch_keeps_accepted_work_pending() {
     insta::assert_snapshot!(
         "rejected-installation-actor",

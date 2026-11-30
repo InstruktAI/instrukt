@@ -44,6 +44,18 @@ fn verified_malformed_json_is_a_client_error() {
     rejects_native(b"{");
 }
 
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
+#[test]
+fn native_wrappers_admit_no_extra_fields() {
+    rejects_native(br#"{"name":"paid","payload":{},"extra":true}"#);
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
+#[test]
+fn native_body_cannot_override_the_domain() {
+    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
+}
+
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
 #[test]
 fn native_segments_must_start_with_a_lowercase_letter() {
@@ -226,6 +238,30 @@ fn literal_signing_material_is_refused_without_echoing_it() {
     invalid_declaration(
         "{erp: {secret: literal-signing-material}}",
         "literal-secret",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn a_missing_required_reference_is_refused() {
+    invalid_declaration("{erp: {}}", "missing-reference");
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn source_home_overrides_are_refused() {
+    invalid_declaration(
+        "{erp: {home: person, secret: '${HOOK_KEY}'}}",
+        "unsupported-home",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn github_names_cannot_be_overridden() {
+    invalid_declaration(
+        "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
+        "github-name-override",
     );
 }
 
