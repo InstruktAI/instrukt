@@ -97,7 +97,7 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
     use sha2::{Digest, Sha256};
     anyhow::ensure!(
         hex::encode(Sha256::digest(&archive)) == expected,
-        "{asset} does not match its pinned checksum; nothing was installed"
+        "{asset} does not match its pinned checksum; nothing was installed. Rerun instrukt install to download it again, or supply nats-server {pin} or later on PATH"
     );
     instrukt_core::fsx::create_dir_all(&dir)?;
     let staging =
@@ -105,7 +105,7 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
     let file = staging.path().join(&asset);
     instrukt_core::fsx::write(&file, &archive)?;
     // No gzip decoder is a dependency; the system tar is present on every
-    // supported platform, as dpkg-deb is for the Redis package above.
+    // supported platform, as dpkg-deb is for the Redis package below.
     let done = Invocation::program(
         "tar",
         &[
