@@ -434,9 +434,7 @@ A person's interval is the earliest among their unanswered messages. Each
 connector evaluates notice eligibility from instrukt-owned durable state and
 the clock alone at least once per intake interval while an admitted message of
 its company has no posted reply. A provider read for one member leaves the
-eligibility evaluation and other members' reads free to proceed. A retained
-message without a provider sender still has status and cannot produce an
-addressed notice.
+eligibility evaluation and other members' reads free to proceed.
 
 **The one notice** is one best-effort attempt per person and conversation
 outage, using that person's effective no-work interval above. Admission and a
