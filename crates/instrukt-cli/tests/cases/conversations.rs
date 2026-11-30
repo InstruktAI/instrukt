@@ -5339,11 +5339,15 @@ fn knowledge_repository(
         ),
     )
     .unwrap();
-    std::fs::create_dir_all(home.join("docs")).unwrap();
-    std::fs::write(home.join("docs/index.yaml"), "expanded: [company.md]\n").unwrap();
+    std::fs::create_dir_all(home.join("docs/project/concept")).unwrap();
     std::fs::write(
-        home.join("docs/company.md"),
-        "---\ndescription: Who Acme is.\n---\n\n# Acme\n\nAcme builds bicycles.\n",
+        home.join("docs/project/index.yaml"),
+        format!("expanded: [{}]\n", knowledge_id("company.md")),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("docs/project/concept/company.md"),
+        knowledge("Who Acme is.", "Acme builds bicycles."),
     )
     .unwrap();
     c.env.run(&home, ["hooks", "install"]).success();
@@ -5366,7 +5370,23 @@ fn knowledge_repository(
     home
 }
 
-/// Commits `text` as the company's document `docs/{document}`, and with
+/// The id of the company's knowledge document `document`, a concept of its
+/// ordinary project position.
+fn knowledge_id(document: &str) -> String {
+    format!(
+        "project/company-{COMPANY}/concept/{}",
+        document.trim_end_matches(".md")
+    )
+}
+
+/// A company knowledge concept described by `description`, saying `text`.
+fn knowledge(description: &str, text: &str) -> String {
+    format!(
+        "---\ndescription: {description}\n---\n\n# Knowledge — Concept\n\n## What\n\n{text}\n\n## Why\n\nSo every agent works from it.\n"
+    )
+}
+
+/// Commits `text` as the company's document `docs/project/concept/{document}`, and with
 /// `outside` also that file, in the worktree at `worktree`, made in the turn
 /// `session` has in progress with that session's environment, through the
 /// installed hook sections. Returns the commit.
@@ -5379,13 +5399,17 @@ fn commit_in_turn(
     outside: Option<(&str, &str)>,
 ) -> String {
     std::fs::write(
-        worktree.join("docs").join(document),
-        format!("---\ndescription: {document}\n---\n\n# Knowledge\n\n{text}\n"),
+        worktree.join("docs/project/concept").join(document),
+        knowledge(document, text),
     )
     .unwrap();
-    let index = format!("expanded: [company.md, {document}]\n");
+    let index = format!(
+        "expanded: [{}, {}]\n",
+        knowledge_id("company.md"),
+        knowledge_id(document)
+    );
     if document != "company.md" {
-        std::fs::write(worktree.join("docs/index.yaml"), index).unwrap();
+        std::fs::write(worktree.join("docs/project/index.yaml"), index).unwrap();
     }
     if let Some((path, contents)) = outside {
         let mut existing = std::fs::read_to_string(worktree.join(path)).unwrap_or_default();
