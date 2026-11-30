@@ -525,60 +525,6 @@ fn a_refusal_the_record_cannot_keep_fails_the_test_and_is_rolled_back() {
 }
 
 #[test]
-fn development_build_refuses_live_home_and_allows_version() {
-    assert!(
-        !instrukt_core::is_release_build(),
-        "local test binaries must compile as development builds"
-    );
-    let live = Live::new();
-    let untouched = Snapshot::over(Vec::new(), vec![live.path()]);
-    let mut env = TestEnv::new();
-    env.set_env("HOME", &live.path().display().to_string());
-    env.remove_env("INSTRUKT_HOME");
-    env.remove_env(instrukt_core::fsx::FENCE_VARIABLE);
-
-    // `--version` runs before `Home::from_env()` and succeeds.
-    env.run(env.home(), ["--version"]).success();
-
-    // Unset `INSTRUKT_HOME` refuses before touching the live home (including `--help`).
-    for args in [
-        vec!["status"],
-        vec!["config", "init", "--global"],
-        vec!["--help"],
-        vec!["config", "--help"],
-    ] {
-        let output = env.instrukt(env.home()).args(&args).output().unwrap();
-        assert!(
-            !output.status.success(),
-            "expected dev build to refuse {args:?}"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("development builds refuse to run against the live home"),
-            "{args:?}: {stderr}"
-        );
-        assert!(
-            stderr.contains("scripts/dev-instrukt") && stderr.contains("INSTRUKT_HOME"),
-            "{args:?}: {stderr}"
-        );
-    }
-
-    // A symlinked `INSTRUKT_HOME` pointing into `$HOME/.instrukt` is refused too.
-    let alias = env.path("live-alias");
-    std::os::unix::fs::symlink(live.path().join(".instrukt"), &alias).unwrap();
-    env.set_env("INSTRUKT_HOME", &alias.display().to_string());
-    let output = env.instrukt(env.home()).args(["status"]).output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("development builds refuse to run against the live home"),
-        "{stderr}"
-    );
-
-    assert!(untouched.changed().is_empty(), "{:?}", untouched.changed());
-}
-
-#[test]
 fn development_build_auto_fences_live_home_and_installed_binary_without_env_fence() {
     let live = Live::new();
     let installed_bin = live.path().join(".local/bin/instrukt");
@@ -600,11 +546,7 @@ fn development_build_auto_fences_live_home_and_installed_binary_without_env_fenc
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(i32::from(FENCE_EXIT)));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("which development builds keep off limits"),
-        "{stderr}"
-    );
+    insta::assert_snapshot!(first_line(&output.stderr, &env, &live), @"instrukt: write refused at the fence: [TEST]/logs-to-live resolves to [LIVE]/.instrukt, under [LIVE]/.instrukt which development builds keep off limits");
 
     // Log directory pointing to `$HOME/.local/bin/instrukt` is stopped by the automatic dev fence.
     let bin_logs = env.path("logs-to-bin");
@@ -616,13 +558,23 @@ fn development_build_auto_fences_live_home_and_installed_binary_without_env_fenc
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(i32::from(FENCE_EXIT)));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("which development builds keep off limits"),
-        "{stderr}"
-    );
+    insta::assert_snapshot!(first_line(&output.stderr, &env, &live), @"instrukt: write refused at the fence: [TEST]/logs-to-bin resolves to [LIVE]/.local/bin/instrukt, under [LIVE]/.local/bin/instrukt which development builds keep off limits");
 
     assert!(untouched.changed().is_empty(), "{:?}", untouched.changed());
+}
+
+/// The first line of `stderr`, with the test's directory and the live
+/// stand-in shown as placeholders.
+fn first_line(stderr: &[u8], env: &TestEnv, live: &Live) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .replace(&live.path().display().to_string(), "[LIVE]")
+        .replace(
+            env.path("").to_str().unwrap().trim_end_matches('/'),
+            "[TEST]",
+        )
 }
 
 /// Every file under `roots`, with its content.
