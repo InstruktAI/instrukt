@@ -771,14 +771,8 @@ status or recorded cause.
 | `return_address` | The return address the client was registered with. |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
-**`company_issuers`** — created by migration 33; no feature reads or writes it. Key: `company`.
-
-| Column | Meaning |
-| --- | --- |
-| `company` | The company home name. |
-| `issuer_id` | A 32-character lowercase hexadecimal identifier, unique. |
-| `public_jwks_json` | A public JWK Set JSON. |
-| `updated_at` | An RFC 3339 UTC timestamp. |
+**`company_issuers`** — retired from this database in version 46, which drops
+the table; no feature read or wrote it.
 
 **`mcp_generations`** — Key: `(company, person, server)`. Column:
 `generation`, raised by every removal of that person's login or open sign-ins
