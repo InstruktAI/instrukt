@@ -1042,7 +1042,7 @@ fn golden_v37_database_upgrades_to_v38_keeping_its_work_and_gaining_its_lookups(
     let global_path = project.env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&global_path).unwrap();
     global.push_str(&format!(
-        "\nmodules: {{events: true}}\nredis:\n  cluster:\n    url: '{}'\n",
+        "\nmodules: {{events: true, history: false}}\nredis:\n  cluster:\n    url: '{}'\n",
         redis.url
     ));
     std::fs::write(&global_path, global).unwrap();

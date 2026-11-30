@@ -25,7 +25,14 @@ fn only_the_selected_adapters_native_caller_context_supplies_identity() {
     let mut env = TestEnv::new();
     let file = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, "schema_version: 8\nrunner: {runtime: t3}\n").unwrap();
+    std::fs::write(
+        file,
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     env.set_env("T3CODE_THREAD_ID", "native-thread:42");
     let cwd = env.path("");
     let out = env

@@ -35,8 +35,7 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original =
-        "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [codex], tier: strong}\n";
+    let original = "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [codex], tier: strong}\nmodules: {history: false}\n";
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
@@ -285,6 +284,16 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
         "INSTRUKT_LOG_DIR",
         env.path("inspection-logs").to_str().unwrap(),
     );
+    // UC-MI1's Given: todos, events and history off.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let before = filesystem(&env.path(""));
     env.run(env.home(), ["install", "--check", "--json"])
         .success();
