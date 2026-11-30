@@ -50,8 +50,7 @@ fn snippet(taxonomy: &str, extra: &str, body: &str) -> String {
 
 /// The machine's runtime mapping: one agent CLI, `claude`, that dispatch
 /// defaults may name.
-const MACHINE: &str =
-    "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [claude], tier: standard}\n";
+const MACHINE: &str = "schema_version: 9\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// A repository declaring project `demo` that publishes the `acme` domain,
 /// on a machine whose runtime mapping can start `claude`.
@@ -60,7 +59,7 @@ fn project(env: &TestEnv) -> Repo {
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(config, MACHINE).unwrap();
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 1\nproject: demo\n");
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n");
     repo
 }
 
@@ -449,7 +448,7 @@ fn findings_print_as_a_json_list_with_file_code_and_value() {
     insta::assert_snapshot!("json_findings", run.out);
     let clean = env.git_repo("clean");
     // The valid tree names its project snippets as project `demo`'s.
-    clean.write("instrukt.yaml", "schema_version: 1\nproject: demo\n");
+    clean.write("instrukt.yaml", "schema_version: 6\nproject: demo\n");
     valid_tree(&clean);
     let run = validate(&env, &clean, &["--json"]);
     assert!(run.success, "{}", run.err);
@@ -552,7 +551,7 @@ fn local_snippets_in_a_repository_without_a_project_have_no_identity() {
 fn publish_crew_flavor(env: &TestEnv) {
     let flows = env.git_repo("flows");
     flows
-        .write("instrukt.yaml", "schema_version: 1\nproject: flows\n")
+        .write("instrukt.yaml", "schema_version: 6\nproject: flows\n")
         .write(
             "docs/domain/crew/workflow/workflow.yaml",
             "orchestrator: lead\nrequires: []\nroles: [lead, reviewer, checker]\n",
@@ -584,7 +583,7 @@ fn with_todos_on_a_procedure_role_the_selected_flavor_does_not_declare_is_report
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
+        "schema_version: 6\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
     )
     .write(
         "docs/domain/crew/workflow/workflow.yaml",
@@ -1051,7 +1050,7 @@ fn independent_subscriptions_use_their_own_roles_and_publish_the_implicit_handle
     let env = TestEnv::new();
     publish_crew_flavor(&env);
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml","schema_version: 1\nproject: demo\nmodules: {todos: true, events: true}\nworkflow: {domain: crew}\n");
+    repo.write("instrukt.yaml","schema_version: 6\nproject: demo\nmodules: {todos: true, events: true}\nworkflow: {domain: crew}\n");
     for (name, role) in [
         ("explicit", "role: custom-handler\n"),
         ("implicit", ""),
@@ -1226,17 +1225,15 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
             .unwrap()
     };
     {
-        let db = instrukt_core::state_db::rusqlite::Connection::open(&work_db).unwrap();
-        db.execute_batch(include_str!("../fixtures/state-v35.sql"))
-            .unwrap();
-        db.execute_batch(
+        let home = instrukt_core::home::Home::at_user_home(work.env.home().to_path_buf());
+        let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.conn().execute_batch(
             "INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,sequence,removed_at) VALUES
              ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','demo','plan-work','change','active','2026-11-20T00:00:00Z','{\"person\":\"Test Developer\"}',1,'once',1,NULL),
              ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','demo','expired-work','change','removed','2026-11-20T00:00:00Z','{\"person\":\"Test Developer\"}',2,'once',2,'2020-01-01T00:00:00Z');",
         )
         .unwrap();
     }
-    assert!(stored_version() < instrukt_core::state_db::schema_version());
     let version = stored_version();
     let bytes = std::fs::read(&work_db).unwrap();
     // The command runs as an agent session, so admission resolves its caller.

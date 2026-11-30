@@ -243,7 +243,7 @@ fn an_approval_on_github_applies_to_the_evidence_it_names_attributed_to_the_appr
     project.repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 1\nproject: demo\nmodules:\n  todos: true\ngithub:\n  repository: {REPOSITORY}\n  approvers: [maintainer]\n"
+            "schema_version: 6\nproject: demo\nmodules:\n  todos: true\ngithub:\n  repository: {REPOSITORY}\n  approvers: [maintainer]\n"
         ),
     );
     project.create(

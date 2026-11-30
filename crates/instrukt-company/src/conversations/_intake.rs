@@ -152,9 +152,8 @@ pub(super) fn retain_in(
 pub struct Unread {
     pub conversation: String,
     pub message: String,
-    /// The sender's connector identity; `None` for a message stored before
-    /// senders were kept, which was admitted when it was stored.
-    pub sender: Option<String>,
+    /// The sender's connector identity.
+    pub sender: String,
     /// Whether the sender was admitted.
     pub admitted: bool,
     /// The message's text as written.

@@ -1,10 +1,6 @@
 //! Where a company home keeps its settings: `company.yaml`, beside the
 //! project layer its repository commits
 //! (`project/instrukt/spec/feature/configuration/company-homes`, The home).
-//! A home made before keeps them in a root `instrukt.yaml` declaring
-//! `company`; that document is read where it stands and converted to
-//! `company.yaml`, every byte kept, by the first path that persists a
-//! conversion.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,11 +9,10 @@ use serde_yaml_ng::{Mapping, Value};
 
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_layer::{
-    CONFIG_FILE_NAME, InitOutcome, Layer, MigrationOutcome, WRITE_LOCK_TIMEOUT, elapsed_ms,
-    lock_path, migrate, persists_conversion, write,
+    InitOutcome, Layer, MigrationOutcome, WRITE_LOCK_TIMEOUT, elapsed_ms, lock_path, migrate, write,
 };
 use super::_schema::COMPANY_SCHEMA_VERSION;
-use crate::fsx::{FsError, LockGuard, atomic_write};
+use crate::fsx::{LockGuard, atomic_write};
 use crate::home::Home;
 use crate::ids::ProjectSlug;
 
@@ -31,54 +26,11 @@ pub const COMPANY_DOCUMENT: &str = "company.yaml";
 pub(crate) const COMPANY_IGNORED: [&str; 4] =
     ["/company.yaml", "/secrets.env", "/projects/", "/.instrukt/"];
 
-/// Where a company home's settings document stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CompanyDocument {
-    /// `company.yaml`, the root `instrukt.yaml` being no company document.
-    Present(PathBuf),
-    /// Only a root `instrukt.yaml` declaring `company`: a home made before
-    /// `company.yaml`, not yet converted.
-    Legacy(PathBuf),
-    /// `company.yaml` and a root `instrukt.yaml` declaring `company`: which
-    /// one holds the company's settings is the person's to say.
-    Both { company: PathBuf, legacy: PathBuf },
-    /// No company document: no `company.yaml`, and no root `instrukt.yaml`
-    /// or one that is a project layer.
-    Absent,
-}
-
-/// Where the settings document of company `name`'s home stands.
-pub(crate) fn resolve(home: &Home, name: &ProjectSlug) -> Result<CompanyDocument, ConfigError> {
-    resolve_in(&home.company_dir(name))
-}
-
-/// Where the settings document of the company home at `dir` stands. A root
-/// `instrukt.yaml` that cannot be read is no company document beside a
-/// `company.yaml`; without one, its error is the answer.
-pub(crate) fn resolve_in(dir: &Path) -> Result<CompanyDocument, ConfigError> {
-    let company = dir.join(COMPANY_DOCUMENT);
-    let legacy = dir.join(CONFIG_FILE_NAME);
-    let company_present = present(&company)?;
-    let legacy_is_company = match is_company_document(&legacy) {
-        Ok(declares) => declares,
-        Err(error @ ConfigError::LinkedCompanyDocument { .. }) => return Err(error),
-        Err(_) if company_present => false,
-        Err(error) => return Err(error),
-    };
-    Ok(match (company_present, legacy_is_company) {
-        (true, true) => CompanyDocument::Both { company, legacy },
-        (true, false) => CompanyDocument::Present(company),
-        (false, true) => CompanyDocument::Legacy(legacy),
-        (false, false) => CompanyDocument::Absent,
-    })
-}
-
-/// Whether the document value `value` is a company's settings: a mapping
-/// declaring `company`.
-pub(crate) fn declares_company(value: &Value) -> bool {
-    value
-        .get("company")
-        .is_some_and(|company| !company.is_null())
+/// The settings document of company `name`'s home, `company.yaml`, or
+/// `None` when the home holds none. A link there is refused.
+pub(crate) fn resolve(home: &Home, name: &ProjectSlug) -> Result<Option<PathBuf>, ConfigError> {
+    let company = home.company_dir(name).join(COMPANY_DOCUMENT);
+    Ok(present(&company)?.then_some(company))
 }
 
 fn present(path: &Path) -> Result<bool, ConfigError> {
@@ -93,62 +45,6 @@ fn present(path: &Path) -> Result<bool, ConfigError> {
             source,
         }),
     }
-}
-
-fn is_company_document(path: &Path) -> Result<bool, ConfigError> {
-    if !present(path)? {
-        return Ok(false);
-    }
-    Ok(super::_layer::read(path)?.is_some_and(|document| declares_company(&document.value)))
-}
-
-/// Public entry point for runner/backup to bring a company home's legacy
-/// settings document forward to `company.yaml` before snapshotting.
-pub fn convert_company_document(home: &Home, name: &ProjectSlug) -> Result<(), ConfigError> {
-    convert(home, name)
-}
-
-/// Converts the legacy settings document of company `name`'s home to
-/// `company.yaml`: the ignore line first, so an interrupted conversion never
-/// exposes the document to git, then the rename under the company document's
-/// write lock, every byte kept. Nothing happens without a legacy document;
-/// both present is refused and neither file changes.
-pub(crate) fn convert(home: &Home, name: &ProjectSlug) -> Result<(), ConfigError> {
-    let rel = PathBuf::from("companies").join(name.as_str());
-    let dir = crate::fsx::confined(home.root(), &rel)?;
-    // Confinement resolves home.root(), while diagnostics name the home's own spelling.
-    let reported = home.company_dir(name);
-    let both = || ConfigError::BothCompanyDocuments {
-        company: reported.join(COMPANY_DOCUMENT),
-        legacy: reported.join(CONFIG_FILE_NAME),
-    };
-    match resolve_in(&dir)? {
-        CompanyDocument::Legacy(_) => {}
-        CompanyDocument::Both { .. } => return Err(both()),
-        CompanyDocument::Present(_) | CompanyDocument::Absent => return Ok(()),
-    }
-    ignore_local_material(&dir)?;
-    let company = dir.join(COMPANY_DOCUMENT);
-    let _lock = LockGuard::acquire(&lock_path(home, &company), WRITE_LOCK_TIMEOUT)?;
-    // Another writer may have converted it while this one waited; if both
-    // documents appeared in the meantime, refuse rather than swallowing.
-    let legacy = match resolve_in(&dir)? {
-        CompanyDocument::Legacy(legacy) => legacy,
-        CompanyDocument::Both { .. } => return Err(both()),
-        CompanyDocument::Present(_) | CompanyDocument::Absent => return Ok(()),
-    };
-    crate::fsx::rename(&legacy, &company).map_err(|source| {
-        ConfigError::Fs(FsError::Write {
-            path: company.clone(),
-            source,
-        })
-    })?;
-    tracing::debug!(
-        event = "company_document_converted",
-        from = %legacy.display(),
-        to = %company.display(),
-    );
-    Ok(())
 }
 
 /// Writes the settings document of company `name` into `dir`: its ignore
@@ -214,37 +110,22 @@ pub(crate) fn ignore_local_material(dir: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Converts a company's legacy document to `company.yaml` where reading
-/// `layer` through `home` persists conversion; nothing otherwise.
-pub(super) fn converted(home: &Home, layer: &Layer) -> Result<(), ConfigError> {
-    match layer {
-        Layer::Company(name) if persists_conversion(home, layer) => convert(home, name),
-        _ => Ok(()),
-    }
-}
-
-/// [`init`](super::_layer::init) of the company home `name`, its folder made and its legacy
-/// document converted: an existing document is migrated, both present
-/// refused, an absent one written as `company.yaml`.
+/// [`init`](super::_layer::init) of the company home `name`, its folder
+/// made: an existing document is migrated, an absent one written as
+/// `company.yaml`.
 pub(super) fn init_company(
     home: &Home,
     layer: &Layer,
     name: &ProjectSlug,
     started: Instant,
 ) -> Result<InitOutcome, ConfigError> {
-    match resolve(home, name)? {
-        CompanyDocument::Both { company, legacy } => {
-            return Err(ConfigError::BothCompanyDocuments { company, legacy });
-        }
-        CompanyDocument::Present(_) | CompanyDocument::Legacy(_) => {
-            return match migrate(home, layer)? {
-                MigrationOutcome::Migrated { from } => Ok(InitOutcome::Migrated { from }),
-                MigrationOutcome::AlreadyCurrent | MigrationOutcome::Absent => {
-                    Ok(InitOutcome::AlreadyCurrent)
-                }
-            };
-        }
-        CompanyDocument::Absent => {}
+    if resolve(home, name)?.is_some() {
+        return match migrate(home, layer)? {
+            MigrationOutcome::Migrated { from } => Ok(InitOutcome::Migrated { from }),
+            MigrationOutcome::AlreadyCurrent | MigrationOutcome::Absent => {
+                Ok(InitOutcome::AlreadyCurrent)
+            }
+        };
     }
     let path = layer.path(home);
     let _lock = LockGuard::acquire(&lock_path(home, &path), WRITE_LOCK_TIMEOUT)?;
@@ -263,28 +144,17 @@ pub(super) fn init_company(
 /// What the company home `name` keeps on the computer that its repository
 /// tracks or does not ignore, each a finding naming the path
 /// (`project/instrukt/spec/feature/configuration/company-homes`, "What
-/// stays out of the repository"). The settings document is the one at
-/// `document`, where it stands: a home made before `company.yaml` keeps it
-/// as its root `instrukt.yaml` until converted. Nothing outside a git
-/// working tree.
+/// stays out of the repository"). Nothing outside a git working tree.
 pub(super) fn local_material(
     home: &Home,
     name: &crate::ids::ProjectSlug,
-    document: &Path,
 ) -> Result<Vec<Finding>, ConfigError> {
     let dir = home.company_dir(name);
     if crate::git::worktree_root(&dir)?.is_none() {
         return Ok(Vec::new());
     }
-    let settings = document
-        .file_name()
-        .map(|file| format!("/{}", file.to_string_lossy()));
     let mut found = Vec::new();
     for line in COMPANY_IGNORED {
-        let line = match &settings {
-            Some(settings) if line == COMPANY_IGNORED[0] => settings.as_str(),
-            _ => line,
-        };
         let relative = line.trim_matches('/');
         let path = dir.join(relative);
         let tracked = !crate::git::run(&dir, ["ls-files", "--", relative])?
@@ -311,9 +181,10 @@ pub(super) fn local_material(
 
 #[cfg(test)]
 mod tests {
+    use super::super::_layer::CONFIG_FILE_NAME;
     use super::{
-        COMPANY_DOCUMENT, CONFIG_FILE_NAME, CompanyDocument, ConfigError, Home, PathBuf,
-        ProjectSlug, Value, convert, declares_company, lock_path, resolve, write_company_settings,
+        COMPANY_DOCUMENT, ConfigError, Home, PathBuf, ProjectSlug, lock_path, resolve,
+        write_company_settings,
     };
 
     fn acme() -> ProjectSlug {
@@ -331,7 +202,6 @@ mod tests {
         (root, home, dir)
     }
 
-    const LEGACY: &str = "schema_version: 7\ncompany: acme\nmembers:\n  ana: {}\n";
     const COMPANY_YAML: &str = "company: acme\n";
     const PROJECT_LAYER: &str =
         "schema_version: 6\nproject: company-acme\ncompany_repository: true\n";
@@ -344,147 +214,14 @@ mod tests {
         ]);
         assert_eq!(
             resolve(&home, &acme()).unwrap(),
-            CompanyDocument::Present(dir.join(COMPANY_DOCUMENT))
-        );
-    }
-
-    #[test]
-    fn a_root_document_declaring_company_alone_is_legacy() {
-        let (_root, home, dir) = home_with(&[(CONFIG_FILE_NAME, LEGACY)]);
-        assert_eq!(
-            resolve(&home, &acme()).unwrap(),
-            CompanyDocument::Legacy(dir.join(CONFIG_FILE_NAME))
+            Some(dir.join(COMPANY_DOCUMENT))
         );
     }
 
     #[test]
     fn a_generated_home_without_company_yaml_holds_no_company_document() {
         let (_root, home, _dir) = home_with(&[(CONFIG_FILE_NAME, PROJECT_LAYER)]);
-        assert_eq!(resolve(&home, &acme()).unwrap(), CompanyDocument::Absent);
-    }
-
-    #[test]
-    fn both_present_is_named() {
-        let (_root, home, dir) =
-            home_with(&[(COMPANY_DOCUMENT, COMPANY_YAML), (CONFIG_FILE_NAME, LEGACY)]);
-        assert_eq!(
-            resolve(&home, &acme()).unwrap(),
-            CompanyDocument::Both {
-                company: dir.join(COMPANY_DOCUMENT),
-                legacy: dir.join(CONFIG_FILE_NAME),
-            }
-        );
-    }
-
-    #[test]
-    fn converting_with_both_present_is_refused_and_changes_neither_file() {
-        let (_root, home, dir) =
-            home_with(&[(COMPANY_DOCUMENT, COMPANY_YAML), (CONFIG_FILE_NAME, LEGACY)]);
-        let error = convert(&home, &acme()).unwrap_err();
-        assert!(
-            matches!(
-                &error,
-                ConfigError::BothCompanyDocuments { company, legacy }
-                    if company == &dir.join(COMPANY_DOCUMENT) && legacy == &dir.join(CONFIG_FILE_NAME)
-            ),
-            "{error}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(COMPANY_DOCUMENT)).unwrap(),
-            COMPANY_YAML
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(CONFIG_FILE_NAME)).unwrap(),
-            LEGACY
-        );
-        assert!(!dir.join(".gitignore").exists());
-    }
-
-    #[test]
-    fn converting_with_both_present_under_a_symlinked_home_root_names_the_homes_documents() {
-        let scratch = tempfile::tempdir().unwrap();
-        let real_user_home = scratch.path().join("real");
-        let linked_user_home = scratch.path().join("linked");
-        std::fs::create_dir_all(&real_user_home).unwrap();
-        std::os::unix::fs::symlink(&real_user_home, &linked_user_home).unwrap();
-
-        let home = Home::at_user_home(linked_user_home).for_writing();
-        let dir = home.company_dir(&acme());
-        let company_path = dir.join(COMPANY_DOCUMENT);
-        let legacy_path = dir.join(CONFIG_FILE_NAME);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&company_path, COMPANY_YAML).unwrap();
-        std::fs::write(&legacy_path, LEGACY).unwrap();
-        let company_before = std::fs::read(&company_path).unwrap();
-        let legacy_before = std::fs::read(&legacy_path).unwrap();
-
-        let error = convert(&home, &acme()).unwrap_err();
-        assert!(
-            matches!(
-                &error,
-                ConfigError::BothCompanyDocuments { company, legacy }
-                    if company == &company_path && legacy == &legacy_path
-            ),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&company_path).unwrap(), company_before);
-        assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_before);
-        assert!(!dir.join(".gitignore").exists());
-    }
-
-    #[test]
-    fn converting_a_legacy_document_keeps_every_byte_and_ignores_it_first() {
-        let legacy = format!("# my settings\n{LEGACY}");
-        let (_root, home, dir) = home_with(&[
-            (CONFIG_FILE_NAME, &legacy),
-            (".gitignore", "/instrukt.yaml\n"),
-        ]);
-        // The home is the checkout of the company's repository.
-        crate::git::run(&dir, ["init", "--quiet"]).unwrap();
-        convert(&home, &acme()).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join(COMPANY_DOCUMENT)).unwrap(),
-            legacy
-        );
-        assert!(!dir.join(CONFIG_FILE_NAME).exists());
-        // Git keeps the converted settings out of the repository.
-        assert!(crate::git::succeeds(&dir, ["check-ignore", "--quiet", COMPANY_DOCUMENT]).unwrap());
-        // Converting again finds nothing to convert.
-        convert(&home, &acme()).unwrap();
-        assert_eq!(
-            resolve(&home, &acme()).unwrap(),
-            CompanyDocument::Present(dir.join(COMPANY_DOCUMENT))
-        );
-    }
-
-    #[test]
-    fn inspection_reads_the_legacy_document_where_it_stands() {
-        let (_root, home, dir) = home_with(&[(CONFIG_FILE_NAME, LEGACY)]);
-        let inspection = home.for_inspection();
-        let layer = super::super::Layer::Company(acme());
-        let view = super::super::inspect_layer(&inspection, &layer).unwrap();
-        assert_eq!(view.path, dir.join(CONFIG_FILE_NAME));
-        assert!(view.value().is_some_and(declares_company));
-        assert!(!dir.join(COMPANY_DOCUMENT).exists());
-        assert_eq!(
-            std::fs::read_to_string(dir.join(CONFIG_FILE_NAME)).unwrap(),
-            LEGACY
-        );
-    }
-
-    #[test]
-    fn a_writing_read_converts_the_legacy_document() {
-        let (_root, home, dir) = home_with(&[(CONFIG_FILE_NAME, LEGACY)]);
-        let layer = super::super::Layer::Company(acme());
-        let value = super::super::_layer::read_usable(&home, &layer)
-            .unwrap()
-            .unwrap();
-        assert_eq!(value, serde_yaml_ng::from_str::<Value>(LEGACY).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(dir.join(COMPANY_DOCUMENT)).unwrap(),
-            LEGACY
-        );
-        assert!(!dir.join(CONFIG_FILE_NAME).exists());
+        assert_eq!(resolve(&home, &acme()).unwrap(), None);
     }
 
     #[test]
@@ -537,10 +274,10 @@ mod tests {
     }
 
     #[test]
-    fn symlinked_company_yaml_and_legacy_instrukt_yaml_are_refused() {
+    fn a_symlinked_company_yaml_is_refused() {
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("outside.yaml");
-        std::fs::write(&target, LEGACY).unwrap();
+        std::fs::write(&target, COMPANY_YAML).unwrap();
 
         // Symlinked company.yaml is refused.
         let (_root, home, dir) = home_with(&[]);
@@ -549,27 +286,5 @@ mod tests {
             resolve(&home, &acme()),
             Err(ConfigError::LinkedCompanyDocument { .. })
         ));
-
-        // Symlinked legacy instrukt.yaml beside regular company.yaml is NOT swallowed.
-        let (_root2, home2, dir2) = home_with(&[(COMPANY_DOCUMENT, COMPANY_YAML)]);
-        std::os::unix::fs::symlink(&target, dir2.join(CONFIG_FILE_NAME)).unwrap();
-        assert!(matches!(
-            resolve(&home2, &acme()),
-            Err(ConfigError::LinkedCompanyDocument { .. })
-        ));
-
-        // Escaping symlinked company folder is refused by convert().
-        let root3 = tempfile::tempdir().unwrap();
-        let home3 = Home::at_user_home(root3.path().to_path_buf()).for_writing();
-        std::fs::create_dir_all(home3.companies_dir()).unwrap();
-        let escaped_dir = outside.path().join("escaped-acme");
-        std::fs::create_dir_all(&escaped_dir).unwrap();
-        std::fs::write(escaped_dir.join(CONFIG_FILE_NAME), LEGACY).unwrap();
-        std::os::unix::fs::symlink(&escaped_dir, home3.company_dir(&acme())).unwrap();
-        assert!(matches!(
-            convert(&home3, &acme()),
-            Err(ConfigError::Fs(crate::fsx::FsError::Unconfined { .. }))
-        ));
-        assert!(!escaped_dir.join(COMPANY_DOCUMENT).exists());
     }
 }

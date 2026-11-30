@@ -550,7 +550,7 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
     documented::sync(&computer.env, &other);
     other.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: other\nwebhooks: {erp: {secret: '${OTHER_HOOK_KEY}'}}\n",
+        "schema_version: 6\nproject: other\nwebhooks: {erp: {secret: '${OTHER_HOOK_KEY}'}}\n",
     );
     computer
         .env

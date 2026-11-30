@@ -273,7 +273,7 @@ pub fn machine_engine(env: &TestEnv, engine: &Path) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: 1\nblueprint:\n  engine: {}\n",
+            "schema_version: 9\nblueprint:\n  engine: {}\n",
             engine.display()
         ),
     )

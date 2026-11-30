@@ -29,7 +29,7 @@ fn policy(title: &str, extra: &str) -> String {
 
 /// A project layer declaring `slug`.
 fn layer(slug: &str) -> String {
-    format!("schema_version: 1\nproject: {slug}\n")
+    format!("schema_version: 6\nproject: {slug}\n")
 }
 
 /// A repository `name` declaring project `name`, publishing `domains`, with

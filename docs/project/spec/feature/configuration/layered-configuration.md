@@ -426,7 +426,7 @@ agent-facing consumers retrieve the value through its alias.
 | `schedule_check` | Set, update or clear the check with native scheduled tasks bound to this thread and running in its own session, as the `schedule_check` contract above requires. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `look_around` | Use native project thread listing and available current-thread metadata filters. Select the requested project and include settled threads when needed. Retain the runtime's visibility limits for children; listing absence proves no missing child. |
 | `steer` | Use native thread/child input with its supported steering mode. Preserve the running turn and children. For a target that queues rather than interjects, hand over now for its next supported turn. |
-| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`; legacy un-integrated `<slug>/prepare` branches are carried forward automatically). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. Ad hoc work uses its own one-off worktree; only the integrator writes main. |
+| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. Ad hoc work uses its own one-off worktree; only the integrator writes main. |
 | `cancel_child` | Use native delegated-task cancellation for the supplied own-child task id, preserving its branch, workspace and unfinished evidence. Read the returned cancellation state before deciding its remaining work. |
 | `finish_thread` | Preserve unfinished obligations. External agents and runner automation never settle a standing agent; a standing procedure may self-settle when parked dormant with no pending work, and other threads, including a resting conversation and a delivered or withdrawn todo's orchestrator thread, use native settling, which applies when the current turn ends. A settled standing thread stays reachable and wakes in place on a message. |
 | `discover_environments` | Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access. |
@@ -556,19 +556,6 @@ as an invalid `backup` declaration withholding only home backup).
   machine's layer on writing paths and a committed project layer only in a
   commit, follows `project/instrukt/spec/feature/configuration/owned-files`.
 - A document already at its kind's current version is left untouched.
-- Conversion removes a machine's `modules.conversations` key, whatever its
-  value, and each company member's connector identity key. A member entry left
-  without an email address is the validation finding of
-  `project/instrukt/spec/feature/configuration/company-homes` until the
-  address is added; conversion derives none.
-- The global layer's conversion removes the `retire_thread` value from each
-  runtime entry of its `runtimes`, keeping every other agent-action value. A
-  runtime entry that this removal leaves empty is removed, and so is a
-  `runtimes` map it leaves empty.
-- A company home's `company.yaml` converts one-way forward from schema version
-  6 to schema version 7 by stripping `reply_mode` from every entry under
-  `connectors.<name>` while preserving all other connector settings; version 7
-  validation rejects `reply_mode` as an unknown field.
 
 ### Environment
 
@@ -632,11 +619,10 @@ And reading the runtime choice inside that project still answers the machine's o
 ### UC-CL3: A developer keeps working after upgrading instrukt
 
 ```gherkin
-Given a developer's machine and project configuration were written by an older instrukt
+Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
 When they upgrade instrukt and read or validate configuration or run a scheduled tick
 Then their configuration is brought to the current schema with every setting kept
 And the commands that read it work as before
-And validating the project's configuration passes while noting that its committed file is still to be converted
 ```
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one

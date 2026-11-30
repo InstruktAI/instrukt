@@ -22,16 +22,13 @@ pub enum RootDocument {
         slug: Option<ProjectSlug>,
         company_repository: bool,
     },
-    /// A company's settings document, naming the company.
-    CompanySettings(ProjectSlug),
     /// A document that cannot be read: no YAML mapping, or a name that is
     /// not a valid name. Why, as a sentence.
     Unreadable(String),
 }
 
 /// Classifies the root document whose bytes are `bytes` (`None` when the
-/// root holds none): a mapping declaring `company` is a company's settings
-/// document, any other mapping the project layer, which declares the
+/// root holds none): a mapping is the project layer, which declares the
 /// repository a company's with `company_repository: true`.
 pub fn classify_root(bytes: Option<&[u8]>) -> RootDocument {
     let Some(bytes) = bytes else {
@@ -60,30 +57,18 @@ pub fn classify_root(bytes: Option<&[u8]>) -> RootDocument {
             Some(_) => Err("its `company_repository` is not a boolean".to_owned()),
         }
     };
-    match name("company") {
-        Ok(Some(company)) => RootDocument::CompanySettings(company),
-        Ok(None) => match (name("project"), company_repository()) {
-            (Ok(slug), Ok(company_repository)) => RootDocument::ProjectLayer {
-                slug,
-                company_repository,
-            },
-            (Err(reason), _) | (_, Err(reason)) => RootDocument::Unreadable(reason),
+    match (name("project"), company_repository()) {
+        (Ok(slug), Ok(company_repository)) => RootDocument::ProjectLayer {
+            slug,
+            company_repository,
         },
-        Err(reason) => RootDocument::Unreadable(reason),
+        (Err(reason), _) | (_, Err(reason)) => RootDocument::Unreadable(reason),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_document_declaring_company_is_a_companys_settings() {
-        assert_eq!(
-            classify_root(Some(b"schema_version: 6\ncompany: acme\n")),
-            RootDocument::CompanySettings(ProjectSlug::parse("acme").unwrap())
-        );
-    }
 
     #[test]
     fn any_other_mapping_is_the_project_layer() {
@@ -128,14 +113,6 @@ mod tests {
             panic!("a non-boolean company_repository must be unreadable");
         };
         insta::assert_snapshot!("company_repository_not_a_boolean", reason);
-    }
-
-    #[test]
-    fn a_document_declaring_company_stays_a_companys_settings_whatever_else_it_declares() {
-        assert_eq!(
-            classify_root(Some(b"company: acme\ncompany_repository: false\n")),
-            RootDocument::CompanySettings(ProjectSlug::parse("acme").unwrap())
-        );
     }
 
     #[test]

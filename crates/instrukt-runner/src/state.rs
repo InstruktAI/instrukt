@@ -24,12 +24,11 @@ use instrukt_core::state_db::rusqlite::{Connection, Transaction};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead, StoreError};
 
 pub(crate) use _wake::{
-    AdmissionOutcome, RunnerAdmission, SkippedWake, admission_outcome, ensure_wake_loop_migrated,
-    read_runner_admission, read_skipped_wake, skipped_wake,
+    AdmissionOutcome, RunnerAdmission, SkippedWake, admission_outcome, read_runner_admission,
+    read_skipped_wake, skipped_wake,
 };
 pub(crate) use _workers::{
-    WorkerFailure, ensure_workers_migrated, read_worker_failures, record_worker_failure_at,
-    worker_state,
+    WorkerFailure, read_worker_failures, record_worker_failure_at, worker_state,
 };
 
 /// The runner's state could not be read or written.

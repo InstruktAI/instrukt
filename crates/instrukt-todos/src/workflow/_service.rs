@@ -698,12 +698,12 @@ mod tests {
         .unwrap();
         std::fs::write(
             home_dir.join(".instrukt/instrukt.yaml"),
-            "schema_version: 1\nmodules:\n  todos: true\n",
+            "schema_version: 9\nmodules:\n  todos: true\n",
         )
         .unwrap();
         std::fs::write(
             repo_dir.join("instrukt.yaml"),
-            "schema_version: 1\nproject: demo\n",
+            "schema_version: 6\nproject: demo\n",
         )
         .unwrap();
         git::run(&repo_dir, ["init", "-q"]).unwrap();

@@ -766,7 +766,7 @@ fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_a
     );
     computer.project.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: fork\nmodules: {events: false}\n",
+        "schema_version: 6\nproject: fork\nmodules: {events: false}\n",
     );
     publish(
         &computer,
