@@ -182,7 +182,7 @@ fn a_patch_leaving_the_configuration_invalid_is_refused_naming_what_is_wrong() {
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn a_machine_without_configuration_is_initialized_without_a_project_identity() {
+fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_respected() {
     let env = TestEnv::new();
     let outside = env.path("");
     let before = env
@@ -213,12 +213,8 @@ fn a_machine_without_configuration_is_initialized_without_a_project_identity() {
     );
     env.run(&outside, ["config", "validate", "--global"])
         .success();
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn a_project_without_configuration_is_named_after_its_folder() {
-    let env = TestEnv::new();
+    // A project is named after its folder.
     let repo = env.git_repo("My Project_v2");
     let before = env
         .run(
@@ -234,24 +230,38 @@ fn a_project_without_configuration_is_named_after_its_folder() {
         )
         .failure();
     insta::assert_snapshot!("project-patch-before-init", stderr(&env, &before));
-
     env.run(repo.path(), ["config", "init"]).success();
     assert_eq!(
         repo.read("instrukt.yaml"),
         format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: my-project-v2\n")
     );
     env.run(repo.path(), ["config", "validate"]).success();
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn a_linked_worktree_is_named_after_the_primary_worktree() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("primary-checkout");
-    repo.write("README.md", "x\n");
-    repo.commit("feat: start");
+    // Existing configuration at the current schema is kept as it was.
+    let current = format!(
+        "# my notes\nschema_version: {PROJECT_SCHEMA_VERSION}\nproject: chosen\nboard: acme/7\n"
+    );
+    repo.write("instrukt.yaml", &current);
+    env.run(repo.path(), ["config", "init"]).success();
+    assert_eq!(repo.read("instrukt.yaml"), current);
+
+    // Configuration of a newer schema is refused and left alone.
+    let newer = format!(
+        "schema_version: {}\nproject: newer\n",
+        PROJECT_SCHEMA_VERSION + 1
+    );
+    let newer_repo = env.git_repo("newer");
+    newer_repo.write("instrukt.yaml", &newer);
+    let refused = env.run(newer_repo.path(), ["config", "init"]).failure();
+    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
+    assert_eq!(newer_repo.read("instrukt.yaml"), newer);
+
+    // A linked worktree is named after the primary worktree.
+    let primary = env.git_repo("primary-checkout");
+    primary.write("README.md", "x\n");
+    primary.commit("feat: start");
     let linked = env.path("linked-elsewhere");
-    repo.git([
+    primary.git([
         "worktree",
         "add",
         "--quiet",
@@ -264,44 +274,12 @@ fn a_linked_worktree_is_named_after_the_primary_worktree() {
         std::fs::read_to_string(linked.join("instrukt.yaml")).unwrap(),
         format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: primary-checkout\n")
     );
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn an_empty_project_identity_is_refused() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("___");
-    let refused = env.run(repo.path(), ["config", "init"]).failure();
+    // A folder that normalizes to no identity is refused.
+    let unnamed = env.git_repo("___");
+    let refused = env.run(unnamed.path(), ["config", "init"]).failure();
     insta::assert_snapshot!("empty-slug", stderr(&env, &refused));
-    assert!(!repo.path().join("instrukt.yaml").exists());
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn existing_configuration_at_the_current_schema_is_kept() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("demo");
-    let layer = format!(
-        "# my notes\nschema_version: {PROJECT_SCHEMA_VERSION}\nproject: chosen\nboard: acme/7\n"
-    );
-    repo.write("instrukt.yaml", &layer);
-    env.run(repo.path(), ["config", "init"]).success();
-    assert_eq!(repo.read("instrukt.yaml"), layer);
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn existing_configuration_of_a_newer_schema_is_refused() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("newer");
-    let layer = format!(
-        "schema_version: {}\nproject: newer\n",
-        PROJECT_SCHEMA_VERSION + 1
-    );
-    repo.write("instrukt.yaml", &layer);
-    let refused = env.run(repo.path(), ["config", "init"]).failure();
-    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
-    assert_eq!(repo.read("instrukt.yaml"), layer);
+    assert!(!unnamed.path().join("instrukt.yaml").exists());
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1

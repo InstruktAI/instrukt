@@ -614,24 +614,9 @@ fn payload_field_names_are_normalized_without_changing_the_payload() {
     computer.tick();
     assert_eq!(computer.accepted(), 1);
     assert_eq!(event.data, payload.as_object().unwrap().clone());
-}
-
-fn rejects_payload_name(payload: serde_json::Value) {
-    let (computer, redis, receiver) = setup();
-    declare(&computer, "{erp: {secret: '${HOOK_KEY}', name_from: type}}");
-    assert_eq!(
-        receiver
-            .signed(NATIVE, &serde_json::to_vec(&payload).unwrap(), SECRET, &[])
-            .0,
-        400
-    );
-    assert!(events(&redis).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn missing_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({}));
+    // Without the named field the sender's event is refused and not relayed.
+    assert_eq!(receiver.signed(NATIVE, b"{}", SECRET, &[]).0, 400);
+    assert_eq!(events(&redis).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF30
