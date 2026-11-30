@@ -14,6 +14,7 @@ use instrukt_core::config::{
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_core::machine::sha256_hex;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;
@@ -30,7 +31,7 @@ use super::_http;
 use super::_redis_mcp::{claim_sign_in_return, ping_cluster};
 use super::_registrations::{
     Registration, ensure_company_client_registration, ensure_dynamic_registration,
-    ensure_host_client_registration, random_base64url_256, random_hex_128, sha256_hex,
+    ensure_host_client_registration, random_base64url_256, random_hex_128,
 };
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
 use super::{Login, McpError, Speaker};
@@ -132,7 +133,7 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
 
     let probe_return_id = random_hex_128()?;
     let probe_state = random_base64url_256()?;
-    let state_digest = sha256_hex(&probe_state);
+    let state_digest = sha256_hex(probe_state.as_bytes());
     let probe_url = format!(
         "{}/hooks/inbound/sign-in/{probe_return_id}?state={}&code=probe",
         ingress_url.trim_end_matches('/'),
@@ -717,7 +718,7 @@ pub(crate) fn resolve_sign_in_login(
         &scopes,
         nonce.as_deref(),
     )?;
-    let state_digest = sha256_hex(&state);
+    let state_digest = sha256_hex(state.as_bytes());
     let waiter_id = random_hex_128()?;
     let expires_at = now
         .checked_add(jiff::SignedDuration::from_secs(SIGN_IN_LIFETIME_SECS))

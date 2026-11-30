@@ -10,6 +10,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 
 use crate::home::Home;
 
@@ -96,6 +97,11 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buffer = vec![0u8; bytes];
     std::fs::File::open(RANDOM_SOURCE)?.read_exact(&mut buffer)?;
     Ok(hex::encode(buffer))
+}
+
+/// The SHA-256 of `bytes`, in lowercase hexadecimal.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn read(path: &Path) -> Result<Option<MachineId>, MachineError> {

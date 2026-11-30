@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::_render::AGENTS_FILE;
 use super::_source::Committed;
@@ -25,6 +24,7 @@ use crate::docs::{
 };
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
+use crate::machine::sha256_hex;
 
 /// The place for units in a repository: every unit stands at its source's
 /// path relative to `docs/` below it.
@@ -44,11 +44,6 @@ pub(crate) const LEGEND: &str = "Compressed sections (headed by document name) h
 /// Framing reads nothing of the body's prose.
 pub(super) fn frame(name: &str, body: &str) -> String {
     format!("# {name}\n\n{}\n", body.trim_matches('\n'))
-}
-
-/// The SHA-256 of `bytes`, in lowercase hexadecimal.
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
 }
 
 /// The source digest of `prose`, a source's delivered prose: the SHA-256 of
