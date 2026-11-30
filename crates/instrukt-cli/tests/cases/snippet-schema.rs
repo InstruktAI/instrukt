@@ -137,7 +137,7 @@ fn a_schema_making_optional_a_section_a_shorter_path_requires_is_reported() {
 /// carry `Audit trail`.
 fn publish_strict_domain(env: &TestEnv) {
     let acme = env.git_repo("acme");
-    acme.write("instrukt.yaml", "schema_version: 1\nproject: acme\n")
+    acme.write("instrukt.yaml", "schema_version: 6\nproject: acme\n")
         .write(
             "docs/domain/acme/schema.yaml",
             "spec:\n  required: [Audit trail]\n",

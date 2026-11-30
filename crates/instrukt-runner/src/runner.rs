@@ -762,18 +762,8 @@ struct EventPlatform {
 }
 
 /// Reconciles isolated runner background state for the current admitted
-/// generation: completes any pending legacy table transfers out of the state
-/// database and prunes unconfigured Redis reachability rows.
+/// generation: prunes unconfigured Redis reachability rows.
 fn reconcile_background_state(home: &Home, admitted: &Admitted) {
-    if let Err(error) = crate::state::ensure_workers_migrated(home) {
-        tracing::warn!(event = "runner_workers_migration_failed", %error);
-    }
-    if let Err(error) = crate::state::ensure_wake_loop_migrated(home) {
-        tracing::warn!(event = "runner_wake_loop_migration_failed", %error);
-    }
-    if let Err(error) = crate::transport::ensure_reachability_migrated(home) {
-        tracing::warn!(event = "redis_reachability_migration_failed", %error);
-    }
     match crate::transport::configured_source_identities(admitted.global()) {
         Ok(active) => {
             let refs: Vec<&str> = active.iter().map(String::as_str).collect();

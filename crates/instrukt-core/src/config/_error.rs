@@ -146,6 +146,14 @@ pub enum ConfigError {
         current: u64,
         door: String,
     },
+    #[error(
+        "{path} has schema_version {found}, older than the {baseline} this instrukt can bring forward"
+    )]
+    UnsupportedSchema {
+        path: PathBuf,
+        found: u64,
+        baseline: u64,
+    },
     #[error("{path}: schema_version is missing or not a positive integer")]
     UnknownSchema { path: PathBuf },
     #[error("{path} does not exist; create it with `{door}`")]
@@ -240,6 +248,16 @@ impl ConfigError {
                 path,
                 format!(
                     "its schema_version {found} is newer than this instrukt supports ({current})"
+                ),
+            )),
+            Self::UnsupportedSchema {
+                path,
+                found,
+                baseline,
+            } => Some((
+                path,
+                format!(
+                    "its schema_version {found} is older than this instrukt can bring forward ({baseline})"
                 ),
             )),
             Self::UnknownSchema { path } => Some((

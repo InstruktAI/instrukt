@@ -10,14 +10,10 @@ use std::time::Duration;
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
-use instrukt_core::state_db::rusqlite::{
-    self, Connection, OptionalExtension, Row, Transaction, params,
-};
-use instrukt_core::state_db::{Migration, Read, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Row, params};
+use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreError, StoreLock};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-
-use super::_admission::Coordinate;
 
 const NAME: &str = "the requested-review store";
 
@@ -25,7 +21,10 @@ const NAME: &str = "the requested-review store";
 /// asks take it, each for a short transaction.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-const V1: &str = r#"
+/// Version 2: every admitted ask, with its asker, the earlier head it was
+/// traced from, its canonical report destination and when a dead unaccepted
+/// wake was closed.
+const V2: &str = r#"
 CREATE TABLE asks (
  project TEXT NOT NULL,
  head TEXT NOT NULL,
@@ -41,61 +40,29 @@ CREATE TABLE asks (
  generation INTEGER,
  admitted_at TEXT NOT NULL,
  accepted_at TEXT,
+ asker TEXT,
+ earlier_head TEXT,
+ traced_by TEXT CHECK (traced_by IS NULL OR traced_by IN ('digest', 'path')) CHECK ((earlier_head IS NULL) = (traced_by IS NULL)),
+ report TEXT,
+ closed_at TEXT,
  PRIMARY KEY (project, head, number)
 );
 CREATE INDEX asks_start_key ON asks (start_key);
-"#;
-
-const V2: &str = r#"
-ALTER TABLE asks ADD COLUMN asker TEXT;
-ALTER TABLE asks ADD COLUMN earlier_head TEXT;
-ALTER TABLE asks ADD COLUMN traced_by TEXT CHECK (traced_by IS NULL OR traced_by IN ('digest', 'path')) CHECK ((earlier_head IS NULL) = (traced_by IS NULL));
-ALTER TABLE asks ADD COLUMN report TEXT;
-ALTER TABLE asks ADD COLUMN closed_at TEXT;
 CREATE INDEX asks_report ON asks (project, report);
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1), Migration::Step(version_2)];
-
-/// Version 2: adds asker, paired earlier-head trace columns, canonical report
-/// destination with its `(project, report)` index, and `closed_at` for dead
-/// unaccepted wakes, backfilling `report` from V1 `coordinates` pair arrays in
-/// the same transaction.
-fn version_2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    tx.execute_batch(V2)?;
-    let rows: Vec<(i64, String)> = {
-        let mut statement = tx.prepare("SELECT rowid, coordinates FROM asks")?;
-        statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?
-    };
-    let report_key = Coordinate::Report.name();
-    for (rowid, coordinates) in rows {
-        let pairs: Vec<(String, String)> = serde_json::from_str(&coordinates).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                1,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })?;
-        if let Some((_, raw)) = pairs.into_iter().find(|(name, _)| name == report_key) {
-            let raw_path = PathBuf::from(&raw);
-            let normalized = canonical_report(&raw_path).unwrap_or(raw_path);
-            tx.execute(
-                "UPDATE asks SET report = ?2 WHERE rowid = ?1",
-                params![rowid, normalized.to_string_lossy()],
-            )?;
-        }
-    }
-    Ok(())
-}
+const SCHEMA: Schema = Schema {
+    baseline: 2,
+    create: V2,
+    migrations: &[],
+};
 
 fn store(home: &Home) -> Store {
     Store {
         name: NAME,
         file: home.requested_review_db_file(),
         lock: StoreLock::Exclusive(home.requested_review_lock_file(), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 
@@ -616,159 +583,6 @@ mod tests {
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
-    }
-
-    #[test]
-    fn v1_to_v2_golden_fixture_backfills_reports_without_mutating_on_read_and_migrates_on_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let existing_reports = dir.path().join("reports");
-        std::fs::create_dir_all(&existing_reports).unwrap();
-        let missing_file_report = existing_reports.join("not-created-yet.md");
-        let removed_parent = dir.path().join("gone-dir");
-        let missing_parent_report = removed_parent.join("old.md");
-
-        let staging = dir.path().join("staging-v1.db");
-        let head1 = sha('1');
-        let head2 = sha('2');
-        let head3 = sha('3');
-        let project = ProjectSlug::parse("demo").unwrap();
-
-        {
-            let conn = Connection::open(&staging).unwrap();
-            conn.execute_batch(V1).unwrap();
-            conn.pragma_update(None, "user_version", 1u32).unwrap();
-            let coords1 = serde_json::to_string(&vec![
-                ("worktree", "/tmp/wt"),
-                ("branch", "feat"),
-                ("head", head1.as_str()),
-                ("base", sha('0').as_str()),
-                ("report", missing_file_report.to_str().unwrap()),
-            ])
-            .unwrap();
-            let coords2 = serde_json::to_string(&vec![
-                ("worktree", "/tmp/wt"),
-                ("branch", "feat"),
-                ("head", head2.as_str()),
-                ("base", sha('0').as_str()),
-                ("report", missing_parent_report.to_str().unwrap()),
-            ])
-            .unwrap();
-            conn.execute(
-                "INSERT INTO asks (project, head, number, kind, coordinates, rendering, digest, start_key, checkout, delivery, command_id, generation, admitted_at, accepted_at)
-                 VALUES (?1, ?2, 1, 'review', ?3, 'rendered-1', 'sha256:1', 'instrukt:review:demo:h1', '/tmp/wt', 'start', NULL, 1, '2026-11-26T10:00:00Z', '2026-11-26T10:00:01Z')",
-                params![project.as_str(), head1.as_str(), coords1],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO asks (project, head, number, kind, coordinates, rendering, digest, start_key, checkout, delivery, command_id, generation, admitted_at, accepted_at)
-                 VALUES (?1, ?2, 1, 'review', ?3, 'rendered-2', 'sha256:2', 'instrukt:review:demo:h2', '/tmp/wt', 'start', NULL, 1, '2026-11-26T11:00:00Z', '2026-11-26T11:00:01Z')",
-                params![project.as_str(), head2.as_str(), coords2],
-            )
-            .unwrap();
-        }
-
-        let home = Home::at_user_home(dir.path().join("home"));
-        std::fs::create_dir_all(home.requested_review_db_file().parent().unwrap()).unwrap();
-        let bytes = std::fs::read(&staging).unwrap();
-        instrukt_core::fsx::write(home.requested_review_db_file(), &bytes).unwrap();
-
-        // Reading migrates in memory: backfills both rows without ENOENT and keeps on-disk V1.
-        let asks1 = asks(&home, &project, &head1).unwrap();
-        assert_eq!(asks1.len(), 1);
-        assert_eq!(asks1[0].asker, None);
-        assert_eq!(asks1[0].trace, None);
-        assert_eq!(asks1[0].closed_at, None);
-        let canonical_missing_file = canonical_report(&missing_file_report).unwrap();
-        assert_eq!(asks1[0].report, canonical_missing_file);
-
-        let asks2 = asks(&home, &project, &head2).unwrap();
-        assert_eq!(asks2.len(), 1);
-        assert_eq!(asks2[0].report, missing_parent_report);
-
-        assert_eq!(
-            latest_by_report(&home, &project, &canonical_missing_file, &head3).unwrap(),
-            Some(head1.clone())
-        );
-        assert_eq!(
-            latest_by_report(&home, &project, &canonical_missing_file, &head1).unwrap(),
-            None
-        );
-
-        let (v1_rendering1, v1_rendering2) = {
-            let raw = Connection::open(home.requested_review_db_file()).unwrap();
-            let version: u32 = raw
-                .pragma_query_value(None, "user_version", |row| row.get(0))
-                .unwrap();
-            assert_eq!(version, 1);
-            let r1: String = raw
-                .query_row(
-                    "SELECT rendering FROM asks WHERE project = ?1 AND head = ?2",
-                    params![project.as_str(), head1.as_str()],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let r2: String = raw
-                .query_row(
-                    "SELECT rendering FROM asks WHERE project = ?1 AND head = ?2",
-                    params![project.as_str(), head2.as_str()],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            (r1, r2)
-        };
-        assert!(!asks1[0].rendering.is_empty());
-        assert_eq!(asks1[0].rendering, v1_rendering1);
-        assert!(!asks2[0].rendering.is_empty());
-        assert_eq!(asks2[0].rendering, v1_rendering2);
-
-        // Writing migrates on disk to user_version == 2.
-        let report3 = canonical_report(&existing_reports.join("three.md")).unwrap();
-        let asker = SessionRef::parse("t3:dev-1").unwrap();
-        let trace = EarlierHead {
-            head: head1.clone(),
-            traced_by: TracedBy::Digest,
-        };
-        let outcome = record(
-            &home,
-            &NewAsk {
-                project: &project,
-                head: &head3,
-                kind: "re-review",
-                coordinates: "[]",
-                rendering: "rendered-3",
-                digest: "sha256:3",
-                start_key: "instrukt:review:demo:h1",
-                checkout: Path::new("/tmp/wt"),
-                delivery: Delivery::Send,
-                send_generation: Some(1),
-                admitted_at: ts("2026-11-26T12:00:00Z"),
-                asker: Some(&asker),
-                trace: Some(&trace),
-                report: &report3,
-            },
-            None,
-        )
-        .unwrap();
-        assert!(matches!(outcome, RecordOutcome::Recorded(_)));
-
-        let raw = Connection::open(home.requested_review_db_file()).unwrap();
-        let version: u32 = raw
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 2);
-
-        assert_eq!(
-            asks(&home, &project, &head1).unwrap()[0].rendering,
-            v1_rendering1
-        );
-        assert_eq!(
-            asks(&home, &project, &head2).unwrap()[0].rendering,
-            v1_rendering2
-        );
-        let asks3 = asks(&home, &project, &head3).unwrap();
-        assert_eq!(asks3[0].asker.as_ref(), Some(&asker));
-        assert_eq!(asks3[0].trace.as_ref(), Some(&trace));
-        assert_eq!(asks3[0].report, report3);
     }
 
     #[test]

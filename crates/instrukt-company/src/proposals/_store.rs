@@ -10,7 +10,7 @@ use std::time::Duration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::state_db::{Migration, Read, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreError, StoreLock};
 
 const NAME: &str = "the knowledge-proposal store";
 
@@ -37,14 +37,18 @@ CREATE TABLE proposals (
 );
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1)];
+const SCHEMA: Schema = Schema {
+    baseline: 1,
+    create: V1,
+    migrations: &[],
+};
 
 pub(super) fn store(home: &Home, company: &ProjectSlug) -> Store {
     Store {
         name: NAME,
         file: home.knowledge_proposals_db_file(company),
         lock: StoreLock::Exclusive(home.knowledge_proposals_lock_file(company), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 

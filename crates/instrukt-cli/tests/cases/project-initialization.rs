@@ -316,7 +316,7 @@ fn publisher(env: &TestEnv, name: &str, domain: &str, files: &[(&str, &str)]) ->
     let repo = env.git_repo(name);
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 1\nproject: {name}\n"),
+        &format!("schema_version: 6\nproject: {name}\n"),
     );
     repo.write(
         &format!("{}/policy/rules.md", common::position_dir(domain)),
