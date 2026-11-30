@@ -18,7 +18,7 @@ The owning routing contract is
 `project/instrukt/spec/feature/runner/procedure-subscription-routing`. Docs validates
 the declaration and publication supplies its resolved facts and reach through
 the generated index. The matcher is one independent retained consumer, with
-per-procedure acceptance keys rather than another group or SQLite scan for each
+per-procedure acceptance keys rather than another reader or SQLite scan for each
 procedure. General/domain and project-local subscription reach follow that
 contract. Pending declarations stay inactive; event-source data selects no route.
 

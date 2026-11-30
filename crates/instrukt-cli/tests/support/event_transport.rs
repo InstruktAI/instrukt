@@ -113,6 +113,13 @@ impl Computer {
             .unwrap()
     }
 
+    /// Has this computer reach the server at `url` through `via` instead.
+    pub fn reroute(&self, url: &str, via: &str) {
+        let global = self.env.instrukt_home().join("instrukt.yaml");
+        let text = std::fs::read_to_string(&global).unwrap();
+        std::fs::write(global, text.replace(url, via)).unwrap();
+    }
+
     /// Adds `redis` as the cluster Redis the fleet query, history and
     /// sign-in returns use.
     pub fn add_redis(&self, redis: &crate::common::redis::RedisServer) {

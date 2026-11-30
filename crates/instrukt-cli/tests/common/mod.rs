@@ -43,6 +43,7 @@ pub use polling::{wait_until, wait_until_with_interval};
 
 pub mod github;
 pub mod nats;
+pub mod nats_proxy;
 pub mod redis;
 pub mod redis_proxy;
 pub mod t3_readiness;
@@ -325,7 +326,6 @@ impl TestEnv {
         drop(self.readiness.lock().unwrap().take());
     }
 
-    /// Lazily start this temporary computer's Redis; it dies with the test.
     /// The global layer's `nats` declaration of this environment's own NATS
     /// server, started on first use, as the messaging endpoint of both scopes.
     pub fn nats_declaration(&self) -> String {
@@ -362,6 +362,7 @@ impl TestEnv {
             .len()
     }
 
+    /// Lazily start this temporary computer's Redis; it dies with the test.
     pub fn redis_url(&self) -> String {
         let mut server = self.redis.lock().unwrap();
         server

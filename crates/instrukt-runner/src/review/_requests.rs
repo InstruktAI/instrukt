@@ -219,11 +219,20 @@ fn handled(
         )
         .optional()
         .map_err(state::sql(path))?;
-    Ok(published.is_some_and(|(stream, entry)| {
-        entry.parse().is_ok_and(|sequence| {
-            crate::consumers::acknowledged(home, ACTIVATION_CONSUMER, &stream, sequence)
-        })
-    }))
+    let Some((stream, sequence)) =
+        published.and_then(|(stream, entry)| Some((stream, entry.parse::<u64>().ok()?)))
+    else {
+        return Ok(false);
+    };
+    // An unreadable position reads as not handled: the request stays queued
+    // and the next read asks again.
+    Ok(
+        crate::consumers::acknowledged(home, ACTIVATION_CONSUMER, &stream, sequence)
+            .unwrap_or_else(|error| {
+                tracing::warn!(event = "reader_position_unread", consumer = ACTIVATION_CONSUMER, %stream, sequence, %error);
+                false
+            }),
+    )
 }
 
 /// How long the second request of a commit waits after the first; each

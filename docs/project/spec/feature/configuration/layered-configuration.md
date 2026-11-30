@@ -304,7 +304,7 @@ where they enter, never discovered by the running runner).
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for
 external facts; left out, the ingress reacts (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). All participating
-machine global layers agree on both IDs and the logical cluster Redis/namespace;
+machine global layers agree on both IDs, the cluster NATS server and the logical cluster Redis;
 URL spellings and ACL credentials may differ when they reach the same logical
 store with required permissions. `ingress.port` is a valid TCP port shared only
 by the ingress receiver and local edge. The bind host is fixed loopback.

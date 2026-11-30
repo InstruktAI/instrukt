@@ -348,7 +348,11 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         }
     }
     if request.module != Some(Module::Todos) {
-        if (request.module != Some(Module::History) && !demand.events.is_empty())
+        // Events no longer travel over Redis: a home that names no cluster
+        // Redis asks nothing of it for events.
+        let events_redis =
+            !demand.events.is_empty() && global.cluster_redis_url().ok().flatten().is_some();
+        if (request.module != Some(Module::History) && events_redis)
             || (request.module != Some(Module::Events) && !demand.history_owned_redis.is_empty())
         {
             if let Err(error) = _redis::ensure(request, &demand, &mut report) {

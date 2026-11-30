@@ -189,9 +189,9 @@ pub enum Reachability {
     Unrecorded,
 }
 
+/// The cluster Redis the fleet query, history and sign-in returns use.
 #[derive(Debug, Clone)]
 pub struct ScopedTransport {
-    local: Arc<Endpoint>,
     cluster: Arc<Endpoint>,
 }
 
@@ -215,17 +215,12 @@ impl ScopedTransport {
             Endpoint::new(&config.cluster_redis()?, "cluster", state)?
                 .with_reachability(reachability),
         );
-        Ok(Self {
-            local: Arc::clone(&endpoint),
-            cluster: endpoint,
-        })
+        Ok(Self { cluster: endpoint })
     }
 
-    pub(crate) fn endpoint(&self, scope: EventScope) -> &Arc<Endpoint> {
-        match scope {
-            EventScope::Local => &self.local,
-            EventScope::Cluster => &self.cluster,
-        }
+    /// The cluster Redis; its callers name the cluster scope.
+    pub(crate) fn endpoint(&self, _scope: EventScope) -> &Arc<Endpoint> {
+        &self.cluster
     }
 }
 
@@ -294,8 +289,10 @@ impl EventTransport {
     }
 
     /// Publishes an ingress fact under its claim: the stream stores one
-    /// message per claim and drops a repeat. A failed publication stores
-    /// nothing, so no false completed claim remains.
+    /// message per claim and drops a repeat. A publication whose answer was
+    /// lost may have been stored: the provider's retry is then dropped as a
+    /// repeat and answered as accepted, so it never stores a second message
+    /// nor leaves a claim that swallows the retry.
     pub fn publish_claimed(
         &self,
         event: &EventEnvelope,
@@ -324,10 +321,10 @@ impl EventTransport {
         })
     }
 
-    /// Publishes every pending local fact again under its occurrence ID.
-    /// Each scope proceeds independently; a failing endpoint gets one
-    /// opportunity per round. No network operation is inside a local write
-    /// section.
+    /// Publishes the oldest pending local facts again under their
+    /// occurrence IDs, a bounded batch per scope. Each scope proceeds
+    /// independently; a failing endpoint gets one opportunity per round. No
+    /// network operation is inside a local write section.
     pub fn publish_pending(&self, log: &DbEventLog) -> Result<(), TransportError> {
         let pending = log.unconfirmed()?;
         std::thread::scope(|threads| {

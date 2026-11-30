@@ -26,6 +26,8 @@ pub struct Reader {
     pub unread: u64,
     /// The stream sequence up to which every message was acknowledged.
     pub position: u64,
+    /// Every delivery the reader made, repeats included.
+    pub deliveries: u64,
 }
 
 impl NatsServer {
@@ -166,14 +168,16 @@ impl NatsServer {
                 in_flight: u64::try_from(info.num_ack_pending).unwrap(),
                 unread: info.num_pending,
                 position: info.ack_floor.stream_sequence,
+                deliveries: info.delivered.consumer_sequence,
             })
         })
     }
 
-    /// Takes the next message of reader `name` on `stream` and never settles
-    /// it, as a reader that stopped mid-attempt leaves it. Returns whether
-    /// one was taken.
-    pub fn take(&self, stream: &str, name: &str) -> bool {
+    /// Takes the next message of reader `name` on `stream` `times` times,
+    /// each attempt ending without an outcome and asking for the message
+    /// again: with as many attempts as the reader allows, the server gives
+    /// up on it.
+    pub fn exhaust(&self, stream: &str, name: &str, times: u32) {
         self.run(async move |js| {
             use futures_util::StreamExt;
             let consumer: jetstream::consumer::PullConsumer = js
@@ -183,9 +187,24 @@ impl NatsServer {
                 .get_consumer(name)
                 .await
                 .unwrap();
-            let mut batch = consumer.fetch().max_messages(1).messages().await.unwrap();
-            batch.next().await.is_some()
-        })
+            for _ in 0..times {
+                // A request to deliver again is not confirmed: wait for it.
+                let mut batch = consumer
+                    .batch()
+                    .max_messages(1)
+                    .expires(Duration::from_secs(5))
+                    .messages()
+                    .await
+                    .unwrap();
+                let message = batch.next().await.unwrap().unwrap();
+                message
+                    .ack_with(jetstream::AckKind::Nak(None))
+                    .await
+                    .unwrap();
+            }
+            // The last request reaches the server before the connection ends.
+            js.client().flush().await.unwrap();
+        });
     }
 
     /// Removes `stream`'s message at `sequence`, as the stream's bound

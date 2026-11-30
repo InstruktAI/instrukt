@@ -6,6 +6,7 @@ use crate::common;
 use crate::fixtures::event_transport as transport_support;
 use crate::fixtures::workflow;
 use common::nats::NatsServer;
+use common::nats_proxy::{NatsGate, Rule};
 use instrukt_runner::transport::EventScope;
 use transport_support::Computer;
 
@@ -59,27 +60,46 @@ fn an_absent_cluster_endpoint_reports_the_local_fallback() {
         .collect::<Vec<_>>()
         .join("\n");
     insta::assert_snapshot!(messages, @r#"level=WARNING logger=instrukt_runner::transport::nats msg="the cluster NATS endpoint is unconfigured; cluster events use the local server" event=cluster_nats_fallback"#);
-    computer.change();
+    // A cluster event is carried on the local server.
+    computer.subscribe("erp.invoice.*");
     computer.tick();
-    assert_eq!(server.messages(EventScope::Local.stream()).len(), 1);
+    server.publish(
+        EventScope::Cluster.subject(),
+        "cluster-on-local",
+        envelope(&computer, "cluster-on-local", "erp.invoice.paid").as_bytes(),
+    );
+    computer.tick();
+    assert_eq!(
+        (
+            computer.accepted(),
+            computer.reader(&server, EventScope::Cluster).position
+        ),
+        (1, 1)
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-transport UC-ET5
 #[test]
 fn a_failed_publication_retries_the_committed_occurrence_with_the_same_id() {
     let computer = Computer::new();
-    let mut server = NatsServer::new();
+    let server = NatsServer::new();
+    let gate = NatsGate::new(&server);
     computer.config(&server, None);
+    computer.reroute(&server.url, &gate.url);
     computer.tick();
-    server.stop();
+    gate.set(Rule::Refuse(EventScope::Local.subject().into()));
     computer.change();
     computer.tick();
-    let id: String = computer
+    let (id, failure): (String, bool) = computer
         .db()
-        .query_row("SELECT id FROM events", [], |r| r.get(0))
+        .query_row(
+            "SELECT id, publication_failure IS NOT NULL FROM events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
-    assert!(pending_publication(&computer));
-    server.restart();
+    assert!(pending_publication(&computer) && failure);
+    gate.set(Rule::Pass);
     computer.tick();
     let stream = server.messages(EventScope::Local.stream());
     assert_eq!(stream.len(), 1);
@@ -87,6 +107,25 @@ fn a_failed_publication_retries_the_committed_occurrence_with_the_same_id() {
         instrukt_runner::events::EventEnvelope::decode(std::str::from_utf8(&stream[0]).unwrap())
             .unwrap();
     assert_eq!(envelope.id, id);
+    assert!(!pending_publication(&computer));
+}
+
+// spec: project/instrukt/spec/feature/runner/event-transport UC-ET5
+#[test]
+fn a_publication_whose_answer_was_lost_is_not_stored_twice() {
+    let computer = Computer::new();
+    let server = NatsServer::new();
+    computer.config(&server, None);
+    computer.tick();
+    computer.change();
+    computer.tick();
+    // The stream stored it, but the answer never reached the log.
+    computer
+        .db()
+        .execute("UPDATE events SET publication_state = 'pending'", [])
+        .unwrap();
+    computer.tick();
+    assert_eq!(server.messages(EventScope::Local.stream()).len(), 1);
     assert!(!pending_publication(&computer));
 }
 
@@ -137,32 +176,34 @@ fn cluster_outage_leaves_local_source_acceptance_responsive() {
     computer.config(&cluster, Some(&local));
     computer.subscribe("runner.upstream_changed");
     computer.tick();
-    cluster.publish(EventScope::Cluster.subject(), "malformed", b"malformed");
-    computer.tick();
+    // A cluster event waits unread when the cluster endpoint stops.
+    let fact = |id: &str| {
+        serde_json::json!({"id":id, "type":"runner.upstream_changed", "source":computer.computer(), "subject":"commit:fork/current", "time":"2026-11-05T00:00:00Z", "data":{}, "home":"project:fork", "home_owner":"unresolved"}).to_string()
+    };
+    cluster.publish(
+        EventScope::Cluster.subject(),
+        "cluster-before-outage",
+        fact("cluster-before-outage").as_bytes(),
+    );
     cluster.stop();
     // Use an opaque received occurrence so S3's acceptance is the boundary;
     // subsequent runtime execution is the separate S6 contract.
-    let envelope = serde_json::json!({"id":"local-during-outage", "type":"runner.upstream_changed", "source":computer.computer(), "subject":"commit:fork/current", "time":"2026-11-05T00:00:00Z", "data":{}, "home":"project:fork", "home_owner":"unresolved"});
     local.publish(
         EventScope::Local.subject(),
         "local-during-outage",
-        envelope.to_string().as_bytes(),
+        fact("local-during-outage").as_bytes(),
     );
     computer.tick();
     computer.tick();
     assert_eq!(computer.accepted(), 1);
     cluster.restart();
-    // The restored server offers its unsettled message again once the
-    // attempt's wait has passed.
-    common::wait_until(
-        "the restored endpoint's reader resumed its own pending message",
-        std::time::Duration::from_secs(60),
-        || {
-            computer.tick();
-            computer.reader(&cluster, EventScope::Cluster).in_flight == 0
-        },
+    computer.tick();
+    let reader = computer.reader(&cluster, EventScope::Cluster);
+    assert_eq!(
+        (computer.accepted(), reader.position, reader.in_flight),
+        (2, 1, 0),
+        "the restored endpoint's reader resumed from its own position"
     );
-    assert_eq!(computer.accepted(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-transport UC-ET7
