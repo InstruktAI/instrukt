@@ -462,11 +462,6 @@ impl Configuration {
         super::_mcp::clients(self.value.get("mcp_clients"))
     }
 
-    /// A company home's built-in OIDC issuer configuration (`issuer:`), if declared.
-    pub fn company_issuer(&self) -> Result<Option<super::CompanyIssuerConfig>, ConfigError> {
-        super::_mcp::company_issuer(self.value.get("issuer"))
-    }
-
     /// The configured `ingress.url`, trimmed without a trailing slash.
     pub fn ingress_url(&self) -> Result<Option<String>, ConfigError> {
         let Some(url) = self.str_at(&["ingress", "url"])? else {

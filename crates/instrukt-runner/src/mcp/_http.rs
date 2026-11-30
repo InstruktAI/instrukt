@@ -38,12 +38,6 @@ fn rfc6749_code(raw: &str) -> Option<&'static str> {
         .find(|code| raw.contains(code))
 }
 
-/// Returns `Some` only when `raw` matches a closed RFC 6749 error code
-/// verbatim so arbitrary provider response strings are never echoed.
-pub(crate) fn exact_rfc6749_code(raw: &str) -> Option<&'static str> {
-    RFC6749_CODES.iter().copied().find(|code| raw == *code)
-}
-
 /// Maps `rmcp::transport::auth::AuthError` to a fixed, credential-safe summary
 /// before persisting to SQLite (`mcp_sign_ins.failure`) or returning to callers,
 /// never echoing provider `error_description` bodies or reflected credentials.
@@ -179,22 +173,6 @@ pub(crate) async fn get_json_text(
             request = request.bearer_auth(token);
         }
         request
-    })
-    .await
-}
-
-/// Performs a bounded POST `application/x-www-form-urlencoded` request with
-/// `Accept: application/json` to an admitted URL.
-pub(crate) async fn post_form_text(
-    client: &reqwest::Client,
-    url: &str,
-    form: &[(&str, &str)],
-) -> Result<(u16, String), String> {
-    send_bounded_text(url, || {
-        client
-            .post(url)
-            .header(ACCEPT, "application/json")
-            .form(form)
     })
     .await
 }
@@ -336,17 +314,6 @@ mod tests {
         let msg = sanitize_auth_error(&err);
         assert!(!msg.contains("secret-token-leaked-in-body"), "{msg}");
         assert!(msg.contains("token exchange"), "{msg}");
-    }
-
-    #[test]
-    fn exact_rfc6749_code_accepts_only_standard_codes() {
-        assert_eq!(exact_rfc6749_code("invalid_grant"), Some("invalid_grant"));
-        assert_eq!(
-            exact_rfc6749_code("temporarily_unavailable"),
-            Some("temporarily_unavailable")
-        );
-        assert_eq!(exact_rfc6749_code("invalid_grant: Bearer secret-123"), None);
-        assert_eq!(exact_rfc6749_code("custom_provider_error"), None);
     }
 
     #[test]

@@ -26,7 +26,6 @@ pub(super) fn stored_reference(path: &str) -> bool {
         "connectors",
         "mcp",
         "mcp_clients",
-        "issuer",
         "backup",
         "llm",
     ]

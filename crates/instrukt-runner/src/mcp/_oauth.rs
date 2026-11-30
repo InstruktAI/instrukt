@@ -1,4 +1,4 @@
-//! OAuth 2.1 authorization-code sign-in (`sign_in.mode: authorization-code`),
+//! OAuth 2.1 authorization-code sign-in (`speaker_login: sign-in`),
 //! local-boundary ingress reachability check (`instrukt mcp check-ingress`),
 //! and `instrukt mcp sign-out`.
 //!
@@ -10,8 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use instrukt_core::config::{
-    Configuration, LayerKind, McpServer, SecretSource, SignInIdentity, SignInMode,
-    resolve_secret_from,
+    Configuration, LayerKind, McpServer, SecretSource, SignInIdentity, resolve_secret_from,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -28,12 +27,12 @@ use serde_json::{Value, json};
 
 use super::_discover::{self, DiscoveredAuth, discover_auth};
 use super::_http;
-use super::_issuer::{bearer_logins, cached_login_usable, is_token_fresh, obtain_issuer_login};
 use super::_redis_mcp::{claim_sign_in_return, ping_cluster};
 use super::_registrations::{
     Registration, ensure_company_client_registration, ensure_dynamic_registration,
     ensure_host_client_registration, random_base64url_256, random_hex_128, sha256_hex,
 };
+use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
 use super::{Login, McpError, Speaker};
 use crate::state::RunnerState;
 use crate::transport::ScopedTransport;
@@ -41,7 +40,6 @@ use crate::transport::ScopedTransport;
 const SIGN_IN_WAIT_SECS: u64 = 90;
 const SIGN_IN_LIFETIME_SECS: i64 = 600;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Result of `instrukt mcp check-ingress [--json]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IngressCheckReport {
@@ -382,36 +380,6 @@ fn best_effort_revoke_token(
     );
 }
 
-/// Obtain a speaker's Bearer login for a `speaker_login: sign-in` server,
-/// dispatching by `sign_in.mode` (`authorization-code` or `issuer`).
-pub(crate) fn resolve_sign_in_login(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &McpServer,
-    speaker: &Speaker,
-    rejected_access_token: Option<&str>,
-    now: Timestamp,
-) -> Result<(Login, Vec<Login>), McpError> {
-    let mode = server
-        .sign_in
-        .as_ref()
-        .map(|s| s.mode)
-        .unwrap_or(SignInMode::AuthorizationCode);
-    match mode {
-        SignInMode::Issuer => {
-            obtain_issuer_login(home, company, server, speaker, rejected_access_token, now)
-        }
-        SignInMode::AuthorizationCode => obtain_authorization_code_login(
-            home,
-            company,
-            server,
-            speaker,
-            rejected_access_token,
-            now,
-        ),
-    }
-}
-
 fn oauth_client_config(
     registration: &Registration,
     client_secret: Option<&str>,
@@ -485,7 +453,8 @@ fn start_oauth_authorization(
     Ok((auth_url.into(), state, pkce_verifier))
 }
 
-fn obtain_authorization_code_login(
+/// Obtain a speaker's Bearer login for a `speaker_login: sign-in` server.
+pub(crate) fn resolve_sign_in_login(
     home: &Home,
     company: &ProjectSlug,
     server: &McpServer,

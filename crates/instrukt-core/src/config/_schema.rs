@@ -157,7 +157,6 @@ enum Shape {
     Connectors,
     Mcp,
     McpClients,
-    Issuer,
     IngressUrl,
     Runtimes,
     MachineId,
@@ -228,7 +227,6 @@ fn schema() -> Node {
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
         ("mcp_clients", Leaf(GlobalOnly, Shape::McpClients)),
-        ("issuer", Leaf(Rule::CompanyOnly, Shape::Issuer)),
         ("requires", Leaf(ProjectOnly, Shape::ModuleList)),
         ("board", Leaf(ProjectOnly, Shape::Board)),
         (
@@ -519,7 +517,6 @@ fn check_shape(
         Shape::Connectors => super::_company::check_connectors(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
-        Shape::Issuer => super::_mcp::check_issuer(value, path, out),
         Shape::IngressUrl => {
             if !value
                 .as_str()
