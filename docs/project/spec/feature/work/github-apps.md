@@ -30,7 +30,7 @@ the GitHub boundary verifies the configured actor against GitHub.
 The actual recorded session role selects `roles.<role>.github_app` in
 `~/.instrukt/agents.yaml`. Work recorded under a retired split orchestrator role
 (`prepare-orchestrator`, `work-orchestrator`) selects the current mapping of
-`todo-orchestrator`, the role agents migration replaces the split entries with.
+`todo-orchestrator`, the role that replaced the split entries.
 An omitted mapping uses `github.project_app`, including an unknown role resolved
 through `default`. No per-task model override,
 command argument or profile order selects the GitHub actor. Background issue,

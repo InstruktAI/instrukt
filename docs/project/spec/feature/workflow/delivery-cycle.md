@@ -44,8 +44,7 @@ in `project/instrukt/spec/feature/work/stamps`.
 ### Single workspace, cleanup & in-flight legacy migration
 
 Repository todos use `<slug>/work`. Placement uses the published todo branch,
-otherwise it can carry forward an unintegrated legacy `<slug>/prepare` head
-or start from the published default branch. A retained legacy work driver
+otherwise it starts from the published default branch. A retained legacy work driver
 binding on `<slug>/work` remains resolvable. A recorded delivery makes its
 clean, merged workspace and branch eligible for reclamation. Attempt records
 remain readable.
