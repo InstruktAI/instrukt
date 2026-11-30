@@ -16,6 +16,10 @@ use crate::common::{self, Repo, TestEnv};
 const SKILL: &str = "skills/acme/SKILL.md";
 const CATALOG: &str = ".claude-plugin/marketplace.json";
 
+/// The manifest an earlier renderer left, whose version a versionless
+/// catalog entry holds.
+const EARLIER_MANIFEST: &str = "plugins/acme/.claude-plugin/plugin.json";
+
 /// Where the skill carries the company's own documents.
 const PROJECT: &str = "skills/acme/references/project/company-acme";
 
@@ -200,15 +204,29 @@ fn an_operator_publishes_a_new_version_exactly_when_the_knowledge_changed() {
     let repo = company(&env);
     skills(&env, &repo, &[]).success();
     // The repository's plugin is already in a release series of its own,
-    // as one an earlier renderer left: its entry holds another version.
+    // as one an earlier renderer left: its entry holds no version, and the
+    // manifest that renderer wrote holds it.
     let rendered = version(&repo);
     let first = [rendered[0] + 2, rendered[1] + 3, rendered[2] + 4];
     let catalog = repo.read(CATALOG).replace(
-        &format!("\"{}.{}.{}\"", rendered[0], rendered[1], rendered[2]),
-        &format!("\"{}.{}.{}\"", first[0], first[1], first[2]),
+        &format!(
+            "\"version\": \"{}.{}.{}\",\n",
+            rendered[0], rendered[1], rendered[2]
+        ),
+        "",
     );
     repo.write(CATALOG, &catalog);
+    assert!(entry(&repo).get("version").is_none());
+    let manifest = format!(
+        "{{\"name\": \"acme\", \"version\": \"{}.{}.{}\"}}\n",
+        first[0], first[1], first[2]
+    );
+    repo.write(EARLIER_MANIFEST, &manifest);
+
+    // The entry carries that version forward; the manifest stays as it was.
+    skills(&env, &repo, &[]).success();
     assert_eq!(version(&repo), first);
+    assert_eq!(repo.read(EARLIER_MANIFEST), manifest);
 
     // Nothing changed: no file is changed and the version is as it was.
     let before = untouched(&repo);
