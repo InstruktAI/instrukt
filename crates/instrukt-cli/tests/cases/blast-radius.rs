@@ -48,12 +48,12 @@ impl GraphBuilder {
     }
 }
 
-/// A project `demo` with the blueprint module switched as given.
-fn project(env: &TestEnv, blueprint: bool) -> Repo {
+/// A project `demo` with the blueprint module on.
+fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 6\nproject: demo\nmodules:\n  blueprint: {blueprint}\n"),
+        "schema_version: 6\nproject: demo\nmodules:\n  blueprint: true\n",
     );
     repo.write("src/a.rs", "");
     repo.commit("feat: start");
@@ -100,7 +100,7 @@ fn mapped() -> Value {
 #[test]
 fn an_agent_learns_what_depends_on_the_files_it_changes() {
     let env = TestEnv::new();
-    let repo = project(&env, true);
+    let repo = project(&env);
     // With no mapped revision the agent is told to explore by hand.
     let out = stdout(
         env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
