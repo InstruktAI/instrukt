@@ -41,15 +41,11 @@ The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
 identify the origin home; domain selects its declared source and event domain.
 Projects and company homes have endpoints. A person home is vocabulary only and
 has no endpoint. No other path segment or query parameter is accepted;
-secrets never occur in URLs. The other non-source paths under the prefix belong to MCP access
+secrets never occur in URLs. The other non-source path under the prefix belongs to MCP access
 (`project/instrukt/spec/feature/runner/mcp-access`): the MCP sign-in return
 (`GET /hooks/inbound/sign-in/<return id>`), which verifies no signature and
 publishes no event (and by OAuth's design carries an authorization code and a
-state in its query that the receiver never logs), and the built-in per-company
-OIDC issuer endpoints
-(`GET /hooks/inbound/issuers/<issuer-id>/.well-known/openid-configuration` and
-`GET /hooks/inbound/issuers/<issuer-id>/jwks.json`), which serve public issuer
-discovery and JWKS documents read-only from cluster Redis. An undeclared
+state in its query that the receiver never logs). An undeclared
 domain, an unregistered project or
 a company without a home has no endpoint, even with valid signing material. An
 empty map creates none.
