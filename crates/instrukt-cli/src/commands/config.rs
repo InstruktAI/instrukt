@@ -382,8 +382,8 @@ fn patch(
         }
         // Prevent a company-agent patch from introducing or rebinding any `${NAME}` secret
         // reference or secret-bearing field (`login`, `credential`, `sign_in.client`, `sign_in.identity`).
-        // The document is read where it stands, a legacy one unconverted,
-        // exactly as the patch below reads it; a document that cannot be
+        // The document is read exactly as the patch below reads it; a
+        // document that cannot be
         // read refuses the patch rather than being judged empty.
         let inspection = ctx.home.for_inspection();
         let existing = config::inspect_layer(&inspection, &layer)?;

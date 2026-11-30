@@ -56,7 +56,7 @@ CREATE TABLE derived (
 "#;
 
 const SCHEMA: Schema = Schema {
-    baseline: 1,
+    baseline: Schema::baseline(1),
     create: V1,
     migrations: &[],
 };

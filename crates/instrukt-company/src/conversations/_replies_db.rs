@@ -47,7 +47,7 @@ CREATE INDEX explicit_replies_queued_at ON explicit_replies(queued_at);
 "#;
 
 const SCHEMA: Schema = Schema {
-    baseline: 1,
+    baseline: Schema::baseline(1),
     create: V1,
     migrations: &[],
 };
