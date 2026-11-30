@@ -643,9 +643,10 @@ current schema once under the writer lock, as every read of an older database
 does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
 never wait on, or hold, the writer lock that work commands wait on
 (`sdlc/policy/state-storage`, Write isolation). No background use reaches a
-Redis any more: the reachability record in `state/redis-reachability.db`,
-outside the state database and its writer lock, is kept until Redis leaves,
-and each runner wake retires the rows of endpoints no longer configured.
+Redis: events, the fleet query, history and sign-in returns reach NATS. The
+reachability record in `state/redis-reachability.db`, outside the state
+database and its writer lock, holds the rows earlier writers left, and each
+runner wake retires the rows of endpoints no longer configured.
 Whether the cluster endpoint serves the fleet query for this computer's key
 is checked where the connection enters, at installation
 (`project/instrukt/spec/feature/runner/module-installation`).
@@ -802,8 +803,8 @@ later wake replaces them.
 `state/redis-reachability.db` (SQLite, WAL mode), keyed by the endpoint
 identity digest, with `state/redis-reachability.lock` as its exclusive
 write-isolation unit, holds each logical Redis source's last observed
-reachability. No background use records a transition any more: events, the
-fleet query, history and sign-in returns reach NATS. On each runner wake or
+reachability as earlier writers recorded it; no background use records a
+transition. On each runner wake or
 tick, entries for endpoints no longer in the admitted Redis configuration are
 retired while preserving every configured endpoint's transition state.
 
