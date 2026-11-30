@@ -11,7 +11,7 @@ CLI that makes documentation the way agents are instructed and, when switched
 on, runs the work those docs describe. It has no consumer daemon beside its runner; with a company's connector declared, an owned service keeps the runner running. Core operations are commands; enabled events also
 have a narrow standalone loopback webhook receiver on the designated ingress.
 Commands, independent event readers and the company conversation relay work
-against files, git, GitHub, scoped Redis and the chosen runtime's public
+against files, git, GitHub, scoped NATS, cluster Redis and the chosen runtime's public
 interfaces. Later work is triggered by git hooks, the OS scheduler or retained
 events.
 Doctrine comes from adopted docs repositories. Publication also supplies the
@@ -44,7 +44,7 @@ runtime adapter and consumed as facts by publication.
 | `blueprint` | blueprint | on/off | a graph engine adapter |
 | `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
 | `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; cluster Redis for merged search only, independently of events |
-| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
@@ -637,10 +637,10 @@ the end of an attention episode wakes it once so it can rest
 ```mermaid
 flowchart LR
   W[Signed domain-source request] --> I[One loopback ingress receiver]
-  I --> C[Cluster Redis: claimed append]
+  I --> C[Cluster endpoint: claim as message identity]
   P[Local source fact + SQLite event row] --> H[Retry publication with stable ID]
-  H --> R[Redis selected by scope]
-  C --> Q[Independent retained consumer groups]
+  H --> R[Endpoint stream selected by scope]
+  C --> Q[Independent durable readers]
   R --> Q
   Q --> A[One procedure matcher per computer: its own facts, and external facts on the reacting computer]
   X[Published index: declarations and reach] --> A
@@ -659,11 +659,13 @@ no endpoint. Person intake remains unavailable.
 
 Local commit and stream acceptance are separate. Existing event rows supply a
 retryable publication handover; ingress accepts only after cluster append or a
-recognized source-scoped duplicate. Redis groups own transport positions and
-bounded replay. SQLite retains local settled accounting, seven-day occurrence
-marks and keyed activations. Consumer outcomes commit before Redis ACK; neither
-is a business-effect completion. Ordered retries park persistently failing events
-with evidence and announcement before ACK, independently of other consumers.
+recognized source-scoped duplicate. NATS JetStream owns delivery bookkeeping:
+reader positions, bounded replay, attempts, seven-day duplicate dropping and the
+dead-letter streams. SQLite retains the event log and keyed activations.
+Activations are accepted before the acknowledgement; neither is a
+business-effect completion. Ordered retries park persistently failing events
+with evidence in the dead-letter stream, announced as a recorded fact,
+independently of other consumers.
 
 Subscription validation belongs to docs, registration/index replacement to
 publication, selection and acceptance to runner. A computer's own events

@@ -48,7 +48,7 @@ unused; withdrawal waits for a complete demand read.
 | History enabled (default) | Cluster Redis checked for merged-search request/reply, independently of events. Local history commands require no Redis. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
-| Events enabled, no sources | Shared wake-up unless off; private local Redis setup or verified operator local Redis; cluster transport check; retained consumer coverage prepared before producers. No receiver. |
+| Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; private local Redis setup or verified operator local Redis. No receiver. |
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: cluster Redis reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
@@ -100,10 +100,10 @@ one rule whatever the root is:
 | `instrukt config patch --revision <rev> [--global] --from-file <file>` | Validate and atomically record desired configuration; standard input and `--yaml` retain their existing alternatives. Installs nothing. |
 | `instrukt config validate [--global]` | Validate layer, effective module/runtime prerequisites and source references; names findings without exposing secret values. |
 | `instrukt install [--module todos\|events\|history\|blueprint\|conversations]` | Read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results and remaining findings. |
-| `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, capabilities, ownership and retained-reader readiness; nonzero for unmet demand or unsafe drift. Older configuration is converted in memory and reported as migrating on the next writing command. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, group position or data. |
+| `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, capabilities, ownership and retained-reader readiness; nonzero for unmet demand or unsafe drift. Older configuration is converted in memory and reported as migrating on the next writing command. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
 | `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
-| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, scoped Redis reachability, per-consumer stream positions/lag/pending, activation/delivery failures, undeliverable requested-review verdict notices with their count and the most recent ones, receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
-| `instrukt events dead-letters` | Inspect retained dead-letter identity, original transport coordinate and failure facts without arbitrary Redis operations. |
+| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, undeliverable requested-review verdict notices with their count and the most recent ones, receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
+| `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither an enabled valid source nor `ingress.url` set with events enabled. |
 
 The optional module filter limits which dependency set is converged or checked;
@@ -132,7 +132,7 @@ unmet resources, their paths/units and demanding project identities, without
 expanded credentials. A failed prerequisite never produces an overall success.
 Installation and `install --check` also report the configuration findings that
 withhold a responsibility on this computer: event responses switched on without
-`redis.cluster.url`, and a company connector without its published procedure,
+a `nats` declaration, and a company connector without its published procedure,
 its secret values or its provider permissions
 (`project/instrukt/spec/feature/configuration/company-homes`).
 
@@ -310,34 +310,28 @@ systemd service survives runner exit. Package provisioning must preserve foreign
 service state; inability to do that is a prerequisite finding, never permission
 to stop or reconfigure another Redis.
 
-Redis 7.0 or later is required. Verify executable/version and required Streams,
-groups, stale-pending reclaim, Lua and ACL operations using disposable diagnostic
-keys. Read-only checks use `ACL DRYRUN` as their non-mutating permission proof.
-The proof covers the actual publisher's `EVALSHA` and cache-miss `SCRIPT LOAD`,
-as well as `XADD` on the production event/dead-letter stream keys; permission on
-a diagnostic key alone is insufficient. Older servers are an unmet prerequisite,
-with the Redis upgrade door. Authenticate and check
-socket permissions before recording the new local endpoint. Check cluster endpoint/database, reachability and permissions separately.
-The logical key namespace is the code-owned `instrukt:*`; there is no user namespace setting. A lone computer may
-explicitly use the same instance for both scopes; identical connection identity
-is read once. No cluster host is selected or provisioned on another computer.
-
-If local setup fails before any local endpoint/progress is established, report
-the cause and door. Unconfigured-local fallback may carry local events on the
-verified cluster, visibly; a successfully checked fallback is reported as such,
-never as installed local Redis. Missing/unusable cluster prerequisites remain
-unmet. An established configured local endpoint that fails is not unconfigured;
-installation never silently redirects its pending positions to cluster or
-discards a group to make a check pass. Scope handover follows event-transport.
+Redis 7.0 or later is required; older servers are an unmet prerequisite, with
+the Redis upgrade door. Authenticate and check socket permissions before
+recording the new local endpoint. Check cluster endpoint/database, reachability
+and permissions separately. The logical key namespace is the code-owned
+`instrukt:*`; there is no user namespace setting. A lone computer may explicitly
+use the same instance for both scopes. No cluster host is selected or
+provisioned on another computer. If local setup fails, report the cause and
+door. Event transport does not use Redis
+(`project/instrukt/spec/feature/runner/event-transport`).
 
 ### Local NATS server
 
 While the global layer declares `nats`
-(`project/instrukt/spec/feature/configuration/layered-configuration`),
-installation demands one owned NATS server on this computer, independently of
-adopted projects and module switches, and only an unfiltered `install` or
-`install --check` converges or checks it. No module uses it: event transport,
-history and the fleet query stay on Redis above, and a home without the
+(`project/instrukt/spec/feature/configuration/layered-configuration`), which
+event responses require, installation demands one owned NATS
+server on this computer; an unfiltered `install` or `install --check`, or one
+filtered to events, converges or checks it. Event transport uses it, on both
+messaging endpoints (`project/instrukt/spec/feature/runner/event-transport`):
+while events are enabled, each install provisions the event streams, the
+dead-letter streams, the advisory stream and this computer's readers on each
+endpoint before producers, and `install --check` reports a missing one as
+unmet. History and the fleet query stay on Redis above. A home without the
 declaration is left exactly as it was.
 
 - **Executable.** A `nats-server` on `PATH` that reports a version at or above
@@ -424,12 +418,12 @@ units, and reports the edge-route change for operator alignment without waiting
 for the operator. An interrupted replacement is completed by the next
 installation run.
 
-Prepare all new retained groups at the current tail before admitting relevant
-producers or enabling intake. Existing groups keep their own progress; startup
+Prepare all new retained readers at the present before admitting relevant
+producers or enabling intake. Existing readers keep their own progress; startup
 never resets them. Installation verifies the local activation/relay consumers'
 coverage before starting a new receiver. A receiver remains independent of
-`run`/`tick` lifetime. Its health check establishes ownership, loopback, authenticated
-Redis publication capability and prepared readers. Protocol verification also
+`run`/`tick` lifetime. Its health check establishes ownership, loopback, the
+cluster endpoint's publication capability and prepared readers. Protocol verification also
 exercises invalid-signature rejection and a valid diagnostic delivery through
 the ordinary claim/append and downstream observation path in a disposable
 environment with a test procedure; production checking does not fabricate a
@@ -527,7 +521,7 @@ And no Redis or receiver is installed solely for todos
 ```gherkin
 Given a developer enables events with no webhook sources or an empty source map
 When installation converges
-Then local or explicit fallback Redis and cluster capabilities are checked with retained readers prepared
+Then both messaging endpoints are checked, the cluster one or its visible fallback to the local server, with retained readers prepared
 And the shared wake-up follows tick policy
 And no receiver is installed
 But when only history is enabled

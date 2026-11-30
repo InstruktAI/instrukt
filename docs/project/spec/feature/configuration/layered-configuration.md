@@ -282,15 +282,19 @@ there is no project-layer `actions` key. CI required checks remain the merge gat
 
 ### Event configuration values and cross-computer agreement
 
-`redis.cluster.url` is required where event responses are on and identifies one shared
-logical database/stream namespace, not a sharded Redis Cluster client. Local URL
-is Unix-socket-only; absence uses cluster visibly. `max_connections` and
-`socket_timeout` follow the port's connection settings, with timeout outlasting
-the blocking read. Credentials remain references and expanded values are masked
-in reads and findings. An unavailable configured local endpoint is not absence.
+A `nats` declaration is required where event responses are on: events travel
+over the local NATS server and the cluster endpoint `nats.cluster.url` names,
+which identifies one shared server; absence of the cluster endpoint uses the
+local server visibly. An unavailable configured endpoint is not absence.
+`redis.cluster.url` identifies one shared logical Redis database for the fleet
+query, history and sign-in returns, not a sharded Redis Cluster client. Local
+Redis URL is Unix-socket-only. `max_connections` and `socket_timeout` follow the
+port's connection settings, with timeout outlasting the blocking read.
+Credentials remain references and expanded values are masked in reads and
+findings.
 
 Where the effective configuration turns event responses on and the machine layer
-has no `redis.cluster.url`, that is a finding at `modules.events`: `config patch`
+has no `nats` declaration, that is a finding at `modules.events`: `config patch`
 refuses it, `config validate` and `install --check` report it, and a project layer
 that arrives with it through a commit is not admitted for event responses on that
 computer; its todos and history are unaffected

@@ -170,7 +170,7 @@ and stamps; workflow owns authorization and derived workflow state.
   company context's facts; agents' access to declared MCP servers (which
   declarations a caller sees and the login a call carries), people's sign-ins
   to them and the logins kept from them; the meaning and writes of its tables
-  in the state database (the event log, consumer cursors and handled marks,
+  in the state database (the event log,
   request validators, watched-ref observations, executions, authoritative
   object bindings and generation history, pending delivery targets and per-key
   locks, held task failures and the last wake-up, MCP client registrations,
@@ -472,18 +472,18 @@ project is checked out.
 A project-local subscribed procedure reaches only that project's origin.
 
 `instrukt run` hosts independent event readers. `instrukt tick` gives each a
-bounded pending-then-new drain, retaining Redis groups between invocations.
-A scheduled-only computer reacts to retained instrukt events on its next wake,
-within stream retention.
-One consumer's slow handler or unavailable Redis does not block unrelated readers
-or local work. SQLite writer-lock ownership is limited to local write sections;
-network waits and reactions run outside it.
+bounded pending-then-new drain, retaining durable readers on the server between
+invocations. A scheduled-only computer reacts to retained instrukt events on its
+next wake, within stream retention.
+One consumer's slow handler or unreachable endpoint does not block unrelated
+readers or local work. SQLite writer-lock ownership is limited to local write
+sections; network waits and reactions run outside it.
 
-A1's local event log and local settled cursors remain. Redis owns transport
-positions and bounded replay; SQLite occurrence marks protect a logical consumer
-against the same event ID for seven days. Existing local event rows retain
-retryable publication status and coordinates so a committed fact is published
-later with its original ID. This supplies no separate outbox/inbox service and
+A1's local event log remains the one local record. NATS JetStream owns delivery
+bookkeeping: positions, bounded replay, attempts, dropping a repeated event ID
+for seven days, and setting aside what keeps failing. Existing local event rows
+retain retryable publication status and coordinates so a committed fact is
+published later with its original ID. This supplies no separate outbox/inbox service and
 no accepted ingress buffering during a cluster outage.
 
 ### Mechanical canonical checkout maintenance
@@ -638,11 +638,10 @@ state database older than this build's schema, which first brings it to the
 current schema once under the writer lock, as every read of an older database
 does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
 never wait on, or hold, the writer lock that work commands wait on
-(`sdlc/policy/state-storage`, Write isolation). Background event transport,
-inbound webhook relay and the history-search responder keep each logical Redis's
-one reachability record in `state/redis-reachability.db`, outside the state
-database and its writer lock, logging loss and return once per transition
-(`project/instrukt/spec/feature/runner/event-transport`); interactive paths
+(`sdlc/policy/state-storage`, Write isolation). The history-search responder
+keeps each logical Redis's one reachability record in
+`state/redis-reachability.db`, outside the state database and its writer lock,
+logging loss and return once per transition; interactive paths
 (`instrukt history search`, `instrukt mcp`, `instrukt install`, `instrukt eval`
 and synchronous OAuth/OIDC callbacks) record no reachability so they never
 contend on `state/redis-reachability.lock`.
@@ -796,8 +795,8 @@ transitions synchronize handover timeout recording and post-commit clearing per
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
 
-Background Redis writers (`instrukt run`, `instrukt tick` and `instrukt webhooks
-serve`'s inbound webhook relay) keep each logical Redis source's last observed
+Background Redis writers (the history-search responder in `instrukt run` and
+`instrukt tick`) keep each logical Redis source's last observed
 reachability in `state/redis-reachability.db` (SQLite, WAL mode), keyed by the
 endpoint identity digest, with `state/redis-reachability.lock` as its exclusive
 write-isolation unit. Steady-state commands perform a lock-free WAL read and
@@ -814,13 +813,13 @@ transition state.
 
 | Aspect | Declaration |
 | --- | --- |
-| Nature | External bookkeeping: last observed reachability of a logical Redis endpoint for once-per-transition logging (`project/instrukt/spec/feature/runner/event-transport`). |
+| Nature | External bookkeeping: last observed reachability of a logical Redis endpoint for once-per-transition logging. |
 | Owner | The runner's transport `Endpoint`. |
 | Loss cost | At most one repeated `redis_reachable` or `redis_unreachable` log entry on the next background Redis command; no work, event, cursor or external effect is lost. |
-| Medium | Dedicated SQLite store (`state/redis-reachability.db`, WAL mode) with exclusive advisory lock (`state/redis-reachability.lock`), matching its multi-process background writers (`instrukt run`/`tick` and webhook ingress relay). |
+| Medium | Dedicated SQLite store (`state/redis-reachability.db`, WAL mode) with exclusive advisory lock (`state/redis-reachability.lock`), matching its multi-process background writers (`instrukt run` and `instrukt tick`). |
 | Write isolation | Background writers only serialize on `state/redis-reachability.lock` on transitions and retirement; steady-state reads take no lock and perform no write; interactive commands never write or lock it; `state/writer.lock` is never acquired. |
 | Scope | One home (`~/.instrukt`). |
-| Durability | Persisted across restarts and invocations (`instrukt run`, `instrukt tick`, `instrukt webhooks serve`) so repeated passes do not repeat transition logs. |
+| Durability | Persisted across restarts and invocations (`instrukt run`, `instrukt tick`) so repeated passes do not repeat transition logs. |
 | Bound and retirement | Bounded by the currently configured logical Redis endpoints (typically 1–2 rows; 0 when unconfigured), transiently plus any superseded endpoint until the next runner wake or tick retires unconfigured rows while keeping current endpoints' transition state. |
 
 
@@ -952,6 +951,11 @@ For `instrukt.system.event.dead_lettered`, subject is the failing stream entry,
 origin is none, and data declares string fields `attempt_count`, `consumer`,
 `consumer_id`, `dlq_destination`, `failing_stage`, `original_entry_id` and
 `original_stream`. It reports a parked act, not a failing lifecycle state.
+
+For `instrukt.system.event.lost`, subject is the stream range a reader could no
+longer read, origin is none, and data declares string fields `consumer`,
+`stream`, `first_lost` and `last_lost`: the stream sequences discarded before
+the reader reached them. It reports a recorded loss, not a handled event.
 No signal/correlation or runtime-lifecycle producer is added by this declaration.
 
 ### Domain events consumed
@@ -961,9 +965,9 @@ No signal/correlation or runtime-lifecycle producer is added by this declaration
 | `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
 
 The local event log preserves source facts and retryable publication with stable
-occurrence IDs. Scoped Redis groups own transport progress; settled SQLite
-cursors retain local accounting. A consumer's occurrence mark commits with its
-accepted outcome before ACK. Replay and duplicate protection are bounded, and
+occurrence IDs. Each consumer's durable reader on the stream owns its progress;
+a reaction's accepted outcome comes before its acknowledgement. Replay and
+duplicate protection are bounded, and
 handlers reconcile their subject against current state. Runtime session observations supply the five
 semantic states; they do not expand the first-build event vocabulary or replace
 record-backed completion.
@@ -974,7 +978,8 @@ The source events above concern a watched ref, a main revision or an
 integrate candidate in their project origin. The event declarations define
 their typed subjects (`project/instrukt/spec/feature/runner/event-envelope`).
 `instrukt.system.event.dead_lettered` concerns the failing stream entry and
-has no origin, as declared in Canonical fields.
+`instrukt.system.event.lost` the lost stream range; neither has an origin, as
+declared in Canonical fields.
 
 The `runner.attention.*` events concern a todo in its project origin; a
 condition between todos names the others, and a raise its raising session, as
