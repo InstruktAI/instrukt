@@ -6,17 +6,14 @@ mod _endpoint;
 mod _reachability;
 pub mod nats;
 
-use std::sync::Arc;
-
 use async_nats::jetstream::stream;
 use instrukt_core::config::Configuration;
 use serde::{Deserialize, Serialize};
 
 use crate::event_log::DbEventLog;
 use crate::events::{EnvelopeError, EventEnvelope};
-use crate::state::RunnerState;
 
-pub(crate) use _endpoint::Endpoint;
+pub(crate) use _endpoint::endpoint_identity_from_url as redis_identity;
 pub(crate) use _reachability::retire_unconfigured as retire_unconfigured_reachability;
 pub use nats::{NatsClient, NatsEndpoints, NatsError};
 
@@ -141,87 +138,6 @@ pub enum TransportError {
         "invalid redis.{scope}.url; configure a supported Redis endpoint without inline credentials"
     )]
     Url { scope: &'static str },
-    #[error("Redis source {source_id} failed ({kind})")]
-    Redis {
-        source_id: String,
-        kind: String,
-        class: RedisFailure,
-    },
-}
-
-/// Which side a Redis failure came from: the store could not be reached or
-/// its connection failed, or the store answered with an error (or with an
-/// answer that could not be used).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RedisFailure {
-    /// A connection or I/O failure: the store was not reached, or stopped
-    /// answering.
-    Connection,
-    /// The store answered, refusing the operation or with an answer that
-    /// could not be read.
-    Reply,
-}
-
-impl TransportError {
-    /// Whether this is a Redis failure of the connection class: the store
-    /// was not reached or its connection failed.
-    pub fn is_connection_failure(&self) -> bool {
-        matches!(
-            self,
-            Self::Redis {
-                class: RedisFailure::Connection,
-                ..
-            }
-        )
-    }
-}
-
-/// Whether a transport's uses of a Redis keep that Redis's reachability
-/// record in [`instrukt_core::home::Home::redis_reachability_db_file`],
-/// isolated from the state database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reachability {
-    /// Each background use that succeeds or fails to reach the Redis updates
-    /// its reachability record on transitions.
-    Recorded,
-    /// Interactive or inspection uses write no reachability record and take no
-    /// reachability lock.
-    Unrecorded,
-}
-
-/// The cluster Redis the fleet query, history and sign-in returns use.
-#[derive(Debug, Clone)]
-pub struct ScopedTransport {
-    cluster: Arc<Endpoint>,
-}
-
-impl ScopedTransport {
-    /// Cluster-only consumers neither resolve local credentials nor create local scopes.
-    pub fn cluster_only(
-        config: &Configuration,
-        state: &RunnerState,
-    ) -> Result<Self, TransportError> {
-        Self::cluster_with(config, state, Reachability::Recorded)
-    }
-
-    /// A cluster-only transport whose uses keep, or do not keep, the
-    /// cluster Redis's reachability record.
-    pub fn cluster_with(
-        config: &Configuration,
-        state: &RunnerState,
-        reachability: Reachability,
-    ) -> Result<Self, TransportError> {
-        let endpoint = Arc::new(
-            Endpoint::new(&config.cluster_redis()?, "cluster", state)?
-                .with_reachability(reachability),
-        );
-        Ok(Self { cluster: endpoint })
-    }
-
-    /// The cluster Redis; its callers name the cluster scope.
-    pub(crate) fn endpoint(&self, _scope: EventScope) -> &Arc<Endpoint> {
-        &self.cluster
-    }
 }
 
 /// Event publication over the two messaging endpoints: each scope's stream

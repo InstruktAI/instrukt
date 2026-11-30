@@ -25,7 +25,7 @@ except through a company home, which follows the machine's global switches
 (`project/instrukt/spec/feature/configuration/company-homes`) — where a nonempty
 valid source map demands events infrastructure and the receiver while events is
 on, a declared connector demands the runner service, and an MCP server declared
-with sign-in demands cluster Redis and a set `ingress.url` on the computer that
+with sign-in demands the cluster NATS endpoint and a set `ingress.url` on the computer that
 holds that home — and through a global `backup` declaration, which demands one
 owned daily home backup timer independently of adopted projects and module
 switches (`project/instrukt/spec/feature/runner/home-backup`). The ingress
@@ -45,12 +45,12 @@ unused; withdrawal waits for a complete demand read.
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, Redis, receiver, or runtime solely for backup. |
 | Global `nats` declared | One owned local NATS server with its executable, configuration and key (Local NATS server below). No minute wake-up, Redis, receiver, or runtime solely for it. |
 | Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, Redis or receiver solely for blueprint. |
-| History enabled (default) | Cluster Redis checked for merged-search request/reply, independently of events. Local history commands require no Redis. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
+| History enabled (default) | Cluster Redis checked for history's request/reply permissions, independently of events; merged search itself travels over the cluster NATS endpoint (Local NATS server below). Local history commands require no Redis or NATS. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
 | Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; where `redis.cluster.url` is configured, private local Redis setup or verified operator local Redis. No receiver. |
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
-| A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: cluster Redis reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
+| A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 
 The local database is created/migrated on commands that need it under its own
@@ -280,23 +280,6 @@ both; past the bound the check reports what Redis answers. Read-only inspection 
 files or services. An unused local
 event Redis is withdrawn when history points at an external cluster.
 
-Where `redis.cluster.url` is configured and the computer has any demand —
-history, events, an MCP server with sign-in, the minute wake-up or the runner
-service — installation and `install --check` also check the fleet query's
-permissions on the cluster user (`project/instrukt/spec/domain/runner`): setting
-this computer's entry on the fleet membership record and reading the record,
-and the evaluation kind's request/reply (lists, transactions and expiry). A
-computer whose only runner is the minute `instrukt tick` is checked like one
-that runs `instrukt run`. The proof is `ACL DRYRUN` on the production key
-forms, as for history. When the cluster store is instrukt's own Redis, the ACL
-installation writes for it grants these permissions, so convergence meets them.
-For an operator-supplied cluster store a denial is an unmet finding with its
-door: grant the fleet query's permissions to the cluster Redis user, then
-`instrukt install`.
-A computer without a cluster connection is not checked: it keeps no
-membership entry and answers no fleet request. A module filter checks these
-permissions when it covers one of those demands.
-
 For events, reuse an explicitly configured working local Unix-socket Redis
 without rewriting its config, credentials or service. Otherwise install the
 Redis executable when absent using a supported platform provisioner, and
@@ -333,8 +316,9 @@ messaging endpoints (`project/instrukt/spec/feature/runner/event-transport`):
 while events are enabled, each install provisions the event streams, the
 dead-letter streams, the advisory stream and this computer's readers on each
 endpoint before producers, and `install --check` reports a missing one as
-unmet. History and the fleet query stay on Redis above. A home without the
-declaration is left exactly as it was.
+unmet. The fleet query (history's merged search and the evaluation report's
+answers), the fleet membership record and the MCP sign-in return use its
+cluster endpoint. A home without the declaration is left exactly as it was.
 
 - **Executable.** A `nats-server` on `PATH` that reports a version at or above
   the release pin installation owns is used as it is. Otherwise installation
@@ -374,6 +358,20 @@ declaration is left exactly as it was.
 - **Withdrawal.** Without the declaration the next unfiltered `install`
   withdraws the owned unit; the store, the executable, the configuration and
   the seed stay.
+
+Where `nats` is declared and the computer has any demand — history, events, an
+MCP server with sign-in, the minute wake-up or the runner service —
+installation also checks that the cluster endpoint serves the fleet query for
+this computer's key (`project/instrukt/spec/domain/runner`): it provisions the
+fleet query's request stream and the fleet membership record's bucket there,
+one probe each. `install --check` changes nothing on the cluster endpoint and
+checks only that it answers JetStream for the key. A computer whose only runner
+is the minute `instrukt tick` is checked like one that runs `instrukt run`. A
+refusal is an unmet finding with its door: let this computer's key provision
+and use them on the cluster endpoint, then `instrukt install`. A computer
+without the declaration is not checked: it keeps no membership entry and
+answers no fleet request. A module filter checks this when it covers one of
+those demands.
 
 ### Ingress receiver and coverage
 
@@ -636,7 +634,7 @@ Given a developer declares a company's MCP server with sign-in and no webhook so
 And the ingress computer has events enabled and the ingress address set, and holds no company home
 When the configuration agent installs the demanded infrastructure on the ingress computer and the company's computer
 Then the ingress computer runs the receiver that takes sign-in returns
-But when the company's computer has no ingress address or cannot reach cluster Redis
+But when the company's computer has no ingress address or cannot reach the cluster NATS endpoint
 Then installation reports the company and the server with the setting to supply, and claims no success
 ```
 

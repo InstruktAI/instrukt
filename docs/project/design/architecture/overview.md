@@ -43,7 +43,7 @@ runtime adapter and consumed as facts by publication.
 | `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
 | `blueprint` | blueprint | on/off | a graph engine adapter |
 | `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
-| `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; cluster Redis for merged search only, independently of events |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only, independently of events |
 | `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |

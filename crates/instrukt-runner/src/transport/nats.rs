@@ -547,16 +547,19 @@ fn absent<T>(error: NatsError) -> Result<Option<T>, NatsError> {
     }
 }
 
+/// Whether this process reported the cluster fallback: it is reported once,
+/// however many parts of the process reach the endpoints.
+static FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
+
 /// The clients of both messaging endpoints, each connected on first use, so
 /// one endpoint serves while the other cannot be reached. One connection
 /// serves both when they name the same server, and when only the local
-/// endpoint is configured; that fallback is reported the first time it is
-/// taken.
+/// endpoint is configured; that fallback is reported the first time this
+/// process takes it.
 pub struct NatsEndpoints {
     settings: NatsSettings,
     local: Mutex<Option<NatsClient>>,
     cluster: Mutex<Option<NatsClient>>,
-    fallback_reported: AtomicBool,
 }
 
 impl NatsEndpoints {
@@ -566,7 +569,6 @@ impl NatsEndpoints {
             settings,
             local: Mutex::new(None),
             cluster: Mutex::new(None),
-            fallback_reported: AtomicBool::new(false),
         }
     }
 
@@ -587,7 +589,7 @@ impl NatsEndpoints {
                 (&self.cluster, url, EventScope::Cluster)
             }
             (EventScope::Cluster, None) => {
-                if !self.fallback_reported.swap(true, Ordering::Relaxed) {
+                if !FALLBACK_REPORTED.swap(true, Ordering::Relaxed) {
                     tracing::warn!(
                         event = "cluster_nats_fallback",
                         "the cluster NATS endpoint is unconfigured; cluster events use the local server"
