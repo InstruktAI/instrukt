@@ -132,7 +132,11 @@ pub(super) fn read(
             demand.redis_references.push(label);
         }
     }
-    if Configuration::load_global(home)?.purge_window()?.is_some() {
+    if instrukt_core::config::Admitted::load(home)?
+        .generation
+        .thread_retention()
+        .is_some()
+    {
         demand.maintenance.push("retention".into());
     }
     let current = instrukt_core::git::worktree_root(cwd)?;
