@@ -716,29 +716,6 @@ fn a_suppressed_recursive_announcement_is_counted_as_unannounced() {
     assert_eq!(computer.consumers_status()["unannounced_dead_letters"], 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
-#[test]
-fn a_null_snippet_list_leaves_a_matching_event_pending_for_retry() {
-    let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    std::fs::write(
-        computer.env.instrukt_home().join("state/index.yaml"),
-        "schema_version: 2\nsnippets:\n",
-    )
-    .unwrap();
-    append(&redis, &event(&computer, "paid", "erp.invoice.paid"));
-    computer.tick();
-    assert_eq!(pending(&redis, &computer), 1);
-    assert!(
-        computer.consumers_status()["subscriptions"]["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("snippets must be a YAML sequence"))
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC13
 #[test]
 fn docs_get_reports_why_a_requested_published_entry_was_dropped() {

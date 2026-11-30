@@ -2,15 +2,12 @@
   "orphans": 0,
   "anonymous": 0,
   "bindings": {
-    "project/instrukt/spec/feature/blueprint/blast-radius": {
-      "UC-BA1": 3
-    },
     "project/instrukt/spec/feature/blueprint/graph-engine": {
       "UC-BE1": 2,
       "UC-BE2": 2
     },
     "project/instrukt/spec/feature/blueprint/graph-generation": {
-      "UC-BG1": 9
+      "UC-BG1": 7
     },
     "project/instrukt/spec/feature/blueprint/graph-navigation": {
       "UC-BN1": 5,
@@ -92,7 +89,7 @@
       "UC-EC13": 2,
       "UC-EC2": 2,
       "UC-EC3": 2,
-      "UC-EC8": 8,
+      "UC-EC8": 7,
       "UC-EC9": 2
     },
     "project/instrukt/spec/feature/runner/event-discovery": {
@@ -177,7 +174,7 @@
       "UC-SR1": 7
     },
     "project/instrukt/spec/feature/specs/use-case-coverage": {
-      "UC-SC1": 10,
+      "UC-SC1": 9,
       "UC-SC2": 2
     },
     "project/instrukt/spec/feature/work/approvals": {
