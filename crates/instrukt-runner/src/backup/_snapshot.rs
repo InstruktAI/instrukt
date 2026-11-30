@@ -303,6 +303,7 @@ const EXCLUDED_STATE_DIRS: &[&str] = &[
     "installation",
     "hook-runs",
     "redis",
+    "nats",
     "consumer-locks",
     "company-turn-status",
 ];

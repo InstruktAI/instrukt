@@ -3234,3 +3234,46 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
         );
     }
 }
+
+// Smoke/wiring: a global `nats` declaration registers one owned local NATS
+// server, installation succeeds once the server its configuration starts
+// answers this computer's key, and removing the declaration withdraws the
+// unit while its store stays.
+#[test]
+fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    std::os::unix::fs::symlink(
+        common::tool_executable("nats-server"),
+        env.path("runtime-bin/nats-server"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    let global = env.instrukt_home().join("instrukt.yaml");
+    std::fs::write(&global, "schema_version: 9\nnats: {}\n").unwrap();
+    // The fake service manager starts nothing: the server does not answer.
+    env.run(env.home(), ["install"]).failure();
+    let settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    let port = instrukt_core::config::nats_loopback_port(settings["nats"]["url"].as_str().unwrap())
+        .unwrap();
+    let dir = env.instrukt_home().join("state/nats");
+    let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
+    env.run(env.home(), ["install"]).success();
+    env.run(env.home(), ["install", "--check"]).success();
+    drop(server);
+    let definition = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.nats.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-nats.service"))
+    };
+    assert!(definition.is_file());
+    std::fs::write(&global, "schema_version: 9\n").unwrap();
+    env.run(env.home(), ["install"]).success();
+    assert!(!definition.exists());
+    assert!(dir.join("js").is_dir());
+}

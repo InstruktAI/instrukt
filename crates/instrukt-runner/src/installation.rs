@@ -6,6 +6,7 @@ mod _backup;
 mod _demand;
 mod _event_status;
 pub(crate) mod _launch;
+mod _nats;
 mod _package;
 mod _proposals;
 mod _redis;
@@ -61,6 +62,8 @@ pub enum ResourceKind {
     Receiver,
     #[serde(rename = "local Redis")]
     LocalRedis,
+    #[serde(rename = "nats")]
+    Nats,
     #[serde(rename = "graphify")]
     Graphify,
     #[serde(rename = "runner service")]
@@ -76,6 +79,7 @@ impl ResourceKind {
             Self::Redis => "redis",
             Self::Receiver => "receiver",
             Self::LocalRedis => "local Redis",
+            Self::Nats => "nats",
             Self::Graphify => "graphify",
             Self::Runner => "runner service",
             Self::RuntimeProject => "runtime project",
@@ -302,6 +306,7 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     if request.module.is_none() && !request.conversations {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
+        _nats::converge(request, &mut report);
     }
     if request.module.is_none() {
         runner_service(request, &demand, &mut report);
@@ -595,6 +600,7 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
         (ResourceKind::Runner, "the runner service"),
         (ResourceKind::Receiver, "the receiver's socket and service"),
         (ResourceKind::Redis, "the private local Redis service"),
+        (ResourceKind::Nats, "the local NATS server"),
         (ResourceKind::WakeUp, "the minute timer"),
         (ResourceKind::BackupTimer, "the daily home backup timer"),
     ]

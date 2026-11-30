@@ -29,6 +29,7 @@ mod _mcp;
 mod _merge;
 mod _migrate;
 mod _module;
+mod _nats;
 mod _redis;
 mod _regenerable;
 mod _render;
@@ -93,6 +94,9 @@ pub use _mcp::{
     admitted_address as mcp_address_admitted,
 };
 pub use _module::Module;
+pub use _nats::{
+    NATS_KEY, NATS_LOOPBACK_PREFIX, NatsDeclaration, NatsSettings, nats_loopback_port,
+};
 pub use _redis::{REDIS_BLOCK_SECONDS, RedisEndpoint, RedisSettings};
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
