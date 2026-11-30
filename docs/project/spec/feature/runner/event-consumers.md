@@ -40,15 +40,16 @@ is serialized across its streams; consumers run independently. A bounded tick
 gives each reader an opportunity and retains unresolved work across
 invocations.
 
-A repeat of an occurrence ID published within seven days is dropped by the
-stream before any reader sees it. An uninterested message is acknowledged
+A repeat of an occurrence ID is dropped by the stream before any reader sees
+it (`project/instrukt/spec/feature/runner/event-transport`, Retention
+contracts). An uninterested message is acknowledged
 without calling the reaction. An interested one calls the reaction and is
 acknowledged after it succeeds; the acknowledgement is confirmed by the server.
 A crash before that acknowledgement offers the message again, including after
 an external side effect whose response was lost: handlers own idempotent
 effects. For activation, success is durable acceptance of keyed activations,
-not a session's start, delivery, turn completion or domain mutation; a repeated
-message finds its activations already accepted. Existing readers catch up only
+not a session's start, delivery, turn completion or domain mutation
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`). Existing readers catch up only
 while stream messages remain; new consumers do not scan the SQLite history or
 replay old stream messages.
 
@@ -70,9 +71,11 @@ envelope or raw payload, and records the attempt count, the message's stream
 time as first attempt, the last attempt and the last failure. When the last
 attempt ended without an outcome, the server's notice that attempts ran out is
 kept by the endpoint's advisory stream, and the consumer parks that message with
-the failure "attempts ran out without an outcome". A park that fails on the
-third attempt leaves its message to that notice, which parks it with the same
-failure once the attempt's wait has passed. Each park carries one identity per
+the failure "attempts ran out without an outcome". A message whose attempts ran
+out unparked, because its last attempt was cut off or the park of its third
+failure failed, is parked with that failure before the reader handles any
+later message; one that no later message follows is parked from the server's
+notice. Each park carries one identity per
 reader and message, so the stream keeps one record however many times it is
 published. The parked message stays in its source stream; other consumers still
 read it.
@@ -177,7 +180,7 @@ When parking succeeds
 Then its original evidence and failure facts are inspectable as that consumer's dead letter
 And later entries proceed
 And the dead letter is announced as a recorded fact, published until accepted
-But a failed park leaves it to the server's give-up notice, which parks it
+But a failed park leaves it unparked and retries the park before later entries
 ```
 
 ### UC-EC9: Catch up an existing responsibility after downtime
@@ -209,7 +212,7 @@ And the developer can read that procedure and sees the broken entry named in the
 
 ## Known caveats
 
-- Duplicate dropping lasts seven days, and a server restart forgets the IDs of messages the stream no longer holds; replay lasts only while the stream retains messages. This is no permanent exactly-once business-effect contract.
+- Repeat dropping and replay are bounded as `project/instrukt/spec/feature/runner/event-transport` (Retention contracts) states. This is no permanent exactly-once business-effect contract.
 - After a hard kill of the server, acknowledgements given in its last moments can be lost and their messages offered again; handlers' idempotent effects absorb the repeat.
 - UC-EC11 and UC-EC12's notification/correlation goals have no admitted instrukt consumers and are not repurposed.
 

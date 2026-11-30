@@ -76,8 +76,8 @@ A finalize-ready stamp and its local event row commit in one SQLite transaction.
 A subsequent publication is separate. The existing event row retains its stable
 occurrence ID, target scope, publication state and confirmed coordinate. Each
 publication carries the occurrence ID as the message's identity, so the stream
-drops a repeat of it within its seven-day duplicate window and names the message
-it already holds. An unconfirmed local publication remains retryable and
+drops a repeat of it (Retention contracts) and names the message it already
+holds. An unconfirmed local publication remains retryable and
 visibly pending or failed; a later tick/run republishes the same occurrence the
 same way, records acceptance and does not fabricate a rollback of the source
 fact.

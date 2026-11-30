@@ -306,13 +306,14 @@ pub(crate) fn status(home: &instrukt_core::home::Home) -> Value {
     }
 }
 
-/// The runtime of the runner's one consumer on `home`'s endpoints.
+/// The runtime of the runner's one consumer on `home`'s endpoints, as
+/// `computer`.
 fn activation_runtime(
     home: &instrukt_core::home::Home,
     config: &instrukt_core::config::Configuration,
+    computer: &instrukt_core::machine::MachineId,
 ) -> anyhow::Result<ConsumerRuntime> {
     let state = RunnerState::new(home);
-    let computer = instrukt_core::machine::machine_id(home)?;
     let (wakeup, _) = tokio::sync::mpsc::channel(1);
     Ok(ConsumerRuntime::new(
         state.clone(),
@@ -326,7 +327,8 @@ fn activation_runtime(
 /// installation admits producers, as ordinary runner startup prepares them.
 pub(crate) fn prepare_installation(home: &instrukt_core::home::Home) -> anyhow::Result<()> {
     let config = instrukt_core::config::Configuration::load_global(home)?;
-    let runtime = activation_runtime(home, &config)?;
+    let computer = instrukt_core::machine::machine_id(home)?;
+    let runtime = activation_runtime(home, &config, &computer)?;
     let local = runtime.prepare_scope(EventScope::Local);
     let cluster = runtime.prepare_scope(EventScope::Cluster);
     anyhow::ensure!(
@@ -338,26 +340,29 @@ pub(crate) fn prepare_installation(home: &instrukt_core::home::Home) -> anyhow::
 
 /// Each of the runner's readers as its endpoint shows it: reachable, its
 /// stream and reader, the messages it has in flight and not yet read, and
-/// the dead letters kept for its stream. A reader that is missing is a
-/// finding, returned beside the readings.
+/// the dead letters kept for its stream. Each provisioned stream or reader
+/// that is missing is a finding, returned beside the readings. Reading
+/// creates no machine identity.
 pub(crate) fn inspect(
     home: &instrukt_core::home::Home,
     config: &instrukt_core::config::Configuration,
 ) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
-    let runtime = activation_runtime(home, config)?;
+    let computer = instrukt_core::machine::existing_machine_id(home)?.ok_or_else(|| {
+        anyhow::anyhow!("machine identity missing; run instrukt install before reader inspection")
+    })?;
+    let runtime = activation_runtime(home, config, &computer)?;
     let mut readings = Vec::new();
     let mut findings = Vec::new();
     for (consumer, gate, scope) in runtime.readers() {
         let reader = _reader::Reader::new(&runtime, consumer, gate, scope);
         match reader.inspect() {
-            Ok(reading) => {
-                if reading["reader"].is_null() {
-                    findings.push(format!(
-                        "the {} reader {} is unprepared; run instrukt install",
-                        scope.as_str(),
-                        reader.durable()
-                    ));
-                }
+            Ok((reading, missing)) => {
+                findings.extend(missing.into_iter().map(|missing| {
+                    format!(
+                        "the {} endpoint lacks {missing}; run instrukt install",
+                        scope.as_str()
+                    )
+                }));
                 readings.push(reading);
             }
             Err(error) => {
@@ -373,29 +378,26 @@ pub(crate) fn inspect(
 }
 
 /// Whether this computer's reader of `consumer` on `stream` acknowledged the
-/// message at `sequence`: its acknowledged position is at or past it.
-/// `false` when the endpoint cannot say, or the stream is no event stream.
+/// message at `sequence`: its acknowledged position is at or past it. A
+/// stream that is no event stream, or a reader that does not exist, has
+/// acknowledged nothing; an endpoint that cannot be read is a failure.
 pub(crate) fn acknowledged(
     home: &instrukt_core::home::Home,
     consumer: &str,
     stream: &str,
     sequence: u64,
-) -> bool {
-    let answer = (|| -> anyhow::Result<bool> {
-        let Some(scope) = EventScope::of_stream(stream) else {
-            return Ok(false);
-        };
-        let config = instrukt_core::config::Configuration::load_global(home)?;
-        let computer = instrukt_core::machine::machine_id(home)?;
-        let reader = EventTransport::from_config(&config)?
-            .endpoint(scope)?
-            .consumer_info(stream, &format!("{consumer}-{}", computer.as_str()))?;
-        Ok(reader.is_some_and(|reader| reader.ack_floor.stream_sequence >= sequence))
-    })();
-    answer.unwrap_or_else(|error| {
-        tracing::debug!(event = "reader_position_unread", %error);
-        false
-    })
+) -> anyhow::Result<bool> {
+    let Some(scope) = EventScope::of_stream(stream) else {
+        return Ok(false);
+    };
+    let Some(computer) = instrukt_core::machine::existing_machine_id(home)? else {
+        return Ok(false);
+    };
+    let config = instrukt_core::config::Configuration::load_global(home)?;
+    let reader = EventTransport::from_config(&config)?
+        .endpoint(scope)?
+        .consumer_info(stream, &_reader::reader_name(consumer, computer.as_str()))?;
+    Ok(reader.is_some_and(|reader| reader.ack_floor.stream_sequence >= sequence))
 }
 
 /// Every dead letter kept for the runner's readers, from each scope's

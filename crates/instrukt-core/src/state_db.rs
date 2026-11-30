@@ -774,12 +774,17 @@ mod tests {
             "INSERT INTO event_attempts VALUES ('procedure-activation', 's', 'instrukt:events', '1-0', 2, 'a', 'b', 'failed');",
         );
         let refused = migrate(&mut conn, Path::new(":memory:")).unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .contains("1 event retries and 0 parkings are still in progress"),
-            "{refused}"
+        insta::assert_snapshot!(refused, @"the state database at :memory: failed: 1 event retries and 0 parkings are still in progress; let the earlier build drain them before this one");
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 46);
+    }
+
+    #[test]
+    fn version_47_refuses_while_parkings_are_in_progress() {
+        let mut conn = at_version_46(
+            "INSERT INTO event_parking VALUES ('procedure-activation', 's', 'instrukt:events', '1-0', NULL, '{}');",
         );
+        let refused = migrate(&mut conn, Path::new(":memory:")).unwrap_err();
+        insta::assert_snapshot!(refused, @"the state database at :memory: failed: 0 event retries and 1 parkings are still in progress; let the earlier build drain them before this one");
         assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 46);
     }
 

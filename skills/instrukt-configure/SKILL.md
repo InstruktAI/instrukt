@@ -58,9 +58,14 @@ and project paths from local project metadata; never invent an ID.
   that reacts to external facts, or left out everywhere so the ingress reacts.
   instrukt does not detect computers that disagree, so compare what each
   computer's `instrukt events status` reads.
-- `redis.cluster.url` reaches the same logical database and stream namespace on
-  every events or merged-history participant. Equivalent URLs and machine-local credential
-  references may differ; verify their common destination and required access.
+- Every events participant declares `nats`, and its `nats.cluster.url` names
+  the same cluster NATS server; a computer that names none carries cluster
+  events on its own server only. Equivalent URLs may differ; verify their
+  common destination.
+- `redis.cluster.url` reaches the same logical database on every
+  merged-history, fleet or sign-in participant. Equivalent URLs and
+  machine-local credential references may differ; verify their common
+  destination and required access.
 - Record project identities and computer-local checkouts as placement facts.
   Ensure the ingress holds each source-declaring adopted project and company
   home's settings, with their signing values, for verification; it needs no
@@ -207,6 +212,6 @@ masked endpoints and credential references. Existing consumer positions and
 durable work are retained by the installation contract.
 
 Compare participating reports for agreement on the ingress, the reacting
-computer, the logical Redis store and project placement. Mark a computer complete only with its own verification;
+computer, the cluster NATS server, the logical Redis store and project placement. Mark a computer complete only with its own verification;
 name inaccessible computers and operator prerequisites as incomplete. Report
 configuration-management distribution work separately from instrukt changes.

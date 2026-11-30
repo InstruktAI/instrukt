@@ -48,7 +48,7 @@ unused; withdrawal waits for a complete demand read.
 | History enabled (default) | Cluster Redis checked for merged-search request/reply, independently of events. Local history commands require no Redis. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
-| Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; private local Redis setup or verified operator local Redis. No receiver. |
+| Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; where `redis.cluster.url` is configured, private local Redis setup or verified operator local Redis. No receiver. |
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: cluster Redis reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
@@ -317,7 +317,9 @@ and permissions separately. The logical key namespace is the code-owned
 `instrukt:*`; there is no user namespace setting. A lone computer may explicitly
 use the same instance for both scopes. No cluster host is selected or
 provisioned on another computer. If local setup fails, report the cause and
-door. Event transport does not use Redis
+door; with no local endpoint configured, a cluster store that answers at a
+supported version is reported as the verified fallback, never as installed
+local Redis. Event transport does not use Redis
 (`project/instrukt/spec/feature/runner/event-transport`).
 
 ### Local NATS server

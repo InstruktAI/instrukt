@@ -20,10 +20,12 @@ impl Reader<'_> {
         now: Timestamp,
     ) -> Result<(), ConsumerError> {
         let coordinate = self.coordinate(exhausted.sequence);
-        let original = match exhausted.event {
-            Some(event) => serde_json::to_value(event)
+        // A message the stream no longer holds is recorded unavailable.
+        let original = match (exhausted.event, exhausted.payload) {
+            (Some(event), _) => serde_json::to_value(event)
                 .map_err(|error| crate::state::invalid(&std::path::PathBuf::new(), error))?,
-            None => json!({"raw_payload": exhausted.payload}),
+            (None, Some(payload)) => json!({"raw_payload": payload}),
+            (None, None) => Value::Null,
         };
         let record = json!({
             "consumer": self.consumer.name, "consumer_id": self.durable(), "source": coordinate.source,

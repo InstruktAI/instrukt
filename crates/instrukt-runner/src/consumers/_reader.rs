@@ -29,14 +29,23 @@ pub(super) struct Reader<'a> {
     gate: &'a Mutex<()>,
 }
 
-/// What an attempt that ran out left to park.
+/// What an attempt that ran out left to park. The original is unavailable
+/// when the stream no longer holds it.
 pub(super) struct Exhausted<'m> {
     pub sequence: u64,
-    pub payload: &'m [u8],
+    pub payload: Option<&'m [u8]>,
     pub event: Option<&'m EventEnvelope>,
     pub attempts: u64,
-    pub first_attempt_at: String,
+    pub first_attempt_at: Option<String>,
     pub failure: String,
+}
+
+/// The failure a park records for attempts that ended without an outcome.
+const NO_OUTCOME: &str = "attempts ran out without an outcome";
+
+/// The durable reader's name on a stream: one per consumer and computer.
+pub(super) fn reader_name(consumer: &str, computer: &str) -> String {
+    format!("{consumer}-{computer}")
 }
 
 impl<'a> Reader<'a> {
@@ -56,7 +65,7 @@ impl<'a> Reader<'a> {
 
     /// The durable reader's name on the stream.
     pub fn durable(&self) -> String {
-        format!("{}-{}", self.consumer.name, self.runtime.computer)
+        reader_name(&self.consumer.name, &self.runtime.computer)
     }
 
     /// The durable reader of this reader's give-up notices on its server.
@@ -134,7 +143,8 @@ impl<'a> Reader<'a> {
             }
         }
         // A pull that reached the reader after an attempt's last wait has
-        // made the server give its notice; it is parked now.
+        // made the server give its notice; a message no later one followed
+        // is parked from it now.
         self.park_given_up(&client, now)?;
         Ok(state)
     }
@@ -205,6 +215,9 @@ impl<'a> Reader<'a> {
             u64::try_from(info.delivered).unwrap_or(u64::MAX),
             info.published,
         );
+        // A message whose attempts ran out without being parked lies between
+        // the position and this one: it is parked before later work.
+        self.park_skipped(client, sequence, now)?;
         let coordinate = self.coordinate(sequence);
         let decoded = std::str::from_utf8(&message.payload)
             .map_err(|error| error.to_string())
@@ -236,19 +249,18 @@ impl<'a> Reader<'a> {
                     reacting.as_deref(),
                 ) =>
             {
-                Ok(())
+                Ok(Value::from("uninterested"))
             }
-            Ok(event) => caught(|| {
-                (self.consumer.reaction)(event, now)
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            }),
+            Ok(event) => {
+                caught(|| (self.consumer.reaction)(event, now).map_err(|error| error.to_string()))
+            }
             Err(error) => Err(format!("decode: {error}")),
         };
         drop(gate);
         let failure = match result {
-            Ok(()) => {
+            Ok(outcome) => {
                 settle(message, AckKind::Ack)?;
+                tracing::info!(event = "consumer_entry_settled", consumer = %self.consumer.name, stream = self.scope.stream(), entry_id = %coordinate.entry_id, %outcome);
                 return Ok(true);
             }
             Err(failure) => failure,
@@ -263,7 +275,7 @@ impl<'a> Reader<'a> {
             client,
             &Exhausted {
                 sequence,
-                payload: &message.payload,
+                payload: Some(&message.payload),
                 event: decoded.as_ref().ok(),
                 attempts: delivered,
                 first_attempt_at: stream_time(published.unix_timestamp_nanos()),
@@ -275,8 +287,29 @@ impl<'a> Reader<'a> {
         Ok(true)
     }
 
+    /// Parks each message between this reader's acknowledged position and
+    /// `sequence`, the message it was just handed: with one message in
+    /// flight, such a message is one whose attempts ran out unparked.
+    fn park_skipped(
+        &self,
+        client: &NatsClient,
+        sequence: u64,
+        now: Timestamp,
+    ) -> Result<(), ConsumerError> {
+        let Some(reader) = client
+            .consumer_info(self.scope.stream(), &self.durable())
+            .map_err(crate::transport::TransportError::from)?
+        else {
+            return Ok(());
+        };
+        for skipped in reader.ack_floor.stream_sequence + 1..sequence {
+            self.park_unsettled(client, skipped, u64::from(MAX_HANDLING_ATTEMPTS), now)?;
+        }
+        Ok(())
+    }
+
     /// Parks each message whose attempts ran out without an outcome, from
-    /// the server's notices.
+    /// the server's notices, also when no later message follows it.
     fn park_given_up(&self, client: &NatsClient, now: Timestamp) -> Result<(), ConsumerError> {
         let notices = client
             .fetch(
@@ -292,31 +325,14 @@ impl<'a> Reader<'a> {
                 facts["stream"].as_str().and_then(EventScope::of_stream),
                 facts["stream_seq"].as_u64(),
             ) else {
-                tracing::warn!(event = "give_up_notice_unreadable", consumer = %self.consumer.name);
+                tracing::warn!(event = "give_up_notice_unreadable", consumer = %self.consumer.name, notice = %String::from_utf8_lossy(&notice.payload));
                 settle(&notice, AckKind::Ack)?;
                 continue;
             };
-            let reader = Reader::new(self.runtime, self.consumer, self.gate, stream);
-            let original = client
-                .message(stream.stream(), sequence)
-                .map_err(crate::transport::TransportError::from)?;
-            let decoded = original.as_ref().and_then(|message| {
-                std::str::from_utf8(&message.payload)
-                    .ok()
-                    .and_then(|value| EventEnvelope::decode(value).ok())
-            });
-            reader.park(
+            Reader::new(self.runtime, self.consumer, self.gate, stream).park_unsettled(
                 client,
-                &Exhausted {
-                    sequence,
-                    payload: original.as_ref().map_or(&[], |message| &message.payload),
-                    event: decoded.as_ref(),
-                    attempts: facts["deliveries"].as_u64().unwrap_or(0),
-                    first_attempt_at: original.as_ref().map_or_else(String::new, |message| {
-                        stream_time(message.time.unix_timestamp_nanos())
-                    }),
-                    failure: "attempts ran out without an outcome".into(),
-                },
+                sequence,
+                facts["deliveries"].as_u64().unwrap_or(0),
                 now,
             )?;
             settle(&notice, AckKind::Ack)?;
@@ -324,44 +340,95 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// The reader as its server shows it, for status.
-    pub fn inspect(&self) -> Result<Value, ConsumerError> {
+    /// Parks the message at `sequence`, whose `attempts` ended without an
+    /// outcome; a message the stream no longer holds is parked unavailable.
+    fn park_unsettled(
+        &self,
+        client: &NatsClient,
+        sequence: u64,
+        attempts: u64,
+        now: Timestamp,
+    ) -> Result<(), ConsumerError> {
+        let original = client
+            .message(self.scope.stream(), sequence)
+            .map_err(crate::transport::TransportError::from)?;
+        let decoded = original.as_ref().and_then(|message| {
+            std::str::from_utf8(&message.payload)
+                .ok()
+                .and_then(|value| EventEnvelope::decode(value).ok())
+        });
+        self.park(
+            client,
+            &Exhausted {
+                sequence,
+                payload: original.as_ref().map(|message| &message.payload[..]),
+                event: decoded.as_ref(),
+                attempts,
+                first_attempt_at: original
+                    .as_ref()
+                    .and_then(|message| stream_time(message.time.unix_timestamp_nanos())),
+                failure: NO_OUTCOME.into(),
+            },
+            now,
+        )
+    }
+
+    /// The reader as its server shows it, for status, with each provisioned
+    /// stream or reader its endpoint lacks.
+    pub fn inspect(&self) -> Result<(Value, Vec<String>), ConsumerError> {
         let client = self.runtime.transport.endpoint(self.scope)?;
         let transport =
             |error| ConsumerError::Transport(crate::transport::TransportError::from(error));
+        let mut missing = Vec::new();
+        let mut dead_letters = None;
+        for stream in [
+            self.scope.stream(),
+            self.scope.dead_letters(),
+            ADVISORY_STREAM,
+        ] {
+            match client.stream_info(stream).map_err(transport)? {
+                Some(info) if stream == self.scope.dead_letters() => {
+                    dead_letters = Some(info.state.messages);
+                }
+                Some(_) => {}
+                None => missing.push(format!("the stream {stream}")),
+            }
+        }
+        let parker = client
+            .consumer_info(ADVISORY_STREAM, &self.parker())
+            .map_err(transport)?;
+        if parker.is_none() {
+            missing.push(format!("the reader {}", self.parker()));
+        }
         let reader = client
             .consumer_info(self.scope.stream(), &self.durable())
             .map_err(transport)?;
-        let dead_letters = client
-            .stream_info(self.scope.dead_letters())
-            .map_err(transport)?
-            .map_or(0, |info| info.state.messages);
-        Ok(match reader {
-            Some(reader) => serde_json::json!({
-                "scope": self.scope.as_str(),
-                "reachable": true,
-                "stream": self.scope.stream(),
-                "reader": self.durable(),
-                "position": reader.ack_floor.stream_sequence,
-                "pending": reader.num_ack_pending,
-                "lag": reader.num_pending,
-                "dead_letters": dead_letters,
-            }),
-            None => serde_json::json!({
-                "scope": self.scope.as_str(),
-                "reachable": true,
-                "stream": self.scope.stream(),
-                "reader": null,
-                "dead_letters": dead_letters,
-            }),
-        })
+        let mut reading = serde_json::json!({
+            "scope": self.scope.as_str(),
+            "reachable": true,
+            "stream": self.scope.stream(),
+            "reader": null,
+            "dead_letters": dead_letters,
+        });
+        match reader {
+            Some(reader) => {
+                reading["reader"] = self.durable().into();
+                reading["position"] = reader.ack_floor.stream_sequence.into();
+                reading["pending"] = reader.num_ack_pending.into();
+                reading["lag"] = reader.num_pending.into();
+            }
+            None => missing.push(format!("the reader {}", self.durable())),
+        }
+        Ok((reading, missing))
     }
 }
 
 /// A stream time, given in nanoseconds since the epoch, as instrukt writes
 /// times.
-fn stream_time(nanoseconds: i128) -> String {
-    Timestamp::from_nanosecond(nanoseconds).map_or_else(|_| String::new(), |time| time.to_string())
+fn stream_time(nanoseconds: i128) -> Option<String> {
+    Timestamp::from_nanosecond(nanoseconds)
+        .ok()
+        .map(|time| time.to_string())
 }
 
 fn nats_failure(

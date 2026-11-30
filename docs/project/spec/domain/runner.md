@@ -780,9 +780,12 @@ and renamed over it with symlink refusal, preserving `since` across updates and
 removed on recovery, shutdown or feature disable. `instrukt events status` reads
 `state/runner-workers/` alongside `state/computer-fleet.json` without taking any
 lock, skipping concurrent removals (`NotFound`) and surfacing any unreadable
-`.json` file as a worker failure rather than health. Deferred consumer source
-transitions synchronize handover timeout recording and post-commit clearing per
-`project/instrukt/spec/feature/runner/event-transport`.
+`.json` file as a worker failure rather than health. When an admitted
+generation changes the `nats` settings, a hosted runner replaces its event
+readers: it waits up to one second for the previous readers to stop, records
+"waiting for previous readers to stop" as the runner's consumer-transition
+worker failure while they have not, and keeps other wake-up work running until a
+later wake replaces them.
 
 | Aspect | Declaration |
 | --- | --- |
@@ -790,7 +793,7 @@ transitions synchronize handover timeout recording and post-commit clearing per
 | Owner | The runner; each worker owns its own file (`state/runner-workers/<id>.json` or `state/computer-fleet.json`). |
 | Loss cost | Nothing beyond resetting `since`: the next failing pass records the failure again; no work, intent or external effect is lost. |
 | Medium | One atomic JSON state file per worker under `state/runner-workers/` (and `state/computer-fleet.json`), written via temp-file + fsync + rename. |
-| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access), and consumer source transitions serialize under their per-consumer status lock; readers take no lock; none acquires `state/writer.lock`. |
+| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access); readers take no lock; none acquires `state/writer.lock`. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |

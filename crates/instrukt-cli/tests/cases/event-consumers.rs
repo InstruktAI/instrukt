@@ -6,6 +6,7 @@ use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use common::nats::NatsServer;
+use common::nats_proxy::{NatsGate, Rule};
 use instrukt_runner::consumers::MAX_HANDLING_ATTEMPTS;
 use instrukt_runner::events::EventEnvelope;
 use instrukt_runner::transport::EventScope;
@@ -259,54 +260,110 @@ fn a_new_group_starts_at_the_present_without_replaying_old_entries() {
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC3
 #[test]
-fn a_repeat_after_an_accepted_effect_does_not_accept_it_again() {
+fn an_unconfirmed_acknowledgement_offers_the_message_again_without_a_second_acceptance() {
     let computer = Computer::new();
     let server = NatsServer::new();
+    let gate = NatsGate::new(&server);
     computer.config(&server, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    let envelope = event(&computer, "interrupted-ack", "erp.invoice.paid");
-    append(&server, &envelope);
-    computer.tick();
-    // The acknowledgement was lost: the message reaches the reader again.
-    server.publish(
-        EventScope::Local.subject(),
-        "redelivered-after-a-lost-acknowledgement",
-        envelope.encode().unwrap().as_bytes(),
-    );
-    computer.tick();
-    let reader = computer.reader(&server, EventScope::Local);
-    assert_eq!(
-        (computer.accepted(), reader.in_flight, reader.position),
-        (1, 0, 2)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC3
-#[test]
-fn an_attempt_cut_off_before_its_outcome_is_offered_again() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    computer.config(&server, None);
+    computer.reroute(&server.url, &gate.url);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     append(
         &server,
-        &event(&computer, "interrupted-outcome", "erp.invoice.paid"),
+        &event(&computer, "unconfirmed-ack", "erp.invoice.paid"),
     );
-    // A reader takes the message and stops before any outcome.
-    assert!(server.take(EventScope::Local.stream(), &computer.group()));
+    // The reaction's effect is accepted, but its acknowledgement does not
+    // reach the server: the message is offered again.
+    gate.set(Rule::NakNextAck);
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&server, &computer)), (0, 1));
+    let reader = computer.reader(&server, EventScope::Local);
+    assert_eq!(
+        (
+            computer.accepted(),
+            reader.deliveries,
+            reader.position,
+            reader.in_flight
+        ),
+        (1, 2, 1, 0)
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
+#[test]
+fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_servers_notice() {
+    let computer = Computer::new();
+    let server = NatsServer::new();
+    computer.config(&server, None);
+    computer.subscribe("erp.invoice.*");
+    computer.tick();
+    append(&server, &event(&computer, "no-outcome", "erp.invoice.paid"));
+    server.exhaust(
+        EventScope::Local.stream(),
+        &computer.group(),
+        MAX_HANDLING_ATTEMPTS,
+    );
+    // No later message follows it: the server's notice names it.
     common::wait_until(
-        "the cut-off attempt is offered again",
-        std::time::Duration::from_secs(45),
+        "the message is parked from the server's notice",
+        std::time::Duration::from_secs(20),
         || {
             computer.tick();
-            computer.accepted() == 1
+            !dead_letters(&server, EventScope::Local).is_empty()
         },
     );
-    assert_eq!(pending(&server, &computer), 0);
+    let parked = dead_letters(&server, EventScope::Local);
+    assert_eq!(
+        (
+            parked.len(),
+            parked[0]["failure"].as_str(),
+            parked[0]["original_envelope"]["id"].as_str(),
+            computer.accepted()
+        ),
+        (
+            1,
+            Some("attempts ran out without an outcome"),
+            Some("no-outcome"),
+            0
+        )
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
+#[test]
+fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
+    let computer = Computer::new();
+    let server = NatsServer::new();
+    computer.config(&server, None);
+    computer.subscribe("erp.invoice.*");
+    computer.tick();
+    append(&server, &event(&computer, "unparked", "erp.invoice.paid"));
+    append(&server, &event(&computer, "later", "erp.invoice.paid"));
+    // Its attempts ran out and nothing parked it.
+    server.exhaust(
+        EventScope::Local.stream(),
+        &computer.group(),
+        MAX_HANDLING_ATTEMPTS,
+    );
+    computer.tick();
+    let parked = dead_letters(&server, EventScope::Local);
+    assert_eq!(
+        (parked.len(), parked[0]["original_entry_id"].as_str()),
+        (1, Some("1"))
+    );
+    // The park was recorded before the later message was read.
+    let order: Vec<String> = computer
+        .db()
+        .prepare("SELECT name FROM events WHERE name = 'instrukt.system.event.dead_lettered' OR id = 'later' ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        order,
+        ["instrukt.system.event.dead_lettered", "erp.invoice.paid"]
+    );
+    assert_eq!(computer.accepted(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
@@ -471,8 +528,6 @@ fn an_embedded_wildcard_cannot_be_published_as_a_subscription() {
     .replace(&computer.project.head(), "[SHA]");
     insta::assert_snapshot!(text);
 }
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
