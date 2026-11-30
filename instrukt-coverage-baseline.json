@@ -16,20 +16,17 @@
     "project/instrukt/spec/feature/company/conversations": {
       "UC-CV1": 11
     },
-    "project/instrukt/spec/feature/configuration/agent-selection": {
-      "UC-AS3": 2
-    },
     "project/instrukt/spec/feature/configuration/configuration-editing": {
       "UC-CE1": 5,
       "UC-CE2": 2
     },
     "project/instrukt/spec/feature/configuration/layered-configuration": {
-      "UC-CL1": 5,
+      "UC-CL1": 2,
       "UC-CL2": 2
     },
     "project/instrukt/spec/feature/configuration/roles-and-capabilities": {
-      "UC-RCAP1": 7,
-      "UC-RCAP2": 9
+      "UC-RCAP1": 6,
+      "UC-RCAP2": 8
     },
     "project/instrukt/spec/feature/docs/pending-documentation": {
       "UC-PD2": 3
@@ -110,7 +107,7 @@
       "UC-GH8": 2
     },
     "project/instrukt/spec/feature/runner/history": {
-      "UC-HI1": 14
+      "UC-HI1": 13
     },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
       "UC-IF19": 13,
@@ -143,8 +140,7 @@
       "UC-PED9": 2
     },
     "project/instrukt/spec/feature/runner/procedure-standing-agent": {
-      "UC-PSA1": 2,
-      "UC-PSA11": 2
+      "UC-PSA1": 2
     },
     "project/instrukt/spec/feature/runner/procedure-subscription-routing": {
       "UC-PSR1": 3,
@@ -156,11 +152,11 @@
     },
     "project/instrukt/spec/feature/runner/session-continuity": {
       "UC-SS10": 3,
-      "UC-SS13": 5,
-      "UC-SS17": 7,
+      "UC-SS13": 4,
+      "UC-SS17": 4,
       "UC-SS18": 2,
       "UC-SS20": 2,
-      "UC-SS3": 19
+      "UC-SS3": 13
     },
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
