@@ -75,7 +75,6 @@
 //! under the position's [`heading`] with every snippet's headings demoted
 //! ([`demote_headings`]).
 
-mod _company;
 mod _corpus;
 mod _directives;
 mod _finding;
@@ -99,10 +98,6 @@ mod _validate;
 
 use std::path::PathBuf;
 
-pub(crate) use _company::{
-    CompanyDocument, CompanyFrontmatter, CompanyPath, CompanyReference, CompanyText, company_body,
-    company_document, company_paths, company_references,
-};
 pub use _corpus::{
     BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, Version, View,
 };

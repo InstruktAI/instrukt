@@ -1,4 +1,5 @@
-//! Docs commands: `instrukt docs validate|schema|fold|index|get|render|plugin|units|budget`.
+//! Docs commands: `instrukt docs validate|schema|fold|index|get|render|units|budget`, and
+//! the hidden CI plumbing `instrukt docs skills`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -67,8 +68,8 @@ enum DocsCommand {
     /// Render the repository's root `AGENTS.md` from its working tree.
     ///
     /// The root `AGENTS.md` is rendered from the repository's entry index —
-    /// `docs/project/index.yaml` in a project, `docs/index.yaml` in a company
-    /// home — and what the working tree holds, nothing else: no home,
+    /// `docs/project/index.yaml`, in a project and a company's repository
+    /// alike — and what the working tree holds, nothing else: no home,
     /// publication or configuration is read, so a fresh clone and the binary
     /// are enough. Writes the rendering when it differs, removes each
     /// `AGENTS.md` instrukt rendered that is no longer rendered (any below
@@ -78,39 +79,9 @@ enum DocsCommand {
     ///
     /// With `--check`, writes nothing: prints the root file when it differs
     /// from its rendering or is missing, each rendering no longer rendered
-    /// and each finding, and exits non-zero when it prints any.
-    ///
-    /// With `--plugin`, renders the repository's whole agent material as one
-    /// operation: the entrypoints and, in a company's repository, the
-    /// company's plugin as `instrukt docs plugin` renders it; with `--check`
-    /// too, it writes nothing and names each differing or missing file of
-    /// either, each file a rendering would remove and each finding.
+    /// and each finding, and exits non-zero when it prints any. Skills and
+    /// their catalog are published by CI, never by this command.
     Render(RenderArgs),
-    /// Render the company's Claude plugin from the repository's working tree.
-    ///
-    /// The company's skill `skills/<key>/` is rendered from the company
-    /// index `docs/index.yaml`, the documents it selects, the company
-    /// identity the repository's committed `instrukt.yaml` declares (its
-    /// `project: company-<key>` and `company_name`) and what the working
-    /// tree holds, nothing else: no home, publication or configuration of
-    /// the computer is read, so a fresh clone and the binary are enough. A
-    /// repository without a company identity is refused with that finding. Writes each file of the skill whose content
-    /// differs, removes each file under `skills/<key>/` that the rendering
-    /// does not hold, sets the plugin's entry, which is its manifest, in
-    /// `.claude-plugin/marketplace.json`, creating the catalog where there
-    /// is none, then prints the plugin's version and one line per file
-    /// changed. The version is kept when the rendering equals what the
-    /// folder holds and its last number is raised otherwise. A finding
-    /// leaves every file as it is and fails the run. Stages nothing.
-    ///
-    /// With `--check`, writes nothing: prints each file that differs from
-    /// the rendering or is missing, each file a rendering would remove and
-    /// each finding, and exits non-zero when it prints any.
-    ///
-    /// With `--validate`, writes nothing and compares no file: prints each
-    /// finding and exits non-zero only when there is one, so a branch whose
-    /// plugin is behind its documents passes.
-    Plugin(PluginArgs),
     /// Render every skill of the repository from its working tree: CI
     /// plumbing, hidden from help.
     ///
@@ -176,17 +147,6 @@ struct UnitsArgs {
 }
 
 #[derive(Debug, clap::Args)]
-struct PluginArgs {
-    /// Write nothing; report each file a rendering would change and each
-    /// finding.
-    #[arg(long, conflicts_with = "validate")]
-    check: bool,
-    /// Write nothing and compare no file; report each finding.
-    #[arg(long)]
-    validate: bool,
-}
-
-#[derive(Debug, clap::Args)]
 struct SkillsArgs {
     /// Write nothing; report each file a rendering would change and each
     /// finding.
@@ -202,10 +162,6 @@ struct RenderArgs {
     /// Write nothing; report what a render would change and what it finds.
     #[arg(long)]
     check: bool,
-    /// Render the whole agent material: the entrypoints and, in a company's
-    /// repository, the company's plugin.
-    #[arg(long)]
-    plugin: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -287,7 +243,6 @@ pub fn run(args: DocsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         DocsCommand::Index(args) => index(args, ctx),
         DocsCommand::Get(args) => get(args, ctx),
         DocsCommand::Render(args) => render(&args, ctx),
-        DocsCommand::Plugin(args) => plugin(&args, ctx),
         DocsCommand::Skills(args) => skills(&args, ctx),
         DocsCommand::Units(args) => units(&args, ctx),
         DocsCommand::Budget(args) => budget(&args, ctx),
@@ -454,9 +409,6 @@ fn units_json(report: &UnitsReport) -> serde_json::Value {
 /// or with `--check` reports what that would change.
 fn render(args: &RenderArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
-    if args.plugin {
-        return render_agent_material(&root, args.check, ctx);
-    }
     let plan = publication::render_repository(RepositoryView::WorkingTree(&root))?;
     let mut failed = !plan.findings.is_empty();
     if args.check {
@@ -490,135 +442,6 @@ fn render(args: &RenderArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     } else {
         crate::output::could_not(
             "the findings above leave their files as they were; fix them and run `instrukt docs render` again",
-        )
-    })
-}
-
-/// Renders the repository's whole agent material from the working tree
-/// (`instrukt docs render --plugin`), or with `check` reports what that
-/// would change: the entrypoints' lines, then the plugin's, then every
-/// finding.
-fn render_agent_material(root: &Path, check: bool, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let material = publication::plan_agent_material(root)?;
-    let failed = material.has_findings();
-    let mut differs = false;
-    if check {
-        let mut lines = check_lines(
-            &material.entrypoints.writes,
-            &material.entrypoints.removals,
-            "instrukt docs render --plugin",
-        );
-        if let Some(plugin) = &material.plugin {
-            let (writes, removals) = plugin.drift.as_ref().map_or((&[][..], &[][..]), |drift| {
-                (drift.writes.as_slice(), drift.removals.as_slice())
-            });
-            lines.extend(check_lines(
-                writes.iter().chain(&plugin.catalog),
-                removals,
-                "instrukt docs render --plugin",
-            ));
-        }
-        for line in lines {
-            ctx.out.line(&line)?;
-            differs = true;
-        }
-    } else {
-        let mut removed: Vec<&Path> = material
-            .entrypoints
-            .removals
-            .iter()
-            .map(PathBuf::as_path)
-            .collect();
-        if let Some(drift) = material.plugin.as_ref().and_then(|p| p.drift.as_ref()) {
-            removed.extend(drift.removals.iter().map(PathBuf::as_path));
-        }
-        for path in publication::write_agent_material(root, &material)? {
-            let what = if removed.contains(&path.as_path()) {
-                "removed"
-            } else {
-                "written"
-            };
-            ctx.out.line(&format!("{}: {what}", path.display()))?;
-        }
-    }
-    for finding in &material.entrypoints.findings {
-        ctx.out.line(&finding.to_string())?;
-    }
-    if let Some(plugin) = &material.plugin {
-        for finding in &plugin.findings {
-            ctx.out.line(&finding.to_string())?;
-        }
-    }
-    if !check {
-        for notice in &material.entrypoints.notices {
-            ctx.out.line(&format!("notice: {notice}"))?;
-        }
-    }
-    Ok(if !failed && !differs {
-        ExitCode::SUCCESS
-    } else if check {
-        ExitCode::FAILURE
-    } else {
-        crate::output::could_not(
-            "the findings above leave their files as they were; fix them and run `instrukt docs render --plugin` again",
-        )
-    })
-}
-
-/// Renders the company's plugin from the working tree, or with `--check`
-/// reports what that would change, or with `--validate` reports only what
-/// it finds.
-fn plugin(args: &PluginArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
-    if args.validate {
-        let findings = publication::validate_plugin(&root)?;
-        for finding in &findings {
-            ctx.out.line(&finding.to_string())?;
-        }
-        return Ok(if findings.is_empty() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
-    }
-    let plan = publication::plan_plugin(&root)?;
-    let mut failed = !plan.findings.is_empty();
-    if args.check {
-        // What differs is named wherever it is known, findings or not: the
-        // plugin's files with its drift, the catalog with its entry.
-        let (writes, removals) = plan.drift.as_ref().map_or((&[][..], &[][..]), |drift| {
-            (drift.writes.as_slice(), drift.removals.as_slice())
-        });
-        let writes = writes.iter().chain(&plan.catalog);
-        for line in check_lines(writes, removals, "instrukt docs plugin") {
-            ctx.out.line(&line)?;
-            failed = true;
-        }
-    } else if let Some(drift) = plan.drift.as_ref().filter(|_| !failed) {
-        if let Some(folder) = &plan.folder {
-            ctx.out
-                .line(&format!("{}: version {}", folder.display(), drift.version))?;
-        }
-        let removed: Vec<&Path> = drift.removals.iter().map(PathBuf::as_path).collect();
-        for path in publication::write_plugin(&root, &plan)? {
-            let what = if removed.contains(&path.as_path()) {
-                "removed"
-            } else {
-                "written"
-            };
-            ctx.out.line(&format!("{}: {what}", path.display()))?;
-        }
-    }
-    for finding in &plan.findings {
-        ctx.out.line(&finding.to_string())?;
-    }
-    Ok(if !failed {
-        ExitCode::SUCCESS
-    } else if args.check {
-        ExitCode::FAILURE
-    } else {
-        crate::output::could_not(
-            "the findings above left the plugin and its catalog as they were; fix them and run `instrukt docs plugin` again",
         )
     })
 }

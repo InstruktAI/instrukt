@@ -16,13 +16,10 @@ use std::path::Path;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::_render::AGENTS_FILE;
 use super::_source::Committed;
 use super::PublicationError;
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
-use crate::docs::{
-    self, CompanyReference, Corpus, Directive, Lens, Position, RefTarget, Reference, View,
-};
+use crate::docs::{self, Corpus, Directive, Lens, Position, RefTarget, Reference, View};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
 
@@ -33,11 +30,6 @@ pub(super) const PLACE: &str = "docs/_compressed";
 /// The folder name reserved for units: the place's own name in a
 /// repository, and inside a published position in the home.
 pub(super) const RESERVED: &str = "_compressed";
-
-/// The legend of the units' notation (`general/spec/agent-shorthand`,
-/// Compressed-unit notation): one fixed passage a rendering that holds at
-/// least one unit carries once, in its opening, before its first document.
-pub(crate) const LEGEND: &str = "Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.";
 
 /// A unit's `body` held where its source would be: one heading naming the
 /// source, `name`, at the level of the source's own title, then the body.
@@ -241,18 +233,13 @@ enum Parity {
         reads: BTreeSet<ReadKey>,
         visible: BTreeSet<String>,
     },
-    Company {
-        configs: Vec<String>,
-        references: Vec<CompanyReference>,
-        reads: Vec<String>,
-    },
 }
 
-/// What an entrypoint rendering holds in full: a delivered snippet or a
-/// company document, with its delivered prose's digest.
+/// What an entrypoint rendering holds in full: a delivered snippet, with
+/// its delivered prose's digest.
 #[derive(Debug, Clone)]
 pub(super) struct Source {
-    /// Its canonical id, or a company document's path.
+    /// Its canonical id.
     pub name: String,
     /// Its file, repository-relative.
     pub path: String,
@@ -326,21 +313,6 @@ impl Source {
         }
     }
 
-    /// The company document at `path` whose whole text is `text`.
-    pub(super) fn company(path: &str, text: &str) -> Self {
-        let (_, prose) = docs::split_frontmatter(text);
-        Self {
-            name: path.to_owned(),
-            path: path.to_owned(),
-            digest: source_digest(prose),
-            parity: Parity::Company {
-                configs: config_paths(prose),
-                references: docs::company_references(prose),
-                reads: docs::company_body(prose).reads,
-            },
-        }
-    }
-
     /// Where this source's unit belongs in its repository.
     pub(super) fn unit_path(&self) -> String {
         unit_path(&self.path).unwrap_or_else(|| format!("{PLACE}/{}", self.path))
@@ -365,7 +337,7 @@ impl Source {
             .collect();
         let unit_configs = config_paths(&unit.body);
         let source_configs = match &self.parity {
-            Parity::Snippet { configs, .. } | Parity::Company { configs, .. } => configs,
+            Parity::Snippet { configs, .. } => configs,
         };
         if &unit_configs != source_configs {
             out.push(found(UnitFindingKind::ConfiguredValues {
@@ -400,22 +372,6 @@ impl Source {
                 for reference in docs::visible_references(&unit.body) {
                     if !visible.contains(&reference) {
                         extra(format!("@{reference}"));
-                    }
-                }
-            }
-            Parity::Company {
-                references, reads, ..
-            } => {
-                for reference in docs::company_references(&unit.body) {
-                    if !references.contains(&reference) {
-                        extra(match reference {
-                            CompanyReference::Name(name) | CompanyReference::Path(name) => name,
-                        });
-                    }
-                }
-                for read in docs::company_body(&unit.body).reads {
-                    if !reads.contains(&read) {
-                        extra(read);
                     }
                 }
             }
@@ -697,31 +653,12 @@ pub(super) struct RepositorySources {
 }
 
 /// The sources selected by each position's compression scope in `view`,
-/// read through `lens`, or the company adapter's expanded documents.
+/// read through `lens`; a company's repository is read as every project's.
 pub(super) fn repository_sources(
     view: &Committed,
     lens: Lens<'_>,
 ) -> Result<RepositorySources, PublicationError> {
     let root = classify_root(view.file(CONFIG_FILE_NAME));
-    let company_absent =
-        view.entry_index(super::_company::COMPANY_INDEX) == super::_source::EntryIndex::Absent;
-    if super::_render::company_home(&root, company_absent) {
-        let mut sources = Vec::new();
-        if let Some(reading) = super::_company::read(view, Path::new(AGENTS_FILE)) {
-            for path in &reading.selection.held {
-                if let Some(selected) = reading.selection.documents.get(path) {
-                    sources.push(Source::company(path, &selected.text));
-                }
-            }
-        }
-        return Ok(RepositorySources {
-            by_path: sources
-                .iter()
-                .map(|source| (source.path.clone(), source.clone()))
-                .collect(),
-            sources,
-        });
-    }
     let project = match root {
         RootDocument::ProjectLayer { slug, .. } => slug,
         _ => None,
@@ -791,7 +728,7 @@ pub struct UnitsReport {
 /// One source whose unit needs writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitWork {
-    /// Its canonical id, or a company document's path.
+    /// Its canonical id.
     pub source: String,
     /// Its file, repository-relative.
     pub file: String,
@@ -1207,31 +1144,6 @@ mod tests {
             findings("Do alpha.", "## Required reads\n\n- general/policy/other\n"),
             [UnitFindingKind::Reference {
                 reference: "general/policy/other".to_owned()
-            }]
-        );
-    }
-
-    #[test]
-    fn a_company_unit_cannot_hide_a_required_read_behind_a_second_fence_block() {
-        let company = "---\ndescription: Who we are.\n---\n\n# Company\n\nWe build boats.\n";
-        let compressed = unit(
-            &source_digest(&prose(company)),
-            "---\n## Required reads\n\n- extra.md\n\n## Rules\n---\n- we build boats\n",
-        );
-        let view = Committed::of(&[
-            ("docs/index.yaml", "expanded: [company.md]\n"),
-            ("docs/company.md", company),
-            ("docs/_compressed/company.md", &compressed),
-        ]);
-        let found: Vec<UnitFindingKind> = inspected(&view)
-            .findings
-            .into_iter()
-            .map(|finding| finding.kind)
-            .collect();
-        assert_eq!(
-            found,
-            [UnitFindingKind::Reference {
-                reference: "extra.md".to_owned()
             }]
         );
     }

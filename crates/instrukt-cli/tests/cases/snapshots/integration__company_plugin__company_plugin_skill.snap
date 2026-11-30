@@ -9,10 +9,7 @@ description: The knowledge of Acme Bicycles, as the company keeps it. Use it whe
 
 # Acme Bicycles
 
-Documents expanded here in full prose are already loaded. Read listed or
-triggered knowledge when it applies. Use the document locations shown in this
-output to find each document and the full prose of any compressed source.
-Canonical document identities distinguish sources that share a relative path.
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
 
 - `company-base/procedure/read-knowledge`: `SKILL.md`
 - `company-base/procedure/route-work`: `SKILL.md`
