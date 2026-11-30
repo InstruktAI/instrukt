@@ -158,6 +158,8 @@ enum Shape {
     /// `schema_version`: a [`Shape::Version`] with that key's contract.
     SchemaVersion,
     RedisTimeout,
+    /// `nats.url`: a local NATS client address.
+    NatsUrl,
     Webhooks,
     Members,
     Connectors,
@@ -273,6 +275,14 @@ fn schema() -> Node {
             map(vec![
                 ("cluster", redis_scope(false)),
                 ("local", redis_scope(true)),
+            ]),
+        ),
+        (
+            super::_nats::NATS_KEY,
+            map(vec![
+                ("url", Leaf(GlobalOnly, Shape::NatsUrl)),
+                ("seed", Leaf(GlobalOnly, Shape::Credential)),
+                ("domain", Leaf(GlobalOnly, Shape::MachineId)),
             ]),
         ),
         ("webhooks", Leaf(Rule::ProjectOrCompany, Shape::Webhooks)),
@@ -564,6 +574,15 @@ fn check_shape(
                 .is_some_and(|s| s.starts_with("unix://") || mask_references(s, "reference").1)
             {
                 out.push(invalid("local Redis requires a unix:// socket URL"));
+            }
+        }
+        Shape::NatsUrl => {
+            if value
+                .as_str()
+                .and_then(super::_nats::nats_loopback_port)
+                .is_none()
+            {
+                out.push(invalid("expected nats://127.0.0.1:<port>"));
             }
         }
         Shape::RedisTimeout => {
