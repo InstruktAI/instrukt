@@ -1046,7 +1046,8 @@ pub(super) fn project_without_index() -> Notice {
 /// removed only where the project index is absent, and left as it is where
 /// the index reports a finding or is linked. A company's root rendering is
 /// never removed for an absent project index: an unready company source is
-/// not absence, and neither is a company settings document at the root.
+/// not absence, and neither is a company settings document at the root, nor
+/// a root-less company home whose entry index is still `docs/index.yaml`.
 pub(super) fn render_tree(
     tree: &Committed,
     override_beside_root: bool,
@@ -1084,7 +1085,12 @@ pub(super) fn render_tree(
             *company_repository || tree.entry_index(&project_index) != EntryIndex::Absent
         }
         RootDocument::CompanySettings(_) => true,
-        RootDocument::Absent => false,
+        // A company home in the prior release's form, with no root document
+        // beside its flat entry index, keeps the rendering it committed until
+        // its ordinary project sources are adopted.
+        RootDocument::Absent => {
+            tree.entry_index(&format!("docs/{INDEX_FILE}")) != EntryIndex::Absent
+        }
     };
     for (path, bytes) in tree.entrypoints() {
         let at_root = Path::new(path).parent() == Some(Path::new(""));
