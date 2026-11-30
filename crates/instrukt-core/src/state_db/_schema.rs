@@ -44,5 +44,5 @@ impl Schema {
 pub(super) const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(45),
     create: include_str!("schema-v45.sql"),
-    migrations: &[],
+    migrations: &[Migration::Sql("DROP TABLE company_issuers;")],
 };

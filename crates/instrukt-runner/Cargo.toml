@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 age.workspace = true
-aws-credential-types.workspace = true
 aws-sdk-s3.workspace = true
 aws-smithy-http-client.workspace = true
 rpassword.workspace = true
@@ -29,8 +28,8 @@ octocrab.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
 tokio.workspace = true
-tungstenite.workspace = true
 url.workspace = true
+percent-encoding.workspace = true
 hmac.workspace = true
 hex.workspace = true
 form_urlencoded.workspace = true
@@ -54,7 +53,6 @@ darwin-libproc.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-proptest.workspace = true
 
 [lints]
 workspace = true
