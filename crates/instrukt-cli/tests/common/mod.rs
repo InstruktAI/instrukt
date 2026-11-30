@@ -99,12 +99,14 @@ const DEVELOPER_EMAIL: &str = "developer@example.test";
 /// A temporary machine: a user home, a place for repositories, and the
 /// environment every subprocess of the test runs with.
 pub struct TestEnv {
-    root: TempDir,
     _snapshot_settings: insta::internals::SettingsBindDropGuard,
     home: PathBuf,
     vars: BTreeMap<String, String>,
     redis: std::sync::Mutex<Option<redis::RedisServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
+    /// Last, so the readiness server above is stopped before the directory it
+    /// writes into is removed: fields drop in declaration order.
+    root: TempDir,
 }
 
 /// What a test inherits from the session that runs it: the live home its
@@ -631,8 +633,38 @@ impl Default for TestEnv {
     }
 }
 
+impl TestEnv {
+    /// Waits, within a bound, for what this fixture started and left behind
+    /// running: a process holding the fixture's path, or a detached hook
+    /// worker, would write into the directory while it is removed.
+    fn settle_children(&self) {
+        let name = self.root.path().file_name().unwrap().to_string_lossy();
+        let hooks = self.instrukt_home().join("state/hook-runs");
+        let running = || {
+            let table = StdCommand::new(tool_executable("ps"))
+                .args(["-axo", "command"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&table.stdout).contains(&*name)
+                || StdCommand::new(tool_executable("grep"))
+                    .args(["-rqsE", "state: running"])
+                    .arg(&hooks)
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if running() {
+            eprintln!("{name}: still written to after 30 s; the fixture may be left behind");
+        }
+    }
+}
+
 impl Drop for TestEnv {
     fn drop(&mut self) {
+        self.settle_children();
         if std::thread::panicking() {
             return;
         }
