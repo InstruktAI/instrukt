@@ -58,7 +58,7 @@ connector checks its provider permissions before taking member questions.
 
 **Parts that depend on a service outside instrukt.** The conversation relay (on
 the selected runtime adapter), the connectors (on the provider), the event readers (on
-Redis) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on cluster
+the messaging endpoints) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on cluster
 Redis) each retry inside themselves until their service returns, and report their
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
@@ -118,7 +118,7 @@ reflection → writer. Local readers take neither lock.
 
 What each enabled module, declared source and declared connector installs is
 owned by `project/instrukt/spec/feature/runner/module-installation`. Core
-installs none, and local finalize-ready recording needs no Redis.
+installs none, and local finalize-ready recording needs no messaging endpoint.
 
 The configuration agent changes desired settings through revision-checked config
 commands, invokes `instrukt install`, and verifies `instrukt install --check`
