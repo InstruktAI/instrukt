@@ -171,8 +171,8 @@ Adding a company extends this boundary
   checked where it is written and again where a company is added; the
   repository name `company-<name>`; whether the home is created with its
   repository, checked out by contract or refused; the identity generation
-  takes; the content of the skeleton's project layer and ignore lines; the
-  and the project layer's `company_repository` declaration.
+  takes; the content of the skeleton's project layer and ignore lines; and
+  the project layer's `company_repository` declaration.
 - **Owns** (company identity) — the company identity a company repository's
   project layer declares, its keys' grammar, its finding against the events
   module, and the operation that reads it from a project-layer document,
@@ -393,10 +393,7 @@ This context emits no events.
   computer's admitted global `backup` declaration (withholding only home backup
   when the loaded global layer carries `backup` findings), validates backup
   configuration at entry
-  (`project/instrukt/spec/feature/configuration/layered-configuration`), and
-  supplies company-home settings resolution
-  (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
-  symlink confinement across company settings documents.
+  (`project/instrukt/spec/feature/configuration/layered-configuration`).
 
 - **Workspace** — customer / supplier: configuration supplies the invoking
   repository's declared project slug for implicit default project scope
