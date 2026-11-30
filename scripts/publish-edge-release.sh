@@ -16,7 +16,7 @@ tag_sha=${TAG_SHA-}
 label=${RELEASE_LABEL:?RELEASE_LABEL is required}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-targets='aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu'
+targets=$("$script_dir/release-targets.sh")
 own_target=x86_64-unknown-linux-gnu
 
 # P1: the inputs and the complete archive set.
