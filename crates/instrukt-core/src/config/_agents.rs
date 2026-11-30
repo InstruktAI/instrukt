@@ -102,14 +102,12 @@ pub const RETIRED_COORDINATOR_ROLE: &str = "coordinator";
 /// The role that drives a todo through preparation and work.
 pub const TODO_ORCHESTRATOR_ROLE: &str = "todo-orchestrator";
 
-/// The split orchestrator roles [`TODO_ORCHESTRATOR_ROLE`] replaced, in the
-/// order agents migration prefers their settings when neither file entry is
-/// unified yet: work's first.
+/// The split orchestrator roles [`TODO_ORCHESTRATOR_ROLE`] stands for.
 pub const RETIRED_ORCHESTRATOR_ROLES: [&str; 2] = ["work-orchestrator", "prepare-orchestrator"];
 
 /// The role whose `agents.yaml` entry governs work recorded under `role`: a
-/// retired split orchestrator's is [`TODO_ORCHESTRATOR_ROLE`]'s, because
-/// agents migration removes the split entries; any other role is its own.
+/// retired split orchestrator's is [`TODO_ORCHESTRATOR_ROLE`]'s; any other
+/// role is its own.
 pub fn current_role(role: &str) -> &str {
     if RETIRED_ORCHESTRATOR_ROLES.contains(&role) {
         TODO_ORCHESTRATOR_ROLE
@@ -229,7 +227,7 @@ impl Agents {
     }
 
     /// `text` parsed, checked for schema version and coordinator-role conflict,
-    /// with retired grants stripped and merged over the shipped defaults.
+    /// and merged over the shipped defaults.
     pub(super) fn effective_document(text: &str) -> Result<Value, ConfigError> {
         let value: Value = serde_yaml_ng::from_str(text).map_err(|e| invalid(e.to_string()))?;
         match value.get("schema_version") {
@@ -706,6 +704,15 @@ mod tests {
                 retired: super::RETIRED_COORDINATOR_ROLE,
                 current: super::SDLC_COORDINATOR_ROLE,
             })
+        ));
+    }
+
+    #[test]
+    fn a_file_below_the_current_version_is_refused_naming_its_version() {
+        let below = format!("schema_version: {}\nroles: {{}}\n", super::VERSION - 1);
+        assert!(matches!(
+            Agents::parse(&below),
+            Err(ConfigError::UnsupportedSchema { found, .. }) if found == super::VERSION - 1
         ));
     }
 

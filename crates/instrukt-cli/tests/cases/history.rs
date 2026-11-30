@@ -730,14 +730,7 @@ fn disabled_history_search_preserves_retained_conversations() {
         2
     );
     let config = env.instrukt_home().join("instrukt.yaml");
-    let original = std::fs::read_to_string(&config).unwrap().replacen(
-        "schema_version: 1",
-        &format!(
-            "schema_version: {}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-        1,
-    );
+    let original = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         &config,
         format!("{original}\nmodules: {{history: false}}\n"),

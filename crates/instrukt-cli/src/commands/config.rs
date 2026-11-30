@@ -426,7 +426,7 @@ pub(crate) fn review_readiness_finding(
         ),
     };
     Ok(Some(config::Finding {
-        document: layer.located(&ctx.home),
+        document: layer.path(&ctx.home),
         key: config::REVIEW_AUTOMATIC_KEY.to_owned(),
         kind: config::FindingKind::AutomaticReviewNotReady,
         message,

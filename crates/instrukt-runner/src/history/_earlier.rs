@@ -53,7 +53,7 @@ impl From<ConversionError> for rusqlite::Error {
 pub(super) fn earlier_sql() -> String {
     let predicate = runtime_source_predicate();
     format!(
-        "SELECT id,source,native_id,computer,title,parent,aliases,limitations,CASE WHEN ({predicate}) THEN NULL ELSE document END,CASE WHEN ({predicate}) THEN NULL ELSE body END FROM history_conversations"
+        "SELECT id,source,native_id,CASE WHEN ({predicate}) THEN NULL ELSE document END,CASE WHEN ({predicate}) THEN NULL ELSE body END FROM history_conversations"
     )
 }
 
@@ -93,8 +93,8 @@ pub(super) struct Earlier {
 impl Earlier {
     /// Maps a row of [`earlier_sql`].
     pub(super) fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        let document: Option<String> = r.get(8)?;
-        let body: Option<String> = r.get(9)?;
+        let document: Option<String> = r.get(3)?;
+        let body: Option<String> = r.get(4)?;
         Ok(Self {
             id: r.get(0)?,
             source: r.get(1)?,
@@ -301,9 +301,7 @@ mod tests {
     #[test]
     fn earlier_sql_matches_registered_runtime_prefixes() {
         let sql = earlier_sql();
-        assert!(sql.starts_with(
-            "SELECT id,source,native_id,computer,title,parent,aliases,limitations,CASE WHEN ("
-        ));
+        assert!(sql.starts_with("SELECT id,source,native_id,CASE WHEN ("));
         assert!(sql.ends_with("FROM history_conversations"));
     }
 }

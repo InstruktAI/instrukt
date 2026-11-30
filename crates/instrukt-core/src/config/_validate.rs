@@ -443,7 +443,7 @@ pub(super) fn missing_role_procedure(
         _ => "connectors".into(),
     };
     Finding {
-        document: Layer::Company(company.clone()).located(home),
+        document: Layer::Company(company.clone()).path(home),
         key,
         kind: FindingKind::InvalidValue,
         message: format!(
@@ -513,7 +513,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
     };
     let mut findings = findings_for(home, layer, &path, &value)?;
     if let Layer::Company(name) = layer {
-        findings.extend(super::_company_document::local_material(home, name, &path)?);
+        findings.extend(super::_company_document::local_material(home, name)?);
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
@@ -1136,7 +1136,7 @@ connectors:
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
         std::fs::write(
-            company_dir.join(super::super::CONFIG_FILE_NAME),
+            company_dir.join(super::super::COMPANY_DOCUMENT),
             format!(
                 r#"schema_version: {COMPANY_SCHEMA_VERSION}
 company: acme

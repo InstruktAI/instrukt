@@ -188,7 +188,7 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD4
 #[test]
-fn status_reports_older_and_newer_state_without_writing_it() {
+fn status_reports_newer_state_without_writing_it() {
     let project = support::Project::new();
     let env = &project.env;
     let state = env.instrukt_home().join("state");
@@ -199,8 +199,7 @@ fn status_reports_older_and_newer_state_without_writing_it() {
         "PRAGMA journal_mode=WAL;
          PRAGMA wal_autocheckpoint=0;
          CREATE TABLE retained(row INTEGER);
-         INSERT INTO retained VALUES(1);
-         PRAGMA user_version=1;",
+         INSERT INTO retained VALUES(1);",
     )
     .unwrap();
     let bytes = || {
@@ -211,33 +210,6 @@ fn status_reports_older_and_newer_state_without_writing_it() {
         let out = env.run(project.repo.path(), args).success();
         serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()
     };
-    let scan_store = state.join("connector-read-back.sqlite");
-    {
-        let scans = Connection::open(&scan_store).unwrap();
-        scans.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE scans(company TEXT, connector TEXT, failure TEXT, retry_at INTEGER);
-             CREATE TABLE seen(company TEXT, connector TEXT, conversation TEXT, message TEXT, written_us INTEGER, missed_link TEXT);
-             INSERT INTO scans VALUES('fixture','slack','retained scan failure',NULL);"
-        ).unwrap();
-    }
-    let scan_bytes = std::fs::read(&scan_store).unwrap();
-    let scan_sidecars =
-        ["sqlite-wal", "sqlite-shm"].map(|suffix| scan_store.with_extension(suffix));
-    assert!(scan_sidecars.iter().all(|path| !path.exists()));
-    let older = bytes();
-    let machine = status(&["status", "--json"])["machine"].clone();
-    let reason = machine["state_database"]["reason"].as_str().unwrap();
-    insta::assert_snapshot!(format!("configured: {}\nstate: {}", machine["configured"], reason.replace(file.to_str().unwrap(), "[DB]")), @r"
-    configured: true
-    state: the state database at [DB] is at schema version 1, older than the 45 this instrukt can bring forward
-    ");
-    let events = status(&["events", "status", "--json"]);
-    assert_eq!(events["state_database"]["reason"], reason);
-    assert!(events["admission"].is_object());
-    assert_eq!(std::fs::read(&scan_store).unwrap(), scan_bytes);
-    assert!(scan_sidecars.iter().all(|path| !path.exists()));
-    assert_eq!(bytes(), older);
     let current = instrukt_core::state_db::schema_version();
     db.pragma_update(None, "user_version", current + 1).unwrap();
     let newer = bytes();

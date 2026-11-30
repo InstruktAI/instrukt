@@ -55,14 +55,10 @@ can promote to Tier 2 (isolated container) under
   module switches; the settings document carries no module switches. The
   home's project layer switches the repository's modules as every project
   layer does.
-- **The settings document has its own name.** A home whose settings are still
-  the root `instrukt.yaml` declaring `company` has that file converted to
-  `company.yaml` with every setting it holds, as every owned shape is
-  converted (`project/instrukt/spec/feature/configuration/owned-files`). Where
-  the home holds both, neither is changed and validation names both. A
-  `company.yaml` or legacy root `instrukt.yaml` that is a symbolic link is
-  refused before it is read or converted, naming the path, as `.gitignore` is
-  refused below.
+- **The settings document has its own name.** A company's settings are read
+  only from `company.yaml`. A `company.yaml` that is a symbolic link is
+  refused before it is read, naming the path, as `.gitignore` is refused
+  below.
 - instrukt never deletes a company home.
 
 

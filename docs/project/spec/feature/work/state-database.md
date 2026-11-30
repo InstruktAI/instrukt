@@ -169,9 +169,9 @@ adapter; an actor as JSON text, one of
   transaction. Opening older owned state for reading first performs that same
   locked migration, then opens a current-schema reader. Current-schema reads
   do not migrate or take the writer lock.
-- The schema starts from a baseline at version 45: a database not created
-  yet is created at the baseline in one transaction, and a database at the
-  baseline opens unchanged. Version numbers continue from the baseline; each
+- The schema starts from a baseline version, owned by the state database's
+  schema declaration: a database not created yet is created at the baseline
+  in one transaction, and a database at the baseline opens unchanged. Version numbers continue from the baseline; each
   later version is one migration.
 - A database below the baseline is refused for reading and writing; the
   refusal names the file and its version. A status command reports it as a
@@ -561,8 +561,7 @@ this computer to a todo's status, hold or attempts
 **History** — retained history is not stored in this database. It lives in the
 history store owned by `project/instrukt/spec/feature/runner/history`, which
 survives source removal and is never reflected to GitHub or stored centrally in
-Redis. History tables an earlier build left here with rows stay only until that
-store has moved them (version 32).
+Redis.
 
 **`events`** — the local event log, oldest first. `seq` is a monotone local
 position, never a transport or occurrence identity. Rows hold the stable event
@@ -1201,8 +1200,7 @@ But a link to an individual database file or sidecar is refused with the directo
 ```gherkin
 Given the computer has a state database from another release
 When the operator inspects status
-Then state below the baseline is reported naming the file and its version while configuration is still shown
-And newer state is reported with the installer command while configuration is still shown
+Then newer state is reported with the installer command while configuration is still shown
 And a write against newer state is refused with the installer command
 ```
 

@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
-use super::_company_document::{self, CompanyDocument};
+use super::_company_document;
 use super::_error::{ConfigError, FindingKind, Findings};
 use super::_merge::merge_patch;
 use super::_schema::LayerKind;
@@ -71,20 +71,6 @@ impl Layer {
         }
     }
 
-    /// The path a finding or error names for the document: where it stands
-    /// (a company's legacy `instrukt.yaml` until converted, `company.yaml`
-    /// of two present), otherwise [`Layer::path`]. Nothing is converted.
-    pub fn located(&self, home: &Home) -> PathBuf {
-        if let Layer::Company(name) = self {
-            match _company_document::resolve(home, name) {
-                Ok(CompanyDocument::Present(path) | CompanyDocument::Legacy(path)) => return path,
-                Ok(CompanyDocument::Both { company, .. }) => return company,
-                Ok(CompanyDocument::Absent) | Err(_) => {}
-            }
-        }
-        self.path(home)
-    }
-
     pub(crate) fn init_door(&self) -> String {
         match self {
             Layer::Global => "instrukt config init --global".into(),
@@ -143,23 +129,18 @@ pub(crate) fn read(path: &Path) -> Result<Option<Document>, ConfigError> {
     Ok(Some(Document { bytes, value }))
 }
 
-/// Reads `layer`'s document where it stands, with the path it was read
-/// from: a company's resolved document (its legacy `instrukt.yaml` until
-/// converted; both present refused), the project layer unless its file
-/// holds a company's settings, the machine's layer. `None` when there is
-/// none. Nothing is converted; the paths that persist a conversion run
-/// [`converted`](super::_company_document::converted) first.
+/// Reads `layer`'s document, with the path it was read from: a company's
+/// `company.yaml`, the project layer unless its file holds a company's
+/// settings, the machine's layer. `None` when there is none. Nothing is
+/// converted.
 pub(crate) fn read_layer(
     home: &Home,
     layer: &Layer,
 ) -> Result<Option<(PathBuf, Document)>, ConfigError> {
     let path = match layer {
         Layer::Company(name) => match _company_document::resolve(home, name)? {
-            CompanyDocument::Present(path) | CompanyDocument::Legacy(path) => path,
-            CompanyDocument::Both { company, legacy } => {
-                return Err(ConfigError::BothCompanyDocuments { company, legacy });
-            }
-            CompanyDocument::Absent => return Ok(None),
+            Some(path) => path,
+            None => return Ok(None),
         },
         Layer::Global | Layer::Project(_) => layer.path(home),
     };
@@ -218,8 +199,9 @@ fn version(value: &Value, kind: LayerKind) -> Version {
 }
 
 /// Refuses a document a command other than `init` and publication cannot
-/// use: one of a newer schema (upgrade instrukt) or an older one (migrate
-/// it first). A document without a usable version is left to validation.
+/// use: one of a newer schema (upgrade instrukt), one below its kind's
+/// baseline, or an older one (migrate it first). A document without a usable
+/// version is left to validation.
 pub(crate) fn require_usable(layer: &Layer, path: &Path, value: &Value) -> Result<(), ConfigError> {
     let current = layer.kind().current_schema_version();
     match version(value, layer.kind()) {
@@ -270,7 +252,6 @@ pub(crate) fn migrate_if_needed(home: &Home, layer: &Layer) -> Result<(), Config
     if !persists_conversion(home, layer) {
         return Ok(());
     }
-    _company_document::converted(home, layer)?;
     if read_layer(home, layer)?
         .is_some_and(|(_, doc)| matches!(version(&doc.value, layer.kind()), Version::Older(_)))
     {
@@ -382,8 +363,8 @@ pub(crate) fn inspected(
     path: &Path,
     mut value: Value,
 ) -> Result<Value, ConfigError> {
-    if let Version::Older(from) = version(&value, layer.kind()) {
-        value = super::_migrate::upcycle(value, from, layer.kind());
+    if let Version::Older(_) = version(&value, layer.kind()) {
+        value = super::_migrate::upcycle(value, layer.kind());
     }
     require_usable(layer, path, &value)?;
     Ok(value)
@@ -473,7 +454,6 @@ pub fn patch(
     if matches!(layer, Layer::Project(_)) {
         migrate_if_needed(home, &Layer::Global)?;
     }
-    _company_document::converted(home, layer)?;
     let started = Instant::now();
     let _lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
     let Some((path, mut doc)) = read_layer(home, layer)? else {
@@ -487,9 +467,9 @@ pub fn patch(
     // refused; a project layer is converted only by the write that applies
     // the patch.
     if matches!(layer, Layer::Global | Layer::Company(_))
-        && let Version::Older(from) = version(&doc.value, layer.kind())
+        && let Version::Older(_) = version(&doc.value, layer.kind())
     {
-        doc.value = super::_migrate::upcycle(doc.value, from, layer.kind());
+        doc.value = super::_migrate::upcycle(doc.value, layer.kind());
         write(&path, &doc.bytes, &doc.value)?;
         doc = read(&path)?.ok_or_else(|| ConfigError::NoLayer {
             path: path.clone(),
@@ -572,8 +552,8 @@ pub(super) fn patched(
     patch: &Value,
 ) -> Result<(Value, Value), ConfigError> {
     let mut before = doc.value.clone();
-    if let Version::Older(from) = version(&before, layer.kind()) {
-        before = super::_migrate::upcycle(before, from, layer.kind());
+    if let Version::Older(_) = version(&before, layer.kind()) {
+        before = super::_migrate::upcycle(before, layer.kind());
     }
     require_usable(layer, path, &before)?;
     let mut next = before.clone();
@@ -694,8 +674,8 @@ pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u
         }),
         Version::Unsupported(found) => Err(unsupported(path, found, LayerKind::Project)),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
-        Version::Older(from) => {
-            let value = super::_migrate::upcycle(value, from, LayerKind::Project);
+        Version::Older(_) => {
+            let value = super::_migrate::upcycle(value, LayerKind::Project);
             render(&path, bytes, &value).map(Some)
         }
     }
@@ -703,11 +683,11 @@ pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u
 
 /// Brings `layer` to its kind's current schema version with its settings kept:
 /// an older document is rewritten through the same atomic write as a
-/// patch; a current one is left untouched; a newer one is refused.
+/// patch; a current one is left untouched; a newer one, or one below its
+/// kind's baseline, is refused.
 /// `init`, the `config` writing verbs, the pre-commit hook and, for the
 /// machine's layer, [`bring_current`] run this.
 pub fn migrate(home: &Home, layer: &Layer) -> Result<MigrationOutcome, ConfigError> {
-    _company_document::converted(home, layer)?;
     let lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
     migrate_holding(home, layer, &lock)
 }
@@ -733,7 +713,7 @@ fn migrate_holding(
         Version::Unsupported(found) => Err(unsupported(path, found, layer.kind())),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
         Version::Older(from) => {
-            let migrated = super::_migrate::upcycle(doc.value, from, layer.kind());
+            let migrated = super::_migrate::upcycle(doc.value, layer.kind());
             let revision = write(&path, &doc.bytes, &migrated)?;
             tracing::debug!(
                 event = "config_migrated",
@@ -766,7 +746,6 @@ pub fn init(
             source,
         })?;
         _company_document::ignore_local_material(&dir)?;
-        _company_document::convert(home, name)?;
         return _company_document::init_company(home, layer, name, started);
     }
     if path.exists() {
@@ -924,6 +903,27 @@ mod tests {
         let current = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n");
         assert!(require_usable(&layer, path, &yaml(&current)).is_ok());
         assert!(require_usable(&layer, path, &yaml("project: p\n")).is_ok());
+    }
+
+    #[test]
+    fn a_document_below_its_kinds_baseline_is_refused_naming_the_file_and_its_version() {
+        for layer in [
+            Layer::Global,
+            Layer::Company(ProjectSlug::parse("acme").unwrap()),
+        ] {
+            let path = Path::new("document.yaml");
+            let below = layer.kind().baseline_schema_version() - 1;
+            let refused =
+                require_usable(&layer, path, &yaml(&format!("schema_version: {below}\n")));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(ConfigError::UnsupportedSchema { path: named, found, .. })
+                        if named == path && *found == below
+                ),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]

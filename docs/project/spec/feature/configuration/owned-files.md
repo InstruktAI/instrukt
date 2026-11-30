@@ -75,10 +75,10 @@ Every write to a configuration layer, a conversion or an
 keys it changes, comments and formatting included. A conversion
 preserves supported user settings and writes atomically; a failed conversion leaves its source intact
 and reports the cause. Existing rejection of a configuration version newer
-than the binary remains the upgrade door. A document below the oldest schema
-version its kind is brought forward from — the machine's layer below 8, a
-project layer below 6, a company home's document below 7, the agents file
-below 4 — is refused with an error that names the file and its version. A revision read during inspection names
+than the binary remains the upgrade door. A document below its kind's baseline,
+the oldest schema version that kind is brought forward from (owned by each
+kind's schema declaration), is refused with an error that names the file and
+its version. A revision read during inspection names
 the bytes on disk. A revision-checked writing patch verifies those bytes and
 performs conversion under the same configuration write lock. Receiver inspection
 and signature rejection use the in-memory view; a verified valid delivery persists
