@@ -13,8 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Main file plus WAL/journal input. Reconstruction and SQLite may hold several
-/// copies; two admitted images reserve roughly two GiB, apart from results.
+/// Caps one inspected image: the main file plus its WAL/journal input.
+/// Reconstruction and SQLite can hold several copies of an admitted image, so
+/// this cap, `MAX_TOTAL_BYTES` and the concurrent-permit limit in
+/// `Permit::acquire` together bound inspection memory.
 const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
