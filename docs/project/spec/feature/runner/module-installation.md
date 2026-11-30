@@ -362,10 +362,12 @@ declaration is left exactly as it was.
   and a cluster Redis: the local endpoint is this server, at `nats.local.url`;
   the cluster endpoint is the server named by `nats.cluster.url`, which several
   computers share by naming the same server. With only the local endpoint
-  configured, the cluster endpoint is the local server, and a client reaching
-  the cluster endpoint through that fallback reports it. Both endpoints are
-  reached with this computer's key; credentials and TLS for a cluster server on
-  another machine are not part of this contract yet.
+  configured, the cluster endpoint is the local server, and a client reports
+  that fallback once, when it first takes it. Each endpoint is reached on its
+  own: one that cannot be reached leaves the other serving. Both endpoints are
+  reached with this computer's key over a plain connection: this contract
+  carries no other credentials and no TLS for a cluster server on another
+  machine.
 - **Supervision.** The server runs as an owned native unit under instrukt's own
   name for this home — the same kind of unit as the private Redis — and
   survives runner exit. Cron cannot keep it running: a computer with only cron

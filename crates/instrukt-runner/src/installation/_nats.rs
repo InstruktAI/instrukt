@@ -78,9 +78,7 @@ fn ensure(
     // answer; inspection asks once.
     let started = std::time::Instant::now();
     loop {
-        let answered = instrukt_outside::runtime::block_on(async {
-            NatsClient::connect_local(&settings).await?.health().await
-        })?;
+        let answered = NatsClient::connect_local(&settings).and_then(|client| client.health());
         match answered {
             Ok(()) => return Ok(()),
             Err(_) if !request.check && started.elapsed() < START_WAIT => {
