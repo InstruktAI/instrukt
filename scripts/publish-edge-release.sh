@@ -124,8 +124,11 @@ fi
 # Prune: keep this build and the one it replaced.
 gh release view edge --repo "$repository" --json assets --jq '.assets[].name' > "$tmp/assets" || fail 'cannot list edge assets'
 edge_builds 1 0 "$tmp/assets" > "$tmp/builds"
+if [ -n "$prev_build" ]; then printf 'pruning edge archives; keeping build %s and the build it replaced, %s\n' "$short" "$prev_build"
+else printf 'pruning edge archives; keeping build %s, which replaced no published build\n' "$short"; fi
 while read -r asset build; do
     case $build in "$short"|"$prev_build") continue ;; esac
     gh release delete-asset edge "$asset" --repo "$repository" --yes || fail "cannot prune $asset"
+    printf 'pruned %s\n' "$asset"
 done < "$tmp/builds"
 printf 'edge now names build %s (%s)\n' "$short" "$identity"
