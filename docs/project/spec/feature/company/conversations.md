@@ -622,14 +622,10 @@ And the member sees the unavailable status while delivery is blocked
 And the member can continue asking questions after the answer is delivered
 ```
 
-### UC-CV17: Keep serving conversations after an upgrade
+### UC-CV17: Keep serving conversations after an upgrade (retired)
 
-```gherkin
-Given an operator upgrades a runner that stopped while an answer was being delivered
-When the operator resumes serving the conversation
-Then confirmed pieces remain confirmed
-And members can continue asking questions and receiving answers
-```
+Retired: every store starts from its baseline, so no upgrade crosses stored
+shapes; resuming an interrupted delivery is UC-CV16; this id is not reused.
 
 ### UC-CV18: Keep asking questions after unsuccessful work
 
