@@ -77,12 +77,11 @@ pub(super) fn apply(
                 .into_iter()
                 .map(|m| m.into_parts())
                 .collect::<Vec<_>>();
-            let evidence = _selection::evidence(&session, &messages, membership);
             Ok((
                 conversation,
                 record,
                 complete,
-                _selection::select(messages, evidence),
+                _selection::select(_selection::classify(&session, messages, membership)),
             ))
         })
         .collect::<Result<Vec<_>, HistoryError>>()?;

@@ -1,5 +1,5 @@
 //! Evidence-based pruning of retained native records in bounded committed batches.
-use super::{evidence, select};
+use super::{classify, select};
 use crate::{
     history::{_capture::SelectionRevision, _db, _store, HistoryError},
     interfaces::ColdMembership,
@@ -198,8 +198,7 @@ fn pruning(
         }
         messages
     };
-    let evidence = evidence(&session, &messages, *membership);
-    let selected = select(messages, evidence);
+    let selected = select(classify(&session, messages, *membership));
     let replacements = selected
         .messages
         .into_iter()
