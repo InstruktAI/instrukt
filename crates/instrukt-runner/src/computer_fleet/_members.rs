@@ -101,7 +101,8 @@ fn decode(fields: Vec<(String, Vec<u8>)>) -> Members {
 }
 
 impl Fleet {
-    /// The whole membership record, in one read.
+    /// The whole membership record: every key of the bucket with its value
+    /// as read, a key whose value is gone by then left out.
     pub fn members(&self) -> Result<Members, MembersUnread> {
         self.cluster()
             .and_then(|cluster| {
