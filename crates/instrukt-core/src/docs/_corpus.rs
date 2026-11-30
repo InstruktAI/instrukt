@@ -167,44 +167,33 @@ pub(super) fn section_reads(
     project: Option<&ProjectSlug>,
     user_home: &Path,
 ) -> Vec<Reference> {
-    let Some(section) = required_reads_section(lines) else {
-        return Vec::new();
-    };
     let at_refs = _text::references(lines);
     let mut out = Vec::new();
-    for index in section {
-        let Some(line) = lines.get(index) else {
-            continue;
-        };
-        if line.fenced {
-            continue;
-        }
-        let visible = _text::without_comments(line.text);
-        let text = visible.trim();
-        let item = ["- ", "* ", "+ "]
-            .iter()
-            .find_map(|bullet| text.strip_prefix(bullet))
-            .map(str::trim);
-        if let Some(item) = item.filter(|item| _refs::link(item).is_some()) {
+    for entry in _refs::entries(lines)
+        .into_iter()
+        .filter(|entry| entry.section == _refs::SlotSection::Required)
+    {
+        if let Some(item) = entry
+            .item
+            .as_deref()
+            .filter(|item| _refs::link(item).is_some())
+        {
             out.push(_refs::entry(item));
             continue;
         }
         let paths: Vec<Reference> = at_refs
             .iter()
-            .filter(|r| r.line == index)
+            .filter(|r| r.line == entry.line)
             .map(|r| _refs::parse(&r.target, project, user_home))
             .collect();
         if !paths.is_empty() {
             out.extend(paths);
             continue;
         }
-        if text.is_empty() {
-            continue;
-        }
-        out.push(match item {
+        out.push(match entry.item.as_deref() {
             Some(token) => _refs::entry(token),
             None => Reference {
-                raw: text.to_owned(),
+                raw: entry.text,
                 target: None,
             },
         });
