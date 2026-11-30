@@ -58,8 +58,8 @@ connector checks its provider permissions before taking member questions.
 
 **Parts that depend on a service outside instrukt.** The conversation relay (on
 the selected runtime adapter), the connectors (on the provider), the event readers (on
-Redis) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on cluster
-Redis) each retry inside themselves until their service returns, and report their
+Redis) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on the cluster
+NATS endpoint) each retry inside themselves until their service returns, and report their
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
 is skipped and the next wake tries again; `instrukt events status` shows the last
