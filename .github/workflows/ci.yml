@@ -230,6 +230,8 @@ jobs:
         run: sudo apt-get update
       - name: Install disposable-test Redis and shasum
         run: sudo apt-get install -y redis-server libdigest-sha-perl
+      - name: Install the pinned disposable-test NATS server
+        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: nextest-archive-ubuntu
@@ -309,6 +311,9 @@ jobs:
       - name: Install disposable-test Redis
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
         run: brew install redis
+      - name: Install the pinned disposable-test NATS server
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
+        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
       - name: clippy and macOS tests
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
         run: scripts/ci-macos.sh "${{ github.event_name }}"

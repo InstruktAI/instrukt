@@ -52,7 +52,7 @@ classify() {
     # named here.
     .github/workflows/ci.yml | scripts/ci-changes.sh | scripts/test-tools.env | \
         scripts/ci-ubuntu-build.sh | scripts/ci-ubuntu-shard.sh | \
-        scripts/ci-verify-jobs.sh | scripts/ci-macos.sh)
+        scripts/ci-verify-jobs.sh | scripts/ci-macos.sh | scripts/install-nats-server.sh)
         everything; return 0 ;;
     esac
     known=false

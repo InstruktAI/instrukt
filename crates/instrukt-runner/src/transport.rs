@@ -1,6 +1,7 @@
 //! Scoped Redis publication. A source identity names an endpoint/database, never a credential.
 
 mod _endpoint;
+mod _nats;
 mod _reachability;
 
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use crate::events::{EnvelopeError, EventEnvelope};
 use crate::state::RunnerState;
 
 pub(crate) use _endpoint::Endpoint;
+pub use _nats::{NatsClient, NatsError};
 pub(crate) use _reachability::retire_unconfigured as retire_unconfigured_reachability;
 
 /// Logical source identities for the currently configured Redis endpoints,

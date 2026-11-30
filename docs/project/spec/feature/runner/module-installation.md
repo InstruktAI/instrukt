@@ -43,6 +43,7 @@ unused; withdrawal waits for a complete demand read.
 | --- | --- |
 | Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, Redis or receiver installation. Documentation/configuration remain usable without a runtime. |
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, Redis, receiver, or runtime solely for backup. |
+| Global `nats` declared | One owned local NATS server with its executable, configuration and key (Local NATS server below). No minute wake-up, Redis, receiver, or runtime solely for it. |
 | Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, Redis or receiver solely for blueprint. |
 | History enabled (default) | Cluster Redis checked for merged-search request/reply, independently of events. Local history commands require no Redis. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
@@ -329,6 +330,46 @@ unmet. An established configured local endpoint that fails is not unconfigured;
 installation never silently redirects its pending positions to cluster or
 discards a group to make a check pass. Scope handover follows event-transport.
 
+### Local NATS server
+
+While the global layer declares `nats`
+(`project/instrukt/spec/feature/configuration/layered-configuration`),
+installation demands one owned NATS server on this computer, independently of
+adopted projects and module switches, and only an unfiltered `install` or
+`install --check` converges or checks it. No module uses it: event transport,
+history and the fleet query stay on Redis above, and a home without the
+declaration is left exactly as it was.
+
+- **Executable.** A `nats-server` on `PATH` that reports a version at or above
+  the release pin installation owns is used as it is. Otherwise installation
+  downloads that pinned release for this platform (macOS or Linux, arm64 or
+  amd64) from the vendor, refuses it unless its sha256 matches the checksum
+  pinned for that asset, and installs it under `state/nats/bin/<pin>/`. An
+  unsupported platform, a failed download or a mismatched checksum is an unmet
+  prerequisite with its door; `install --check` downloads nothing and reports a
+  missing executable as unmet.
+- **Configuration.** On first install a free loopback port is chosen for the
+  client listener and written as `nats.url` in the global layer, with the local
+  JetStream domain as `nats.domain`; later installs reuse both. The server
+  listens on the loopback address only, with no other listener. JetStream is on,
+  with its store under `state/nats/js` capped at a size installation owns, and
+  that one local domain. Access is granted to exactly one key pair: its seed is
+  kept in the machine's `~/.instrukt/secrets.env` and referenced by
+  `nats.seed`, generated when missing and reused when present, and the server
+  admits only its public key. The server's configuration is written whole
+  under `state/nats/` on every install from those settings, and the service is
+  restarted when it changes.
+- **Supervision.** The server runs as an owned native unit under instrukt's own
+  name for this home — the same kind of unit as the private Redis — and
+  survives runner exit. Cron cannot keep it running: a computer with only cron
+  is an unmet prerequisite.
+- **Health.** Installation checks the server it started or restarted only once
+  it accepts a connection authenticated with the key and reports JetStream on
+  for that account, waiting a bounded time; `install --check` asks once.
+- **Withdrawal.** Without the declaration the next unfiltered `install`
+  withdraws the owned unit; the store, the executable, the configuration and
+  the seed stay.
+
 ### Ingress receiver and coverage
 
 Receiver demand exists only on the configured `ingress.computer`, identified
@@ -394,8 +435,8 @@ into a new local store-and-forward service.
 
 On Linux every owned unit is a systemd user unit that has to run without a
 login: the runner service, the receiver's socket and service, the private local
-Redis service, the minute timer and the daily home backup timer and service
-pair. They need the user's service manager to start at boot. Where it does not,
+Redis service, the local NATS server, the minute timer and the daily home
+backup timer and service pair. They need the user's service manager to start at boot. Where it does not,
 installation and `install --check` report one unmet prerequisite naming
 `loginctl enable-linger` and the owned units that need it, and installation does
 not change it. A wake-up or daily backup timer registered with cron needs no
@@ -424,8 +465,9 @@ is never read or touched; an incomplete demand still withdraws nothing
 (instrukt writes and withdraws only its own named places without consulting
 earlier write records). Cron withdrawal replaces or removes only the line marked with this home's name.
 Withdrawal stops/unregisters owned units only; it never
-deletes the database, Redis data, streams, pending delivery records, credentials
-or foreign services, and never uninstalls a shared Redis executable. Re-enable
+deletes the database, Redis data, the NATS store, streams, pending delivery
+records, credentials or foreign services, and never uninstalls a shared Redis
+or NATS executable. Re-enable
 reuses retained resources and progress within transport retention. Pending
 delivery is suspended while disabled, not silently settled.
 
@@ -635,8 +677,8 @@ Then the owned backup timer is withdrawn while local state, credentials and remo
   scheduled-only readers react on their next wake within stream retention. It
   supplies no runtime scheduling, remote installer, configuration-sharing
   service or configuration skill.
-- Native Redis provisioning, ACLs and socket activation need disposable macOS
-  and Linux proof. A tick registrar or rendered template alone is not evidence
+- Native Redis provisioning, ACLs and socket activation, and the NATS server's
+  supervision under launchd and systemd, need disposable macOS and Linux proof. A tick registrar or rendered template alone is not evidence
   that required infrastructure is installed and working.
 - Runtime feasibility remains the procedure-event-delivery gate. Infrastructure
   health never proves agent hook delivery, revival or business completion.
