@@ -1406,7 +1406,6 @@ fn a_failed_mixed_handover_does_not_resend_an_approval_to_a_released_claimant() 
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR8
-// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
 #[test]
 fn request_changes_wakes_the_live_claimant_once_without_a_worker_ending() {
     let crew = workflow::Crew::new();

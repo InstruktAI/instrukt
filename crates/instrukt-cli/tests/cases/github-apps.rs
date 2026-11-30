@@ -86,7 +86,6 @@ fn an_app_identity_mismatch_keeps_accepted_work_pending() {
         )
     );
 }
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_configured_bot_role_commits_in_a_local_repository_without_installation_access() {

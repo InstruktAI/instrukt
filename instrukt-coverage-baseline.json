@@ -27,7 +27,7 @@
       "UC-CE2": 2
     },
     "project/instrukt/spec/feature/configuration/layered-configuration": {
-      "UC-CL1": 6,
+      "UC-CL1": 5,
       "UC-CL2": 2
     },
     "project/instrukt/spec/feature/configuration/roles-and-capabilities": {
@@ -130,7 +130,7 @@
       "UC-MI12": 3,
       "UC-MI2": 11,
       "UC-MI3": 8,
-      "UC-MI5": 9,
+      "UC-MI5": 8,
       "UC-MI6": 2,
       "UC-MI7": 2,
       "UC-MI8": 4
@@ -160,7 +160,7 @@
       "UC-SS17": 7,
       "UC-SS18": 2,
       "UC-SS20": 2,
-      "UC-SS3": 19
+      "UC-SS3": 18
     },
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
@@ -192,7 +192,7 @@
       "UC-ER1": 3
     },
     "project/instrukt/spec/feature/work/github-apps": {
-      "UC-GA1": 5
+      "UC-GA1": 4
     },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
@@ -202,7 +202,6 @@
     },
     "project/instrukt/spec/feature/work/todos": {
       "UC-TD2": 2,
-      "UC-TD7": 2,
       "UC-TD8": 2
     },
     "project/instrukt/spec/feature/workflow/delivery-cycle": {
@@ -212,9 +211,6 @@
       "UC-IG1": 4,
       "UC-IG2": 5,
       "UC-IG4": 4
-    },
-    "project/instrukt/spec/feature/workflow/preparation": {
-      "UC-PR2": 2
     }
   }
 }
