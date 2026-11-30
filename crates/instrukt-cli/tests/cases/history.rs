@@ -292,15 +292,8 @@ fn human_dialogue_survives_source_removal_and_disable() {
         .run(env.home(), ["history", "show", source_id, "child"])
         .success();
     let document: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(
-        document["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["id"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        vec!["native-assistant-message", "native-user-message"]
-    );
+    // The retained human and agent text is what remains readable without its source.
+    insta::assert_json_snapshot!("retained-after-source-removal", document);
     let config = env.instrukt_home().join("instrukt.yaml");
     let original = std::fs::read_to_string(&config).unwrap();
     let mut disabled: Value = serde_yaml_ng::from_str(&original).unwrap();
