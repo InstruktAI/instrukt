@@ -165,7 +165,7 @@ pub(super) fn read(home: &Home) -> Result<Retained, super::RetentionError> {
         return Ok(Retained::default());
     };
     let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != 1 {
+    if version != descriptor(home).version() {
         return Err(super::RetentionError::StorageShape);
     }
     let report: Option<String> = db

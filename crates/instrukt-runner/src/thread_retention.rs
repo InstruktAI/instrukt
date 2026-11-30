@@ -523,7 +523,7 @@ impl Pass {
         let candidate = Admitted::load(&self.home.for_inspection()).map_err(|error| {
             tracing::warn!(event="thread_retention_admission_unavailable",%error);
             Outcome::Deferred {
-                cause: Deferral::Off,
+                cause: Deferral::Unavailable,
             }
         })?;
         let admitted = &candidate.generation;
