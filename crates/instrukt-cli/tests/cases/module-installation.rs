@@ -3255,8 +3255,10 @@ fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     env.run(env.home(), ["install"]).failure();
     let settings: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
-    let port = instrukt_core::config::nats_loopback_port(settings["nats"]["url"].as_str().unwrap())
-        .unwrap();
+    let port = instrukt_core::config::nats_loopback_port(
+        settings["nats"]["local"]["url"].as_str().unwrap(),
+    )
+    .unwrap();
     let dir = env.instrukt_home().join("state/nats");
     let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
     env.run(env.home(), ["install"]).success();
@@ -3276,4 +3278,85 @@ fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     env.run(env.home(), ["install"]).success();
     assert!(!definition.exists());
     assert!(dir.join("js").is_dir());
+}
+
+// Smoke/wiring: two homes whose cluster endpoint names one shared server
+// reach each other's streams through it while their local servers stay
+// apart, and a home that names no cluster endpoint reaches its local server
+// as the cluster endpoint.
+#[test]
+fn homes_share_one_cluster_server_and_a_lone_home_falls_back_to_its_local_server() {
+    use async_nats::jetstream::stream;
+    use instrukt_runner::transport::{EventScope, NatsEndpoints};
+    let shared = common::nats::NatsServer::new();
+    let home = |cluster: Option<&common::nats::NatsServer>| {
+        let env = TestEnv::new();
+        let local = common::nats::NatsServer::new();
+        std::fs::create_dir_all(env.instrukt_home()).unwrap();
+        std::fs::write(
+            env.instrukt_home().join("instrukt.yaml"),
+            format!("schema_version: 9\n{}", local.declaration(&env, cluster)),
+        )
+        .unwrap();
+        (env, local)
+    };
+    let (one, _one_local) = home(Some(&shared));
+    let (other, _other_local) = home(Some(&shared));
+    let (lone, _lone_local) = home(None);
+    let connect = |env: &TestEnv| {
+        let settings = instrukt_core::config::Configuration::load_global(
+            &instrukt_core::home::Home::at_user_home(env.home().into()),
+        )
+        .unwrap()
+        .nats()
+        .unwrap();
+        async move { NatsEndpoints::connect(&settings).await.unwrap() }
+    };
+    let config = |name: &str| stream::Config {
+        name: name.into(),
+        subjects: vec![name.to_lowercase()],
+        ..Default::default()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let one = connect(&one).await;
+        let other = connect(&other).await;
+        one.endpoint(EventScope::Cluster)
+            .ensure_stream(config("SHARED"))
+            .await
+            .unwrap();
+        one.endpoint(EventScope::Cluster)
+            .jetstream()
+            .publish("shared", "fact".into())
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        let mut seen = other
+            .endpoint(EventScope::Cluster)
+            .jetstream()
+            .get_stream("SHARED")
+            .await
+            .unwrap();
+        assert_eq!(seen.info().await.unwrap().state.messages, 1);
+        assert!(
+            other
+                .endpoint(EventScope::Local)
+                .jetstream()
+                .get_stream("SHARED")
+                .await
+                .is_err()
+        );
+        let lone = connect(&lone).await;
+        lone.endpoint(EventScope::Local)
+            .ensure_stream(config("LONE"))
+            .await
+            .unwrap();
+        assert!(
+            lone.endpoint(EventScope::Cluster)
+                .jetstream()
+                .get_stream("LONE")
+                .await
+                .is_ok()
+        );
+    });
 }

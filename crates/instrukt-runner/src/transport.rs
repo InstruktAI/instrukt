@@ -14,7 +14,7 @@ use crate::events::{EnvelopeError, EventEnvelope};
 use crate::state::RunnerState;
 
 pub(crate) use _endpoint::Endpoint;
-pub use _nats::{NatsClient, NatsError};
+pub use _nats::{NatsClient, NatsEndpoints, NatsError};
 pub(crate) use _reachability::retire_unconfigured as retire_unconfigured_reachability;
 
 /// Logical source identities for the currently configured Redis endpoints,
