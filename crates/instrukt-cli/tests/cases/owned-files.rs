@@ -113,7 +113,7 @@ fn an_upgrade_migrates_the_machine_layer_and_the_next_commit_carries_the_project
     repo.commit("adopt");
     env.run(repo.path(), ["sync"]).success();
     let global = env.instrukt_home().join("instrukt.yaml");
-    let old_global = "schema_version: 1\nticks: off\n";
+    let old_global = "schema_version: 1\nticks: off\nmodules: {history: false}\n";
     std::fs::write(&global, old_global).unwrap();
     let machine_current = Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION);
     let project_current = Some(instrukt_core::config::PROJECT_SCHEMA_VERSION);

@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
-assertion_line: 96
 expression: "read(&[\"config\", \"get\"])"
 ---
 modules:
@@ -13,7 +12,7 @@ github:
   api_url: https://api.github.com
 runner:
   autostart: false
-  archive_finished_after: 'off'
+  purge_finished_after: 'off'
   runtime: t3
 runtimes:
   t3:
