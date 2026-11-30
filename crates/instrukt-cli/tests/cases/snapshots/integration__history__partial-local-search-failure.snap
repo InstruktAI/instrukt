@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "partial[\"failures\"]"
+---
+[
+  {
+    "computer": "aaaaaaaaaaaaaaaa",
+    "operation": "local_search",
+    "detail": "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+  }
+]
