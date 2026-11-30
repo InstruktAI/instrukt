@@ -28,11 +28,19 @@ importing one isolated company container remains owned by
 
 ### Commands
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 | Command | Contract |
 | --- | --- |
 | `instrukt backup run` | Convert any legacy company home settings forward through configuration, snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
 | `instrukt backup list` | List backup generations in the configured bucket for this machine, newest first, distinguishing validated from unvalidated generations. |
 | `instrukt backup restore [--from <key>] [--machine <id>] [--into <dir>] [--identity <path>] [--yes]` | Download, decrypt, safely extract, verify every restored SQLite database, and restore a backup generation under overwrite, disk-headroom, and live-home guards. |
+<!-- change:live-home-build-identity-and-migration-boundary -->
+| Command | Contract |
+| --- | --- |
+| `instrukt backup run` | Refuse, directing to `instrukt install`, while a company home's settings are older than this build; otherwise snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
+| `instrukt backup list` | List backup generations in the configured bucket for this machine, newest first, distinguishing validated from unvalidated generations. |
+| `instrukt backup restore [--from <key>] [--machine <id>] [--into <dir>] [--identity <path>] [--yes]` | Download, decrypt, safely extract, verify every restored SQLite database, and restore a backup generation under overwrite, disk-headroom, and live-home guards. |
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 Every subcommand accepts `-h` and prints its own contract without executing.
 Global configuration and entry validation are owned by

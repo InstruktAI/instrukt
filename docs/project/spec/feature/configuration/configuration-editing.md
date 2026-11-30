@@ -227,6 +227,7 @@ But when the change would leave the configuration invalid
 Then the change is refused, nothing is written, and the agent is told what is wrong
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-CE2: A developer sets up configuration for a machine or a project
 
 ```gherkin
@@ -239,13 +240,32 @@ But when that normalization yields an empty project identity
 Then initialization is refused and the developer is directed to `instrukt init --slug <slug>`
 But when configuration already exists at the current schema
 Then it is kept as it was
-But when existing project configuration has an older schema
+But when existing configuration has an older schema
 Then it is migrated to the current schema with every setting preserved
-But when existing machine configuration has an older schema
-Then initialization is refused naming `instrukt install`, which migrates it with every setting preserved
 But when existing configuration has a newer schema
 Then initialization is refused and prints the command that installs the current instrukt
 ```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-CE2: A developer sets up configuration for a machine or a project
+
+```gherkin
+Given a developer starts using instrukt on a machine or in a project without configuration
+When they initialize the configuration
+Then a valid configuration at the current schema with the current defaults exists
+And machine configuration needs no project identity
+And project configuration names the project by the primary worktree's folder normalized to a slug
+But when that normalization yields an empty project identity
+Then initialization is refused and the developer is directed to `instrukt init --slug <slug>`
+But when configuration already exists at the current schema
+Then it is kept as it was
+But when an existing project configuration has an older schema
+Then it is migrated to the current schema with every setting preserved
+But when an existing machine configuration has an older schema
+Then initialization is refused naming `instrukt install` and the machine configuration is left as found
+But when existing configuration has a newer schema
+Then initialization is refused and prints the command that installs the current instrukt
+```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-CE4: An operator's agent learns from the program what a company home can declare
 

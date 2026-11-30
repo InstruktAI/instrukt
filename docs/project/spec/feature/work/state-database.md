@@ -180,6 +180,42 @@ adapter; an actor as JSON text, one of
 - A process that has opened the database through SQLite, such as the runner,
   reads it through SQLite from then on, so that its locks on the file hold.
 
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+- The upgrade boundary reads its caller's recorded assignment from an older
+  database as found, before it backs anything up or migrates anything
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`):
+  through SQLite, permitting queries only, taking no lock, copying nothing and
+  migrating nothing, on disk or in memory. instrukt declares the oldest schema
+  version from which no migration changes the tables, columns or values that
+  assignment resolution reads. A database at or above that version is read
+  as found; an older one is a resolution failure.
+- A reader that must learn a store's version, or take an image of it, without
+  opening the store through SQLite, which would create or change the files
+  beside it, reads the store's files itself within this subset of SQLite's
+  file format (<https://www.sqlite.org/fileformat2.html>) and refuses
+  everything outside it:
+  - **Database file.** Empty, which is an empty store, or beginning with a
+    100-byte header whose first 16 bytes are `SQLite format 3\0`. The schema
+    version is the big-endian `user_version` at offset 60 of page 1.
+  - **Write-ahead log.** Absent or empty, or a 32-byte header with magic
+    `0x377f0682` or `0x377f0683`, format version `3007000`, a power-of-two page
+    size from 512 to 65536 and a valid header checksum. Frames count in order
+    while their salts match the header's and their checksums chain; the first
+    frame that does not ends the log, as SQLite's own recovery does. Only the
+    frames up to the last commit frame are committed, and the last committed
+    image of page 1 carries the version.
+  - **Rollback journal.** Absent or all zero. Any other journal is waited for
+    while its writer holds the database's lock, and is otherwise refused as a
+    rollback still to be recovered.
+  - **Shared memory.** Never read; only probed for a writer's lock.
+
+  A file that changes while it is read is read again, for a bounded time. A
+  header, frame or journal outside the subset, a read error other than the end
+  of a file, or files that do not settle within that time refuse the read,
+  naming the store and the retry door. Everything beyond the version is read
+  by SQLite itself, from the image in memory.
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
+
 
 Version 2 preserves version-1 session bindings while introducing role attempts. Their placement and assignment stay explicitly unknown when the older record supplied no such facts; no native key or successful completion is inferred. Record-envelope schema 2 carries the native attempt evidence and role output bindings.
 
@@ -1295,18 +1331,34 @@ And writes from different homes that share the state directory wait for the same
 But a link to an individual database file or sidecar is refused with the directory-link recovery
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-SD4: Inspect the computer when its database schema differs
 
 ```gherkin
 Given the computer has a state database from another release
-When the operator inspects status against older state
-Then it is reported with the instrukt install door while sections other stores answer remain shown, and nothing on disk changes
-And an ordinary read or write is refused naming instrukt install without taking the writer lock or changing the database
-And once instrukt install has run the state is at the current schema with its retained records
-When the operator inspects status against newer state
-Then it is reported with the installer command while configuration is still shown
+When the operator inspects status
+Then older state is read with its retained records and no disk changes
+And newer state is reported with the installer command while configuration is still shown
+And a write against newer state is refused with the installer command
+```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-SD4: Inspect the computer when its database schema differs
+
+```gherkin
+Given the computer has a state database an earlier release left behind
+When the operator inspects status
+Then the older state is reported with the instrukt install door and nothing on disk changes
+And the sections other sources answer are still shown
+And no value only the state database answers is presented as known
+When an ordinary command reads or writes the work record
+Then it is refused naming instrukt install, without waiting for the writer lock or changing the database
+When the operator runs instrukt install
+Then the state database is at the current schema with every retained record
+But when the state database is from a newer release
+Then status reports it with the installer command while configuration is still shown
 And a write against it is refused with the installer command
 ```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-SD5: Local work and runner writes proceed while GitHub reflection is in flight
 

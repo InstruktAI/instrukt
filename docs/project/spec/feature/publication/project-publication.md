@@ -238,6 +238,17 @@ Then the published corpus and index no longer contain the retired snippet or dom
 And another project's published documentation is unchanged
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
+### UC-PUB4: Publishing again restores what is missing without a new commit
+
+```gherkin
+Given a developer's project whose committed main is already published
+When publication runs for the project again
+Then after any required configuration migration, nothing in the published corpus, the index or the project changes
+When a published snippet is deleted by hand and publication runs again with main unchanged
+Then the snippet is published again from its committed main and nothing else changes
+```
+<!-- change:live-home-build-identity-and-migration-boundary -->
 ### UC-PUB4: Publishing again restores what is missing without a new commit
 
 ```gherkin
@@ -247,6 +258,7 @@ Then nothing in the published corpus, the index or the project changes
 When a published snippet is deleted by hand and publication runs again with main unchanged
 Then the snippet is published again from its committed main and nothing else changes
 ```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-PUB5: A developer who commits invalid docs keeps the last good publication
 

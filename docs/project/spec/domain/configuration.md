@@ -133,8 +133,10 @@ be absent outside that runtime and does not change runtime selection.
   procedures run the checks the project documents. Configuration owns its
   documents' conversion and the order they convert in. A machine-owned
   document converts only when the upgrade boundary invokes that operation;
-  every other path refuses an older one, directing to `instrukt install`. A
-  committed project layer converts in memory, and in a commit.
+  every other path refuses an older one, directing to `instrukt install`,
+  except the diagnostic reads, which read it converted in memory
+  (`project/instrukt/spec/feature/configuration/owned-files`). A committed
+  project layer converts in memory, and in a commit.
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
@@ -343,6 +345,7 @@ This context emits no events.
   enters, a window the selected runtime cannot carry
   (`project/instrukt/spec/feature/configuration/layered-configuration`).
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Runner (home backup)** — customer / supplier: configuration supplies the
   computer's admitted global `backup` declaration (withholding only home backup
   when the loaded global layer carries `backup` findings), validates backup
@@ -351,6 +354,17 @@ This context emits no events.
   supplies company-home settings resolution and forward conversion
   (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
   symlink confinement across company settings documents before conversion.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Runner (home backup)** — customer / supplier: configuration supplies the
+  computer's admitted global `backup` declaration (withholding only home backup
+  when the loaded global layer carries `backup` findings), validates backup
+  configuration at entry
+  (`project/instrukt/spec/feature/configuration/layered-configuration`), and
+  supplies company-home settings resolution, refusing a company's settings
+  document older than this build with the `instrukt install` door
+  (`project/instrukt/spec/feature/configuration/company-homes`) and enforcing
+  symlink confinement across company settings documents.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 These are context relationships; module switches determine enablement, not
 semantic ownership. Configuration is the supplier in each relationship except

@@ -571,16 +571,28 @@ Then the declaration is reported as not permitted in a project
 And reading the runtime choice inside that project still answers the machine's own
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
+### UC-CL3: A developer keeps working after upgrading instrukt
+
+```gherkin
+Given a developer's machine and project configuration were written by an older instrukt
+When they upgrade instrukt and read or validate configuration or run a scheduled tick
+Then their configuration is brought to the current schema with every setting kept
+And the commands that read it work as before
+And validating the project's configuration passes while noting that its committed file is still to be converted
+```
+<!-- change:live-home-build-identity-and-migration-boundary -->
 ### UC-CL3: A developer keeps working after upgrading instrukt
 
 ```gherkin
 Given a developer's machine and project configuration were written by an older instrukt
 When they upgrade instrukt and validate the project's configuration
 Then validation passes while noting that its committed file is still to be converted and that instrukt install converts the machine's
-When they run instrukt install and read configuration or run a scheduled tick
-Then their configuration is at the current schema with every setting kept
-And the commands that read it work as before
+When they then run instrukt install
+Then the machine's configuration is at the current schema with every setting kept
+And reading configuration and running a scheduled tick work as before
 ```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one
 
