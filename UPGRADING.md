@@ -434,20 +434,16 @@ failure replaced before observation may be missed.
 
 instrukt no longer rewrites a repository's committed `instrukt.yaml`, or the
 editor modelines of its committed files, from sync, hooks after a commit or
-checkout, installation, ticks or board reflection. It converts a project layer
-older than the current schema, and not below its baseline, in memory, and its
-new `pre-commit` hook section converts the layer and corrects the modelines of
-the files being committed, staging both into that commit. A layer below the
-baseline is refused with an error naming the file and its version. A board instrukt set up or found is recorded on the computer; the
-state database migrates to hold it. In each adopted repository run
+checkout, installation, ticks or board reflection. Its new `pre-commit` hook
+section corrects the modelines of the files being committed and stages them
+into that commit. A project layer below its kind's baseline is refused with an
+error naming the file and its version. A board instrukt set up or found is
+recorded on the computer. In each adopted repository run
 `instrukt hooks install` (or add the line `instrukt hooks status` prints to the
 hook manager) so the `pre-commit` section exists.
 
-A commit made without the hook, from a web editor or a bot, keeps an older
-project layer. `instrukt config validate` judges it as converted in memory and
-notes its pending conversion on stderr without failing; the next commit through
-the hook, or `instrukt config init`, converts the file. To catch a project
-layer that is invalid, names a newer schema or names none, add that command to
+To catch a project layer that is invalid, names a newer schema or names none,
+add that command to
 the repository's own CI, run inside the checkout with a throwaway machine layer
 that makes the project's configuration valid, written from outside the checkout
 (`scripts/check-committed-config.sh` is instrukt's own).
@@ -730,10 +726,8 @@ Then:
 - Messages written to a company's agent while it was offline are read back and
   answered when they are less than a day old; older ones are listed in
   `instrukt events status` for the operator.
-- A later release stops converting configuration and agents files written before
-  their current schemas. Run a writing command of this release once on every
-  computer, and commit each adopted project once through its hooks, so every file
-  is stored at the current schema before that release.
+- Configuration and agents files below their kinds' baselines are refused with
+  an error naming the file and its version; nothing below them is converted.
 
 Defects of the system an agent works through are reported through one front
 door, `instrukt bugs report '<description>'`: without `--approved` it files

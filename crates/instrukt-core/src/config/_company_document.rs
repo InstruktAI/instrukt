@@ -33,14 +33,6 @@ pub(crate) fn resolve(home: &Home, name: &ProjectSlug) -> Result<Option<PathBuf>
     Ok(present(&company)?.then_some(company))
 }
 
-/// Whether the document value `value` is a company's settings: a mapping
-/// declaring `company`.
-pub(crate) fn declares_company(value: &Value) -> bool {
-    value
-        .get("company")
-        .is_some_and(|company| !company.is_null())
-}
-
 fn present(path: &Path) -> Result<bool, ConfigError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => Err(ConfigError::LinkedCompanyDocument {

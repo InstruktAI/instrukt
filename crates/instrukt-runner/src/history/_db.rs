@@ -80,7 +80,7 @@ CREATE TABLE history_reclaim (id INTEGER PRIMARY KEY CHECK(id=1));
 
 /// The history store's schema: version 1 and the migration to version 2.
 const SCHEMA: Schema = Schema {
-    baseline: 1,
+    baseline: Schema::baseline(1),
     create: V1,
     migrations: &[Migration::Step(version_2)],
 };

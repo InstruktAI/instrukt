@@ -71,7 +71,7 @@ CREATE INDEX versions_name ON versions (name);
 "#;
 
 const SCHEMA: Schema = Schema {
-    baseline: 2,
+    baseline: Schema::baseline(2),
     create: V2,
     migrations: &[],
 };

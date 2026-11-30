@@ -1417,29 +1417,34 @@ fn an_interrupted_answer_is_reconciled_and_the_member_can_keep_asking() {
 #[test]
 fn an_operator_can_resume_conversations_with_uncertain_answers_after_upgrade() {
     std::thread::scope(|scope| {
-        scope.spawn(an_interrupted_answer_is_posted_once_the_runner_resumes);
+        scope.spawn(a_confirmed_answer_without_a_provider_id_stays_confirmed_after_a_restart);
         scope.spawn(legacy_messages_keep_status_and_the_notice_anchor);
     });
 }
 
-fn an_interrupted_answer_is_posted_once_the_runner_resumes() {
+fn a_confirmed_answer_without_a_provider_id_stays_confirmed_after_a_restart() {
     let (mut c, _clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     projected(&c);
     let asked = c
         .slack
         .mention("C1", "USTEVEN", "<@UAGENT> Where are the notes?", None);
     let session = started(&c, &[]);
-    c.slack.hold_posts_to_fail();
-    c.finish_turn(&session, 0, "The interrupted answer.");
-    wait("the attempt is retained", || {
-        c.slack.held_failing_posts() == 1
+    c.finish_turn(&session, 0, "The confirmed answer.");
+    wait("the answer is posted and recorded", || {
+        c.slack.posts_beginning("The confirmed answer.") == 1 && answers_recorded(&c)
     });
     c.runner_dies();
-    c.slack.fail_held_posts();
+    // A piece confirmed before the provider's id was kept for it.
+    instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap()
+    .execute(
+        "UPDATE conversation_answers SET provider_post_id=NULL,attempted_at=NULL",
+        [],
+    )
+    .unwrap();
     c.run();
-    wait("the retained piece is posted and recorded", || {
-        c.slack.posts_beginning("The interrupted answer.") == 1 && answers_recorded(&c)
-    });
     c.slack
         .mention("C1", "USTEVEN", "<@UAGENT> And the contract?", Some(&asked));
     wait("the next question reaches the session", || {
@@ -1449,6 +1454,7 @@ fn an_interrupted_answer_is_posted_once_the_runner_resumes() {
     wait("the next answer is recorded", || {
         c.slack.posts_beginning("In the shared drive.") == 1 && answers_recorded(&c)
     });
+    assert_eq!(c.slack.posts_beginning("The confirmed answer."), 1);
     assert_eq!(c.slack.posts().len(), 2);
 }
 

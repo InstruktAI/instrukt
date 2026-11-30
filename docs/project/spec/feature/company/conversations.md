@@ -628,7 +628,6 @@ And the member can continue asking questions after the answer is delivered
 Given an operator upgrades a runner that stopped while an answer was being delivered
 When the operator resumes serving the conversation
 Then confirmed pieces remain confirmed
-And retained unconfirmed pieces are retried until posting succeeds, including attempts without a provider id
 And members can continue asking questions and receiving answers
 ```
 

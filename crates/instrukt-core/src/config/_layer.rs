@@ -22,8 +22,7 @@ use crate::ids::ProjectSlug;
 /// writes hold the lock for one read-modify-write only.
 pub(super) const WRITE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The file name of both configuration layers (and, in a home made before
-/// `company.yaml`, of its company's settings document).
+/// The file name of both configuration layers.
 pub const CONFIG_FILE_NAME: &str = "instrukt.yaml";
 
 /// One addressable layer document.
@@ -57,10 +56,9 @@ impl Layer {
         }
     }
 
-    /// The document's canonical path: for a company, its `company.yaml`,
-    /// which a home made before keeps as a root `instrukt.yaml` until
-    /// converted. Reads go through [`read_layer`]; this path keys the
-    /// document's write lock and names it where it is absent.
+    /// The document's canonical path: for a company, its `company.yaml`.
+    /// Reads go through [`read_layer`]; this path keys the document's write
+    /// lock and names it where it is absent.
     pub fn path(&self, home: &Home) -> PathBuf {
         match self {
             Layer::Global => home.global_config(),
@@ -130,8 +128,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<Document>, ConfigError> {
 }
 
 /// Reads `layer`'s document, with the path it was read from: a company's
-/// `company.yaml`, the project layer unless its file holds a company's
-/// settings, the machine's layer. `None` when there is none. Nothing is
+/// `company.yaml`, the project layer, the machine's layer. `None` when there is none. Nothing is
 /// converted.
 pub(crate) fn read_layer(
     home: &Home,
@@ -144,12 +141,7 @@ pub(crate) fn read_layer(
         },
         Layer::Global | Layer::Project(_) => layer.path(home),
     };
-    Ok(read(&path)?
-        .filter(|document| {
-            !(matches!(layer, Layer::Project(_))
-                && _company_document::declares_company(&document.value))
-        })
-        .map(|document| (path, document)))
+    Ok(read(&path)?.map(|document| (path, document)))
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> Result<Value, ConfigError> {
@@ -379,12 +371,6 @@ pub(super) fn inspect_project_bytes(bytes: &[u8]) -> Result<Value, ConfigError> 
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
     })?;
     let raw = parse(path, bytes)?;
-    if _company_document::declares_company(&raw) {
-        return Err(ConfigError::InvalidValue {
-            key: "company".to_owned(),
-            message: "a company settings document is not a project layer".to_owned(),
-        });
-    }
     if matches!(version(&raw, LayerKind::Project), Version::Unknown) {
         return Err(ConfigError::UnknownSchema {
             path: path.to_path_buf(),
@@ -907,23 +893,18 @@ mod tests {
 
     #[test]
     fn a_document_below_its_kinds_baseline_is_refused_naming_the_file_and_its_version() {
-        for layer in [
-            Layer::Global,
-            Layer::Company(ProjectSlug::parse("acme").unwrap()),
-        ] {
-            let path = Path::new("document.yaml");
-            let below = layer.kind().baseline_schema_version() - 1;
-            let refused =
-                require_usable(&layer, path, &yaml(&format!("schema_version: {below}\n")));
-            assert!(
-                matches!(
-                    &refused,
-                    Err(ConfigError::UnsupportedSchema { path: named, found, .. })
-                        if named == path && *found == below
-                ),
-                "{refused:?}"
-            );
-        }
+        let layer = Layer::Global;
+        let path = Path::new("instrukt.yaml");
+        let below = layer.kind().baseline_schema_version() - 1;
+        let refused = require_usable(&layer, path, &yaml(&format!("schema_version: {below}\n")));
+        assert!(
+            matches!(
+                &refused,
+                Err(ConfigError::UnsupportedSchema { path: named, found, .. })
+                    if named == path && *found == below
+            ),
+            "{refused:?}"
+        );
     }
 
     #[test]

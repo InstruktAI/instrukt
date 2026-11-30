@@ -267,12 +267,12 @@ impl Store {
                 known,
             });
         }
-        if found != 0 && found < self.schema.baseline {
+        if found != 0 && found < self.schema.baseline.get() {
             return Err(StoreError::Older {
                 store: self.name,
                 path: path.to_path_buf(),
                 found,
-                baseline: self.schema.baseline,
+                baseline: self.schema.baseline.get(),
             });
         }
         Ok(())
@@ -647,7 +647,7 @@ fn migrate_store(conn: &mut Connection, store: &Store, image: Image) -> Result<(
     let sql = StoreError::sqlite(store.name, path);
     let found = stored_version(conn, store.name, path)?;
     store.admit(path, found)?;
-    let baseline = store.schema.baseline;
+    let baseline = store.schema.baseline.get();
     let create = (found == 0).then_some((baseline, Migration::Sql(store.schema.create)));
     let later = store
         .schema
@@ -752,7 +752,7 @@ mod tests {
     #[test]
     fn a_database_below_the_baseline_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "user_version", _schema::SCHEMA.baseline - 1)
+        conn.pragma_update(None, "user_version", _schema::SCHEMA.baseline.get() - 1)
             .unwrap();
         let refused = migrate(&mut conn, Path::new(":memory:"));
         assert!(matches!(refused, Err(StateDbError::Older { .. })));

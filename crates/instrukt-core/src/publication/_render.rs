@@ -1152,8 +1152,7 @@ pub(super) fn render_tree(
 /// Whether a tree whose root document is `root` renders as a company home
 /// (`project/instrukt/spec/feature/publication/agent-entrypoints`, "What makes
 /// a repository a company home"): a project layer declaring
-/// `company_repository`, a company's settings document, or no root document
-/// beside a `docs/index.yaml` that is there, read or linked. Any other
+/// `company_repository`, or no root document beside a `docs/index.yaml` that is there, read or linked. Any other
 /// project layer is a project, whatever `docs/` holds. The one rule
 /// rendering and [`super::is_company_index`] decide by.
 pub(super) fn company_home(root: &RootDocument, company_index_absent: bool) -> bool {
@@ -1161,7 +1160,6 @@ pub(super) fn company_home(root: &RootDocument, company_index_absent: bool) -> b
         RootDocument::ProjectLayer {
             company_repository, ..
         } => *company_repository,
-        RootDocument::CompanySettings(_) => true,
         RootDocument::Absent => !company_index_absent,
         RootDocument::Unreadable(_) => false,
     }
