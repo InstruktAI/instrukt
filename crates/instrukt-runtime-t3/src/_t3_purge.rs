@@ -4,7 +4,7 @@ mod _realization;
 
 use instrukt_core::ids::SessionRef;
 use instrukt_runtime::purge::{
-    ParentDependency, Purge, PurgeCommand, PurgeInventory, PurgeObservation, PurgeOutcome,
+    Purge, PurgeCommand, PurgeInventory, PurgeObservation, PurgeOutcome,
 };
 use instrukt_runtime::{DispatchError, RuntimeAdapter, RuntimeError};
 use jiff::Timestamp;
@@ -41,14 +41,9 @@ impl Purge for T3 {
     }
 
     fn submit(&self, command: &PurgeCommand, now: Timestamp) -> Result<PurgeOutcome, RuntimeError> {
-        if command.observed.members.is_empty()
-            || command.observed.members.iter().any(|member| {
-                member.quiet != Some(true)
-                    || member.pinned != Some(false)
-                    || member.finished_at.is_none()
-                    || member.parent_dependency != ParentDependency::Independent
-            })
-        {
+        // Eligibility belongs to the caller's retention owner; this guard only
+        // compares its observation with native state immediately before dispatch.
+        if command.observed.members.is_empty() {
             return Ok(PurgeOutcome::Changed);
         }
         match self.observe(&command.observed.root, now)? {

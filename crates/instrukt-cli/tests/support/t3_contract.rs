@@ -1018,6 +1018,10 @@ pub fn retention(checkout: &Path) -> Result<Value> {
         purge.submit(&stale_command, jiff::Timestamp::now())? == PurgeOutcome::Changed,
         "changed native activity was deleted through stale observation"
     );
+    let PurgeObservation::Observed(visited) = purge.observe(&session, jiff::Timestamp::now())?
+    else {
+        bail!("visited root is not observable");
+    };
     rpc(
         &controls.secret,
         "orchestration.dispatchCommand",
@@ -1039,12 +1043,12 @@ pub fn retention(checkout: &Path) -> Result<Value> {
     ensure!(
         purge.submit(
             &PurgeCommand {
-                observed: pinned,
+                observed: visited,
                 ..stale_command.clone()
             },
             jiff::Timestamp::now()
         )? == PurgeOutcome::Changed,
-        "pinned loss set was submitted"
+        "a loss set pinned after its observation was submitted"
     );
     rpc(
         &controls.secret,
