@@ -874,7 +874,7 @@ pub(super) fn parse_filename_timestamp(filename: &str) -> Option<Timestamp> {
     iso.parse().ok()
 }
 
-/// A key's bytes left as they are: a path segment's, and the `/` between segments.
+/// The bytes a key escapes: those of `ENCODED`, except the `/` between segments.
 const KEY_ENCODED: &AsciiSet = &ENCODED.remove(b'/');
 
 fn percent_encode_key(key: &str) -> String {

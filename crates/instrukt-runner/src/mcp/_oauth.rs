@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use instrukt_core::config::{
     Configuration, LayerKind, McpServer, SecretSource, SignInIdentity, resolve_secret_from,
 };
+use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::machine::sha256_hex;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;

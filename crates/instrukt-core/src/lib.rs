@@ -10,6 +10,7 @@
 )]
 
 pub mod config;
+pub mod digest;
 pub mod docs;
 pub mod event_type;
 pub mod fsx;

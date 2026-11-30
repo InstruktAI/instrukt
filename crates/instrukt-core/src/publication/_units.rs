@@ -19,12 +19,12 @@ use super::_render::AGENTS_FILE;
 use super::_source::Committed;
 use super::PublicationError;
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
+use crate::digest::sha256_hex;
 use crate::docs::{
     self, CompanyReference, Corpus, Directive, Lens, Position, RefTarget, Reference, View,
 };
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
-use crate::machine::sha256_hex;
 
 /// The place for units in a repository: every unit stands at its source's
 /// path relative to `docs/` below it.
