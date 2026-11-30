@@ -2153,7 +2153,6 @@ dependencies = [
  "dotenvy",
  "hex",
  "include_dir",
- "indexmap",
  "insta",
  "instrukt-connector",
  "jiff 0.2.39",
