@@ -25,44 +25,53 @@ pub(super) struct Selection {
     pub complete: bool,
 }
 
-/// The application resolves owner evidence before the pure selection decision.
-pub(super) fn evidence(
+/// One message with the input evidence its owner resolved for it.
+pub(super) struct Classified {
+    pub message: MessageParts,
+    pub input: InputEvidence,
+}
+
+/// The application resolves owner evidence before the pure selection decision,
+/// one evidence per message.
+pub(super) fn classify(
     session: &SessionRef,
-    messages: &[MessageParts],
+    messages: Vec<MessageParts>,
     membership: &dyn ColdMembership,
-) -> Vec<InputEvidence> {
+) -> Vec<Classified> {
     messages
-        .iter()
-        .map(|message| match message.provenance.authorship {
-            Authorship::DirectHuman if message.role == Role::User => {
-                InputEvidence::Human(message.text.clone())
-            }
-            Authorship::Operational => InputEvidence::Excluded,
-            _ if message.role == Role::User => {
-                let p = &message.provenance;
-                match membership.input(session, p.input.as_ref(), p.run.as_ref()) {
-                    Membership::Confirmed => membership
-                        .input_text(session, p.input.as_ref(), p.run.as_ref(), &message.text)
-                        .map(|body| InputEvidence::Human(body.to_owned()))
-                        .unwrap_or(InputEvidence::Unknown),
-                    Membership::NotMember if p.authorship == Authorship::Automation => {
-                        InputEvidence::Excluded
-                    }
-                    Membership::NotMember | Membership::Unavailable => InputEvidence::Unknown,
+        .into_iter()
+        .map(|message| {
+            let input = match message.provenance.authorship {
+                Authorship::DirectHuman if message.role == Role::User => {
+                    InputEvidence::Human(message.text.clone())
                 }
-            }
-            _ => InputEvidence::Unknown,
+                Authorship::Operational => InputEvidence::Excluded,
+                _ if message.role == Role::User => {
+                    let p = &message.provenance;
+                    match membership.input(session, p.input.as_ref(), p.run.as_ref()) {
+                        Membership::Confirmed => membership
+                            .input_text(session, p.input.as_ref(), p.run.as_ref(), &message.text)
+                            .map(|body| InputEvidence::Human(body.to_owned()))
+                            .unwrap_or(InputEvidence::Unknown),
+                        Membership::NotMember if p.authorship == Authorship::Automation => {
+                            InputEvidence::Excluded
+                        }
+                        Membership::NotMember | Membership::Unavailable => InputEvidence::Unknown,
+                    }
+                }
+                _ => InputEvidence::Unknown,
+            };
+            Classified { message, input }
         })
         .collect()
 }
 
-pub(super) fn select(messages: Vec<MessageParts>, evidence: Vec<InputEvidence>) -> Selection {
-    assert_eq!(messages.len(), evidence.len());
+pub(super) fn select(classified: Vec<Classified>) -> Selection {
     let mut human_runs = BTreeSet::<RunId>::new();
     let mut other_runs = BTreeSet::<RunId>::new();
     let mut human = false;
     let mut complete = true;
-    for (message, input) in messages.iter().zip(&evidence) {
+    for Classified { message, input } in &classified {
         if message.role != Role::User {
             continue;
         }
@@ -85,7 +94,7 @@ pub(super) fn select(messages: Vec<MessageParts>, evidence: Vec<InputEvidence>) 
     }
     let mut selected = Vec::new();
     let mut excluded = Vec::new();
-    for (mut message, input) in messages.into_iter().zip(evidence) {
+    for Classified { mut message, input } in classified {
         match input {
             InputEvidence::Human(body) => {
                 message.text = body;
@@ -118,6 +127,15 @@ mod tests {
     use super::*;
     use crate::runtime::cold_text::MessageProvenance;
     use serde_json::json;
+
+    fn paired(messages: Vec<MessageParts>, inputs: Vec<InputEvidence>) -> Vec<Classified> {
+        assert_eq!(messages.len(), inputs.len());
+        messages
+            .into_iter()
+            .zip(inputs)
+            .map(|(message, input)| Classified { message, input })
+            .collect()
+    }
 
     fn message(id: &str, role: Role, author: Authorship, run: Option<&str>) -> MessageParts {
         MessageParts {
@@ -159,7 +177,7 @@ mod tests {
             ),
             message("notice", Role::System, Authorship::Operational, None),
         ];
-        let result = select(
+        let result = select(paired(
             messages,
             vec![
                 InputEvidence::Excluded,
@@ -168,7 +186,7 @@ mod tests {
                 InputEvidence::Unknown,
                 InputEvidence::Excluded,
             ],
-        );
+        ));
         assert_eq!(
             result
                 .messages
@@ -187,7 +205,7 @@ mod tests {
             message("unknown", Role::User, Authorship::Unknown, Some("r")),
             message("unknown", Role::Assistant, Authorship::Agent, None),
         ] {
-            let result = select(
+            let result = select(paired(
                 vec![
                     message("human", Role::User, Authorship::DirectHuman, Some("r")),
                     unknown,
@@ -196,7 +214,7 @@ mod tests {
                     InputEvidence::Human("request".into()),
                     InputEvidence::Unknown,
                 ],
-            );
+            ));
             assert!(result.human && !result.complete);
             assert_eq!(
                 result
@@ -212,13 +230,13 @@ mod tests {
 
     #[test]
     fn a_user_role_without_human_evidence_does_not_admit_dialogue() {
-        let result = select(
+        let result = select(paired(
             vec![
                 message("auto", Role::User, Authorship::Automation, Some("r")),
                 message("answer", Role::Assistant, Authorship::Agent, Some("r")),
             ],
             vec![InputEvidence::Excluded, InputEvidence::Unknown],
-        );
+        ));
         assert!(!result.human);
         assert!(result.messages.is_empty());
         assert_eq!(result.excluded, vec!["auto", "answer"]);
