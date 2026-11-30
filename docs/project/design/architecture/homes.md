@@ -38,7 +38,7 @@ changes this map in the same delivery.
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
-| Keeping durable state | One owning context per store. The stores are listed under "The home" in the overview. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping durable state | One owning context per store. The stores are listed in the overview, under "The home" and "Review gate". | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Company conversations: connector intake, the relay and the explicit reply outbox. | `project/instrukt/spec/feature/company/conversations` |
@@ -82,7 +82,7 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 - **A feature bypasses a home.** Its messages are outside event retry and
   parking, its waits are outside the gate, and its state has a second writer.
-  The review lane's existing-path check treats it as Critical.
+  The existing-path check of `sdlc/policy/definition-of-done-lanes` judges it.
 - **A concern has no home.** Features each build their own. The gap is
   returned and the home designed once.
 
@@ -101,4 +101,3 @@ divergence that is not listed here is reported to the dispatcher.
 | The input log accepts these as direct writers. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
 | A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
-| GitHub's rate-limit deferral is recorded twice, by the runner and by work. | `project/instrukt/spec/feature/work/state-database` |
