@@ -20,7 +20,7 @@ use _store::{Intent, Journal, Phase};
 use instrukt_core::{
     config::{Admitted, Env},
     home::Home,
-    ids::{ProjectSlug, SessionRef},
+    ids::{ProjectSlug, RuntimeName, SessionRef},
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -102,7 +102,7 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
+    pub command: Option<PurgeCommandId>,
     pub outcome: Outcome,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,7 +111,12 @@ pub struct Report {
     pub outcomes: Vec<Entry>,
 }
 impl Report {
-    fn push(&mut self, session: Option<SessionRef>, command: Option<String>, outcome: Outcome) {
+    fn push(
+        &mut self,
+        session: Option<SessionRef>,
+        command: Option<PurgeCommandId>,
+        outcome: Outcome,
+    ) {
         if self.outcomes.len() < REPORT_ENTRIES {
             self.outcomes.push(Entry {
                 session,
@@ -239,7 +244,7 @@ impl Pass {
             if intent.phase.terminal() {
                 report.push(
                     Some(intent.command.observed.root.clone()),
-                    Some(intent.command.id.as_str().into()),
+                    Some(intent.command.id.clone()),
                     outcome_of_phase(intent.phase),
                 );
                 continue;
@@ -266,7 +271,7 @@ impl Pass {
             };
             report.push(
                 Some(intent.command.observed.root.clone()),
-                Some(intent.command.id.as_str().into()),
+                Some(intent.command.id.clone()),
                 outcome,
             );
         }
@@ -341,36 +346,30 @@ impl Pass {
                             intent.evidence = release;
                             journal.record(intent)?;
                             let outcome = self.submit(&mut journal, intent, now)?;
-                            report.push(
-                                Some(root),
-                                Some(intent.command.id.as_str().into()),
-                                outcome,
-                            );
+                            report.push(Some(root), Some(intent.command.id.clone()), outcome);
                         }
                         Ok(_) => report.push(
                             Some(root),
-                            Some(intent.command.id.as_str().into()),
+                            Some(intent.command.id.clone()),
                             Outcome::Deferred {
                                 cause: Deferral::WorkBudget,
                             },
                         ),
-                        Err(outcome) => report.push(
-                            Some(root),
-                            Some(intent.command.id.as_str().into()),
-                            outcome,
-                        ),
+                        Err(outcome) => {
+                            report.push(Some(root), Some(intent.command.id.clone()), outcome)
+                        }
                     }
                 }
                 Ok(PurgeObservation::Unsupported(reason)) => report.push(
                     Some(root),
-                    Some(intent.command.id.as_str().into()),
+                    Some(intent.command.id.clone()),
                     Outcome::Unsupported { reason },
                 ),
                 Ok(_) => {
                     journal.phase(intent, Phase::Changed)?;
                     report.push(
                         Some(root),
-                        Some(intent.command.id.as_str().into()),
+                        Some(intent.command.id.clone()),
                         Outcome::Changed,
                     );
                 }
@@ -378,7 +377,7 @@ impl Pass {
                     tracing::warn!(event="thread_retention_retry_deferred",%root,%error);
                     report.push(
                         Some(root),
-                        Some(intent.command.id.as_str().into()),
+                        Some(intent.command.id.clone()),
                         Outcome::Deferred {
                             cause: Deferral::Unavailable,
                         },
@@ -473,7 +472,7 @@ impl Pass {
             attempts += 1;
             admitted += 1;
             let outcome = self.submit(&mut journal, &mut intent, now)?;
-            report.push(Some(root), Some(intent.command.id.as_str().into()), outcome);
+            report.push(Some(root), Some(intent.command.id.clone()), outcome);
         }
         journal.publish(&report)?;
         Ok(report)
@@ -636,7 +635,9 @@ impl Pass {
             protected,
             membership,
             cutoff,
-            runtime: runtime.name().into(),
+            runtime: RuntimeName::parse(runtime.name()).map_err(|_| Outcome::Deferred {
+                cause: Deferral::Unavailable,
+            })?,
         })
     }
     fn authorize(
@@ -656,7 +657,7 @@ impl Pass {
         }
         let mut facts = self.inventory(now, report, deadline)?;
         facts.protected.extend(reservations.iter().cloned());
-        if loss.root.runtime.as_str() != facts.runtime {
+        if loss.root.runtime != facts.runtime {
             return Err(Outcome::Deferred {
                 cause: Deferral::Changed,
             });
@@ -716,7 +717,7 @@ struct Facts {
     protected: BTreeSet<SessionRef>,
     membership: Arc<dyn ColdMembership>,
     cutoff: Timestamp,
-    runtime: String,
+    runtime: RuntimeName,
 }
 
 fn settle(
