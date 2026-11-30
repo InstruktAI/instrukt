@@ -40,8 +40,6 @@ pub enum HistoryError {
     #[error(transparent)]
     Machine(#[from] instrukt_core::machine::MachineError),
     #[error(transparent)]
-    Transport(#[from] crate::transport::TransportError),
-    #[error(transparent)]
     Config(#[from] instrukt_core::config::ConfigError),
     #[error(transparent)]
     ConversationSource(#[from] crate::runtime::cold_text::SourceError),
@@ -301,7 +299,7 @@ pub fn enabled(home: &Home) -> Result<bool, HistoryError> {
 pub(crate) struct Readers {
     extraction: Option<_watch::Worker>,
     search: Option<crate::computer_fleet::Responder>,
-    /// The cluster transport settings the search worker was started on.
+    /// The cluster endpoint settings the search worker was started on.
     search_transport: Option<serde_yaml_ng::Value>,
 }
 impl Readers {
@@ -339,9 +337,12 @@ impl Readers {
             );
             self.extraction = None;
         }
-        // A search worker holds the transport it started on: a generation
+        // A search worker holds the endpoint it started on: a generation
         // admitting other cluster settings starts it again on them.
-        let transport_settings = admitted.global().get(Some("redis"), env).ok();
+        let transport_settings = admitted
+            .global()
+            .get(Some(instrukt_core::config::NATS_KEY), env)
+            .ok();
         if self.search.is_some() && self.search_transport != transport_settings {
             tracing::info!(
                 event = "history_worker_restarted",
@@ -376,17 +377,14 @@ impl Readers {
             }
         }
         if self.search.is_none() {
-            match crate::transport::ScopedTransport::cluster_only(
-                admitted.global(),
-                &crate::state::RunnerState::new(home),
-            ) {
-                Ok(transport) => {
+            match crate::computer_fleet::open(admitted.global()) {
+                Ok(fleet) => {
                     match _fleet::search_worker(
                         home,
                         env,
                         current.clone(),
                         runtimes.clone(),
-                        &transport,
+                        &fleet,
                     ) {
                         Ok(worker) => {
                             self.search = Some(worker);
@@ -397,7 +395,13 @@ impl Readers {
                         }
                     }
                 }
-                Err(error) => tracing::warn!(event="history_merged_search_unavailable", %error),
+                Err(crate::computer_fleet::Unopened::NotConfigured) => tracing::warn!(
+                    event = "history_merged_search_unavailable",
+                    error = "no cluster endpoint is configured"
+                ),
+                Err(crate::computer_fleet::Unopened::Unusable(error)) => {
+                    tracing::warn!(event = "history_merged_search_unavailable", %error)
+                }
             }
         }
     }

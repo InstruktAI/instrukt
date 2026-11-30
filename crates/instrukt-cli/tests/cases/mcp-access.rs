@@ -15,6 +15,7 @@ use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks::Receiver;
 use common::TestEnv;
+use common::nats::NatsServer;
 use common::redis::RedisServer;
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
 use instrukt_runner::transport::EVENT_STREAM;
@@ -557,10 +558,12 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 
     let env = TestEnv::new();
     let redis = RedisServer::new(&env);
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
     let mut c = Company::on(
         env,
         ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
+        &format!("redis:\n  cluster:\n    url: '{}'\n{declared}", redis.url),
         "",
     );
     let machine = machine_id(&c.env);
@@ -1129,7 +1132,14 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     let computer = Computer::new();
     let redis = RedisServer::new(&computer.env);
-    let receiver = Receiver::start_with_url(&computer, &redis);
+    let cluster = NatsServer::new();
+    computer.config(&redis, None);
+    let global = computer.env.instrukt_home().join("instrukt.yaml");
+    let mut settings = std::fs::read_to_string(&global).unwrap();
+    settings.push_str(&cluster.declaration(&computer.env, None));
+    std::fs::write(&global, settings).unwrap();
+    computer.tick();
+    let receiver = Receiver::start_for_env(&computer.env, &computer.computer(), true);
 
     let full_server = FakeOAuthMcp::start(OAuthMcpOptions {
         name: "full-ema".into(),
@@ -1227,7 +1237,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     assert_eq!(cache_control.as_deref(), Some("no-store"));
     assert_eq!(referrer_policy.as_deref(), Some("no-referrer"));
 
-    // `instrukt mcp check-ingress --json` verifies local ingress.url + cluster Redis end-to-end
+    // `instrukt mcp check-ingress --json` verifies local ingress.url + the cluster endpoint end-to-end
     // and claims/deletes the probe entry immediately.
     let checked = stdout(
         &computer
@@ -1241,13 +1251,15 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     assert_eq!(check_json["redis_reachable"], true);
     assert_eq!(check_json["callback_verified"], true);
 
-    let remaining_keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:mcp:sign-in:return:*")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert!(
-        remaining_keys.is_empty(),
-        "check-ingress must immediately claim and delete its probe return from Redis"
+    let remaining = common::nats::client(&cluster.url)
+        .stream_info("INSTRUKT_SIGN_IN")
+        .unwrap()
+        .unwrap()
+        .state
+        .messages;
+    assert_eq!(
+        remaining, 0,
+        "check-ingress must immediately claim and delete its probe return from the cluster endpoint"
     );
 
     // Once the receiver stops, check-ingress fails visibly.
@@ -1632,10 +1644,12 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
 
     let env = TestEnv::new();
     let redis = RedisServer::new(&env);
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
     let mut c = Company::on(
         env,
         ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
+        &format!("redis:\n  cluster:\n    url: '{}'\n{declared}", redis.url),
         "",
     );
     let machine = machine_id(&c.env);
@@ -1893,10 +1907,12 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
 
     let env = TestEnv::new();
     let redis = RedisServer::new(&env);
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
     let mut c = Company::on(
         env,
         ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
+        &format!("redis:\n  cluster:\n    url: '{}'\n{declared}", redis.url),
         "",
     );
     let machine = machine_id(&c.env);
