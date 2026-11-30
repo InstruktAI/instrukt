@@ -26,8 +26,8 @@ use std::process::ExitCode;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
-    agents, backup, blueprint, bugs, company, config, docs, eval, events, history, mcp, repository,
-    review, runner, secrets, specs, sync, todo, webhooks, workspace,
+    agents, backup, blueprint, bugs, company, config, docs, eval, events, history, is_safe, mcp,
+    repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
 
@@ -98,6 +98,8 @@ enum Command {
     Install(runner::InstallArgs),
     /// Encrypted offsite backup, generation listing and guarded restore of this instrukt home.
     Backup(backup::BackupArgs),
+    /// Check whether untrusted text is safe (free of prompt injection) before reading it.
+    IsSafe(is_safe::IsSafeArgs),
 }
 
 fn main() -> ExitCode {
@@ -205,7 +207,10 @@ fn run() -> ExitCode {
         Ok(ctx)
     } else if deferred_patch
         || company_init
-        || matches!(&cli.command, Command::Backup(_) | Command::Company(_))
+        || matches!(
+            &cli.command,
+            Command::Backup(_) | Command::Company(_) | Command::IsSafe(_)
+        )
         || authorization::strict_inspection(&matches)
         || authorization::untraced(&matches)
     {
@@ -235,7 +240,7 @@ fn run() -> ExitCode {
         && !authorization::repository_local(&matches)
         && !matches!(
             &cli.command,
-            Command::Install(_) | Command::Backup(_) | Command::Workspace(_)
+            Command::Install(_) | Command::Backup(_) | Command::Workspace(_) | Command::IsSafe(_)
         )
     {
         let notice_result = (|| -> anyhow::Result<()> {
@@ -357,6 +362,7 @@ fn run() -> ExitCode {
         Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
+        Command::IsSafe(args) => is_safe::run(args, &mut ctx),
     };
     match outcome.and_then(|code| ctx.out.flush().map(|()| code)) {
         Ok(code) => code,
@@ -446,10 +452,14 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Sessions(_) => "sessions",
         Command::Install(_) => "install",
         Command::Backup(_) => "backup",
+        Command::IsSafe(_) => "is-safe",
     };
     diagnostics::init(
         source,
-        matches!(command, Command::Mcp(_) | Command::Backup(_)),
+        matches!(
+            command,
+            Command::Mcp(_) | Command::Backup(_) | Command::IsSafe(_)
+        ),
     )
 }
 

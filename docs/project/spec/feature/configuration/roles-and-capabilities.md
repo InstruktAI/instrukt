@@ -89,6 +89,7 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Events | `events-read`, `attention-raise` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`). Subscription declarations retain their documentation/configuration write boundary. |
 | Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
 | Company conversations | `company-reply` | `company reply` and `company status`: queue an explicit reply or set the curated working status for an admitted conversation of the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound conversation (or, under `session_scope: company`, any admitted conversation on that `(company, connector)` for `company reply`, and strictly the currently active addressed turn's admitted conversation for `company status`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 
 
@@ -186,6 +187,14 @@ refused every `instrukt workspace` command whatever its class, naming the
 operator's door, and nothing runs
 (`project/instrukt/spec/feature/configuration/company-homes`,
 `sdlc/policy/security-awareness`).
+
+`instrukt is-safe` belongs to the Screening family: it is `safety-check`,
+addressing the computer's configured global `llm.screening` endpoint as a
+stateless read-only check that requires no project or repository context. The
+shipped `read` and `all` bundles carry `{action: safety-check, scope: any}`,
+so every shipped role that reads — focused roles and company conversations
+among them — can screen untrusted text before reading it
+(`project/instrukt/spec/domain/screening`).
 
 ### Caller and object resolution
 
