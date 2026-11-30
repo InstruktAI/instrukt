@@ -205,18 +205,6 @@ impl Gate {
         });
     }
 
-    /// Whether the engine run for `rev` printed its map.
-    pub fn finished(&self, rev: &str) -> bool {
-        self.dir.join(format!("finished-{rev}")).exists()
-    }
-
-    /// Waits until the engine run for `rev` printed its map.
-    pub fn wait_finished(&self, rev: &str) {
-        wait_until(&format!("the engine to finish for {rev}"), || {
-            self.dir.join(format!("finished-{rev}")).exists()
-        });
-    }
-
     /// Kills the instrukt worker that started the engine for `rev`, as an
     /// interruption would; its engine keeps running.
     pub fn kill_worker(&self, rev: &str) {
