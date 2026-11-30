@@ -13,6 +13,7 @@ mod _logins;
 mod _oauth;
 mod _redis_mcp;
 mod _registrations;
+mod _tokens;
 
 use std::collections::BTreeMap;
 
