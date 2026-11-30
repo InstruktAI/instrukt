@@ -5,15 +5,15 @@ use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use crate::fixtures::webhooks as hooks;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 use hooks::{BODY, GITHUB, NATIVE, OLD, Receiver, SECRET, declare, events};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::events::{EventHome, EventHomeOwner, EventRef, ReferenceKind};
 use support::Computer;
 
-fn setup() -> (Computer, RedisServer, Receiver) {
+fn setup() -> (Computer, NatsServer, Receiver) {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
@@ -367,17 +367,10 @@ fn native_names_cannot_contain_empty_segments() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
 #[test]
 fn append_failure_never_leaves_a_completed_claim_that_swallows_retry() {
-    let (_computer, redis, receiver) = setup();
-    redis::cmd("SET")
-        .arg(instrukt_runner::transport::EVENT_STREAM)
-        .arg("wrong-type")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
+    let (_computer, mut redis, receiver) = setup();
+    redis.stop();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 502);
-    redis::cmd("DEL")
-        .arg(instrukt_runner::transport::EVENT_STREAM)
-        .query::<()>(&mut redis.connection())
-        .unwrap();
+    redis.restart();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
     assert_eq!(events(&redis).len(), 1);
 }
@@ -807,7 +800,7 @@ fn person_intake_is_unavailable() {
     absent_route("/hooks/inbound/person/fork/erp");
 }
 
-fn generic_setup() -> (Computer, RedisServer, Receiver) {
+fn generic_setup() -> (Computer, NatsServer, Receiver) {
     let (computer, redis, receiver) = setup();
     declare(
         &computer,

@@ -23,12 +23,18 @@ const MAX_MEMORY_STORE: &str = "64M";
 /// The `secrets.env` entry holding the key's seed.
 const SEED_SECRET: &str = "INSTRUKT_NATS_SEED";
 
-pub(super) fn converge(request: &Request<'_>, report: &mut Report) {
+/// Converges the declared server; with `events`, also this computer's
+/// event streams and readers on both endpoints, before producers.
+pub(super) fn converge(request: &Request<'_>, events: bool, report: &mut Report) {
     let result = Configuration::load_global(request.home)
         .and_then(|global| global.nats_declaration())
         .map_err(anyhow::Error::from)
         .and_then(|declared| match declared {
-            Some(declared) => ensure(request, declared, report),
+            Some(declared) => ensure(request, declared, report).and_then(|()| match events {
+                false => Ok(()),
+                true if request.check => readers(request, report),
+                true => crate::consumers::prepare_installation(request.home),
+            }),
             None => withdraw(request, report),
         });
     if let Err(error) = result {
@@ -87,6 +93,17 @@ fn ensure(
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+/// Reports each of this computer's readers that is missing or cannot be
+/// read on its endpoint.
+fn readers(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
+    let config = Configuration::load_global(request.home)?;
+    let (_, findings) = crate::consumers::inspect(request.home, &config)?;
+    for finding in findings {
+        report.finding(ResourceKind::Nats, anyhow::anyhow!(finding));
+    }
+    Ok(())
 }
 
 /// Writes the settings installation has not written yet, once: the local

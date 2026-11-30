@@ -758,6 +758,45 @@ mod tests {
         assert!(matches!(refused, Err(StateDbError::Older { .. })));
     }
 
+    /// A database at version 46, with `rows` written into it.
+    fn at_version_46(rows: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        conn.execute_batch("DROP TABLE company_issuers;").unwrap();
+        conn.execute_batch(rows).unwrap();
+        conn.pragma_update(None, "user_version", 46).unwrap();
+        conn
+    }
+
+    #[test]
+    fn version_47_refuses_while_event_retries_are_in_progress() {
+        let mut conn = at_version_46(
+            "INSERT INTO event_attempts VALUES ('procedure-activation', 's', 'instrukt:events', '1-0', 2, 'a', 'b', 'failed');",
+        );
+        let refused = migrate(&mut conn, Path::new(":memory:")).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("1 event retries and 0 parkings are still in progress"),
+            "{refused}"
+        );
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 46);
+    }
+
+    #[test]
+    fn version_47_drops_the_delivery_bookkeeping() {
+        let mut conn = at_version_46("");
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        let left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('event_attempts','event_parking','handled_events','consumer_cursors','consumer_outcomes','consumer_sources')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
     #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();

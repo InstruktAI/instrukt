@@ -7,7 +7,7 @@ use crate::common;
 use crate::fixtures::event_transport::Computer;
 use crate::fixtures::webhooks::{self as hooks, BODY, Receiver, SECRET, declare};
 use common::TestEnv;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 
 fn stdout(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
@@ -124,7 +124,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
 #[test]
 fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     // The machine's file holds HOOK_KEY too; the companies reuse the name.
     declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
     let receiver = Receiver::start(&computer, &redis);

@@ -557,7 +557,7 @@ Given local Redis setup fails before any local transport endpoint is established
 When installation checks event dependencies
 Then it names the cause and repair door
 And it reports fallback only if the unconfigured-local cluster path actually works
-But when an established local endpoint fails
+But when an established local messaging endpoint fails
 Then its pending progress is retained and never silently rerouted
 ```
 

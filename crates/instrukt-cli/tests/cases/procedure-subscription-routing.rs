@@ -3,16 +3,16 @@
 use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 use instrukt_core::index::IndexEntry;
 use instrukt_core::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
 use instrukt_runner::events::{EventEnvelope, EventHome, EventHomeOwner};
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 use support::Computer;
 
-fn setup() -> (Computer, RedisServer) {
+fn setup() -> (Computer, NatsServer) {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     computer.config(&redis, None);
     computer.tick();
     (computer, redis)
@@ -42,14 +42,12 @@ fn event(computer: &Computer, id: &str, home: &str, event_type: &str) -> EventEn
     .unwrap()
 }
 
-fn append(redis: &RedisServer, event: &EventEnvelope) {
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg(event.encode().unwrap())
-        .query::<String>(&mut redis.connection())
-        .unwrap();
+fn append(redis: &NatsServer, event: &EventEnvelope) {
+    redis.publish(
+        EventScope::Local.subject(),
+        &event.id,
+        event.encode().unwrap().as_bytes(),
+    );
 }
 
 fn declarations(computer: &Computer) -> Vec<IndexEntry> {
@@ -75,13 +73,15 @@ fn accepted_event(computer: &Computer) -> EventEnvelope {
     EventEnvelope::decode(&envelope).unwrap()
 }
 
-fn pending(redis: &RedisServer, computer: &Computer) -> usize {
-    redis::cmd("XPENDING")
-        .arg(EVENT_STREAM)
-        .arg(computer.group())
-        .query::<redis::streams::StreamPendingReply>(&mut redis.connection())
-        .unwrap()
-        .count()
+fn pending(redis: &NatsServer, computer: &Computer) -> u64 {
+    computer.reader(redis, EventScope::Local).in_flight
+}
+
+/// The messages the local reader acknowledged: every one up to its position.
+fn handled(redis: &NatsServer, computer: &Computer) -> u64 {
+    redis
+        .reader(EventScope::Local.stream(), &computer.group())
+        .map_or(0, |reader| reader.position)
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
@@ -169,7 +169,7 @@ fn no_match_is_successful_handling_without_an_activation() {
         (
             computer.accepted(),
             pending(&redis, &computer),
-            computer.handled()
+            handled(&redis, &computer)
         ),
         (0, 0, 1)
     );
@@ -455,7 +455,7 @@ fn republished_edits_and_removals_apply_to_the_next_event_in_a_running_consumer(
         &redis,
         &event(&computer, "removed", "project:fork", "example.second"),
     );
-    support::until(|| computer.handled() == 3);
+    support::until(|| handled(&redis, &computer) == 3);
     assert_eq!(computer.accepted(), 2);
 }
 
@@ -649,10 +649,7 @@ fn persistently_missing_acceptance_is_parked_while_previously_accepted_keys_surv
         computer.tick();
     }
     assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
-    let parked: u64 = redis::cmd("XLEN")
-        .arg(instrukt_runner::transport::DEAD_LETTER_STREAM)
-        .query(&mut redis.connection())
-        .unwrap();
+    let parked = redis.messages(EventScope::Local.dead_letters()).len();
     assert_eq!(parked, 1);
 }
 
@@ -679,17 +676,8 @@ fn missing_index_is_a_visible_retryable_failure_instead_of_a_stale_match() {
     );
     computer.tick();
     assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 1));
-    assert_eq!(
-        computer
-            .db()
-            .query_row(
-                "SELECT count(*) FROM event_attempts WHERE consumer = 'procedure-activation'",
-                [],
-                |row| row.get::<_, u64>(0)
-            )
-            .unwrap(),
-        1
-    );
+    // The failed attempt is retried: the message is not acknowledged.
+    assert_eq!(handled(&redis, &computer), 1);
 }
 
 fn invalid_subscription(location: &str, fields: &str, snapshot: &str) {

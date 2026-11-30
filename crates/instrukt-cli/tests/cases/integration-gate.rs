@@ -574,7 +574,15 @@ fn observation_only() -> Tracked {
 #[test]
 fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
     let project = observation_only();
-    std::fs::remove_file(project.env.instrukt_home().join("secrets.env")).unwrap();
+    // Every machine secret goes but the event transport's key.
+    let secrets = project.env.instrukt_home().join("secrets.env");
+    let kept: String = std::fs::read_to_string(&secrets)
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("INSTRUKT_NATS_SEED="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&secrets, kept).unwrap();
     project.tick().success();
     assert!(project.github.requests().is_empty());
 }
