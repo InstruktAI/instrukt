@@ -599,6 +599,12 @@ omitted — silence is not coverage.
   reaches the same outcome through the system's existing paths
   (`sdlc/policy/substrate-anchoring`): name that alternative, and give a reason
   for every task, file, or mechanism the plan carries beyond it.
+- The plan states its **size budget**, derived from that smallest alternative:
+  the net production lines it expects, and every new durable state, storage
+  file and dependency, each tied to the criterion it serves; how the builder
+  decomposes those lines stays the builder's. Test lines are budgeted separately, against the use cases the plan
+  binds. The budget binds the build
+  (`sdlc/policy/preparation-artifact-quality`).
 
 A plan that does not tick every lane will produce review findings that cost more
 to fix than they cost to prevent. Ticking a lane never means adding work: for a

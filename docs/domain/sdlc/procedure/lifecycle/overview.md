@@ -99,8 +99,9 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `implementation-plan`, followed by independent `plan-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-plan`).
   2. Where the work makes a structural decision, introduces or modifies an
-     external protocol, API client, auth/OAuth flow, or retry/backoff
-     integration, or spans multiple crates, the plan carries its architecture
+     external protocol, API client, auth/OAuth flow, retry/backoff
+     integration, or general-purpose machinery an established library
+     provides, or spans multiple crates, the plan carries its architecture
      and outward existing-solutions reasoning (`sdlc/policy/preparation-artifact-quality`,
      `sdlc/policy/substrate-anchoring`) and `plan-reviewer` judges it even when
      `architecture` is skipped on `change` todos. `architect` and
@@ -299,7 +300,10 @@ Runner wake-up of an orchestrator serves approvals that arrive out of band
    the same way: `verifier` is a shared child in `<slug>/work` that follows
    `build-reviewer` once its attempt is released (Step 4b), works at the
    candidate HEAD it is bound to, and leaves no worktree, branch or thread
-   placement of its own.
+   placement of its own. A brief points the worker at its reviewed artifacts,
+   findings and current state; it carries no design, mechanism, storage or
+   scope of its own. A design the worker needs and the artifacts lack returns
+   to the phase that owns that artifact, never to a brief.
 4. **Verify review substance and contest invalid findings before acting on verdicts.**
    Confirm the findings artifact exists, covers all applicable review lanes,
    discloses each finding's `Method:` (finding format in
