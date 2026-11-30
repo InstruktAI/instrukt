@@ -785,12 +785,7 @@ and renamed over it with symlink refusal, preserving `since` across updates and
 removed on recovery, shutdown or feature disable. `instrukt events status` reads
 `state/runner-workers/` alongside `state/computer-fleet.json` without taking any
 lock, skipping concurrent removals (`NotFound`) and surfacing any unreadable
-`.json` file as a worker failure rather than health. Existing rows left in an
-older state database's `runner_workers` table move forward into
-`state/runner-workers/` preserving their original failure text and `since`
-before the table is dropped, and read-only inspection of an older database
-keeps those active rows visible without writing to disk
-(`project/instrukt/spec/feature/work/state-database`). Deferred consumer source
+`.json` file as a worker failure rather than health. Deferred consumer source
 transitions synchronize handover timeout recording and post-commit clearing per
 `project/instrukt/spec/feature/runner/event-transport`.
 
@@ -800,7 +795,7 @@ transitions synchronize handover timeout recording and post-commit clearing per
 | Owner | The runner; each worker owns its own file (`state/runner-workers/<id>.json` or `state/computer-fleet.json`). |
 | Loss cost | Nothing beyond resetting `since`: the next failing pass records the failure again; no work, intent or external effect is lost. |
 | Medium | One atomic JSON state file per worker under `state/runner-workers/` (and `state/computer-fleet.json`), written via temp-file + fsync + rename. |
-| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access), and consumer source transitions serialize under their per-consumer status lock; readers take no lock; none acquires `state/writer.lock` outside the one-time legacy table removal. |
+| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access), and consumer source transitions serialize under their per-consumer status lock; readers take no lock; none acquires `state/writer.lock`. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
@@ -816,10 +811,7 @@ under the lock, upsert the row and emit `redis_reachable` or
 `redis_unreachable` once. Interactive paths (`instrukt history search`,
 `instrukt eval`, `instrukt mcp`, `instrukt install` and synchronous OAuth/OIDC
 ingress callbacks) use unrecorded transport and never write this store or wait
-on its lock. Existing rows left in an older state database's
-`redis_reachability` table move forward into `state/redis-reachability.db`
-before the legacy table is dropped, preserving transition continuity across
-upgrade (`project/instrukt/spec/feature/work/state-database`). On each runner
+on its lock. On each runner
 wake or tick, entries for endpoints no longer in the admitted Redis
 configuration are retired while preserving every configured endpoint's
 transition state.
@@ -830,7 +822,7 @@ transition state.
 | Owner | The runner's transport `Endpoint`. |
 | Loss cost | At most one repeated `redis_reachable` or `redis_unreachable` log entry on the next background Redis command; no work, event, cursor or external effect is lost. |
 | Medium | Dedicated SQLite store (`state/redis-reachability.db`, WAL mode) with exclusive advisory lock (`state/redis-reachability.lock`), matching its multi-process background writers (`instrukt run`/`tick` and webhook ingress relay). |
-| Write isolation | Background writers only serialize on `state/redis-reachability.lock` on transitions and retirement; steady-state reads take no lock and perform no write; interactive commands never write or lock it; `state/writer.lock` is never acquired outside the one-time legacy table removal. |
+| Write isolation | Background writers only serialize on `state/redis-reachability.lock` on transitions and retirement; steady-state reads take no lock and perform no write; interactive commands never write or lock it; `state/writer.lock` is never acquired. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts and invocations (`instrukt run`, `instrukt tick`, `instrukt webhooks serve`) so repeated passes do not repeat transition logs. |
 | Bound and retirement | Bounded by the currently configured logical Redis endpoints (typically 1–2 rows; 0 when unconfigured), transiently plus any superseded endpoint until the next runner wake or tick retires unconfigured rows while keeping current endpoints' transition state. |
@@ -844,12 +836,7 @@ over it with symlink refusal; the next non-skipped wake removes
 `state/runner-skipped-wake.json` with symlink refusal (treating absence as a
 no-op). `instrukt events status` reads both files without taking any lock or
 creating files, refusing symbolic links and surfacing unreadable or corrupt
-files as errors rather than healthy state. Existing rows left in an older state
-database's `runner_skipped_wake` and `runner_admission` tables move forward
-into `state/runner-skipped-wake.json` and `state/runner-admission.json` without
-overwriting newer files before both legacy tables are dropped, and read-only
-inspection of an older database keeps those legacy rows visible without writing
-to disk (`project/instrukt/spec/feature/work/state-database`).
+files as errors rather than healthy state.
 
 `state/runner-skipped-wake.json` is durable operational state
 (`sdlc/policy/state-storage`):
@@ -860,7 +847,7 @@ to disk (`project/instrukt/spec/feature/work/state-database`).
 | Owner | The runner (`instrukt run`'s main wake loop). |
 | Loss cost | Losing it hides the last skipped wake in `instrukt events status` until the next skipped wake; the next non-skipped wake removes it anyway. No work, intent, or external effect is lost. |
 | Medium | One bounded atomic JSON state file (`state/runner-skipped-wake.json`, `< 1 KiB`), written whole via temp-file + fsync + rename with symlink refusal. |
-| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired outside the one-time legacy table removal. |
+| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across wakes and restarts until the next non-skipped wake clears it. |
 | Bound and retirement | Absent while wakes succeed; at most one ~200-byte file while the latest wake was skipped, removed on the next non-skipped wake; excluded from home backups. |
@@ -874,7 +861,7 @@ to disk (`project/instrukt/spec/feature/work/state-database`).
 | Owner | The runner (`instrukt run`'s main wake loop). |
 | Loss cost | Losing it leaves `admission.runner` null in `instrukt events status` until the next runner wake overwrites it. No work, intent, configuration generation, or external effect is lost. |
 | Medium | One bounded atomic JSON state file (`state/runner-admission.json`, `< 256 B`), written whole via temp-file + fsync + rename with symlink refusal. |
-| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired outside the one-time legacy table removal. |
+| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across wakes and restarts until overwritten on the next startup or wake admission. |
 | Bound and retirement | At most one ~100-byte file, overwritten in place on startup and every wake; never grows; excluded from home backups. |
