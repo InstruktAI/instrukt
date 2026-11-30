@@ -59,7 +59,7 @@ pub use _backup::{
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _company::{Member, Members};
-pub use _company_document::{COMPANY_DOCUMENT, convert_company_document, write_company_settings};
+pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,

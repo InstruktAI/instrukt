@@ -3,10 +3,10 @@
 use super::LayerKind;
 use serde_yaml_ng::Value;
 
-/// `value`, a document of `kind` at schema version `from`, converted to its
+/// `value`, a document of `kind` at an older schema version, converted to its
 /// kind's current version: every setting kept, and the kind's version
 /// stamped.
-pub(super) fn upcycle(mut value: Value, _from: u64, kind: LayerKind) -> Value {
+pub(super) fn upcycle(mut value: Value, kind: LayerKind) -> Value {
     if let Value::Mapping(map) = &mut value {
         map.insert(
             Value::String("schema_version".to_owned()),
@@ -31,10 +31,7 @@ mod tests {
         let text = format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: p\nruntimes:\n  t3:\n    retire_thread: Archive it.\n"
         );
-        assert_eq!(
-            upcycle(yaml(&text), PROJECT_SCHEMA_VERSION, LayerKind::Project),
-            yaml(&text),
-        );
+        assert_eq!(upcycle(yaml(&text), LayerKind::Project), yaml(&text),);
     }
 
     #[test]
@@ -79,7 +76,7 @@ backup:
             crate::config::inspect_global_screening(&home).unwrap(),
             crate::config::LlmAdmission::Unconfigured
         ));
-        let upcycled = upcycle(yaml(&golden_v8), 8, LayerKind::Global);
+        let upcycled = upcycle(yaml(&golden_v8), LayerKind::Global);
         assert_eq!(
             upcycled["schema_version"].as_u64(),
             Some(GLOBAL_SCHEMA_VERSION)

@@ -1,8 +1,7 @@
 //! The state database `~/.instrukt/state/instrukt.db`
 //! (`project/instrukt/spec/feature/work/state-database`): one SQLite file in
 //! WAL journal mode holding the local work record and the runner's state.
-//! Retained history is not here: it lives in the runner's history store, and
-//! moving it out of an earlier database is the only history use of this one.
+//! Retained history is not here: it lives in the runner's history store.
 //!
 //! instrukt is its only writer. Every write runs while the process holds
 //! the per-computer writer lock `~/.instrukt/state/writer.lock`; SQLite's

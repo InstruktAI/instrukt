@@ -261,12 +261,11 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         ],
     );
 
-    // Legacy company home (instrukt.yaml should forward-convert to company.yaml).
     let company = home.join("companies/acme");
     std::fs::create_dir_all(company.join(".instrukt/schemas")).unwrap();
     std::fs::create_dir_all(company.join(".git")).unwrap();
     std::fs::write(
-        company.join("instrukt.yaml"),
+        company.join("company.yaml"),
         "schema_version: 7\ncompany: acme\n",
     )
     .unwrap();
@@ -302,9 +301,6 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "wire protocol violations: {:?}",
         fx.s3.wire_protocol_violations()
     );
-
-    assert!(company.join("company.yaml").exists());
-    assert!(!company.join("instrukt.yaml").exists());
 
     let mid = fx.machine_id().unwrap();
     let expected_key = format!("hosts/{mid}/instrukt-home.20300106T030000Z.tar.zst.age");

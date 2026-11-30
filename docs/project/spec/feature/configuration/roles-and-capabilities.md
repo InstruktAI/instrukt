@@ -41,18 +41,11 @@ may declare a different `role` in its company home's `company.yaml`, which is
 recorded on the session's `connected_conversations` binding and returned by
 caller assignment lookup.
 
-The standing project coordinator's role is `sdlc-coordinator`. An agents file
-of schema version 3 converts to version 4 on the same owned migration path: a
-configured `roles.coordinator` entry becomes `roles.sdlc-coordinator` with
-every field as it was, and nothing else changes; a version-2 file takes both
-conversions. The file
-overrides everything it names
-(`project/instrukt/spec/feature/configuration/agent-selection`), and a
-person's stated choices and restrictions are migrated, never discarded
-(`project/instrukt/spec/feature/configuration/owned-files`); the conversion takes no value
-from the shipped defaults. A file that holds both entries is refused with its
-source intact, naming both, until one is removed. A file that names neither
-entry takes the new version and no other change.
+The standing project coordinator's role is `sdlc-coordinator`. The agents
+file overrides everything it names
+(`project/instrukt/spec/feature/configuration/agent-selection`). A file that
+holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
+its source intact, naming both, until one is removed.
 
 Every effective entry has a class and grants; model inputs inherit from
 `default` as agent-selection specifies. The shipped `default` and

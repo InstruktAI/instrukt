@@ -273,6 +273,48 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
     "#);
 }
 
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL3
+#[test]
+fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
+    // The machine's layer an earlier instrukt wrote at its baseline schema:
+    // reads see it converted while the file waits for a writing command,
+    // which brings it to the current schema with every setting kept.
+    let env = TestEnv::new();
+    let global = "schema_version: 8\nrunner: {runtime: t3}\nticks: 'off'\nmodules:\n  blueprint: true\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n";
+    write_global(&env, global);
+    let repo = project(
+        &env,
+        "kept",
+        "schema_version: 6\nproject: kept\nboard: acme/7\n",
+    );
+
+    let validated = env.run(repo.path(), ["config", "validate"]).success();
+    insta::assert_snapshot!(stdout(&env, &validated), @"");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 8 inspected as 9; file migrates on the next writing command");
+
+    env.run(repo.path(), ["config", "init", "--global"])
+        .success();
+    let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
+    let machine: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        machine["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
+    assert_eq!(machine["modules"]["blueprint"].as_bool(), Some(true));
+    insta::assert_snapshot!(read(&["config", "get", "ticks"]), @"off");
+    insta::assert_snapshot!(read(&["config", "get", "board"]), @"acme/7");
+    insta::assert_snapshot!(
+        read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
+        @"Settle it the machine's way."
+    );
+    env.run(repo.path(), ["config", "validate", "--global"])
+        .success();
+    env.run(repo.path(), ["config", "validate"]).success();
+}
+
 /// A project whose layer a newer instrukt wrote; returns it with the
 /// layer's bytes.
 fn written_by_a_newer_instrukt(env: &TestEnv) -> (Repo, Vec<u8>) {

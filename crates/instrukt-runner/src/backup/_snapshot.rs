@@ -158,8 +158,6 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
             };
             let company_rel = companies_rel.join(slug.as_str());
             let _confined_company = confine_path(&resolved_home, &company_rel)?;
-            // Bring any pre-migration legacy company instrukt.yaml forward to company.yaml.
-            instrukt_core::config::convert_company_document(home, &slug)?;
             for file in ["company.yaml", "secrets.env"] {
                 let rel = company_rel.join(file);
                 collect_single_file(&resolved_home, &rel, &rel, &mut plan)?;

@@ -2463,7 +2463,7 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     // incomplete: the earlier unit naming it is not withdrawn.
     let broken = second.join("companies/broken");
     std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("instrukt.yaml"), "invalid: [").unwrap();
+    std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     c.env.run(c.env.home(), ["install"]).failure();
     assert!(legacy.exists());
     std::fs::remove_dir_all(&broken).unwrap();
@@ -3073,7 +3073,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // unresolved; the readable company's service still runs.
     let broken = c.env.instrukt_home().join("companies/broken");
     std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("instrukt.yaml"), "invalid: [").unwrap();
+    std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     assert!(!instrukt(&c, &["install"]).status.success());
     assert_eq!(state(&c), ServiceState::Running);
     // Removing the company's last declared connector ends the known demand,

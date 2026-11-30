@@ -896,7 +896,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\napprovals: {prd: peer, task: human}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {build: true}}\n";
-    const BOTH: &str = "schema_version: 1\nmodules: {blueprint: true, todos: false, events: true}\n\
+    const BOTH: &str = "schema_version: 9\nmodules: {blueprint: true, todos: false, events: true}\n\
         blueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 1\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| format!("schema_version: 9\nruntimes:\n  t3:\n{actions}");
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1042,7 +1042,7 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 1\nruntimes: {t3: {}}\n");
+            let mut doc = yaml("schema_version: 9\nruntimes: {t3: {}}\n");
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1060,7 +1060,7 @@ mod tests {
     /// Whether validation and the published global schema each admit
     /// `window` as the retention window.
     fn window_admitted(window: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\nrunner: {{archive_finished_after: {window}}}\n");
+        let doc = format!("schema_version: 9\nrunner: {{archive_finished_after: {window}}}\n");
         (
             check(&yaml(&doc), LayerKind::Global).is_empty(),
             fits(&layer_json_schema(LayerKind::Global), &as_json(&doc)),
@@ -1165,7 +1165,7 @@ mod tests {
     /// Whether validation and the company home's JSON Schema each admit a
     /// company home holding `members`, in that order.
     fn members_admitted(members: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\ncompany: acme\nmembers: {members}\n");
+        let doc = format!("schema_version: 7\ncompany: acme\nmembers: {members}\n");
         (
             check(&yaml(&doc), LayerKind::Company).is_empty(),
             fits(&layer_json_schema(LayerKind::Company), &as_json(&doc)),
@@ -1234,7 +1234,7 @@ mod tests {
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 1\n")
+            yaml("schema_version: 9\n")
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(

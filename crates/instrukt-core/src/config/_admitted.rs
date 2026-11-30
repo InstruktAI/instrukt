@@ -450,7 +450,7 @@ fn admit_company(
     given: Given<'_>,
 ) -> Result<Option<AdmittedCompany>, Vec<Finding>> {
     let layer = Layer::Company(name.clone());
-    let document = layer.located(home);
+    let document = layer.path(home);
     let value = read_layer(home, &layer)
         .and_then(|found| {
             found
@@ -1036,80 +1036,13 @@ mod tests {
     }
 
     #[test]
-    fn a_home_made_before_company_yaml_is_admitted_with_its_settings_unconverted() {
-        let dir = scratch("legacy-company");
-        let home = Home::at_user_home(dir.clone());
-        let company = ProjectSlug::parse("acme").unwrap();
-        let company_dir = home.company_dir(&company);
-        std::fs::create_dir_all(&company_dir).unwrap();
-        let legacy = format!(
-            "schema_version: {}\ncompany: acme\nprofiles: [antigravity]\n",
-            super::super::COMPANY_SCHEMA_VERSION
-        );
-        std::fs::write(company_dir.join(super::super::CONFIG_FILE_NAME), &legacy).unwrap();
-        let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete, "{:?}", candidate.findings);
-        let admitted = candidate.generation.company(&company).unwrap();
-        assert_eq!(
-            admitted
-                .config
-                .get(Some("profiles"), &super::super::Env::default())
-                .unwrap(),
-            serde_yaml_ng::from_str::<Value>("[antigravity]").unwrap()
-        );
-        // The company's settings are no layer of a caller in its home.
-        assert!(
-            admitted
-                .home_config
-                .get(Some("profiles"), &super::super::Env::default())
-                .is_err()
-        );
-        assert_eq!(
-            std::fs::read_to_string(company_dir.join(super::super::CONFIG_FILE_NAME)).unwrap(),
-            legacy
-        );
-        assert!(!company_dir.join(super::super::COMPANY_DOCUMENT).exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_home_holding_both_settings_documents_is_a_finding_naming_both() {
-        let dir = scratch("both-company");
-        let home = Home::at_user_home(dir.clone());
-        let company = ProjectSlug::parse("acme").unwrap();
-        let company_dir = home.company_dir(&company);
-        std::fs::create_dir_all(&company_dir).unwrap();
-        let document = format!(
-            "schema_version: {}\ncompany: acme\n",
-            super::super::COMPANY_SCHEMA_VERSION
-        );
-        std::fs::write(company_dir.join(super::super::CONFIG_FILE_NAME), &document).unwrap();
-        std::fs::write(company_dir.join(super::super::COMPANY_DOCUMENT), &document).unwrap();
-        let candidate = Admitted::load(&home).unwrap();
-        assert!(!candidate.complete);
-        assert!(candidate.generation.company(&company).is_none());
-        let finding = candidate
-            .findings
-            .iter()
-            .find(|finding| finding.document == company_dir.join(super::super::COMPANY_DOCUMENT))
-            .unwrap_or_else(|| panic!("{:?}", candidate.findings));
-        insta::assert_snapshot!(
-            "both_settings_documents",
-            finding
-                .message
-                .replace(&company_dir.display().to_string(), "[HOME]")
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn a_company_home_directory_is_served_its_admitted_configuration() {
         let dir = scratch("company-home");
         let home = Home::at_user_home(dir.clone());
         let company = ProjectSlug::parse("acme").unwrap();
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
-        let document = company_dir.join(super::super::CONFIG_FILE_NAME);
+        let document = company_dir.join(super::super::COMPANY_DOCUMENT);
         std::fs::write(
             &document,
             format!(
