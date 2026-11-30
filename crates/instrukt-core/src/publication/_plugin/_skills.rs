@@ -34,8 +34,8 @@ use super::{
     CATALOG, PluginVersion, REFERENCES, SKILL_FILE, SKILLS, on_the_way, relative, same, within,
 };
 use crate::config::{
-    CONFIG_FILE_NAME, CompanyIdentity, IdentityFinding, RootDocument, SkillValues, classify_root,
-    company_identity,
+    CONFIG_FILE_NAME, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, IdentityFinding,
+    SkillValues, catalog_owner, company_identity,
 };
 use crate::docs::{
     self, Corpus, Finding, Lens, Position, PositionIndex, RefTarget, StandaloneBody,
@@ -62,7 +62,7 @@ pub enum SkillFinding {
     /// A release asset or committed value the rendering needs is unusable.
     Release { reason: String },
     /// No catalog exists and committed metadata cannot name a new one.
-    Metadata { reason: String },
+    Metadata(CatalogOwnerFinding),
     /// A skill's name or description breaks the Agent Skills format.
     Format { skill: String, reason: String },
     /// Two documentation bodies would own one skill folder.
@@ -85,7 +85,7 @@ impl std::fmt::Display for SkillFinding {
             Self::Identity(finding) => write!(f, "{CONFIG_FILE_NAME}: {finding}"),
             Self::Unit(finding) => write!(f, "{finding}"),
             Self::Release { reason } => write!(f, "{reason}"),
-            Self::Metadata { reason } => write!(
+            Self::Metadata(reason) => write!(
                 f,
                 "{CONFIG_FILE_NAME}: {reason}, which names the plugin catalog a repository without one receives; commit it, and the skills are rendered once it is"
             ),
@@ -850,8 +850,9 @@ fn wanted_entry(
 /// The catalog a repository without one receives: in a company's
 /// repository named by the company's key with the company as its owner;
 /// otherwise named by the committed `project` slug with the owner segment of
-/// the committed `github.repository` as its owner. Missing or malformed
-/// committed metadata is the finding; nothing is guessed.
+/// the committed `github.repository` as its owner, as configuration decodes
+/// them. Configuration's finding on missing or malformed metadata is the
+/// finding here; nothing is guessed.
 fn new_catalog(tree: &Committed) -> Result<Json, SkillFinding> {
     let document = tree.file(CONFIG_FILE_NAME);
     if let Ok(identity) = company_identity(document) {
@@ -861,30 +862,10 @@ fn new_catalog(tree: &Committed) -> Result<Json, SkillFinding> {
             "plugins": [],
         }));
     }
-    let slug = match classify_root(document) {
-        RootDocument::ProjectLayer {
-            slug: Some(slug), ..
-        } => slug,
-        _ => {
-            return Err(SkillFinding::Metadata {
-                reason: "no committed `project` slug".to_owned(),
-            });
-        }
-    };
-    let repository = document
-        .and_then(|bytes| serde_yaml_ng::from_slice::<serde_yaml_ng::Value>(bytes).ok())
-        .and_then(|value| value["github"]["repository"].as_str().map(str::to_owned));
-    let owner = repository.as_deref().and_then(|repository| {
-        let (owner, name) = repository.split_once('/')?;
-        (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then(|| owner.to_owned())
-    });
-    let Some(owner) = owner else {
-        return Err(SkillFinding::Metadata {
-            reason: "no committed `github.repository` of the form `<owner>/<repo>`".to_owned(),
-        });
-    };
+    let CatalogOwner { project, owner } =
+        catalog_owner(document).map_err(SkillFinding::Metadata)?;
     Ok(serde_json::json!({
-        "name": slug.as_str(),
+        "name": project.as_str(),
         "owner": { "name": owner },
         "plugins": [],
     }))
