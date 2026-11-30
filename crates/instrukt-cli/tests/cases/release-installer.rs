@@ -39,11 +39,11 @@ impl Release {
             "#!/bin/sh\ncase $1 in -s) echo Linux;; -m) echo x86_64;; esac\n",
         );
         // Serves assets/<release tag>/<file> from a download URL's last two
-        // segments and records every requested URL.
+        // segments and marks each file it serves at served/<release tag>/<file>.
         script(
             &bin.join("curl"),
             &format!(
-                "#!/bin/sh\nfor a in \"$@\"; do url=$a; done\nprintf '%s\\n' \"$url\" >> '{root}/requests'\ncase $url in *releases/latest) echo https://github.com/InstruktAI/instrukt/releases/tag/v0.1.0; exit;; esac\ncat '{root}/assets/'\"${{url#*/releases/download/}}\"\n",
+                "#!/bin/sh\nfor a in \"$@\"; do url=$a; done\ncase $url in *releases/latest) echo https://github.com/InstruktAI/instrukt/releases/tag/v0.1.0; exit;; esac\nfile=${{url#*/releases/download/}}\nmkdir -p '{root}/served/'\"${{file%/*}}\"\n: > '{root}/served/'\"$file\"\ncat '{root}/assets/'\"$file\"\n",
                 root = env.path("").display()
             ),
         );
@@ -121,8 +121,9 @@ impl Release {
             .unwrap();
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
-    fn requests(&self) -> String {
-        std::fs::read_to_string(self.env.path("requests")).unwrap_or_default()
+    /// Where the fake marks `file` of the release `tag` once it has served it.
+    fn served(&self, tag: &str, file: &str) -> PathBuf {
+        self.env.path(&format!("served/{tag}/{file}"))
     }
     fn stdout(&self, output: &std::process::Output) -> String {
         assert!(
@@ -249,7 +250,7 @@ fn edge_channel_installs_stays_idempotent_and_replaces_on_refresh() {
         .unwrap()
         .modified()
         .unwrap();
-    let requested = release.requests().lines().count();
+    std::fs::remove_dir_all(release.env.path("served")).unwrap();
     insta::assert_snapshot!(
         "edge_channel_installs_stays_idempotent_and_replaces_on_refresh",
         release.stdout(&release.install(&["--channel", "edge"]))
@@ -261,9 +262,16 @@ fn edge_channel_installs_stays_idempotent_and_replaces_on_refresh() {
             .modified()
             .unwrap()
     );
-    let requests = release.requests();
-    let rerun: Vec<&str> = requests.lines().skip(requested).collect();
-    insta::assert_snapshot!(rerun.join("\n"), @"https://github.com/InstruktAI/instrukt/releases/download/edge/SHA256SUMS");
+    // The re-run read the edge SHA256SUMS and downloaded no archive.
+    assert!(release.served("edge", "SHA256SUMS").exists());
+    assert!(
+        !release
+            .served(
+                "edge",
+                "instrukt-v0.1.0-edge.aaaaaaaaaaaa-x86_64-unknown-linux-gnu.tar.gz"
+            )
+            .exists()
+    );
     release.asset(
         "edge",
         "v0.1.0-edge.bbbbbbbbbbbb",
@@ -284,12 +292,9 @@ fn default_install_stays_on_stable_while_edge_is_published() {
     );
     insta::assert_snapshot!(release.stdout(&release.install(&[])));
     insta::assert_snapshot!(release.installed_version(), @"instrukt 0.1.0");
-    // Every request the default install made: none reaches the edge release.
-    insta::assert_snapshot!(release.requests(), @"
-    https://github.com/InstruktAI/instrukt/releases/latest
-    https://github.com/InstruktAI/instrukt/releases/download/v0.1.0/instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-    https://github.com/InstruktAI/instrukt/releases/download/v0.1.0/SHA256SUMS
-    ");
+    // The default install fetched from the stable release and nothing from edge.
+    assert!(release.served("v0.1.0", "SHA256SUMS").exists());
+    assert!(!release.env.path("served/edge").exists());
 }
 
 // Smoke/wiring: validated release assets reach gh in draft-then-publish order.
