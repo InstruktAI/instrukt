@@ -1291,15 +1291,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
-name = "float-cmp"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b09cf3155332e944990140d967ff5eceb70df778b34f77d8075db46e4704e6d8"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "fluent"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2032,7 +2023,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -2067,7 +2057,6 @@ dependencies = [
  "jsonwebtoken 9.3.1",
  "nix",
  "pem",
- "predicates",
  "redis",
  "reqwest",
  "ring",
@@ -2157,7 +2146,6 @@ dependencies = [
  "instrukt-connector",
  "jiff 0.2.39",
  "proptest",
- "regex",
  "regress",
  "rusqlite",
  "rustix",
@@ -2197,7 +2185,6 @@ version = "0.1.0"
 dependencies = [
  "age",
  "anyhow",
- "aws-credential-types",
  "aws-sdk-s3",
  "aws-smithy-http-client",
  "base64 0.23.1",
@@ -2217,7 +2204,6 @@ dependencies = [
  "oauth2",
  "octocrab",
  "percent-encoding",
- "proptest",
  "redis",
  "reqwest",
  "ring",
@@ -2235,7 +2221,6 @@ dependencies = [
  "tiny_http",
  "tokio",
  "tracing",
- "tungstenite 0.28.0",
  "url",
  "zeroize",
  "zstd",
@@ -2270,7 +2255,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 2.0.21",
  "tracing",
  "tungstenite 0.28.0",
  "url",
@@ -2280,17 +2264,14 @@ dependencies = [
 name = "instrukt-screening"
 version = "0.1.0"
 dependencies = [
- "http",
  "instrukt-core",
  "instrukt-outside",
  "jiff 0.2.39",
- "reqwest",
  "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tiny_http",
- "tokio",
  "tracing",
  "url",
 ]
@@ -2301,14 +2282,12 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "http",
- "indexmap",
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",
  "instrukt-runtime",
  "jiff 0.2.39",
  "octocrab",
- "proptest",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -2713,12 +2692,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "normalize-line-endings"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61807f77802ff30975e01f4f071c8ba10c022052f98b3294119f3e615d13e5be"
-
-[[package]]
 name = "notify"
 version = "8.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3010,10 +2983,7 @@ checksum = "ada8f2932f28a27ee7b70dd6c1c39ea0675c55a36879ab92f3a715eaa1e63cfe"
 dependencies = [
  "anstyle",
  "difflib",
- "float-cmp",
- "normalize-line-endings",
  "predicates-core",
- "regex",
 ]
 
 [[package]]
