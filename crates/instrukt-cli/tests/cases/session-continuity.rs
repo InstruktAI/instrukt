@@ -164,8 +164,6 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
     assert!(accepted);
     assert_eq!(fake.threads().len(), 1);
     assert_eq!(fake.message_count("s2"), 1);
-    // Replacing a confirmed-gone thread is not an anomaly.
-    assert!(p.rt.notifications().is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1

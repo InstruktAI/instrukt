@@ -113,7 +113,7 @@
       "UC-HI1": 14
     },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
-      "UC-IF19": 10,
+      "UC-IF19": 13,
       "UC-IF22": 3,
       "UC-IF23": 2,
       "UC-IF24": 2,
@@ -121,13 +121,14 @@
       "UC-IF28": 3,
       "UC-IF30": 2,
       "UC-IF31": 4,
-      "UC-IF32": 5
+      "UC-IF32": 5,
+      "UC-IF8": 3
     },
     "project/instrukt/spec/feature/runner/module-installation": {
       "UC-MI1": 3,
       "UC-MI11": 3,
       "UC-MI12": 3,
-      "UC-MI2": 12,
+      "UC-MI2": 13,
       "UC-MI3": 8,
       "UC-MI5": 8,
       "UC-MI6": 2,
@@ -159,7 +160,7 @@
       "UC-SS17": 7,
       "UC-SS18": 2,
       "UC-SS20": 2,
-      "UC-SS3": 18
+      "UC-SS3": 19
     },
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
@@ -176,7 +177,7 @@
       "UC-SR1": 7
     },
     "project/instrukt/spec/feature/specs/use-case-coverage": {
-      "UC-SC1": 9,
+      "UC-SC1": 10,
       "UC-SC2": 2
     },
     "project/instrukt/spec/feature/work/approvals": {
@@ -191,7 +192,7 @@
       "UC-ER1": 3
     },
     "project/instrukt/spec/feature/work/github-apps": {
-      "UC-GA1": 6
+      "UC-GA1": 7
     },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,

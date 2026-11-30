@@ -367,6 +367,41 @@ fn a_citation_no_test_function_follows_is_an_orphan_not_coverage() {
 }
 
 // spec: project/instrukt/spec/feature/specs/use-case-coverage UC-SC1
+#[cfg(unix)]
+#[test]
+fn tracked_symlinks_resolving_outside_the_repository_are_not_its_tests() {
+    use std::os::unix::fs::symlink;
+
+    let env = TestEnv::new();
+    let repo = project(&env);
+    let outside = env.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("thing.rs"), rust_tests(&[(SPEC_ID, "UC-TH1")])).unwrap();
+    std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+    symlink(
+        outside.join("thing.rs"),
+        repo.path().join("tests/linked.rs"),
+    )
+    .unwrap();
+    symlink(&outside, repo.path().join("tests/linked_dir")).unwrap();
+    repo.commit("track links that leave the repository");
+    insta::assert_snapshot!(coverage(&env, &repo, &[]), @r"
+    exit: 0
+    spec files with scenarios: 1
+    scenarios: 3
+    bindable use cases: 3
+    anonymous scenarios: 0
+    bound: 0
+    unbound: 3
+    multi-bound: 0
+    orphans: 0
+    unbound: project/demo/spec/feature/things/thing UC-TH1
+    unbound: project/demo/spec/feature/things/thing UC-TH2
+    unbound: project/demo/spec/feature/things/thing UC-TH3
+    ");
+}
+
+// spec: project/instrukt/spec/feature/specs/use-case-coverage UC-SC1
 #[test]
 fn a_use_case_id_with_letters_and_hyphens_after_its_number_is_bindable() {
     let env = TestEnv::new();
