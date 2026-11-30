@@ -204,10 +204,9 @@ requires an authenticated administrator speaking in a direct message:
   secret, member credential, declared client, or identity endpoint is refused
   naming the local operator door — secret-bearing settings are managed only by
   the local operator outside any session, while company admins connect services
-  via host `sign_in.client_ref`, dynamic registration, or `sign_in.mode:
-  issuer`. Any other verb, `--global`, project-layer edit, or key outside
-  `mcp` (such as `connectors`, `members`, `profiles`, `webhooks`, or `issuer`)
-  is refused.
+  via host `sign_in.client_ref` or dynamic registration. Any other verb,
+  `--global`, project-layer edit, or key outside `mcp` (such as `connectors`,
+  `members`, `profiles`, or `webhooks`) is refused.
 - Company-agent sessions never read or write any secrets file through
   `instrukt secrets` or `instrukt config`.
 - The local operator outside any session retains full access to every layer

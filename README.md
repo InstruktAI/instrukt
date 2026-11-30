@@ -265,7 +265,6 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 
 - **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy and session scope (`conversation` or shared `company`), and every role communicates over a unified explicit frontstage (`instrukt company reply`, plus optional curated active-turn progress via `instrukt company status`), so raw turn output and internal reasoning never leak into customer or team channels.
 - **Connect new tools by asking.** A workspace admin can DM the assistant *"connect our CRM"*. The agent probes the MCP endpoint live with `instrukt mcp discover <url>`, reads its OAuth/OIDC metadata, and wires it into the company's config — restricted strictly to admins, in direct messages, for that company alone.
-- **Sign-in without running Keycloak.** `instrukt mcp issuer init --company acme` gives the company a lightweight built-in OIDC issuer. Register its discovery URL once with a service supporting enterprise-managed authorization and team members sign in seamlessly without a separate identity server.
 - **Full visibility for admins.** Every company conversation and standing agent is a real T3 thread you can inspect, guide, or jump into directly.
 
 ---

@@ -31,7 +31,7 @@ an optional short progress update while working on an active addressed turn,
 `general/procedure/company-onboarding/service-connection` during an admin
 direct message), `instrukt docs render` (including `--check`) to validate and
 render company knowledge changes in your authoring worktree, `instrukt mcp`
-(including `discover`, `check-ingress`, `clients`, and `issuer show` during an
+(including `discover`, `check-ingress`, and `clients` during an
 admin direct message), `instrukt config schema|get|patch|validate --company
 <own>` strictly for `mcp` during an admin direct message, `git` to author and
 push a change to documents under `docs/` in a separate worktree of the company
