@@ -127,14 +127,14 @@ and stamps; workflow owns authorization and derived workflow state.
   company's standing integrator is woken to integrate that exact head.
 
 **Computer fleet**
-: The computers that share one cluster Redis, each named by its instrukt
+: The computers that share one cluster NATS endpoint, each named by its instrukt
   computer identity. The identity belongs to an instrukt home, so two homes on
   one machine are two computers of the computer fleet. It is not a project's
   fleet, its active todos and the sessions working them, which fleet attention
   concerns (`project/instrukt/spec/feature/runner/fleet-attention`).
 
 **Fleet membership record**
-: The computer fleet's one record of its members in cluster Redis: per member,
+: The computer fleet's one record of its members on the cluster NATS endpoint: per member,
   its computer identity and when it was last seen.
 
 **Fleet member**
@@ -143,7 +143,7 @@ and stamps; workflow owns authorization and derived workflow state.
   member while it is offline.
 
 **Fleet query**
-: The runner's bounded request/reply over cluster Redis between computers of
+: The runner's bounded request/reply over the cluster NATS endpoint between computers of
   the computer fleet: one request to each computer asked, all answers awaited
   together under one deadline, and for every computer asked either its answer
   or why there is none.
@@ -553,20 +553,23 @@ demand (`project/instrukt/spec/feature/runner/module-installation`).
 ### Fleet query and membership
 
 The fleet query carries a request of one query kind to each computer a consumer
-asks, over the cluster connection configured on the asking computer, and waits
-for all their answers together. A consumer asks with a deadline of at most 120
-seconds; the wait ends when every computer asked has answered or the deadline
-passes, whichever comes first. For the evaluation kind, the connection that
-carries the wait does not time out before the deadline, whatever the cluster
-connection's own timeout. Each kind travels on its own per-computer queue, so
+asks, over the cluster NATS endpoint configured on the asking computer
+(`project/instrukt/spec/feature/runner/module-installation`, Local NATS
+server), and waits for all their answers together. A consumer asks with a
+deadline of at most 120 seconds; the wait ends when every computer asked has
+answered or the deadline passes, whichever comes first, and no timeout of the
+connection ends it sooner. Each kind travels on its own per-computer queue, so
 a computer meets only the requests of the kinds it answers, and a build that
-does not know a kind never takes one of its requests. A request lives 120
-seconds; a computer that finds it expired leaves it unanswered. Each request
-names a reply place of its own, random and of the kind's form, and a computer
-answers only to such a place; a request it cannot read, of a form it does not
-know or naming another place is left unanswered and logged on that computer.
-Cluster Redis holds requests and answers for their lifetime and keeps nothing
-of a kind's data beyond it.
+does not know a kind never takes one of its requests. A request waits on the
+cluster endpoint until its computer takes it, also when that computer is not
+running when it is sent, and lives 120 seconds; a computer that finds it
+expired leaves it unanswered. Each request names a reply place of its own,
+random and of the kind's form, and a computer answers only to such a place; a
+request it cannot read, of a form it does not know or naming another place is
+left unanswered and logged on that computer. The cluster endpoint holds a
+request until it is taken or its lifetime ends and never stores an answer: an
+answer reaches only a consumer waiting at its reply place. Nothing of a kind's
+data is kept beyond that.
 
 A query that cannot start tells its consumer so, for the whole query and
 before any computer is asked: no cluster connection is configured on the
@@ -599,7 +602,7 @@ answer:
   it through the evaluation-answer interface and returns it as work gave it.
   Answering writes no report.
 
-Every runner invocation on a computer with a cluster connection configured
+Every runner invocation on a computer with a cluster NATS endpoint configured
 keeps that computer's entry on the fleet membership record: `instrukt tick`
 on each invocation that is not refused for a running `instrukt run`, and
 `instrukt run` when its evaluation responder starts and at least once a minute
@@ -629,25 +632,26 @@ readers take no lock. It is current state the runner owns for this home, and
 losing it costs nothing: the next attempt records the failure again.
 
 
-The evaluation kind's uses of the cluster store — `instrukt run`'s evaluation
+The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
 responder, `instrukt tick`'s fleet step, membership writes and the evaluation
 report's asking — write nothing into the state database: the transport they
 use keeps no reachability record, and whether the store can be reached
-shows in `state/computer-fleet.json` instead. The one exception is an answer read from a
+shows in their failure files instead: `state/computer-fleet.json`, and the
+history responder's under the runner's workers. The one exception is an answer read from a
 state database older than this build's schema, which first brings it to the
 current schema once under the writer lock, as every read of an older database
 does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
 never wait on, or hold, the writer lock that work commands wait on
-(`sdlc/policy/state-storage`, Write isolation). Background event transport,
-inbound webhook relay and the history-search responder keep each logical Redis's
+(`sdlc/policy/state-storage`, Write isolation). Background event transport
+and inbound webhook relay keep each logical Redis's
 one reachability record in `state/redis-reachability.db`, outside the state
 database and its writer lock, logging loss and return once per transition
 (`project/instrukt/spec/feature/runner/event-transport`); interactive paths
 (`instrukt history search`, `instrukt mcp`, `instrukt install`, `instrukt eval`
 and synchronous OAuth/OIDC callbacks) record no reachability so they never
 contend on `state/redis-reachability.lock`.
-Whether the cluster user permits the fleet query is checked where the
-connection enters, at installation
+Whether the cluster endpoint serves the fleet query for this computer's key
+is checked where the connection enters, at installation
 (`project/instrukt/spec/feature/runner/module-installation`).
 
 
@@ -658,11 +662,11 @@ The fleet membership record is durable state (`sdlc/policy/state-storage`):
 | Nature | Authoritative: the only record of which computers have been fleet members and when each was last seen. |
 | Owner | The runner; each computer's runner writes its own entry and no other. |
 | Loss cost | A member running `instrukt run` writes its entry again within a minute; a member that only ticks writes it again at its next tick, whenever its scheduling runs it. A member that is not running is missing from reports covering the whole computer fleet until it runs again. No evaluation data, stated intent or external effect is lost. |
-| Medium | One hash in cluster Redis, the only store the computer fleet shares, one field per member; each write sets one field in one command. |
-| Write isolation | Writers set separate fields and wait on no one; the record shares the cluster store with requests and answers but no key. |
+| Medium | One key-value bucket on the cluster NATS endpoint, the only store the computer fleet shares, one key per member and only its latest value kept; each write sets one key in one operation. |
+| Write isolation | Writers set separate keys and wait on no one; the record shares the cluster endpoint with requests but no subject. |
 | Scope | The cluster. |
-| Durability | As the cluster store persists its data: instrukt's own Redis persists it, an operator-supplied one as its operator configures. |
-| Bound and retirement | One entry of a few dozen bytes per computer identity that ever ran a runner with a cluster connection; a re-created identity adds an entry. Entries are not retired. |
+| Durability | As the cluster NATS server persists its JetStream store on disk. |
+| Bound and retirement | One entry of a few dozen bytes per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
 
 ### Home backup and guarded restore
 

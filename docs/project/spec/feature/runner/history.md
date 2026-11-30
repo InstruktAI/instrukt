@@ -130,18 +130,20 @@ the runner works from its admitted configuration).
 History extraction remains independently keyed by source identity and keeps its
 retained archives; company conversations do not consume `ColdTextSource`.
 
-Local extraction, lookup and search require no Redis. Installation
-counts enabled history independently as demand for cluster Redis for merged
-search, without local event consumers, minute wake-up or receiver demand.
-History never requires `modules.events`.
+Local extraction, lookup and search require no Redis or NATS. Installation
+counts enabled history independently as demand for cluster Redis
+(`project/instrukt/spec/feature/runner/module-installation`), without local
+event consumers, minute wake-up or receiver demand. History never requires
+`modules.events`.
 
 Merged search is the history kind of the runner's fleet query
 (`project/instrukt/spec/domain/runner`): it reuses the existing configured
-cluster transport and explicitly named instrukt computer identities, and
+cluster NATS endpoint and explicitly named instrukt computer identities, and
 never consults the fleet membership record. A remote answer requires a
 running, history-enabled participant. The computer hosting a history store
-remains distinct from original source-computer provenance. Redis transports
-bounded queries and answers and holds no central durable archive.
+remains distinct from original source-computer provenance. The cluster
+endpoint carries bounded queries and answers and holds no central durable
+archive.
 
 Failed catch-up and unavailable participants remain explicit in the result.
 Successful retained matches still return, with unsuccessful completion status

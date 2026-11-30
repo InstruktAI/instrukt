@@ -153,8 +153,8 @@ fn runner_database_notifications_keep_history_current_without_a_search_or_tick()
     let source = fixture::T3Store::new(&env);
     let found = search(&env, "jewels");
     let source_id = found["matches"][0]["source"].as_str().unwrap();
-    let redis = common::redis::RedisServer::new(&env);
-    fixture::configure_cluster(&env, &redis.url);
+    let cluster = common::nats::NatsServer::new();
+    fixture::configure_cluster(&env, &cluster);
     source.message(
         "child",
         "startup-marker",
@@ -192,9 +192,9 @@ fn runner_database_notifications_keep_history_current_without_a_search_or_tick()
 #[test]
 fn history_follows_a_t3_database_that_appears_while_the_runner_is_running() {
     let env = TestEnv::new();
-    let redis = common::redis::RedisServer::new(&env);
+    let cluster = common::nats::NatsServer::new();
     fixture::computer(&env, "aaaaaaaaaaaaaaaa");
-    fixture::configure_cluster(&env, &redis.url);
+    fixture::configure_cluster(&env, &cluster);
     // The runner starts on a computer where T3's database does not exist.
     let mut runner = fixture::runner(&env);
     let pid = runner.running();
@@ -355,15 +355,15 @@ fn merged_search_identifies_each_computer_and_reports_an_unreachable_one() {
     let remote = TestEnv::new();
     let _local_source = fixture::T3Store::new(&local);
     let _remote_source = fixture::T3Store::new(&remote);
-    let redis = common::redis::RedisServer::new(&local);
-    fixture::configure_cluster(&local, &redis.url);
-    fixture::configure_cluster(&remote, &redis.url);
+    let cluster = common::nats::NatsServer::new();
+    fixture::configure_cluster(&local, &cluster);
+    fixture::configure_cluster(&remote, &cluster);
     fixture::computer(&remote, "bbbbbbbbbbbbbbbb");
     let worker = fixture::runner(&remote);
     // Ensure local's state database already exists at current schema (just as
     // remote's does after runner startup) so history's one-time state-db
-    // creation is not what runs here; merged search and Redis reachability
-    // recording must then succeed on both computers with the writer lock held.
+    // creation is not what runs here; merged search must then succeed on both
+    // computers with the writer lock held.
     drop(
         instrukt_core::state_db::StateDb::open(&instrukt_core::home::Home::at_user_home(
             local.home().to_path_buf(),

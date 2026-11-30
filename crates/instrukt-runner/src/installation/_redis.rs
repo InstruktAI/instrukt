@@ -661,28 +661,3 @@ pub(super) fn history(
     );
     Ok(())
 }
-
-/// The computer fleet's query (`project/instrukt/spec/domain/runner`):
-/// this computer's membership entry and the record's read, and the
-/// evaluation kind's request/reply. The cluster store is already reported
-/// by the check that found it, so this adds no resource.
-pub(super) fn fleet(request: &Request<'_>) -> anyhow::Result<()> {
-    cluster_permits(
-        request,
-        &[
-            &["HSET", "instrukt:fleet:members", "check", "{}"],
-            &["HGETALL", "instrukt:fleet:members"],
-            &["RPUSH", "instrukt:eval:requests:check", "check"],
-            &["BLPOP", "instrukt:eval:requests:check", "1"],
-            &["LPOP", "instrukt:eval:requests:check"],
-            &["LLEN", "instrukt:eval:requests:check"],
-            &["EXPIRE", "instrukt:eval:requests:check", "120"],
-            &["RPUSH", "instrukt:eval:reply:check", "check"],
-            &["BLPOP", "instrukt:eval:reply:check", "1"],
-            &["EXPIRE", "instrukt:eval:reply:check", "120"],
-            &["MULTI"],
-            &["EXEC"],
-        ],
-        "Redis ACL denies the fleet query; grant the fleet query's permissions to the cluster Redis user, then run `instrukt install`",
-    )
-}

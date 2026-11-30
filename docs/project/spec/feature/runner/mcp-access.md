@@ -263,11 +263,11 @@ When it is not, the call is refused naming the server and the missing
   is advertised). It writes no configuration or state.
 - **`instrukt mcp check-ingress [--json]`** verifies local-boundary callback
   reachability without inspecting any other computer's configuration: it checks
-  that `ingress.url` is configured locally and cluster Redis is reachable
-  locally, sends one external HTTPS `GET` to
+  that `ingress.url` is configured locally and the cluster NATS endpoint is
+  reachable locally, sends one external HTTPS `GET` to
   `<ingress.url>/hooks/inbound/sign-in/<probe_return_id>?state=<probe_state>&code=probe`
   using a fresh random 256-bit `probe_state`, confirms that the matching
-  `SHA-256(probe_state)` entry arrives in cluster Redis through the real edge
+  `SHA-256(probe_state)` entry arrives on the cluster endpoint through the real edge
   and ingress receiver, and claims and deletes the entry immediately.
 
 #### When a sign-in starts
@@ -350,7 +350,7 @@ checks only the request:
   parameters are ignored. A repeated, missing or undecodable parameter, or a
   request larger than the receiver takes, is answered `400`.
 
-It then writes one entry to cluster Redis, keyed by the SHA-256 digest of the
+It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256 digest of the
 state and carrying the return id, the code or the error code, and `iss` when
 present. The entry is written only when no entry holds that key, and expires
 after ten minutes unclaimed. At most 1,000 sign-in entries exist at once;
@@ -557,7 +557,7 @@ the local operator's.
 | `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
 | `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
 | `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider). Writes nothing. |
-| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster Redis reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
 | `instrukt mcp list-tools <name>` | Returns that server's tool catalog: each tool's name, description and input shape. |
 | `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
 | `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
@@ -727,7 +727,7 @@ Given an operator or admin is connecting a remote MCP server URL
 When they run `instrukt mcp discover <url>`
 Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata and EMA `jwt-bearer`
 When they run `instrukt mcp check-ingress`
-Then instrukt verifies local `ingress.url` and cluster Redis end-to-end through the real external sign-in return path without reading any other computer's configuration
+Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
 ```
 
 ### UC-MA14: Company administrator connects or updates an MCP service in a direct message
@@ -755,10 +755,11 @@ Then instrukt refuses the command naming the direct-message administrator requir
 - A sign-in needs the person to open the link in a browser that reaches the
   authorization server. A server may ask the person to approve every sign-in.
 - A call that waits on a sign-in holds the agent's turn for up to 90 seconds.
-- A sign-in's return reaches the issuing computer only through cluster Redis:
-  a computer that cannot reach it completes no sign-in, and a return arriving
-  while it cannot be reached is lost; the person signs in again. A writer to
-  cluster Redis can disturb returns; cluster Redis is trusted for that.
+- A sign-in's return reaches the issuing computer only through the cluster
+  NATS endpoint: a computer that cannot reach it completes no sign-in, and a
+  return arriving while it cannot be reached is lost; the person signs in
+  again. A writer to the cluster endpoint can disturb returns; the cluster
+  endpoint is trusted for that.
 - Clients are registered beforehand or dynamically. A client identified by a
   metadata document of its own is not supported, nor is an authorization
   server without `S256`, a public client the authorization server registers
