@@ -833,8 +833,8 @@ flowchart LR
 
 Home backup composes four bounded contexts without crossing write-isolation
 units (`project/instrukt/spec/domain/context-map`). Configuration supplies
-admitted global `backup` settings (withholding only home backup when invalid)
-and symlink-confined company-home forward conversion; workspace supplies the
+admitted global `backup` settings (withholding only home backup when
+invalid); workspace supplies the
 durable `~/.instrukt/workspaces/` tree and `state/workspace.lock`
 (`project/instrukt/spec/domain/workspace`); runner executes one-shot CLI
 backup, listing, and guarded restore directly against provider-neutral

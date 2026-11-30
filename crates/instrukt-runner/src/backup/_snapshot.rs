@@ -1,5 +1,5 @@
-//! Snapshot scope collection, owning-root symlink confinement, company
-//! forward-conversion delegation, and pre-staging disk headroom checks
+//! Snapshot scope collection, owning-root symlink confinement, and
+//! pre-staging disk headroom checks
 //! (`project/instrukt/spec/feature/runner/home-backup`, Snapshot scope).
 
 use std::path::{Path, PathBuf};
@@ -122,9 +122,8 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
         )?;
     }
 
-    // Company homes: confine companies/ and each companies/<name> BEFORE invoking
-    // configuration's forward conversion, then collect company.yaml, secrets.env,
-    // and .instrukt/ (excluding .instrukt/schemas/).
+    // Company homes: confine companies/ and each companies/<name>, then collect
+    // company.yaml, secrets.env, and .instrukt/ (excluding .instrukt/schemas/).
     let companies_rel = Path::new("companies");
     if exists_confined_dir(&resolved_home, companies_rel)? {
         let companies_dir = confine_path(&resolved_home, companies_rel)?;
