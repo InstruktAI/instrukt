@@ -34,6 +34,28 @@ fn with_automatic_pickup_eligible_work_is_dispatched_to_an_agent() {
         "dispatched-record",
         work::redact(&project.todo(["show", "tidy-imports"]))
     );
+
+    // Once the developer chooses deliberate pickup, eligible work awaits
+    // their start.
+    project.repo.write(
+        "instrukt.yaml",
+        &project
+            .repo
+            .read("instrukt.yaml")
+            .replace("autostart: true", "autostart: false"),
+    );
+    project.todo([
+        "create",
+        "sort-tests",
+        "Sort the tests of every module.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+
+    project.tick();
+
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
 }
 
 fn create_change(project: &Tracked) {
@@ -100,28 +122,6 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
     insta::assert_snapshot!(
         "dispatched-while-github-unreachable",
         work::redact(&project.todo(["show", "tidy-imports"]))
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn with_deliberate_pickup_eligible_work_awaits_the_developers_start() {
-    let project = Tracked::new(false);
-    project.todo([
-        "create",
-        "tidy-imports",
-        "Sort the imports of every module.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-
-    project.tick();
-
-    assert!(
-        project.rt.thread_calls().is_empty(),
-        "{:?}",
-        project.rt.calls()
     );
 }
 

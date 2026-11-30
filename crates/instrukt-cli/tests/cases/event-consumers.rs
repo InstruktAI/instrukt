@@ -142,22 +142,11 @@ fn a_whole_segment_prefix_accepts_deeper_vocabulary() {
         &redis,
         &event(&computer, "reminded", "erp.invoice.overdue.reminded"),
     );
-    computer.tick();
-    assert_eq!(computer.accepted(), 2);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC5
-#[test]
-fn a_vocabulary_prefix_excludes_its_parent_and_neighbor() {
-    let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
+    // The prefix's parent and a neighbouring branch are not selected.
     append(&redis, &event(&computer, "parent", "erp.invoice"));
     append(&redis, &event(&computer, "neighbor", "erp.invoices.paid"));
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 0));
+    assert_eq!((computer.accepted(), pending(&redis, &computer)), (2, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC7

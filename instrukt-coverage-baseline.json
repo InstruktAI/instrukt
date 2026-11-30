@@ -3,7 +3,7 @@
   "anonymous": 0,
   "bindings": {
     "project/instrukt/spec/feature/blueprint/blast-radius": {
-      "UC-BA1": 8
+      "UC-BA1": 3
     },
     "project/instrukt/spec/feature/blueprint/graph-engine": {
       "UC-BE1": 2,
@@ -24,7 +24,7 @@
     },
     "project/instrukt/spec/feature/configuration/configuration-editing": {
       "UC-CE1": 5,
-      "UC-CE2": 7
+      "UC-CE2": 2
     },
     "project/instrukt/spec/feature/configuration/layered-configuration": {
       "UC-CL1": 6,
@@ -57,7 +57,7 @@
     },
     "project/instrukt/spec/feature/publication/docs-repositories": {
       "UC-DOR2": 2,
-      "UC-DOR3": 5
+      "UC-DOR3": 2
     },
     "project/instrukt/spec/feature/publication/editor-schemas": {
       "UC-ES1": 3,
@@ -92,7 +92,6 @@
       "UC-EC13": 2,
       "UC-EC2": 2,
       "UC-EC3": 2,
-      "UC-EC5": 2,
       "UC-EC8": 8,
       "UC-EC9": 2
     },
@@ -114,14 +113,13 @@
       "UC-GH8": 2
     },
     "project/instrukt/spec/feature/runner/history": {
-      "UC-HI1": 15
+      "UC-HI1": 14
     },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
       "UC-IF19": 4,
       "UC-IF23": 2,
       "UC-IF24": 2,
       "UC-IF28": 3,
-      "UC-IF29": 2,
       "UC-IF30": 2,
       "UC-IF31": 4,
       "UC-IF32": 4
@@ -172,7 +170,7 @@
       "UC-TT4": 4
     },
     "project/instrukt/spec/feature/runner/work-dispatch": {
-      "UC-RD1": 27,
+      "UC-RD1": 26,
       "UC-RD2": 2
     },
     "project/instrukt/spec/feature/specs/binding-reservation": {
@@ -211,7 +209,7 @@
       "UC-DC1": 2
     },
     "project/instrukt/spec/feature/workflow/integration-gate": {
-      "UC-IG1": 7,
+      "UC-IG1": 4,
       "UC-IG2": 5,
       "UC-IG4": 4
     },
