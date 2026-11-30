@@ -1,7 +1,9 @@
-//! The local NATS server's settings (`nats`, global only): its declaration
-//! demands the server, and installation writes its address, key reference and
-//! domain (`project/instrukt/spec/feature/runner/module-installation`, Local
-//! NATS server). The key's seed is resolved only for a connection.
+//! The messaging endpoints' settings (`nats`, global only): its declaration
+//! demands the local NATS server, installation writes that server's address
+//! and this computer's key reference, and an optional cluster address names
+//! the server several computers share
+//! (`project/instrukt/spec/feature/runner/module-installation`, Local NATS
+//! server). The key's seed is resolved only for a connection.
 
 use serde_yaml_ng::Value;
 
@@ -23,30 +25,47 @@ pub fn nats_loopback_port(url: &str) -> Option<u16> {
         .filter(|port| *port != 0)
 }
 
+/// Whether `url` is a NATS address with a host and a port: what a cluster
+/// endpoint is named by.
+pub fn is_nats_address(url: &str) -> bool {
+    url.strip_prefix("nats://")
+        .and_then(|address| address.rsplit_once(':'))
+        .is_some_and(|(host, port)| {
+            !host.is_empty()
+                && !host.contains(['/', '@', ':'])
+                && port.parse::<u16>().is_ok_and(|port| port != 0)
+        })
+}
+
 /// What the global layer declares under `nats`, unresolved: a key left out
 /// is one installation has not written yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NatsDeclaration {
-    pub url: Option<String>,
-    /// The `${NAME}` reference to the key's seed in `secrets.env`.
+    /// The local server's address, `nats.local.url`.
+    pub local_url: Option<String>,
+    /// The `${NAME}` reference to this computer's key seed in `secrets.env`.
     pub seed: Option<String>,
-    pub domain: Option<String>,
+    /// The cluster endpoint's address, `nats.cluster.url`.
+    pub cluster_url: Option<String>,
 }
 
 /// The settings a client connects with, the seed resolved. Debug output
 /// leaves the seed out.
 #[derive(Clone)]
 pub struct NatsSettings {
-    pub url: String,
+    /// The local endpoint: this computer's server.
+    pub local: String,
+    /// The cluster endpoint, `None` when only the local one is configured.
+    pub cluster: Option<String>,
+    /// This computer's key seed, presented to both endpoints.
     pub seed: String,
-    pub domain: String,
 }
 
 impl std::fmt::Debug for NatsSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NatsSettings")
-            .field("url", &self.url)
-            .field("domain", &self.domain)
+            .field("local", &self.local)
+            .field("cluster", &self.cluster)
             .finish_non_exhaustive()
     }
 }
@@ -63,21 +82,30 @@ impl Configuration {
         if !raw.is_mapping() {
             return Err(invalid("", "expected a mapping"));
         }
-        let text = |key: &str| -> Result<Option<String>, ConfigError> {
-            match raw.get(key) {
+        let text = |value: Option<&Value>, key: &str| -> Result<Option<String>, ConfigError> {
+            match value {
                 None | Some(Value::Null) => Ok(None),
                 Some(Value::String(text)) => Ok(Some(text.clone())),
                 Some(_) => Err(invalid(key, "expected a string")),
             }
         };
+        let url = |scope: &str| -> Result<Option<String>, ConfigError> {
+            match raw.get(scope) {
+                None | Some(Value::Null) => Ok(None),
+                Some(endpoint) if endpoint.is_mapping() => {
+                    text(endpoint.get("url"), &format!("{scope}.url"))
+                }
+                Some(_) => Err(invalid(scope, "expected a mapping")),
+            }
+        };
         Ok(Some(NatsDeclaration {
-            url: text("url")?,
-            seed: text("seed")?,
-            domain: text("domain")?,
+            local_url: url("local")?,
+            seed: text(raw.get("seed"), "seed")?,
+            cluster_url: url("cluster")?,
         }))
     }
 
-    /// The settings a client connects to the local NATS server with, the
+    /// The settings a client connects to the messaging endpoints with, the
     /// seed resolved from `secrets.env`; refused while installation has not
     /// written them.
     pub fn nats(&self) -> Result<NatsSettings, ConfigError> {
@@ -85,13 +113,23 @@ impl Configuration {
             .nats_declaration()?
             .ok_or_else(|| invalid("", "not declared; declare `nats` in the global layer"))?;
         let unwritten = |key: &str| invalid(key, "not written yet; run `instrukt install`");
-        let url = declared.url.ok_or_else(|| unwritten("url"))?;
-        if nats_loopback_port(&url).is_none() {
-            return Err(invalid("url", "expected nats://127.0.0.1:<port>"));
+        let local = declared.local_url.ok_or_else(|| unwritten("local.url"))?;
+        if nats_loopback_port(&local).is_none() {
+            return Err(invalid("local.url", "expected nats://127.0.0.1:<port>"));
+        }
+        if declared
+            .cluster_url
+            .as_deref()
+            .is_some_and(|url| !is_nats_address(url))
+        {
+            return Err(invalid("cluster.url", "expected nats://<host>:<port>"));
         }
         let seed = self.secret(&declared.seed.ok_or_else(|| unwritten("seed"))?)?;
-        let domain = declared.domain.ok_or_else(|| unwritten("domain"))?;
-        Ok(NatsSettings { url, seed, domain })
+        Ok(NatsSettings {
+            local,
+            cluster: declared.cluster_url,
+            seed,
+        })
     }
 }
 

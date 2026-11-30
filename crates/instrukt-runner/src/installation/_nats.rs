@@ -60,8 +60,8 @@ fn ensure(
         write_settings(request, &declared)?;
     }
     let settings = Configuration::load_global(request.home)?.nats()?;
-    let port = config::nats_loopback_port(&settings.url)
-        .ok_or_else(|| anyhow::anyhow!("`nats.url` must be nats://127.0.0.1:<port>"))?;
+    let port = config::nats_loopback_port(&settings.local)
+        .ok_or_else(|| anyhow::anyhow!("`nats.local.url` must be nats://127.0.0.1:<port>"))?;
     let public = nkeys::KeyPair::from_seed(&settings.seed)?.public_key();
     let dir = request.home.state_dir().join("nats");
     let conf = dir.join("nats.conf");
@@ -70,17 +70,16 @@ fn ensure(
         instrukt_core::fsx::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
     let mut definition = _services::nats(request, &server, &conf);
-    definition.kept.insert(
-        conf,
-        render(port, &settings.domain, &dir.join("js"), &public),
-    );
+    definition
+        .kept
+        .insert(conf, render(port, &dir.join("js"), &public));
     _services::reconcile(request, &definition, true, true, &[], report)?;
     // A server just started or restarted is given until START_WAIT to
     // answer; inspection asks once.
     let started = std::time::Instant::now();
     loop {
         let answered = instrukt_outside::runtime::block_on(async {
-            NatsClient::connect(&settings).await?.health().await
+            NatsClient::connect_local(&settings).await?.health().await
         })?;
         match answered {
             Ok(()) => return Ok(()),
@@ -92,8 +91,8 @@ fn ensure(
     }
 }
 
-/// Writes the settings installation has not written yet, once: a free
-/// loopback port, the key's seed reference and this computer's domain. A
+/// Writes the settings installation has not written yet, once: the local
+/// server's address on a free loopback port and the key's seed reference. A
 /// missing seed behind the default reference is generated; an existing one
 /// is reused.
 fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::Result<()> {
@@ -111,19 +110,17 @@ fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::
         )?;
     }
     let mut missing = Mapping::new();
-    if declared.url.is_none() {
+    if declared.local_url.is_none() {
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
             .local_addr()?
             .port();
         let url = format!("{}{port}", config::NATS_LOOPBACK_PREFIX);
-        missing.insert("url".into(), url.into());
+        let mut local = Mapping::new();
+        local.insert("url".into(), url.into());
+        missing.insert("local".into(), Value::Mapping(local));
     }
     if declared.seed.is_none() {
         missing.insert("seed".into(), default_seed.into());
-    }
-    if declared.domain.is_none() {
-        let machine = instrukt_core::machine::machine_id(request.home)?;
-        missing.insert("domain".into(), machine.as_str().into());
     }
     if missing.is_empty() {
         return Ok(());
@@ -140,15 +137,14 @@ fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::
 }
 
 /// The server's configuration: the client listener on the loopback address
-/// only, JetStream on in one local domain with a capped store, and access
-/// for the one public key.
-fn render(port: u16, domain: &str, store: &Path, public: &str) -> String {
+/// only, JetStream on with a capped store, and access for the one public key.
+fn render(port: u16, store: &Path, public: &str) -> String {
     let store = store
         .display()
         .to_string()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     format!(
-        "listen: \"127.0.0.1:{port}\"\njetstream {{\n  store_dir: \"{store}\"\n  domain: \"{domain}\"\n  max_file_store: {MAX_FILE_STORE}\n  max_memory_store: {MAX_MEMORY_STORE}\n}}\nauthorization {{\n  users: [\n    {{ nkey: \"{public}\" }}\n  ]\n}}\n"
+        "listen: \"127.0.0.1:{port}\"\njetstream {{\n  store_dir: \"{store}\"\n  max_file_store: {MAX_FILE_STORE}\n  max_memory_store: {MAX_MEMORY_STORE}\n}}\nauthorization {{\n  users: [\n    {{ nkey: \"{public}\" }}\n  ]\n}}\n"
     )
 }
