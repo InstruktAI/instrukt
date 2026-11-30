@@ -159,32 +159,26 @@ adapter; an actor as JSON text, one of
   sequence of migrations and owns every one of them.
 - Opening an absent or empty database (`user_version == 0`) for writing
   initializes it at the current schema version under the writer lock.
-- Opening an existing database whose schema version is older than this build's
-  (`0 < found < known`) is refused on both reading and writing paths without
-  running DDL or mutating the database; the refusal names both versions and
-  directs the operator to `instrukt install`.
-- Reading (`StateRead::open`) is strictly read-only (`PRAGMA query_only = true`):
-  it never takes `writer.lock`, never executes DDL on disk or in memory, and
-  never escalates to `StateDb::open`.
-- `instrukt install` is the sole explicit live-home migration boundary
-  (`project/instrukt/spec/feature/runner/module-installation`): it writes an
-  owner-only pre-migration backup snapshot (using SQLite's online backup API
-  verified with `PRAGMA quick_check`) before applying each pending migration in
-  its own transaction under the store's lock and updating `user_version` in
-  that same transaction. Guarded live-home restore (`instrukt backup restore`)
-  likewise runs the explicit migration path for restored older databases.
+- An existing database at an older schema version is refused for reading and
+  writing alike, before a writer waits for the writer lock; nothing in it or
+  beside it changes, and the refusal names both versions and directs to
+  `instrukt install`. Readers take no lock, permit queries only and never
+  migrate, on disk or in memory.
+- Migrating an existing older database belongs to the upgrade boundary alone:
+  `instrukt install`, and `instrukt backup restore` into the live home
+  (`project/instrukt/spec/feature/runner/module-installation`, which owns the
+  backup taken first). Each pending migration runs in its own transaction
+  under the writer lock and sets `user_version` in that same transaction.
 - A database whose version is newer than the running instrukt knows is
   refused for reading and writing; the refusal names both versions and prints
   the command that installs the current instrukt.
-- Diagnostic inspection commands (`instrukt status`, `instrukt events status`,
-  and `instrukt install --check`) report an older or newer database as a
-  finding naming `instrukt install` (for older) or the installer command (for
-  newer) while still reporting independently readable sections. Neither
-  `instrukt status`, `instrukt events status`, nor `instrukt install --check`
-  takes the writer lock or changes the database, WAL or shared-memory files.
+- `instrukt status`, `instrukt events status` and `instrukt install --check`
+  report an older database with the `instrukt install` door, and a newer one
+  with the installer command, while still reporting the sections other stores
+  answer. None of them takes the writer lock or changes the database, WAL or
+  shared-memory files.
 - A process that has opened the database through SQLite, such as the runner,
-  reads it through SQLite with `PRAGMA query_only = true` from then on,
-  preserving its POSIX locks on the database file.
+  reads it through SQLite from then on, so that its locks on the file hold.
 
 
 Version 2 preserves version-1 session bindings while introducing role attempts. Their placement and assignment stay explicitly unknown when the older record supplied no such facts; no native key or successful completion is inferred. Record-envelope schema 2 carries the native attempt evidence and role output bindings.
@@ -1301,17 +1295,17 @@ And writes from different homes that share the state directory wait for the same
 But a link to an individual database file or sidecar is refused with the directory-link recovery
 ```
 
-### UC-SD4: Inspect and migrate the computer when its database schema differs
+### UC-SD4: Inspect the computer when its database schema differs
 
 ```gherkin
 Given the computer has a state database from another release
-When the operator inspects status
-Then an older database is reported with the instrukt install door while independently readable sections remain shown and no disk changes or locks are taken
-And a newer database is reported with the installer command while configuration is still shown
-And ordinary reads and writes against an older database are refused naming instrukt install without taking the writer lock or modifying the database
-And a write or read against a newer database is refused with the installer command
-When the operator runs instrukt install against an older database
-Then a verified pre-migration backup snapshot is taken before the database migrates to the current schema
+When the operator inspects status against older state
+Then it is reported with the instrukt install door while sections other stores answer remain shown, and nothing on disk changes
+And an ordinary read or write is refused naming instrukt install without taking the writer lock or changing the database
+And once instrukt install has run the state is at the current schema with its retained records
+When the operator inspects status against newer state
+Then it is reported with the installer command while configuration is still shown
+And a write against it is refused with the installer command
 ```
 
 ### UC-SD5: Local work and runner writes proceed while GitHub reflection is in flight

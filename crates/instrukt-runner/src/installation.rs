@@ -41,7 +41,12 @@ pub enum InstallationError {
     #[error(transparent)]
     State(#[from] crate::state::StateError),
     #[error("live-home migration failed: {0}")]
-    Migration(String),
+    Migration(#[source] Box<_migrate::MigrationError>),
+}
+impl From<_migrate::MigrationError> for InstallationError {
+    fn from(error: _migrate::MigrationError) -> Self {
+        Self::Migration(Box::new(error))
+    }
 }
 fn inspection_error(resource: &'static str, error: impl std::fmt::Display) -> InstallationError {
     InstallationError::Inspection {
@@ -223,9 +228,9 @@ pub struct Request<'a> {
     /// The company hosted here, whose conversations section the report
     /// shows; none shows none.
     pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
-    /// Additional module SQLite stores (outside `instrukt-runner`) checked and
-    /// backed up / migrated by `instrukt install`.
-    pub extra_stores: Vec<instrukt_core::state_db::Store>,
+    /// The SQLite stores of contexts outside the runner, which the upgrade
+    /// boundary backs up and migrates with the runner's own.
+    pub module_stores: Vec<instrukt_core::state_db::Store>,
 }
 /// A failed resource leaves completed resources recorded, so a rerun repairs
 /// observed drift rather than trusting the previous overall outcome.

@@ -613,7 +613,6 @@ impl TestEnv {
     /// Explicit operator upgrade without convergence of unrelated services.
     pub fn upgrade(&self) {
         self.instrukt(self.home())
-            .env_remove("T3CODE_THREAD_ID")
             .args(["install", "--module", "blueprint"])
             .assert()
             .success();

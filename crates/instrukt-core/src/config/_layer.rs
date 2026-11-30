@@ -686,16 +686,14 @@ pub fn migrate(home: &Home, layer: &Layer) -> Result<MigrationOutcome, ConfigErr
         _company_document::convert(home, name)?;
     }
     let lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
-    migrate_holding(home, layer, &lock, None)
+    migrate_holding(home, layer, &lock)
 }
 
-/// Migrates `layer` while its write lock is already held, forwarding
-/// `agents_held` so legacy selection carry-over never re-acquires `agents.lock`.
-pub(super) fn migrate_holding(
+/// Migrates `layer` while its write lock is already held.
+fn migrate_holding(
     home: &Home,
     layer: &Layer,
     _layer_lock: &LockGuard,
-    agents_held: Option<&LockGuard>,
 ) -> Result<MigrationOutcome, ConfigError> {
     let started = Instant::now();
     let Some((path, doc)) = read_layer(home, layer)? else {
@@ -712,7 +710,7 @@ pub(super) fn migrate_holding(
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
         Version::Older(from) => {
             let mut migrated = doc.value;
-            super::_migrate::carry_over(home, layer, &mut migrated, agents_held)?;
+            super::_migrate::carry_over(home, layer, &mut migrated)?;
             let migrated = super::_migrate::upcycle(migrated, from, layer.kind());
             let revision = write(&path, &doc.bytes, &migrated)?;
             tracing::debug!(

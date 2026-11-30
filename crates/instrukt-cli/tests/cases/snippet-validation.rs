@@ -1234,7 +1234,9 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
         )
         .unwrap();
     }
-    assert!(stored_version() < instrukt_core::state_db::schema_version());
+    // The home is current, as installing this build leaves it.
+    work.env.upgrade();
+    assert_eq!(stored_version(), instrukt_core::state_db::schema_version());
     let version = stored_version();
     let bytes = std::fs::read(&work_db).unwrap();
     // The command runs as an agent session, so admission resolves its caller.
@@ -1266,7 +1268,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     )
     .unwrap();
     let backed = validate(&work.env, &work.repo, &[]);
-    assert!(!backed.success, "{}{}", backed.out, backed.err);
+    assert!(backed.success, "{}{}", backed.out, backed.err);
     assert!(backed.out.is_empty(), "{}", backed.out);
     drop(lock);
 

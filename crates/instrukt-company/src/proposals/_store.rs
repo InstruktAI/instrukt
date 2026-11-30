@@ -10,7 +10,7 @@ use std::time::Duration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::state_db::{Migration, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Access, Migration, Store, StoreDb, StoreError, StoreLock};
 
 const NAME: &str = "the knowledge-proposal store";
 
@@ -85,14 +85,14 @@ pub(super) enum Recorded {
 }
 
 /// Every entry of `company`, by commit, from a snapshot of the store; empty
-/// when it holds nothing yet. An older store is brought forward in memory
-/// only.
+/// when it holds nothing yet. An older store is refused, directing to
+/// `instrukt install`.
 pub(super) fn read(
     home: &Home,
     company: &ProjectSlug,
 ) -> Result<BTreeMap<String, Recorded>, StoreError> {
     let store = store(home, company);
-    let Some(conn) = store.read()? else {
+    let Some(conn) = store.read(Access::Snapshot)? else {
         return Ok(BTreeMap::new());
     };
     let sql = |source| StoreError::Sqlite {

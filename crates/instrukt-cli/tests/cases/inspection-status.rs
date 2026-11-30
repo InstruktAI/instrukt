@@ -208,35 +208,18 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn an_old_machine_layer_refuses_revision_reads_until_install() {
+fn an_older_machine_configuration_is_refused_by_init_and_migrated_by_install() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
     let original = "schema_version: 2\nticks: off\n";
     std::fs::write(&file, original).unwrap();
-    env.run(env.home(), ["config", "get", "--global", "--revision"])
+    let refused = env
+        .run(env.home(), ["config", "init", "--global"])
         .failure();
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 2, older than the current 8; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     env.upgrade();
-    let revision = env
-        .run(env.home(), ["config", "get", "--global", "--revision"])
-        .success();
-    let revision = String::from_utf8_lossy(&revision.get_output().stdout)
-        .trim()
-        .to_owned();
-    env.run(
-        env.home(),
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            &revision,
-            "--yaml",
-            "ticks: on",
-        ],
-    )
-    .success();
     let value: serde_yaml_ng::Value =
         serde_yaml_ng::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(
@@ -244,7 +227,7 @@ fn an_old_machine_layer_refuses_revision_reads_until_install() {
         Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
     );
     insta::assert_json_snapshot!(value["ticks"].as_str(), @r#"
-"on"
+"off"
 "#);
 }
 

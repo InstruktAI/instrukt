@@ -4,8 +4,11 @@
 //! one that has, closing the copy's descriptors would release the locks its
 //! connections hold, so the store is read through SQLite there
 //! ([`crate::fsx::outside_sqlite`]).
+//! A store's schema version alone is read the same way without an image:
+//! from the database header and the log's frames for page 1, streamed.
 //! WAL framing/checksums: https://www.sqlite.org/fileformat2.html#walformat
 use super::{Connection, StoreError};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -23,6 +26,127 @@ fn bytes(store: &'static str, path: &Path) -> Result<Vec<u8>, StoreError> {
 /// opened it through SQLite and reads it live instead.
 pub(super) fn read(store: &'static str, path: &Path) -> Result<Option<Connection>, StoreError> {
     crate::fsx::outside_sqlite(path, || copy(store, path)).transpose()
+}
+/// The `user_version` the store at `path` holds as of its last committed
+/// transaction; `None` when this process has opened it through SQLite and
+/// reads it live instead. Neither the file nor its log is held in memory:
+/// the header is read, then the log's frames one at a time, keeping the
+/// last committed image of page 1.
+pub(super) fn user_version(store: &'static str, path: &Path) -> Result<Option<u32>, StoreError> {
+    crate::fsx::outside_sqlite(path, || stable_user_version(store, path)).transpose()
+}
+/// Offset of `user_version` in page 1 (the database header).
+const USER_VERSION: usize = 60;
+fn io(store: &'static str, at: &Path) -> impl Fn(std::io::Error) -> StoreError {
+    let at = at.to_path_buf();
+    move |e| StoreError::invalid(store, &at, e.to_string())
+}
+fn stable_user_version(store: &'static str, path: &Path) -> Result<u32, StoreError> {
+    let wal_path = sidecar(path, "-wal");
+    let journal = sidecar(path, "-journal");
+    let invalid = || {
+        StoreError::invalid(
+            store,
+            path,
+            "invalid SQLite/WAL header; retry after the writer completes recovery",
+        )
+    };
+    for _ in 0..8 {
+        let header = head(path, 100).map_err(io(store, path))?;
+        let log = head(&wal_path, 32).map_err(io(store, &wal_path))?;
+        if any_nonzero(&journal).map_err(io(store, &journal))? {
+            return Err(StoreError::invalid(
+                store,
+                path,
+                "rollback recovery is pending; inspect after the writing operation completes",
+            ));
+        }
+        let mut version = match header.len() {
+            0 => 0,
+            100 if &header[..16] == b"SQLite format 3\0" => be(&header[USER_VERSION..]),
+            _ => return Err(invalid()),
+        };
+        if !log.is_empty() {
+            let (big, size, mut sum) = wal_header(&log).ok_or_else(invalid)?;
+            let mut wal = std::fs::File::open(&wal_path).map_err(io(store, &wal_path))?;
+            let mut frame = vec![0_u8; size + 24];
+            let mut skip = [0_u8; 32];
+            wal.read_exact(&mut skip).map_err(io(store, &wal_path))?;
+            let mut pending = None;
+            while wal.read_exact(&mut frame).is_ok() {
+                if frame[8..16] != log[16..24] || be(&frame) == 0 {
+                    break;
+                }
+                let next = checksum(&frame[24..], big, checksum(&frame[..8], big, sum));
+                if next != (be(&frame[16..]), be(&frame[20..])) {
+                    break;
+                }
+                sum = next;
+                if be(&frame) == 1 {
+                    pending = Some(be(&frame[24 + USER_VERSION..]));
+                }
+                if be(&frame[4..]) != 0
+                    && let Some(committed) = pending.take()
+                {
+                    version = committed;
+                }
+            }
+        }
+        if header == head(path, 100).map_err(io(store, path))?
+            && log == head(&wal_path, 32).map_err(io(store, &wal_path))?
+        {
+            return Ok(version);
+        }
+    }
+    Err(StoreError::invalid(
+        store,
+        path,
+        "state changed during inspection; retry the read",
+    ))
+}
+/// The first `len` bytes of the file at `path`, fewer when it is shorter;
+/// empty when it does not exist.
+fn head(path: &Path, len: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(file) => file.take(len).read_to_end(&mut bytes).map(|_| bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(bytes),
+        Err(e) => Err(e),
+    }
+}
+/// Whether the file at `path` holds any non-zero byte, read in pieces.
+fn any_nonzero(path: &Path) -> std::io::Result<bool> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut buf = [0_u8; 8192];
+    loop {
+        match file.read(&mut buf)? {
+            0 => return Ok(false),
+            n if buf[..n].iter().any(|b| *b != 0) => return Ok(true),
+            _ => {}
+        }
+    }
+}
+/// A valid write-ahead log header's byte order, page size and running
+/// checksum; `None` when it is not one.
+fn wal_header(wal: &[u8]) -> Option<(bool, usize, (u32, u32))> {
+    if wal.len() < 32 {
+        return None;
+    }
+    let magic = be(wal);
+    if !matches!(magic, 0x377f0682 | 0x377f0683) || be(&wal[4..]) != 3_007_000 {
+        return None;
+    }
+    let big = magic & 1 != 0;
+    let size = be(&wal[8..]) as usize;
+    if !(512..=65536).contains(&size) || !size.is_power_of_two() {
+        return None;
+    }
+    let sum = checksum(&wal[..24], big, (0, 0));
+    (sum == (be(&wal[24..]), be(&wal[28..]))).then_some((big, size, sum))
 }
 fn copy(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
     let wal_path = sidecar(path, "-wal");
@@ -98,22 +222,7 @@ fn fold(
         return Err(invalid());
     }
     if !wal.is_empty() {
-        if wal.len() < 32 {
-            return Err(invalid());
-        }
-        let magic = be(wal);
-        if !matches!(magic, 0x377f0682 | 0x377f0683) || be(&wal[4..]) != 3_007_000 {
-            return Err(invalid());
-        }
-        let big = magic & 1 != 0;
-        let size = be(&wal[8..]) as usize;
-        if !(512..=65536).contains(&size) || !size.is_power_of_two() {
-            return Err(invalid());
-        }
-        let mut sum = checksum(&wal[..24], big, (0, 0));
-        if sum != (be(&wal[24..]), be(&wal[28..])) {
-            return Err(invalid());
-        }
+        let (big, size, mut sum) = wal_header(wal).ok_or_else(invalid)?;
         let mut pending = Vec::new();
         for frame in wal[32..].chunks_exact(size + 24) {
             if frame[8..16] != wal[16..24] {

@@ -2,10 +2,12 @@
 use instrukt_core::config::Agents;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+use instrukt_core::state_db::StateDbError;
+use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 use super::_intake::demand;
 use super::_store::Stage;
@@ -102,11 +104,24 @@ pub fn status(home: &Home) -> Result<Status, ConversationError> {
     status_at(home, Timestamp::now())
 }
 
+/// Runs `read` against the state database: `None` when it holds no database
+/// yet, and when its schema is one this build cannot read, which
+/// `instrukt events status` reports as its `state_database` while showing
+/// what the read-back store answers.
+fn recorded<T>(
+    state: &RunnerState,
+    read: impl FnOnce(&Connection, &Path) -> Result<T, StateError>,
+) -> Result<Option<T>, StateError> {
+    match state.read(read) {
+        Err(StateError::Db(StateDbError::Older { .. } | StateDbError::Newer { .. })) => Ok(None),
+        other => other,
+    }
+}
+
 pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationError> {
     let state = RunnerState::new(home);
     let hosted = instrukt_runner::runner::hosted(home);
-    let mut connectors = state
-        .read(|conn, path| {
+    let mut connectors = recorded(&state, |conn, path| {
             let mut q = conn
                 .prepare("SELECT company,connector,state,failure FROM connector_states ORDER BY company,connector")
                 .map_err(state::sql(path))?;
@@ -158,8 +173,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
         }
     }
     connectors.sort_by(|a, b| (&a.company, &a.connector).cmp(&(&b.company, &b.connector)));
-    let rows = state
-        .read(|conn, path| {
+    let rows = recorded(&state, |conn, path| {
             let mut q = conn
                 .prepare("WITH addresses AS (SELECT company,connector,conversation FROM connected_conversations UNION SELECT company,connector,conversation FROM conversation_messages UNION SELECT company,connector,conversation FROM conversation_answers UNION SELECT company,connector,conversation FROM conversation_refusals) SELECT a.company,a.connector,a.conversation,(SELECT count(*) FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND m.state NOT IN (?1,?2) AND m.superseded_at IS NULL AND m.send_unknown_at IS NULL),(SELECT count(*) FROM conversation_answers x WHERE x.company=a.company AND x.connector=a.connector AND x.conversation=a.conversation AND x.posted_at IS NULL),(SELECT count(*) FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND r.reason IN ('not_own','not_admin') AND r.replied_at IS NULL),(SELECT json_group_array(f) FROM (SELECT failure AS f FROM connected_conversations c WHERE c.company=a.company AND c.connector=a.connector AND c.conversation=a.conversation AND failure IS NOT NULL UNION ALL SELECT failure FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND failure IS NOT NULL AND m.superseded_at IS NULL UNION ALL SELECT failure FROM conversation_answers x WHERE x.company=a.company AND x.connector=a.connector AND x.conversation=a.conversation AND failure IS NOT NULL UNION ALL SELECT failure FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND failure IS NOT NULL)) FROM addresses a ORDER BY a.company,a.connector,a.conversation")
                 .map_err(state::sql(path))?;
@@ -207,18 +221,17 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             });
         }
     }
-    let relay_failure = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT failure FROM conversation_relay WHERE id=1",
-                [],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(state::sql(path))
-        })?
-        .flatten()
-        .flatten();
+    let relay_failure = recorded(&state, |conn, path| {
+        conn.query_row(
+            "SELECT failure FROM conversation_relay WHERE id=1",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(state::sql(path))
+    })?
+    .flatten()
+    .flatten();
     Ok(Status {
         relay_failure,
         connectors,

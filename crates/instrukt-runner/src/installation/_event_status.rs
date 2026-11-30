@@ -139,12 +139,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     // `Home::runner_admission_file` (or an un-migrated legacy row).
     let runner = crate::state::read_runner_admission(request.home)?
         .map(crate::state::RunnerAdmission::into_json);
-    let conversations = request
-        .company
-        .map(|company| company.status(request.home, request.now))
-        .transpose()
-        .map_err(|e| inspection_error("conversations", e))?
-        .unwrap_or(serde_json::Value::Null);
+    let conversations = conversations_status(request)?;
     Ok(serde_json::json!({
         "runner": runner,
         "workers": workers,
@@ -159,6 +154,17 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     }))
 }
 
+/// The hosted company's conversations section, which its own stores answer
+/// whatever the state database's schema.
+fn conversations_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
+    Ok(request
+        .company
+        .map(|company| company.status(request.home, request.now))
+        .transpose()
+        .map_err(|e| inspection_error("conversations", e))?
+        .unwrap_or(serde_json::Value::Null))
+}
+
 pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
     let home = request.home.for_inspection();
     let request = &Request {
@@ -170,9 +176,10 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         Err(InstallationError::State(crate::state::StateError::Db(
             error @ (instrukt_core::state_db::StateDbError::Newer { .. }
             | instrukt_core::state_db::StateDbError::Older { .. }),
-        ))) => {
-            serde_json::json!({"state_database": {"path": home.state_db_file(), "reason": error.to_string()}})
-        }
+        ))) => serde_json::json!({
+            "state_database": {"path": home.state_db_file(), "reason": error.to_string()},
+            "conversations": conversations_status(request)?,
+        }),
         Err(error) => return Err(error),
     };
     let runner = status["runner"].take();

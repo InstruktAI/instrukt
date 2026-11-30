@@ -152,6 +152,18 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
 
 /// The company the runner hosts, built with the binary's connector
 /// registry.
+/// The SQLite stores of the modules outside the runner (review evidence,
+/// review publication, every company's knowledge proposals): the one list
+/// the upgrade boundary, install and restore alike, backs up and migrates
+/// with the runner's own.
+pub fn module_stores(
+    home: &instrukt_core::home::Home,
+) -> anyhow::Result<Vec<instrukt_core::state_db::Store>> {
+    let mut stores = instrukt_todos::work::review::stores(home);
+    stores.extend(instrukt_company::proposals::stores(home)?);
+    Ok(stores)
+}
+
 pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts> {
     std::sync::Arc::new(instrukt_company::conversations::Ports::new(
         crate::connectors::builders(),

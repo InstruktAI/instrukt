@@ -10,7 +10,7 @@ use std::time::Duration;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_core::state_db::{
-    Migration, StateDb, StateDbError, StateRead, Store, StoreDb, StoreLock,
+    Access, Migration, StateDb, StateDbError, StateRead, Store, StoreDb, StoreLock,
 };
 
 use crate::state::{self, StateError};
@@ -145,7 +145,7 @@ pub(crate) fn ensure_migrated(home: &Home) -> Result<(), StateError> {
     if home.is_inspection() {
         return Ok(());
     }
-    if let Some(conn) = store(home).read().map_err(StateDbError::from)?
+    if let Some(conn) = store(home).read(Access::Live).map_err(StateDbError::from)?
         && move_done(&conn, &home.redis_reachability_db_file())?
     {
         return Ok(());
@@ -169,7 +169,7 @@ pub(crate) fn record(home: &Home, source: &str, reachable: bool, in_process: &Mu
     if home.is_inspection() {
         return;
     }
-    if let Ok(Some(conn)) = store(home).read() {
+    if let Ok(Some(conn)) = store(home).read(Access::Live) {
         let path = home.redis_reachability_db_file();
         if move_done(&conn, &path).unwrap_or(false)
             && read_source(&conn, &path, source).ok().flatten() == Some(reachable)
@@ -213,7 +213,7 @@ pub(crate) fn retire_unconfigured(home: &Home, active_sources: &[&str]) -> Resul
     if home.is_inspection() {
         return Ok(());
     }
-    let Some(conn) = store(home).read().map_err(StateDbError::from)? else {
+    let Some(conn) = store(home).read(Access::Live).map_err(StateDbError::from)? else {
         return Ok(());
     };
     let path = home.redis_reachability_db_file();

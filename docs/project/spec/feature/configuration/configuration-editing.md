@@ -239,8 +239,10 @@ But when that normalization yields an empty project identity
 Then initialization is refused and the developer is directed to `instrukt init --slug <slug>`
 But when configuration already exists at the current schema
 Then it is kept as it was
-But when existing configuration has an older schema
+But when existing project configuration has an older schema
 Then it is migrated to the current schema with every setting preserved
+But when existing machine configuration has an older schema
+Then initialization is refused naming `instrukt install`, which migrates it with every setting preserved
 But when existing configuration has a newer schema
 Then initialization is refused and prints the command that installs the current instrukt
 ```

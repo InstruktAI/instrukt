@@ -1461,10 +1461,10 @@ pub(crate) fn read_items(home: &Home, project: &ProjectSlug) -> Result<Vec<Local
     Store::new(home, project).items()
 }
 
-/// Local items and provider state of `project`, read
-/// through an inspection snapshot: without the writer lock, and with older
-/// state brought forward in memory only, so the file stays as found; no
-/// database yet is empty state.
+/// Local items and provider state of `project`, read through an inspection
+/// snapshot without the writer lock, so the file stays as found; older state
+/// is refused, directing to `instrukt install`, and no database yet is empty
+/// state.
 pub(crate) fn read_existence_state(
     home: &Home,
     project: &ProjectSlug,

@@ -175,6 +175,38 @@ fn root_project(ctx: &Ctx) -> anyhow::Result<Option<instrukt_core::ids::ProjectS
     )
 }
 
+/// Whether the command is the upgrade boundary of an existing home:
+/// `instrukt install` (not `--check`) or `instrukt backup restore`, which
+/// back up and migrate what an older release left behind.
+pub fn upgrade_boundary(matches: &ArgMatches) -> bool {
+    let (path, leaf) = command_path(matches);
+    (path == ["install"] && !leaf.get_flag("check")) || path == ["backup", "restore"]
+}
+
+/// Whether `error` refuses home state older than this build, which only the
+/// upgrade boundary migrates: the caller's recorded assignment cannot be
+/// read until it has run.
+pub fn older_state(error: &anyhow::Error) -> bool {
+    use instrukt_core::config::ConfigError;
+    use instrukt_core::state_db::{StateDbError, StoreError};
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<StateDbError>(),
+            Some(StateDbError::Older { .. })
+        ) || matches!(
+            cause.downcast_ref::<StoreError>(),
+            Some(StoreError::Older { .. })
+        ) || matches!(
+            cause.downcast_ref::<ConfigError>(),
+            Some(
+                ConfigError::OlderSchema { .. }
+                    | ConfigError::LegacyCompanyDocument { .. }
+                    | ConfigError::PendingAgentsMigration { .. }
+            )
+        )
+    })
+}
+
 pub fn strict_inspection(matches: &ArgMatches) -> bool {
     let (path, leaf) = command_path(matches);
     matches!(
