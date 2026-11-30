@@ -570,6 +570,14 @@ impl NatsEndpoints {
         }
     }
 
+    /// The address `scope`'s endpoint is reached at.
+    pub fn url(&self, scope: EventScope) -> &str {
+        match (scope, self.settings.cluster.as_deref()) {
+            (EventScope::Cluster, Some(url)) => url,
+            _ => &self.settings.local,
+        }
+    }
+
     /// The client of `scope`'s endpoint, connecting it now when it is not
     /// yet; a failed connection is tried again by the next call.
     pub fn endpoint(&self, scope: EventScope) -> Result<NatsClient, NatsError> {

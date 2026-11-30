@@ -70,11 +70,12 @@ envelope or raw payload, and records the attempt count, the message's stream
 time as first attempt, the last attempt and the last failure. When the last
 attempt ended without an outcome, the server's notice that attempts ran out is
 kept by the endpoint's advisory stream, and the consumer parks that message with
-the failure "attempts ran out without an outcome". Each park carries one
-identity per reader and message, so the stream keeps one record however many
-times it is published. A failed park leaves the message unparked and is retried
-before later messages proceed. The parked message stays in its source stream;
-other consumers still read it.
+the failure "attempts ran out without an outcome". A park that fails on the
+third attempt leaves its message to that notice, which parks it with the same
+failure once the attempt's wait has passed. Each park carries one identity per
+reader and message, so the stream keeps one record however many times it is
+published. The parked message stays in its source stream; other consumers still
+read it.
 
 Every dead letter is announced as `instrukt.system.event.dead_lettered`, a
 fact recorded in the local event log and published like any other local fact,
@@ -176,7 +177,7 @@ When parking succeeds
 Then its original evidence and failure facts are inspectable as that consumer's dead letter
 And later entries proceed
 And the dead letter is announced as a recorded fact, published until accepted
-But a failed park leaves it unparked and retries the park before later entries
+But a failed park leaves it to the server's give-up notice, which parks it
 ```
 
 ### UC-EC9: Catch up an existing responsibility after downtime

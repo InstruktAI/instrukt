@@ -127,7 +127,11 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
         })
         .unwrap_or_default();
     let redis = if modules.contains("events: true") {
-        format!("redis:\n  cluster:\n    url: '{}'\n", env.redis_url())
+        format!(
+            "redis:\n  cluster:\n    url: '{}'\n{}",
+            env.redis_url(),
+            env.nats_declaration()
+        )
     } else {
         String::new()
     };

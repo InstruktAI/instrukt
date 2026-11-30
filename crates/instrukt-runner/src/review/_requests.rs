@@ -113,7 +113,7 @@ pub fn requests(
     let read = state.read(|conn, path| {
         let mut found = Vec::new();
         for number in 1.. {
-            match request(conn, path, project, head, number)? {
+            match request(conn, path, state.home(), project, head, number)? {
                 Some(request) => found.push(request),
                 None => break,
             }
@@ -126,6 +126,7 @@ pub fn requests(
 fn request(
     conn: &Connection,
     path: &std::path::Path,
+    home: &instrukt_core::home::Home,
     project: &ProjectSlug,
     head: &CommitSha,
     number: u64,
@@ -174,25 +175,18 @@ fn request(
         )
         .optional()
         .map_err(&sql)?;
-    let handled = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM handled_events WHERE consumer=?1 AND event_id=?2)",
-            params![ACTIVATION_CONSUMER, id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(&sql)?;
     let (delivery, session) = match row {
         Some((activation, replaceable, input, watched, target)) => (
             DeliveryRow {
                 activation: Some((activation, replaceable)),
-                handled,
+                handled: true,
                 input: input.map(|state| (state, watched.unwrap_or(false))),
             },
             target.and_then(|target| SessionRef::parse(&target).ok()),
         ),
         None => (
             DeliveryRow {
-                handled,
+                handled: handled(conn, path, home, &id)?,
                 ..DeliveryRow::default()
             },
             None,
@@ -205,6 +199,30 @@ fn request(
         logged_at,
         standing: standing(&delivery),
         session,
+    }))
+}
+
+/// Whether the activation consumer handled the request `id`: its reader's
+/// acknowledged position on the stream the request was published to is at
+/// or past the request's own position.
+fn handled(
+    conn: &Connection,
+    path: &std::path::Path,
+    home: &instrukt_core::home::Home,
+    id: &str,
+) -> Result<bool, StateError> {
+    let published = conn
+        .query_row(
+            "SELECT c.stream, c.entry_id FROM event_coordinates c JOIN events e ON e.seq = c.seq WHERE e.id = ?1 ORDER BY c.rowid DESC LIMIT 1",
+            params![id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(state::sql(path))?;
+    Ok(published.is_some_and(|(stream, entry)| {
+        entry.parse().is_ok_and(|sequence| {
+            crate::consumers::acknowledged(home, ACTIVATION_CONSUMER, &stream, sequence)
+        })
     }))
 }
 

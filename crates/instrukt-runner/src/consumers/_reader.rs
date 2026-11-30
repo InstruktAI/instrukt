@@ -1,36 +1,42 @@
-//! One ordered source reader. Network operations never hold the reaction or writer gate.
+//! One consumer's reader of one event stream: a durable reader on the
+//! stream's server holding one message in flight, offered again until the
+//! reaction succeeds or its attempts run out. Network operations never hold
+//! the reaction gate or the writer lock.
 
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::Mutex;
 
+use async_nats::jetstream::{self, AckKind, consumer};
+use instrukt_core::fsx::LockGuard;
 use jiff::Timestamp;
+use serde_json::Value;
 
-use super::_sources::{self, BoundSource, ReaderLease};
-use super::_store::{self, Settlement};
-use super::{
-    Consumer, ConsumerError, ConsumerRuntime, MAX_HANDLING_ATTEMPTS, STALE_PENDING_MS,
-    SettledOutcome,
+use super::{Consumer, ConsumerError, ConsumerRuntime, MAX_HANDLING_ATTEMPTS, STALE_PENDING};
+use crate::events::{EmissionContext, EventEnvelope, EventHomeOwner, EventLost};
+use crate::transport::{
+    ADVISORY_STREAM, EventScope, GIVE_UP_NOTICES, NatsClient, TransportCoordinate, nats,
 };
-use crate::events::EventEnvelope;
-use crate::transport::{EVENT_STREAM, Endpoint, TransportCoordinate};
-
-pub(super) type RawFields = Vec<(Vec<u8>, Vec<u8>)>;
-type RawEntry = (String, RawFields);
-type RawRead = Vec<(Vec<u8>, Vec<RawEntry>)>;
 
 pub(super) enum DrainState {
     BudgetUsed,
     Waiting,
-    Retired,
 }
 
 pub(super) struct Reader<'a> {
     pub runtime: &'a ConsumerRuntime,
     pub consumer: &'a Consumer,
-    pub endpoint: Arc<Endpoint>,
-    pub group: String,
-    pub identity: String,
+    pub scope: EventScope,
     gate: &'a Mutex<()>,
-    retiring: bool,
+}
+
+/// What an attempt that ran out left to park.
+pub(super) struct Exhausted<'m> {
+    pub sequence: u64,
+    pub payload: &'m [u8],
+    pub event: Option<&'m EventEnvelope>,
+    pub attempts: u64,
+    pub first_attempt_at: String,
+    pub failure: String,
 }
 
 impl<'a> Reader<'a> {
@@ -38,248 +44,174 @@ impl<'a> Reader<'a> {
         runtime: &'a ConsumerRuntime,
         consumer: &'a Consumer,
         gate: &'a Mutex<()>,
-        source: BoundSource,
+        scope: EventScope,
     ) -> Self {
         Self {
             runtime,
             consumer,
-            endpoint: source.endpoint,
-            retiring: source.retiring,
-            group: format!("consumer-{}-{}", consumer.name, runtime.computer),
-            identity: format!("reader-{}", runtime.computer),
+            scope,
             gate,
         }
     }
 
-    pub fn prepare_bound(&self) -> Result<(), ConsumerError> {
-        let ReaderLease::Held(_lease) = self.lease()? else {
-            return Err(ConsumerError::NotPrepared);
-        };
-        self.prepare()
+    /// The durable reader's name on the stream.
+    pub fn durable(&self) -> String {
+        format!("{}-{}", self.consumer.name, self.runtime.computer)
     }
 
-    fn lease(&self) -> Result<ReaderLease, ConsumerError> {
-        Ok(_sources::reader_lock(
-            &self.runtime.state,
-            &self.consumer.name,
-            &self.endpoint.identity,
-            self.retiring,
-        )?)
+    /// The durable reader of this reader's give-up notices on its server.
+    fn parker(&self) -> String {
+        format!("park-{}", self.durable())
     }
 
-    fn prepare(&self) -> Result<(), ConsumerError> {
-        let created = self.endpoint.run(|conn| {
-            match redis::cmd("XGROUP")
-                .arg("CREATE")
-                .arg(EVENT_STREAM)
-                .arg(&self.group)
-                .arg("$")
-                .arg("MKSTREAM")
-                .query::<()>(conn)
-            {
-                Ok(()) => Ok(true),
-                Err(error) if error.code() == Some("BUSYGROUP") => Ok(false),
-                Err(error) => Err(error),
-            }
-        })?;
-        if created {
-            let known = _sources::prepared(
-                &self.runtime.state,
+    /// Makes sure the stream, this reader and its parker are on the server.
+    pub fn prepare(&self) -> Result<NatsClient, ConsumerError> {
+        let client = self.runtime.transport.prepare(self.scope)?;
+        client
+            .ensure_consumer(
+                self.scope.stream(),
+                consumer::pull::Config {
+                    durable_name: Some(self.durable()),
+                    deliver_policy: consumer::DeliverPolicy::New,
+                    ack_policy: consumer::AckPolicy::Explicit,
+                    ack_wait: STALE_PENDING,
+                    max_deliver: i64::from(MAX_HANDLING_ATTEMPTS),
+                    max_ack_pending: 1,
+                    ..Default::default()
+                },
+            )
+            .map_err(crate::transport::TransportError::from)?;
+        client
+            .ensure_consumer(
+                ADVISORY_STREAM,
+                consumer::pull::Config {
+                    durable_name: Some(self.parker()),
+                    filter_subject: format!("{GIVE_UP_NOTICES}.*.{}", self.durable()),
+                    ack_policy: consumer::AckPolicy::Explicit,
+                    ..Default::default()
+                },
+            )
+            .map_err(crate::transport::TransportError::from)?;
+        Ok(client)
+    }
+
+    /// One process at a time reads this stream for this consumer; another
+    /// finds the reader busy and leaves it for its next opportunity.
+    fn lease(&self) -> Result<Option<LockGuard>, ConsumerError> {
+        let path: PathBuf = self
+            .runtime
+            .state
+            .home()
+            .state_dir()
+            .join("consumer-locks")
+            .join(crate::events::occurrence_id(&[
                 &self.consumer.name,
-                &self.endpoint.identity,
-            )?;
-            if known {
-                tracing::warn!(event = "consumer_group_lost", consumer = %self.consumer.name, source = %self.endpoint.identity, "the Redis group was lost; its new position starts at the current tail; retained SQLite rows do not restore replay");
-            }
-        }
-        if !created {
-            _sources::prepared(
-                &self.runtime.state,
-                &self.consumer.name,
-                &self.endpoint.identity,
-            )?;
-        }
-        Ok(())
+                self.scope.stream(),
+                &self.runtime.transport.source(self.scope),
+            ]));
+        Ok(LockGuard::try_acquire(&path).map_err(crate::state::StateError::from)?)
     }
 
     pub fn drain(&self, now: Timestamp, budget: usize) -> Result<DrainState, ConsumerError> {
-        let _lease = match self.lease()? {
-            ReaderLease::Held(lease) => lease,
-            ReaderLease::Busy => return Ok(DrainState::Waiting),
-            ReaderLease::Ended => return Ok(DrainState::Retired),
-        };
-        if !self.retiring {
-            self.prepare()?;
-        }
-        if !self.retiring && _sources::retiring(&self.runtime.state, &self.consumer.name)? {
+        let Some(_lease) = self.lease()? else {
             return Ok(DrainState::Waiting);
-        }
-        for (coordinate, seq, outcome) in _store::parked(
-            &self.runtime.state,
-            &self.consumer.name,
-            &self.endpoint.identity,
-        )? {
-            self.ack(&coordinate)?;
-            _store::finish_parking(
-                &self.runtime.state,
-                &Settlement {
-                    consumer: &self.consumer.name,
-                    coordinate: &coordinate,
-                    seq,
-                    event_id: None,
-                    outcome: &outcome,
-                    now,
-                },
-            )?;
-        }
-        if self.retiring && self.retire_if_idle()? {
-            return Ok(DrainState::Retired);
-        }
-        let mut exhausted = true;
+        };
+        let client = self.prepare()?;
+        self.record_loss(&client, now)?;
+        let mut state = DrainState::BudgetUsed;
         for _ in 0..budget {
-            let pending: Vec<(String, String, u64, u64)> = self.endpoint.command(
-                redis::cmd("XPENDING")
-                    .arg(EVENT_STREAM)
-                    .arg(&self.group)
-                    .arg("-")
-                    .arg("+")
-                    .arg(1),
-            )?;
-            if let Some((id, owner, idle, _deliveries)) = pending.into_iter().next() {
-                // An earlier outstanding entry always precedes new work, even if
-                // another reader has not yet become stale enough to reclaim it.
-                if owner != self.identity && idle < STALE_PENDING_MS {
-                    exhausted = false;
-                    break;
-                }
-                let threshold = if owner == self.identity {
-                    0
-                } else {
-                    STALE_PENDING_MS
-                };
-                let claimed: Vec<RawEntry> = self.endpoint.command(
-                    redis::cmd("XCLAIM")
-                        .arg(EVENT_STREAM)
-                        .arg(&self.group)
-                        .arg(&self.identity)
-                        .arg(threshold)
-                        .arg(&id),
-                )?;
-                if let Some(entry) = claimed.into_iter().next() {
-                    if !self.process(entry, now)? {
-                        exhausted = false;
-                        break;
-                    }
-                } else {
-                    // XCLAIM removes a trimmed payload from the PEL. Preserve a
-                    // visible loss outcome; it is never successful handling.
-                    tracing::warn!(event = "consumer_payload_trimmed", consumer = %self.consumer.name, entry_id = %id, source = %self.endpoint.identity);
-                    let coordinate = self.coordinate(id);
-                    _store::settle(
-                        &self.runtime.state,
-                        &Settlement {
-                            consumer: &self.consumer.name,
-                            coordinate: &coordinate,
-                            seq: None,
-                            event_id: None,
-                            outcome: &SettledOutcome::PayloadLost,
-                            now,
-                        },
-                    )?;
-                }
-                continue;
-            }
-            let fresh: RawRead = self.endpoint.command(
-                redis::cmd("XREADGROUP")
-                    .arg("GROUP")
-                    .arg(&self.group)
-                    .arg(&self.identity)
-                    .arg("COUNT")
-                    .arg(1)
-                    .arg("STREAMS")
-                    .arg(EVENT_STREAM)
-                    .arg(">"),
-            )?;
-            let Some(entry) = fresh.into_iter().flat_map(|(_, entries)| entries).next() else {
-                exhausted = false;
+            let Some(message) = client
+                .fetch(self.scope.stream(), &self.durable(), 1, None)
+                .map_err(crate::transport::TransportError::from)?
+                .pop()
+            else {
+                state = DrainState::Waiting;
                 break;
             };
-            if !self.process(entry, now)? {
-                exhausted = false;
+            if !self.process(&client, &message, now)? {
+                state = DrainState::Waiting;
                 break;
             }
         }
-        if self.retiring && self.retire_if_idle()? {
-            return Ok(DrainState::Retired);
-        }
-        Ok(if exhausted {
-            DrainState::BudgetUsed
-        } else {
-            DrainState::Waiting
-        })
+        // A pull that reached the reader after an attempt's last wait has
+        // made the server give its notice; it is parked now.
+        self.park_given_up(&client, now)?;
+        Ok(state)
     }
 
-    fn retire_if_idle(&self) -> Result<bool, ConsumerError> {
-        let script = redis::Script::new(
-            r#"
-            if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end
-            local groups = redis.call('XINFO', 'GROUPS', KEYS[1])
-            local position = nil
-            for _, group in ipairs(groups) do
-                local name, last = nil, nil
-                for i = 1, #group, 2 do
-                    if group[i] == 'name' then name = group[i+1] end
-                    if group[i] == 'last-delivered-id' then last = group[i+1] end
-                end
-                if name == ARGV[1] then position = last end
-            end
-            if not position then return 2 end
-            if redis.call('XPENDING', KEYS[1], ARGV[1])[1] > 0 then return 0 end
-            if #redis.call('XRANGE', KEYS[1], '(' .. position, '+', 'COUNT', 1) > 0 then return 0 end
-            redis.call('XGROUP', 'DESTROY', KEYS[1], ARGV[1])
-            return 1
-        "#,
-        );
-        let retired: u8 = self
-            .endpoint
-            .run(|conn| script.key(EVENT_STREAM).arg(&self.group).invoke(conn))?;
-        if retired != 0 {
-            if retired == 2 {
-                tracing::warn!(event = "consumer_group_lost_during_handover", consumer = %self.consumer.name, source = %self.endpoint.identity);
-            }
-            _sources::retire(
-                &self.runtime.state,
-                &self.consumer.name,
-                &self.endpoint.identity,
-            )?;
-        }
-        Ok(retired != 0)
-    }
-
-    fn coordinate(&self, entry_id: String) -> TransportCoordinate {
-        TransportCoordinate {
-            source: self.endpoint.identity.clone(),
-            stream: EVENT_STREAM.into(),
-            entry_id,
-        }
-    }
-
-    fn process(&self, entry: RawEntry, now: Timestamp) -> Result<bool, ConsumerError> {
-        let (id, raw) = entry;
-        let coordinate = self.coordinate(id);
-        let envelopes: Vec<_> = raw.iter().filter(|(field, _)| field == b"event").collect();
-        let decoded = match envelopes.as_slice() {
-            [(_, value)] => std::str::from_utf8(value)
-                .map_err(|error| error.to_string())
-                .and_then(|value| EventEnvelope::decode(value).map_err(|error| error.to_string())),
-            [] => Err("missing event field".into()),
-            _ => Err("ambiguous duplicate event fields".into()),
+    /// Records a loss when the stream discarded messages this reader had
+    /// not reached: its acknowledged position lags the stream's first.
+    fn record_loss(&self, client: &NatsClient, now: Timestamp) -> Result<(), ConsumerError> {
+        let transport =
+            |error| ConsumerError::Transport(crate::transport::TransportError::from(error));
+        let Some(reader) = client
+            .consumer_info(self.scope.stream(), &self.durable())
+            .map_err(transport)?
+        else {
+            return Ok(());
         };
-        let seq = decoded
-            .as_ref()
-            .ok()
-            .map(|event| _store::materialize(&self.runtime.state, event, &coordinate, now))
-            .transpose()?;
+        let Some(stream) = client.stream_info(self.scope.stream()).map_err(transport)? else {
+            return Ok(());
+        };
+        let floor = reader.ack_floor.stream_sequence;
+        let first = stream.state.first_sequence;
+        if first <= floor + 1 {
+            return Ok(());
+        }
+        let source = self.runtime.transport.source(self.scope);
+        let lost = EventLost {
+            consumer: self.consumer.name.clone(),
+            stream: self.scope.stream().into(),
+            first_lost: (floor + 1).to_string(),
+            last_lost: (first - 1).to_string(),
+        };
+        tracing::warn!(event = "consumer_messages_lost", consumer = %self.consumer.name, stream = self.scope.stream(), first_lost = floor + 1, last_lost = first - 1);
+        let envelope = lost
+            .envelope(&source, &self.context(now))
+            .map_err(|error| crate::state::invalid(&std::path::PathBuf::new(), error))?;
+        crate::event_log::record(&self.runtime.state, &envelope, EventScope::Local, now)?;
+        Ok(())
+    }
+
+    pub fn context(&self, now: Timestamp) -> EmissionContext {
+        EmissionContext {
+            source: self.runtime.computer.clone(),
+            time: now,
+            project_owner: EventHomeOwner::None,
+            caller_session: None,
+        }
+    }
+
+    pub fn coordinate(&self, sequence: u64) -> TransportCoordinate {
+        TransportCoordinate {
+            source: self.runtime.transport.source(self.scope),
+            stream: self.scope.stream().into(),
+            entry_id: sequence.to_string(),
+        }
+    }
+
+    /// Handles one message. Returns whether later messages may follow now.
+    fn process(
+        &self,
+        client: &NatsClient,
+        message: &jetstream::Message,
+        now: Timestamp,
+    ) -> Result<bool, ConsumerError> {
+        let info = message
+            .info()
+            .map_err(|error| ConsumerError::Transport(nats_failure("message", &error)))?;
+        let (sequence, delivered, published) = (
+            info.stream_sequence,
+            u64::try_from(info.delivered).unwrap_or(u64::MAX),
+            info.published,
+        );
+        let coordinate = self.coordinate(sequence);
+        let decoded = std::str::from_utf8(&message.payload)
+            .map_err(|error| error.to_string())
+            .and_then(|value| EventEnvelope::decode(value).map_err(|error| error.to_string()));
+        if let Ok(event) = &decoded {
+            crate::event_log::materialize(&self.runtime.state, event, &coordinate, now)?;
+        }
         // The reacting computer is read as each external fact is read, so a
         // fact read after a change is handled under the new setting.
         let reacting = match &decoded {
@@ -292,11 +224,11 @@ impl<'a> Reader<'a> {
             }
             _ => None,
         };
-        let _gate = self
+        let gate = self
             .gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let outcome = match &decoded {
+        let result = match &decoded {
             Ok(event)
                 if !self.consumer.interest.matches(
                     event,
@@ -304,101 +236,150 @@ impl<'a> Reader<'a> {
                     reacting.as_deref(),
                 ) =>
             {
-                Some(SettledOutcome::Uninterested)
+                Ok(())
             }
-            Ok(event)
-                if _store::handled(&self.runtime.state, &self.consumer.name, &event.id, now)? =>
-            {
-                Some(SettledOutcome::Duplicate)
-            }
-            _ => None,
+            Ok(event) => caught(|| {
+                (self.consumer.reaction)(event, now)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            }),
+            Err(error) => Err(format!("decode: {error}")),
         };
-        if let Some(outcome) = outcome {
-            _store::settle(
-                &self.runtime.state,
-                &Settlement {
-                    consumer: &self.consumer.name,
-                    coordinate: &coordinate,
-                    seq,
-                    event_id: decoded.as_ref().ok().map(|e| e.id.as_str()),
-                    outcome: &outcome,
-                    now,
-                },
-            )?;
-            drop(_gate);
-            self.ack(&coordinate)?;
-            return Ok(true);
-        }
-        let prior = _store::attempt(&self.runtime.state, &self.consumer.name, &coordinate)?;
-        let mut attempt = match prior {
-            Some(attempt) if attempt.attempts >= MAX_HANDLING_ATTEMPTS => attempt,
-            _ => {
-                let mut attempt = _store::begin_attempt(
-                    &self.runtime.state,
-                    &self.consumer.name,
-                    &coordinate,
-                    now,
-                )?;
-                let result = match &decoded {
-                    Ok(event) => caught(|| {
-                        (self.consumer.reaction)(event, now).map_err(|error| error.to_string())
-                    }),
-                    Err(error) => Err(format!("decode: {error}")),
-                };
-                match result {
-                    Ok(value) => {
-                        _store::settle(
-                            &self.runtime.state,
-                            &Settlement {
-                                consumer: &self.consumer.name,
-                                coordinate: &coordinate,
-                                seq,
-                                event_id: decoded.as_ref().ok().map(|e| e.id.as_str()),
-                                outcome: &SettledOutcome::Accepted(value),
-                                now,
-                            },
-                        )?;
-                        drop(_gate);
-                        self.ack(&coordinate)?;
-                        return Ok(true);
-                    }
-                    Err(failure) => {
-                        attempt.failure = failure;
-                        _store::save_attempt(
-                            &self.runtime.state,
-                            &self.consumer.name,
-                            &coordinate,
-                            &attempt,
-                        )?;
-                    }
-                }
-                attempt
+        drop(gate);
+        let failure = match result {
+            Ok(()) => {
+                settle(message, AckKind::Ack)?;
+                return Ok(true);
             }
+            Err(failure) => failure,
         };
-        drop(_gate);
-        if attempt.attempts < MAX_HANDLING_ATTEMPTS {
-            tracing::warn!(event = "consumer_attempt_failed", consumer = %self.consumer.name, entry_id = %coordinate.entry_id, attempts = attempt.attempts, failure = %attempt.failure);
+        if delivered < u64::from(MAX_HANDLING_ATTEMPTS) {
+            tracing::warn!(event = "consumer_attempt_failed", consumer = %self.consumer.name, entry_id = %coordinate.entry_id, attempts = delivered, failure = %failure);
+            settle(message, AckKind::Nak(None))?;
             return Ok(false);
         }
-        // Keep the last failure rather than substituting a stage error on retry.
-        attempt.attempts = MAX_HANDLING_ATTEMPTS;
-        self.park(&coordinate, seq, &raw, decoded.as_ref().ok(), &attempt, now)?;
+        // Only this attempt knows its failure: it parks the message itself.
+        self.park(
+            client,
+            &Exhausted {
+                sequence,
+                payload: &message.payload,
+                event: decoded.as_ref().ok(),
+                attempts: delivered,
+                first_attempt_at: stream_time(published.unix_timestamp_nanos()),
+                failure,
+            },
+            now,
+        )?;
+        settle(message, AckKind::Term)?;
         Ok(true)
     }
 
-    pub fn ack(&self, coordinate: &TransportCoordinate) -> Result<(), ConsumerError> {
-        self.endpoint.command::<u64>(
-            redis::cmd("XACK")
-                .arg(&coordinate.stream)
-                .arg(&self.group)
-                .arg(&coordinate.entry_id),
-        )?;
+    /// Parks each message whose attempts ran out without an outcome, from
+    /// the server's notices.
+    fn park_given_up(&self, client: &NatsClient, now: Timestamp) -> Result<(), ConsumerError> {
+        let notices = client
+            .fetch(
+                ADVISORY_STREAM,
+                &self.parker(),
+                super::TICK_ENTRY_BUDGET,
+                None,
+            )
+            .map_err(crate::transport::TransportError::from)?;
+        for notice in notices {
+            let facts: Value = serde_json::from_slice(&notice.payload).unwrap_or(Value::Null);
+            let (Some(stream), Some(sequence)) = (
+                facts["stream"].as_str().and_then(EventScope::of_stream),
+                facts["stream_seq"].as_u64(),
+            ) else {
+                tracing::warn!(event = "give_up_notice_unreadable", consumer = %self.consumer.name);
+                settle(&notice, AckKind::Ack)?;
+                continue;
+            };
+            let reader = Reader::new(self.runtime, self.consumer, self.gate, stream);
+            let original = client
+                .message(stream.stream(), sequence)
+                .map_err(crate::transport::TransportError::from)?;
+            let decoded = original.as_ref().and_then(|message| {
+                std::str::from_utf8(&message.payload)
+                    .ok()
+                    .and_then(|value| EventEnvelope::decode(value).ok())
+            });
+            reader.park(
+                client,
+                &Exhausted {
+                    sequence,
+                    payload: original.as_ref().map_or(&[], |message| &message.payload),
+                    event: decoded.as_ref(),
+                    attempts: facts["deliveries"].as_u64().unwrap_or(0),
+                    first_attempt_at: original.as_ref().map_or_else(String::new, |message| {
+                        stream_time(message.time.unix_timestamp_nanos())
+                    }),
+                    failure: "attempts ran out without an outcome".into(),
+                },
+                now,
+            )?;
+            settle(&notice, AckKind::Ack)?;
+        }
         Ok(())
+    }
+
+    /// The reader as its server shows it, for status.
+    pub fn inspect(&self) -> Result<Value, ConsumerError> {
+        let client = self.runtime.transport.endpoint(self.scope)?;
+        let transport =
+            |error| ConsumerError::Transport(crate::transport::TransportError::from(error));
+        let reader = client
+            .consumer_info(self.scope.stream(), &self.durable())
+            .map_err(transport)?;
+        let dead_letters = client
+            .stream_info(self.scope.dead_letters())
+            .map_err(transport)?
+            .map_or(0, |info| info.state.messages);
+        Ok(match reader {
+            Some(reader) => serde_json::json!({
+                "scope": self.scope.as_str(),
+                "reachable": true,
+                "stream": self.scope.stream(),
+                "reader": self.durable(),
+                "position": reader.ack_floor.stream_sequence,
+                "pending": reader.num_ack_pending,
+                "lag": reader.num_pending,
+                "dead_letters": dead_letters,
+            }),
+            None => serde_json::json!({
+                "scope": self.scope.as_str(),
+                "reachable": true,
+                "stream": self.scope.stream(),
+                "reader": null,
+                "dead_letters": dead_letters,
+            }),
+        })
     }
 }
 
-/// Calls a reaction, turning a panic into a failed attempt: the entry counts
-/// it as any failure, and the reader thread goes on.
+/// A stream time, given in nanoseconds since the epoch, as instrukt writes
+/// times.
+fn stream_time(nanoseconds: i128) -> String {
+    Timestamp::from_nanosecond(nanoseconds).map_or_else(|_| String::new(), |time| time.to_string())
+}
+
+fn nats_failure(
+    what: &'static str,
+    error: &dyn std::fmt::Display,
+) -> crate::transport::TransportError {
+    crate::transport::TransportError::Nats(crate::transport::NatsError::Failed {
+        what,
+        detail: error.to_string(),
+    })
+}
+
+fn settle(message: &jetstream::Message, kind: AckKind) -> Result<(), ConsumerError> {
+    nats::acknowledge(message, kind).map_err(|error| ConsumerError::Transport(error.into()))
+}
+
+/// Calls a reaction, turning a panic into a failed attempt: the message
+/// counts it as any failure, and the reader thread goes on.
 fn caught<T>(reaction: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(reaction)).unwrap_or_else(|panic| {
         let cause = panic

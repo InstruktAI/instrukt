@@ -10,68 +10,37 @@ use std::os::unix::fs::PermissionsExt;
 #[test]
 fn protected_secrets_are_shared_by_commands_and_noninteractive_reads() {
     let mut computer = transport_support::Computer::new();
-    let redis = common::redis::RedisServer::new(&computer.env);
-    let mut admin = redis.connection();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("instrukt")
-        .arg("on")
-        .arg(">machine-password")
-        .arg("~*")
-        .arg("&*")
-        .arg("+@all")
-        .query::<()>(&mut admin)
-        .unwrap();
-    computer.config(&redis, None);
+    let server = common::nats::NatsServer::new();
+    computer.config(&server, None);
     let home = Home::at_user_home(computer.env.home().into());
-    let mut config: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(home.global_config()).unwrap()).unwrap();
-    config["redis"]["cluster"]["username"] = "${REDIS_USER}".into();
-    config["redis"]["cluster"]["password"] = "${REDIS_PASSWORD}".into();
-    std::fs::write(
-        home.global_config(),
-        serde_yaml_ng::to_string(&config).unwrap(),
-    )
-    .unwrap();
-    for (name, value) in [
-        ("REDIS_USER", "instrukt"),
-        ("REDIS_PASSWORD", "machine-password"),
-    ] {
-        computer
-            .env
-            .instrukt(computer.env.home())
-            .args(["secrets", "set", name])
-            .write_stdin(value)
-            .assert()
-            .success()
-            .stdout("");
-    }
+    // The machine's key, stored through the secrets command.
     computer
         .env
-        .set_env("REDIS_PASSWORD", "environment-must-not-win");
+        .instrukt(computer.env.home())
+        .args(["secrets", "set", "INSTRUKT_NATS_SEED"])
+        .write_stdin(nkeys::KeyPair::new_user().seed().unwrap())
+        .assert()
+        .success()
+        .stdout("");
+    computer
+        .env
+        .set_env("INSTRUKT_NATS_SEED", "environment-must-not-win");
     computer
         .project
-        .write(".env", "REDIS_PASSWORD=project-must-not-win\n");
+        .write(".env", "INSTRUKT_NATS_SEED=project-must-not-win\n");
     computer.tick();
     computer.change();
     computer.tick();
-    assert_eq!(
-        redis::cmd("XLEN")
-            .arg(instrukt_runner::transport::EVENT_STREAM)
-            .query::<u64>(&mut admin)
-            .unwrap(),
-        1
-    );
-    computer.env.remove_env("REDIS_PASSWORD");
+    let published = || {
+        server
+            .messages(instrukt_runner::transport::EventScope::Local.stream())
+            .len()
+    };
+    assert_eq!(published(), 1);
+    computer.env.remove_env("INSTRUKT_NATS_SEED");
     computer.change();
     computer.tick();
-    assert_eq!(
-        redis::cmd("XLEN")
-            .arg(instrukt_runner::transport::EVENT_STREAM)
-            .query::<u64>(&mut admin)
-            .unwrap(),
-        2
-    );
+    assert_eq!(published(), 2);
     assert_eq!(
         std::fs::metadata(home.secrets_file())
             .unwrap()

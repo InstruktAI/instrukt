@@ -1,12 +1,12 @@
 //! Operator read-model for `instrukt events status`: retained state-database
-//! facts, admission summary, proposal findings, Redis/service inspection, and
-//! merged status JSON.
+//! facts, admission summary, proposal findings, messaging/service inspection,
+//! and merged status JSON.
 
 use instrukt_core::config::{Configuration, Module};
 use instrukt_core::state_db::rusqlite::params;
 
 use super::{
-    _demand, _proposals, _redis, InstallationError, Report, Request, converge, inspection_error,
+    _demand, _proposals, InstallationError, Report, Request, converge, inspection_error,
     runner_service,
 };
 
@@ -34,7 +34,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
         })?
         .unwrap_or_default();
     // What the retained consumers hold whatever the files say now.
-    let consumers = crate::consumers::status(request.home, &state)?;
+    let consumers = crate::consumers::status(request.home);
     let stopped_executions = crate::executions::Executions::new(&state).stopped()?;
     let input_findings = state
         .read(|conn, path| {
@@ -261,12 +261,18 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         &mut service,
     );
     let runner_service = service.runner_service;
-    let global = Configuration::load_global(request.home)?.get(None, request.env)?;
-    let configured = global.get("redis").is_some();
-    let redis = if demand.events.is_empty() && !configured {
+    let config = Configuration::load_global(request.home)?;
+    let global = config.get(None, request.env)?;
+    let configured = global.get(instrukt_core::config::NATS_KEY).is_some();
+    let readers = if demand.events.is_empty() || !configured {
         vec![]
     } else {
-        _redis::inspect(request, &mut report).map_err(|e| inspection_error("Redis", e))?
+        let (readers, findings) = crate::consumers::inspect(request.home, &config)
+            .map_err(|e| inspection_error("messaging endpoints", e))?;
+        for finding in findings {
+            report.finding("NATS", finding);
+        }
+        readers
     };
     // This computer's own two ingress settings, as it reads them.
     let setting = |key: &str| {
@@ -282,7 +288,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "computer": computer,
             "ingress": {"computer": setting("computer"), "reactions": setting("reactions")},
             "enabled_projects": demand.events,
-            "transport": redis,
+            "transport": readers,
             "infrastructure": infrastructure,
             "findings": report.findings,
             "admission": admission,

@@ -202,6 +202,67 @@ impl DeadLettered {
     }
 }
 
+/// A stream range a reader could no longer read: the stream discarded those
+/// messages before the reader reached them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventLost {
+    pub consumer: String,
+    pub stream: String,
+    pub first_lost: String,
+    pub last_lost: String,
+}
+
+impl EventLost {
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: "instrukt.system.event.lost".into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description:
+                "A reader could no longer read stream messages discarded before it reached them."
+                    .into(),
+            subject_kind: Some(ReferenceKind::StreamEntry),
+            home_kinds: Vec::new(),
+            data_fields: ["consumer", "stream", "first_lost", "last_lost"]
+                .into_iter()
+                .map(DataField::of::<String>)
+                .collect(),
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    /// The fact for the range `source`'s stream lost, recorded once per
+    /// reader and first lost message.
+    pub fn envelope(
+        &self,
+        source: &str,
+        context: &EmissionContext,
+    ) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "lost-event facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::StreamEntry,
+            &format!(
+                "{source}/{}/{}-{}",
+                self.stream, self.first_lost, self.last_lost
+            ),
+        )?;
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        producer.id = Some(occurrence_id(&[
+            &producer.declaration.name,
+            source,
+            &self.stream,
+            &self.consumer,
+            &self.first_lost,
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
 impl super::CiResult {
     pub fn as_str(self) -> &'static str {
         match self {

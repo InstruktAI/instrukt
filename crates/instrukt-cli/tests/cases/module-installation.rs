@@ -49,6 +49,12 @@ esac
         std::fs::write(&file, text).unwrap();
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // The event transport's server, as installation finds it on `PATH`.
+    std::os::unix::fs::symlink(
+        common::tool_executable("nats-server"),
+        dir.join("nats-server"),
+    )
+    .unwrap();
     // The user's linger state: on unless a test switches it off.
     let loginctl = dir.join("loginctl");
     std::fs::write(
@@ -212,7 +218,7 @@ fn event_config(env: &TestEnv, local: Option<&str>, cluster: &str, ingress: Opti
     let local = local
         .map(|url| format!("  local: {{url: '{url}'}}\n"))
         .unwrap_or_default();
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 9\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{cluster}'}}\n{local}{}",ingress.unwrap_or(""))).unwrap();
+    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 9\nrunner: {{runtime: t3}}\n{}{}redis:\n  cluster: {{url: '{cluster}'}}\n{local}",ingress.unwrap_or(""),env.nats_declaration())).unwrap();
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
@@ -224,18 +230,10 @@ fn events_reuse_operator_local_redis_prepare_readers_and_check_without_writes() 
     let redis = common::redis::RedisServer::new(&env);
     event_config(&env, Some(&redis.url), &redis.url, None);
     env.run(env.home(), ["install"]).success();
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
+    let before = env.nats_readers();
+    assert!(before.0.is_some() && before.1.is_some(), "readers prepared");
     env.run(env.home(), ["install", "--check"]).success();
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(before, after);
+    assert_eq!(before, env.nats_readers());
     let status = json(&env, &["events", "status", "--json"]);
     insta::assert_json_snapshot!(status["enabled_projects"], @r#"
 [
@@ -252,18 +250,29 @@ fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     manager(&mut env);
     let _repo = project(&env, "events", "{events: true}");
     let redis = common::redis::RedisServer::new(&env);
-    let missing = env.path("missing.sock");
-    event_config(
-        &env,
-        Some(&format!("unix://{}", missing.display())),
-        &redis.url,
-        None,
-    );
+    // The local messaging endpoint is established but its server is down;
+    // the cluster endpoint works.
+    let mut local = common::nats::NatsServer::new();
+    let cluster = common::nats::NatsServer::new();
+    let declaration = local.declaration(&env, Some(&cluster));
+    local.stop();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: 9\nrunner: {{runtime: t3}}\n{declaration}redis:\n  cluster: {{url: '{0}'}}\n  local: {{url: '{0}'}}\n",
+            redis.url
+        ),
+    )
+    .unwrap();
     let config = std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap();
     env.run(env.home(), ["install"]).failure();
     assert_eq!(
         config,
         std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap()
+    );
+    assert!(
+        cluster.messages("INSTRUKT_LOCAL").is_empty(),
+        "nothing local moves to the cluster endpoint"
     );
     assert!(!env.instrukt_home().join("state/redis").exists());
 }
@@ -521,11 +530,10 @@ finally:
     if child is not None: stop(child)
     held.close()
 "#;
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
+    let before = env
+        .nats_readers()
+        .1
+        .expect("the cluster reader is prepared");
     let output = env
         .command(std::path::Path::new("python3"), env.home())
         .arg("-c")
@@ -540,25 +548,10 @@ finally:
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
     // The receiver never drains or resets the installed reader's position.
-    let before = redis::from_redis_value::<redis::streams::StreamInfoGroupsReply>(before).unwrap();
-    let after = redis::from_redis_value::<redis::streams::StreamInfoGroupsReply>(after).unwrap();
-    assert_eq!(
-        before.groups[0].last_delivered_id,
-        after.groups[0].last_delivered_id
-    );
-    assert_eq!(
-        redis::cmd("XLEN")
-            .arg("instrukt:events")
-            .query::<u64>(&mut redis.connection())
-            .unwrap(),
-        1
-    );
+    let after = env.nats_readers().1.expect("the cluster reader is kept");
+    assert_eq!(before.position, after.position);
+    assert_eq!(env.nats_cluster_events(), 1);
 }
 
 struct PrivateRedis(std::process::Child);
@@ -884,11 +877,7 @@ fn redis_older_than_seven_is_an_unmet_prerequisite_without_mutating_transport() 
     env.run(env.home(), ["install"]).success();
     let old = common::redis_proxy::DeliveryGate::reporting_version(&redis, "6.2.16");
     event_config(&env, Some(&old.url), &old.url, None);
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
+    let before = env.nats_readers();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
         .failure();
@@ -899,70 +888,7 @@ fn redis_older_than_seven_is_an_unmet_prerequisite_without_mutating_transport() 
       "fleet Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation"
     ]
     "#);
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(before, after);
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("on")
-        .arg(">test-password")
-        .arg("~instrukt:*")
-        .arg("+@all")
-        .arg("-SET")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    for (name, value) in [
-        ("PROBE_USER", "probe-user"),
-        ("PROBE_PASSWORD", "test-password"),
-    ] {
-        env.instrukt(env.home())
-            .args(["secrets", "set", name])
-            .write_stdin(value)
-            .assert()
-            .success();
-    }
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 9\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{}', username: '${{PROBE_USER}}', password: '${{PROBE_PASSWORD}}'}}\n  local: {{url: '{}', username: '${{PROBE_USER}}', password: '${{PROBE_PASSWORD}}'}}\n",redis.url,redis.url)).unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("+SET")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-    for denied in ["-EVALSHA", "-SCRIPT|LOAD"] {
-        redis::cmd("ACL")
-            .arg("SETUSER")
-            .arg("probe-user")
-            .arg("+@all")
-            .arg(denied)
-            .query::<()>(&mut redis.connection())
-            .unwrap();
-        env.run(env.home(), ["install", "--check"]).failure();
-    }
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("-@all")
-        .arg("+@all")
-        .arg("-XADD")
-        .arg("clearselectors")
-        .arg("(+XADD ~instrukt:diagnostic:*)")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("+@all")
-        .arg("clearselectors")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
+    assert_eq!(before, env.nats_readers());
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
@@ -1063,21 +989,10 @@ fi
             next.port
         )),
     );
-    let groups: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
+    let readers = env.nats_readers();
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(
-        groups,
-        redis::cmd("XINFO")
-            .arg("GROUPS")
-            .arg("instrukt:events")
-            .query::<redis::Value>(&mut redis.connection())
-            .unwrap()
-    );
+    assert_eq!(readers, env.nats_readers());
     let broken = ReceiverHealth::with_response(&env, 503);
     event_config(
         &env,
@@ -2037,12 +1952,13 @@ fn history_cluster_fixture() -> (TestEnv, Repo, common::redis::RedisServer) {
         "schema_version: 6\nproject: history\nmodules: {events: false, todos: false}\n",
     );
     let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, None, &redis.url, None);
-    let file = env.instrukt_home().join("instrukt.yaml");
-    let original = std::fs::read_to_string(&file).unwrap();
+    // History alone: no event transport is declared.
     std::fs::write(
-        &file,
-        format!("{original}  local: {{url: 'unix:///missing/socket', password: '${{MISSING}}'}}\n"),
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: 9\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{}'}}\n  local: {{url: 'unix:///missing/socket', password: '${{MISSING}}'}}\n",
+            redis.url
+        ),
     )
     .unwrap();
     (env, repo, redis)
@@ -2710,7 +2626,7 @@ fn installation_reports_event_responses_without_the_event_transport() {
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
-      "[base]/events/instrukt.yaml `modules.events`: event responses need the event transport, and `redis.cluster.url` is not set; set it in the global layer first (`instrukt config patch --global`)"
+      "[base]/events/instrukt.yaml `modules.events`: event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`"
     ]
     "#);
 }
@@ -3243,11 +3159,6 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
 fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    std::os::unix::fs::symlink(
-        common::tool_executable("nats-server"),
-        env.path("runtime-bin/nats-server"),
-    )
-    .unwrap();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let global = env.instrukt_home().join("instrukt.yaml");
     std::fs::write(&global, "schema_version: 9\nnats: {}\n").unwrap();

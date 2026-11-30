@@ -47,6 +47,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 async-nats.workspace = true
+futures-util.workspace = true
 age.workspace = true
 tar.workspace = true
 zstd.workspace = true

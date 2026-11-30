@@ -813,17 +813,11 @@ pub(crate) fn events_on(effective: &Value) -> bool {
 }
 
 /// Event responses need the event transport they are carried on: a finding
-/// at `modules.events` while it is on and `redis.cluster.url` is not set.
-/// Whether `effective` switches event responses on without naming the
+/// at `modules.events` while it is on and the machine declares no `nats`.
+/// Whether `effective` switches event responses on without declaring the
 /// event transport they are carried on.
 pub(crate) fn needs_transport(effective: &Value) -> bool {
-    let url = effective
-        .get("redis")
-        .and_then(|r| r.get("cluster"))
-        .and_then(|c| c.get("url"))
-        .and_then(Value::as_str)
-        .filter(|url| !url.trim().is_empty());
-    events_on(effective) && url.is_none()
+    events_on(effective) && effective.get(super::NATS_KEY).is_none()
 }
 
 fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
@@ -831,7 +825,7 @@ fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
         out.push(KeyFinding::new(
             "modules.events",
             FindingKind::EventsNeedTransport,
-            "event responses need the event transport, and `redis.cluster.url` is not set; set it in the global layer first (`instrukt config patch --global`)",
+            "event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`",
         ));
     }
 }
@@ -990,7 +984,7 @@ mod tests {
         crate::config::_runtime::install_fixture();
         let doc = current_document(
             LayerKind::Global,
-            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nredis: {cluster: {url: 'redis://127.0.0.1:6379'}}",
+            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nnats: {}",
         );
         let found = judge(&doc, LayerKind::Global, None, None);
         assert!(found.is_empty());

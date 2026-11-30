@@ -17,7 +17,7 @@ use crate::fixtures::webhooks::Receiver;
 use common::TestEnv;
 use common::redis::RedisServer;
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 
 /// Steven's own login for the company's ERP.
 const STEVEN_LOGIN: &str = "steven-erp-login-7f3a";
@@ -59,11 +59,11 @@ fn stderr(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8(assert.get_output().stderr.clone()).unwrap()
 }
 
-/// Companies whose work events start: cluster Redis, the fake T3 host and
-/// one published procedure answering every company home.
+/// Companies whose work events start: a NATS server carrying events, the
+/// fake T3 host and one published procedure answering every company home.
 struct Unattended {
     computer: Computer,
-    redis: RedisServer,
+    redis: common::nats::NatsServer,
     runtime: FakeT3,
 }
 
@@ -71,7 +71,7 @@ impl Unattended {
     fn new(companies: &[&str]) -> Self {
         let computer = Computer::new();
         let runtime = FakeT3::create(&computer.env);
-        let redis = RedisServer::new(&computer.env);
+        let redis = common::nats::NatsServer::new();
         computer.config(&redis, None);
         computer.project.write(
             "docs/domain/reactions/procedure/company.md",
@@ -135,13 +135,11 @@ impl Unattended {
             "time": "2026-11-05T00:00:00Z",
             "data": {},
         });
-        redis::cmd("XADD")
-            .arg(EVENT_STREAM)
-            .arg("*")
-            .arg("event")
-            .arg(event.to_string())
-            .query::<String>(&mut self.redis.connection())
-            .unwrap();
+        self.redis.publish(
+            EventScope::Local.subject(),
+            event["id"].as_str().unwrap(),
+            event.to_string().as_bytes(),
+        );
         self.computer.tick();
         let target: String = self
             .computer
@@ -557,12 +555,12 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 
     let env = TestEnv::new();
     let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
+    let machine_layer = format!(
+        "redis:\n  cluster:\n    url: '{}'\n{}",
+        redis.url,
+        env.nats_declaration()
     );
+    let mut c = Company::on(env, ", events: true", &machine_layer, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1129,7 +1127,10 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     let computer = Computer::new();
     let redis = RedisServer::new(&computer.env);
-    let receiver = Receiver::start_with_url(&computer, &redis);
+    let events = common::nats::NatsServer::new();
+    let receiver = Receiver::start_with_url(&computer, &events);
+    // The sign-in return travels over cluster Redis.
+    computer.add_redis(&redis);
 
     let full_server = FakeOAuthMcp::start(OAuthMcpOptions {
         name: "full-ema".into(),
@@ -1632,12 +1633,12 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
 
     let env = TestEnv::new();
     let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
+    let machine_layer = format!(
+        "redis:\n  cluster:\n    url: '{}'\n{}",
+        redis.url,
+        env.nats_declaration()
     );
+    let mut c = Company::on(env, ", events: true", &machine_layer, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1893,12 +1894,12 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
 
     let env = TestEnv::new();
     let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
+    let machine_layer = format!(
+        "redis:\n  cluster:\n    url: '{}'\n{}",
+        redis.url,
+        env.nats_declaration()
     );
+    let mut c = Company::on(env, ", events: true", &machine_layer, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 

@@ -44,5 +44,32 @@ impl Schema {
 pub(super) const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(45),
     create: include_str!("schema-v45.sql"),
-    migrations: &[Migration::Sql("DROP TABLE company_issuers;")],
+    migrations: &[
+        Migration::Sql("DROP TABLE company_issuers;"),
+        Migration::Step(drop_delivery_bookkeeping),
+    ],
 };
+
+/// Version 47: the event streams hold delivery bookkeeping, so its six
+/// tables go. Refused, naming each count, while retries or parkings are
+/// still in progress: the build that wrote them drains them first.
+fn drop_delivery_bookkeeping(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let count = |table: &str| -> rusqlite::Result<u64> {
+        tx.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+    };
+    let (attempts, parkings) = (count("event_attempts")?, count("event_parking")?);
+    if attempts > 0 || parkings > 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some(format!(
+                "{attempts} event retries and {parkings} parkings are still in progress; let the earlier build drain them before this one"
+            )),
+        ));
+    }
+    tx.execute_batch(
+        "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+         DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;",
+    )
+}
