@@ -374,7 +374,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
         [
-          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the minute timer"
+          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the local NATS server, the minute timer"
         ]
         "#);
         // Installation reports the same one finding, and leaves the
@@ -384,7 +384,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
             serde_json::from_slice(&install.get_output().stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
         [
-          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the minute timer"
+          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the local NATS server, the minute timer"
         ]
         "#);
         // Its one line points at the findings the JSON holds.
@@ -1047,7 +1047,8 @@ fi
         wrapper
             .replacen(
                 "operation=$1",
-                "operation=$1\nif [ \"$operation\" = show ]; then echo not-found; exit 0; fi",
+                // Unit files only: the manager still reports its unit path.
+                "operation=$1\nif [ \"$operation\" = show ] && [ \"${2:-}\" != --property=UnitPath ]; then echo not-found; exit 0; fi",
                 1,
             )
             .replace("loaded active running", "not-found active running"),
