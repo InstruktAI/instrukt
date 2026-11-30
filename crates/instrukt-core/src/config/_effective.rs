@@ -105,6 +105,7 @@ impl OfflineDefaults {
 fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
     let mut value = value.clone();
     super::_redis::redact(&mut value, "");
+    super::_nats::redact(&mut value);
     super::_webhooks::redact(&mut value);
     super::_backup::redact(&mut value);
     super::_llm::redact(&mut value);
@@ -510,6 +511,10 @@ impl Configuration {
 
     pub(super) fn redis_raw(&self) -> Option<&Value> {
         self.value.get("redis")
+    }
+
+    pub(super) fn nats_raw(&self) -> Option<&Value> {
+        self.value.get(super::NATS_KEY)
     }
 
     /// The value at dotted `path` as a string, interpolated in `env`; a

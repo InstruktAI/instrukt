@@ -63,7 +63,7 @@ Excluded unconditionally from every snapshot:
 - published and rendered documentation rebuilt by sync (`docs/`, `rendered/`,
   `state/index.yaml`, `state/publication/`);
 - regenerable and ephemeral state (`state/blueprint/`, `state/configuration/`,
-  `state/installation/`, `state/hook-runs/`, `state/redis/`,
+  `state/installation/`, `state/hook-runs/`, `state/redis/`, `state/nats/`,
   `state/consumer-locks/`, `state/company-turn-status/`,
   `state/runner-hosts.json`, `state/backup-state.json`,
   `state/backup-staleness-notified.json`, `state/.backup-staging-*`,

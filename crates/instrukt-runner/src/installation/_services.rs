@@ -26,7 +26,8 @@ pub(super) struct Definition {
     /// when it is withdrawn.
     pub files: BTreeMap<PathBuf, String>,
     /// Files written with the definition and kept when it is withdrawn: the
-    /// private Redis's configuration and ACL.
+    /// private Redis's configuration and ACL, the local NATS server's
+    /// configuration.
     pub kept: BTreeMap<PathBuf, String>,
     pub(super) probe: Option<(u16, String)>,
 }
@@ -406,6 +407,7 @@ fn discover_under(
             ResourceKind::BackupTimer => vec![super::_backup::identity(&request)],
             ResourceKind::Runner => vec![runner(&request)],
             ResourceKind::Redis => vec![native(&request, "redis", &[], None)],
+            ResourceKind::Nats => vec![native(&request, NATS, &[], None)],
             ResourceKind::Receiver => receiver_ports(&request)?
                 .into_iter()
                 .map(|port| receiver_unit(&request, port))
@@ -1273,6 +1275,8 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
             ResourceKind::Receiver
         } else if name == RUNNER {
             ResourceKind::Runner
+        } else if name == NATS {
+            ResourceKind::Nats
         } else {
             ResourceKind::Redis
         },
@@ -1288,6 +1292,10 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
 /// launchd, `instrukt-runner.service` under systemd, with the home's suffix
 /// for a home other than `~/.instrukt`.
 const RUNNER: &str = "runner";
+
+/// The local NATS server's name in its unit: `ai.instrukt.nats` under
+/// launchd, `instrukt-nats.service` under systemd, with the home's suffix.
+const NATS: &str = "nats";
 
 /// The seconds between two starts of a runner service that exited.
 const RETRY_SECONDS: u32 = 5;
@@ -1387,6 +1395,20 @@ pub(super) fn redis(request: &Request<'_>, executable: &Path, config: &Path) -> 
         "redis",
         &[
             executable.display().to_string(),
+            config.display().to_string(),
+        ],
+        None,
+    )
+}
+
+/// The local NATS server running `executable` with `config`.
+pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> Definition {
+    native(
+        request,
+        NATS,
+        &[
+            executable.display().to_string(),
+            "-c".into(),
             config.display().to_string(),
         ],
         None,

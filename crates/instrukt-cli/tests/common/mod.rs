@@ -42,6 +42,7 @@ mod polling;
 pub use polling::{wait_until, wait_until_with_interval};
 
 pub mod github;
+pub mod nats;
 pub mod redis;
 pub mod redis_proxy;
 pub mod t3_readiness;
@@ -1032,7 +1033,10 @@ pub fn tool_executable(program: &str) -> PathBuf {
     let ambient = std::env::var_os("PATH").unwrap();
     let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
     // Package-installed prerequisites may live outside the base system.
-    let directories = if matches!(program, "git" | "python3" | "redis-server" | "uv") {
+    let directories = if matches!(
+        program,
+        "git" | "python3" | "redis-server" | "nats-server" | "uv"
+    ) {
         std::env::split_paths(&ambient).collect::<Vec<_>>()
     } else {
         system.into_iter().map(PathBuf::from).collect::<Vec<_>>()
