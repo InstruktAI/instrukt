@@ -132,9 +132,11 @@ pub(super) fn read(
             demand.redis_references.push(label);
         }
     }
-    if instrukt_core::config::Admitted::load(home)?
-        .generation
-        .thread_retention()
+    // A refused generation admits no retention window; its findings are
+    // reported by admission itself, not as missing installation demand.
+    if instrukt_core::config::Admitted::load(home)
+        .ok()
+        .and_then(|candidate| candidate.generation.thread_retention())
         .is_some()
     {
         demand.maintenance.push("retention".into());
