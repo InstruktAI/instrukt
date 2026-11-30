@@ -46,6 +46,7 @@ runtime adapter and consumed as facts by publication.
 | `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; cluster Redis for merged search only, independently of events |
 | `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+| `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,
 `instrukt-core`, `instrukt-blueprint`, `instrukt-runtime` (the runtime
@@ -59,18 +60,20 @@ concrete runtime adapter, `instrukt-runtime-t3` first (holding the T3 adapter,
 explicit reply outbox, curated status, and connector host; the company bounded
 context also owns the two-tier company-hosting contract in
 `project/instrukt/spec/feature/company/company-containers`),
-`instrukt-connector` (the connector interface and each kind's declaration
-data), one crate per connector, `instrukt-connector-slack` first, and
+`instrukt-screening` (the screening context), `instrukt-connector` (the
+connector interface and each kind's declaration data), one crate per connector, `instrukt-connector-slack` first, and
 `instrukt-outside`, the outside gate
 (`project/instrukt/design/architecture/outside-gate`). Dependencies point
 strictly one way:
 
 - `instrukt-cli` → all workspace crates (the **sole** crate importing
-  `instrukt-runtime-t3`, `instrukt-company`, or any connector crate)
+  `instrukt-runtime-t3`, `instrukt-company`, `instrukt-screening`, or any
+  connector crate)
 - `instrukt-todos` → `instrukt-runner`, `instrukt-runtime`, `instrukt-core`,
   `instrukt-outside`
 - `instrukt-company` → `instrukt-runner`, `instrukt-runtime`, `instrukt-core`,
   `instrukt-connector`, `instrukt-outside`
+- `instrukt-screening` → `instrukt-core`, `instrukt-outside`
 - `instrukt-runner` → `instrukt-runtime`, `instrukt-core`, `instrukt-blueprint`,
   `instrukt-outside`
 - `instrukt-runtime-t3` → `instrukt-runtime`, `instrukt-core`, `instrukt-outside`
@@ -192,13 +195,11 @@ context) are distinct from `<project>/.instrukt/workspace/<slug>/` (singular,
 checkout-local, owned by `work` for `kind: task` todos).
 
 
-
-
 | Path | Holds | Re-created from |
 | --- | --- | --- |
-| `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings) | the user |
+| `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings, global `llm` model endpoints) | the user |
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
-| `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; model-provider keys remain with the selected runtime |
+| `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`) |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's own settings document and its own owner-only secrets, beside the checkout of the company's repository whose committed `instrukt.yaml` is that repository's project layer (`project/instrukt/spec/feature/configuration/company-homes`) | the user; the checkout from the company's repository |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
 | `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
@@ -361,6 +362,7 @@ the command-line parser's own text and exit status 2.
 | Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and `Archive` (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
 | Configured graph engine | blueprint | an adapter emitting the node-link contract |
 | Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
+| Configured model endpoint | screening | one OpenAI-compatible `POST {url}/chat/completions` request per capability-free call (omitting `tools`, no redirects, 1 MiB body cap) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.screening` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
 | OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
 | OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
@@ -1037,7 +1039,6 @@ reading runner's files or contacting remote storage.
   not published is gone. The computer that serves next recognises what the
   reviewer bot published, has every other owed head reviewed again, and shows
   whatever approval GitHub last received.
-
 - **A home backup fails consistency, headroom, symlink-confinement, or remote
   staged verification:** nothing is published to the computer's namespace,
   existing validated generations stay intact, best-effort remote staging and
@@ -1088,3 +1089,14 @@ reading runner's files or contacting remote storage.
   inspection and admission remain side-effect-free under
   `project/instrukt/spec/domain/configuration`. Runner consumes these contracts
   without interpreting workspace metadata.
+
+- **The configured `llm.screening` endpoint is temporarily unavailable:** a
+  capability-free call or `instrukt is-safe` waits and retries through the
+  host-supplied outside gate without producing an `answered`, `safe` or
+  `unsafe` outcome (unbounded callers wait until the endpoint answers;
+  bounded-wait callers receive the gate's wait when their bound expires); the
+  outside gate reports the wait once per episode to the command's log and, for
+  foreground `instrukt is-safe`, standard error
+  (`project/instrukt/spec/domain/screening`,
+  `project/instrukt/design/architecture/outside-gate`). Non-temporary endpoint
+  defects fail at once without retrying.

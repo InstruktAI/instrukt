@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/session-continuity.rs
+assertion_line: 150
 expression: first_turn
 ---
 Role: task-runner · class: agent. Scope comes from assignment
@@ -10,4 +11,4 @@ workspace-read:any, workspace-write:own, todo-read:any, todo-write:own, bug-repo
 artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own,
 session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any,
 code-commit:own, code-check:any, eval-read:any, events-read:any, installation-read:any,
-attention-raise:own
+attention-raise:own, safety-check:any
