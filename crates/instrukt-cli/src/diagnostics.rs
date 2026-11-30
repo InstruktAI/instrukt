@@ -90,6 +90,7 @@ pub(crate) fn init(source: &'static str, suppress_third_party: bool) -> anyhow::
         "instrukt_connector",
         "instrukt_connector_slack",
         "instrukt_outside",
+        "instrukt_screening",
     ];
     let builder = || {
         APP_TARGETS.iter().fold(
