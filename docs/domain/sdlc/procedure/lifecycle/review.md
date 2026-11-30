@@ -90,14 +90,13 @@ or its affected dependencies give it a concrete subject, within the catalog's
 own triggers; it is `N/A` when its trigger finds none. A subject need not look
 defective: finding defects is the lane's work.
 
-Inspect the target, its intent and affected boundaries before dispatch, applying
-the invoking phase's grounding requirements. For each lane, record the concrete
+Inspect the target, its intent and affected boundaries first, applying the
+invoking phase's grounding requirements. For each lane, record the concrete
 subject that warrants investigation, or the inspected evidence supporting
-`N/A`. Resolve uncertain applicability against the sources before omitting an
-investigation. The catalog's mandatory lanes and the invoking route's review
-depth still govern. This orientation informs assignments and the whole-change
-questions you assess during reconciliation; each assigned investigator supplies
-its own review evidence.
+`N/A`. Resolve uncertain applicability against the sources before omitting a
+lane. The catalog's mandatory lanes still govern. This orientation informs how
+you size the review and the whole-change questions you assess during
+reconciliation; a lane's review evidence comes from answering its question.
 
 - The general lanes of `sdlc/policy/definition-of-done-lanes`. The catalog owns
   each lane's focus, severity guidance, trigger conditions, and the Definition
@@ -109,20 +108,31 @@ its own review evidence.
   contract delta was missed when preparation authored pending docs).
 - The project's focus points: walk the project's fixed entry points to its
   governing contracts (`sdlc/policy/preparation-artifact-quality`) and take every contract that bears on the target. Each is carried
-  in the brief of the general lane it sharpens, or runs as a lane of its own
+  into the general lane it sharpens, or runs as a lane of its own
   when no general lane covers it. An entry point the project lacks is recorded
   as a gap, never as nothing found.
 
-**Assign focused investigations.** Use a separate native subagent for each
-applicable lane by default. Errors and logging are a natural shared assignment
-when both apply; retain the full logging mandate, including observability of
-ordinary operations. Other lanes may share an investigator when the inspected target
-gives their questions one coherent, bounded investigation with substantially
-shared evidence and reasoning. Record that connection; touching the same files
-alone does not establish it. Grouping is an available judgment, not an
-additional optimization task. Each lane retains its own applicability,
-complete mandate, evidence and conclusion
+**Size the review to the change.** Read the whole target before deciding how
+its lanes are answered. Judge two things from what you read: what a wrong
+version of this change would cost, and whether you can answer every applicable
+lane's question with full attention in your own session. Where you can, answer
+the lanes yourself. Assign a lane to a separate investigator where its question
+needs attention you cannot give it beside the rest: the changed surface is
+larger than you can hold whole, or the lane's investigation runs deep enough to
+crowd out the others. The size and risk of the change decide this; the number
+of applicable lanes does not. Each lane retains its own applicability, complete
+mandate, evidence and conclusion whoever answers it
 (`sdlc/policy/definition-of-done-lanes`).
+
+**Assign focused investigations where the change calls for them.** Give an
+assigned lane its own native subagent, so its question has that investigator's
+whole attention. Errors and logging are a natural shared assignment when both
+are assigned; retain the full logging mandate, including observability of
+ordinary operations. Other assigned lanes may share an investigator when the
+inspected target gives their questions one coherent, bounded investigation with
+substantially shared evidence and reasoning. Record that connection; touching
+the same files alone does not establish it. Grouping is an available judgment,
+not an additional optimization task.
 
 Choose the model and reasoning effort for each assignment from the supported
 dispatch controls under `general/principle/parallel-work`, within the configured
@@ -149,36 +159,41 @@ only the sources its questions require, follows only the Required reads those
 sources need, and reports missing context as a gap. It investigates and returns
 evidence; recording the review artifact and verdict, sending messages and
 performing session acts stay with the invoking reviewer. Where the harness
-offers no native subagents, run the lanes as separate passes yourself.
+offers no native subagents, give each lane that needs separate attention its
+own pass.
 
 For the tests lane, independently re-prove every triggered `TQ-*` predicate.
 Record evidence for each triggered predicate or a reasoned `N/A`. Evidence
 supplied by the author directs attention but never substitutes for review proof.
 
-**Reconcile the lanes, then review the whole yourself.** A lane's result is
-evidence you judge. A missing or unsupported lane result is re-run, not filled
-in by you. Route a contradiction or a dependency between lanes back to the lanes
-it concerns. A follow-up to a lane asks a narrower question, or puts a competing
-reading or counter-evidence to it as something to test; where the evidence
-already settles a point, record your own judgment instead of asking the lane to
-confirm it. Then review the whole target yourself, from the context you hold.
+**Reconcile the lanes, then review the whole yourself.** An investigator's
+result is evidence you judge. A missing or unsupported result is investigated
+again, not assumed. Route a contradiction or a dependency between assigned
+lanes back to the investigators it concerns. A follow-up to an investigator
+asks a narrower question, or puts a competing reading or counter-evidence to it
+as something to test; where the evidence already settles a point, record your
+own judgment instead of asking for confirmation. Then review the whole target
+yourself, from the context you hold.
 The lanes answer the questions the catalog names; you judge what the target does
 as one change: how its parts interact, whether its design holds together across
 files, what behavior emerges from several changes together, and whether it
 serves the intent. Every changed file and every decision the target introduces
-appears in your review or in a lane's evidence. A gap whose question one lane
-owns goes back to that lane; anything else you establish is your own finding
-under step 4.
+appears in your review or in a lane's evidence. A gap whose question an
+assigned lane owns goes back to its investigator; anything else you establish
+is your own finding under step 4.
 
 Each executed lane produces a findings section, even when it has no findings.
-A missing section means the review is incomplete: execute the missing lane
-before producing a verdict. The report states every lane's disposition and
-applicability evidence, including changes to the initial lane set, and, for each
-executed lane, the question its brief asked. A grouping retains separate lane
-sections. Applicability and dispatch reasoning are distinct from evidence that
-the lane's obligation was satisfied.
+A lane you executed yourself states its question and the evidence that answers
+it, as briefly as that evidence allows. A missing section means the review is
+incomplete: execute the missing lane before producing a verdict. The report
+states every lane's disposition and applicability evidence, including changes
+to the initial lane set, and, for each executed lane, the question asked and
+whether you or an investigator answered it. A grouping retains separate lane
+sections. Applicability and assignment reasoning are distinct from evidence
+that the lane's obligation was satisfied.
 
-In the same report, identify the lanes each investigator covered, the requested
+In the same report, for each investigator you assigned, identify the lanes it
+covered, what about the target called for separate attention, the requested
 model and effort (or inheritance or fixed-setting constraint), and the brief
 reason for that selection and any subsequent change. One reason may cover
 several assignments when it applies to all of them. Record actual execution
