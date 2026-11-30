@@ -77,6 +77,10 @@ pub(super) fn supervised(
     }
     let result = match pass(home, env, sources, now, &budget) {
         Err(HistoryError::Pending) => Ok(Maintenance::Pending),
+        Err(error) if error.contended() => {
+            tracing::debug!(event="history_maintenance_contended",%error);
+            return Ok(Maintenance::Settled);
+        }
         result => result,
     };
     if budget.cancelled() {

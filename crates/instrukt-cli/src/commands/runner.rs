@@ -78,18 +78,6 @@ pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     require_runner_modules(ctx, "tick")?;
-    super::history::arrange(ctx)?;
-    if instrukt_core::config::Admitted::load(&ctx.home)?
-        .generation
-        .thread_retention()
-        .is_some()
-    {
-        start_maintenance(
-            ctx,
-            &["tick", "--retention-maintenance"],
-            "thread-retention",
-        )?;
-    }
     let env = crate::wiring::environment(ctx)?;
     let tz = TimeZone::system();
     let wiring = wiring::runner_wiring(ctx)?;
@@ -103,7 +91,22 @@ pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     };
     let clock = ctx.clock.clone();
     match runner::tick(&cx, &move || clock.now())? {
-        TickOutcome::Done => {}
+        // `instrukt run` maintains its owners in process while it holds the
+        // runner lock; only a wake-up it did not skip arranges them here.
+        TickOutcome::Done => {
+            super::history::arrange(ctx)?;
+            if instrukt_core::config::Admitted::load(&ctx.home)?
+                .generation
+                .thread_retention()
+                .is_some()
+            {
+                start_maintenance(
+                    ctx,
+                    &["tick", "--retention-maintenance"],
+                    "thread-retention",
+                )?;
+            }
+        }
         TickOutcome::Busy => ctx
             .out
             .line("the runner is busy; this wake-up was skipped")?,

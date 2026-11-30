@@ -56,6 +56,18 @@ pub enum RetentionError {
     StorageShape,
 }
 
+impl RetentionError {
+    /// Another pass holds the journal's writer lock and is doing this work.
+    fn contended(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(instrukt_core::state_db::StoreError::Lock(
+                instrukt_core::fsx::FsError::LockTimeout { .. }
+            ))
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
@@ -179,6 +191,9 @@ impl Pass {
             Ok(report) => {
                 reported.publish(&report);
                 crate::state::worker_state(&self.home, "thread-retention", None);
+            }
+            Err(error) if error.contended() => {
+                tracing::debug!(event="thread_retention_contended",%error);
             }
             Err(error) => {
                 tracing::warn!(event="thread_retention_failed",%error);
