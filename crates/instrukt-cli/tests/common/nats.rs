@@ -223,6 +223,17 @@ impl NatsServer {
     }
 }
 
+/// A blocking client of the server at `url`, through the runner's own
+/// bridge; these servers admit any key.
+pub fn client(url: &str) -> instrukt_runner::transport::NatsClient {
+    instrukt_runner::transport::NatsClient::connect_local(&instrukt_core::config::NatsSettings {
+        local: url.to_owned(),
+        cluster: None,
+        seed: nkeys::KeyPair::new_user().seed().unwrap(),
+    })
+    .unwrap()
+}
+
 impl Drop for NatsServer {
     fn drop(&mut self) {
         if self.child.try_wait().unwrap().is_none() {

@@ -22,8 +22,6 @@ use tiny_http::{Method, Request, Response, Server};
 use crate::events::{
     EventEnvelope, EventHome, EventHomeOwner, EventRef, ReferenceKind, occurrence_id,
 };
-use crate::state::RunnerState;
-use crate::transport::ScopedTransport;
 
 pub use _github::{GithubView, github_view};
 
@@ -492,7 +490,7 @@ fn is_hex_128(text: &str) -> bool {
 fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
     if url.starts_with("/hooks/inbound/sign-in/") {
-        let mut reply = receive_sign_in(home, request, now);
+        let mut reply = receive_sign_in(home, request);
         // Every reply on the sign-in return path carries no-store & no-referrer,
         // including 4xx/5xx error replies, because the request URL may carry `code`/`state`.
         if !reply
@@ -517,7 +515,7 @@ fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timesta
 
 /// Handle `GET /hooks/inbound/sign-in/<return_id>?state=...&code=...` (or `error=...`).
 /// Never logs query parameters, state, code, or tokens.
-fn receive_sign_in(home: &Home, request: &Request, now: Timestamp) -> HttpReply {
+fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
     if request.method() != &Method::Get {
         return HttpReply::plain(405, "GET required\n".into());
     }
@@ -600,22 +598,16 @@ fn receive_sign_in(home: &Home, request: &Request, now: Timestamp) -> HttpReply 
         Ok(config) => config,
         Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
     };
-    let transport = match ScopedTransport::cluster_with(
-        &global,
-        &RunnerState::new(&inspection),
-        crate::transport::Reachability::Unrecorded,
-    ) {
-        Ok(transport) => transport,
-        Err(_) => return HttpReply::plain(502, "cluster Redis unavailable\n".into()),
-    };
-    match crate::mcp::store_sign_in_return(&transport, &state_digest, &entry, now.as_second()) {
+    let stored =
+        crate::mcp::SignInStore::open(&global).and_then(|store| store.store(&state_digest, &entry));
+    match stored {
         Ok(crate::mcp::StoreOutcome::Stored | crate::mcp::StoreOutcome::Duplicate) => {
             HttpReply::sign_in_page()
         }
         Ok(crate::mcp::StoreOutcome::Full) => {
             HttpReply::plain(503, "sign-in capacity reached; retry shortly\n".into())
         }
-        Err(_) => HttpReply::plain(502, "cluster Redis unavailable\n".into()),
+        Err(_) => HttpReply::plain(502, "cluster store unavailable\n".into()),
     }
 }
 

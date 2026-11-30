@@ -120,15 +120,6 @@ impl Computer {
         std::fs::write(global, text.replace(url, via)).unwrap();
     }
 
-    /// Adds `redis` as the cluster Redis the fleet query, history and
-    /// sign-in returns use.
-    pub fn add_redis(&self, redis: &crate::common::redis::RedisServer) {
-        let global = self.env.instrukt_home().join("instrukt.yaml");
-        let mut text = std::fs::read_to_string(&global).unwrap();
-        text.push_str(&format!("redis:\n  cluster:\n    url: '{}'\n", redis.url));
-        std::fs::write(global, text).unwrap();
-    }
-
     /// This computer's activation reader of `scope`'s stream on `server`.
     pub fn reader(
         &self,
