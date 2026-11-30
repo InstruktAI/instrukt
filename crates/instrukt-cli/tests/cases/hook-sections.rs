@@ -291,7 +291,11 @@ fn push_with_failing_step(failure: &Failure) {
     std::fs::create_dir_all(&fakes).unwrap();
     let fake = |name: &str, script: &str| write_hook(&fakes.join(name), script, 0o755);
     match failure {
-        Failure::Removal => fake("rm", "#!/bin/sh\nexit 1\n"),
+        // The file it leaves goes with the fixture, not into the host's.
+        Failure::Removal => {
+            fake("rm", "#!/bin/sh\nexit 1\n");
+            env.set_env("TMPDIR", &env.path("tmp").display().to_string());
+        }
         Failure::Copy => fake("cat", "#!/bin/sh\nexit 1\n"),
         // The temporary directory is the host's, shared with tests running
         // beside this one, so `cat` removes exactly the file this push's
