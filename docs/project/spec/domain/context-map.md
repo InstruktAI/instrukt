@@ -302,6 +302,7 @@ repository consumes it only through the generation activation contract.
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
+- `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
 
 ## Ubiquitous language
 
