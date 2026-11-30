@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use async_nats::jetstream::{self, AckKind, consumer};
+use async_nats::jetstream::{self, AckKind, consumer, message::StreamMessage};
 use instrukt_core::fsx::LockGuard;
 use jiff::Timestamp;
 use serde_json::Value;
@@ -260,7 +260,7 @@ impl<'a> Reader<'a> {
         let failure = match result {
             Ok(outcome) => {
                 settle(message, AckKind::Ack)?;
-                tracing::info!(event = "consumer_entry_settled", consumer = %self.consumer.name, stream = self.scope.stream(), entry_id = %coordinate.entry_id, %outcome);
+                tracing::debug!(event = "consumer_entry_settled", consumer = %self.consumer.name, stream = self.scope.stream(), entry_id = %coordinate.entry_id, %outcome);
                 return Ok(true);
             }
             Err(failure) => failure,
@@ -287,9 +287,11 @@ impl<'a> Reader<'a> {
         Ok(true)
     }
 
-    /// Parks each message between this reader's acknowledged position and
-    /// `sequence`, the message it was just handed: with one message in
-    /// flight, such a message is one whose attempts ran out unparked.
+    /// Parks each message the stream still holds between this reader's
+    /// acknowledged position and `sequence`, the message it was just
+    /// handed: with one message in flight, such a message is one whose
+    /// attempts ran out unparked. A message the stream no longer holds there
+    /// was discarded before the reader reached it: a loss, recorded as one.
     fn park_skipped(
         &self,
         client: &NatsClient,
@@ -303,7 +305,19 @@ impl<'a> Reader<'a> {
             return Ok(());
         };
         for skipped in reader.ack_floor.stream_sequence + 1..sequence {
-            self.park_unsettled(client, skipped, u64::from(MAX_HANDLING_ATTEMPTS), now)?;
+            let Some(original) = client
+                .message(self.scope.stream(), skipped)
+                .map_err(crate::transport::TransportError::from)?
+            else {
+                continue;
+            };
+            self.park_original(
+                client,
+                skipped,
+                Some(&original),
+                u64::from(MAX_HANDLING_ATTEMPTS),
+                now,
+            )?;
         }
         Ok(())
     }
@@ -352,7 +366,20 @@ impl<'a> Reader<'a> {
         let original = client
             .message(self.scope.stream(), sequence)
             .map_err(crate::transport::TransportError::from)?;
-        let decoded = original.as_ref().and_then(|message| {
+        self.park_original(client, sequence, original.as_ref(), attempts, now)
+    }
+
+    /// Parks the message at `sequence`, `original` as the stream holds it,
+    /// whose `attempts` ended without an outcome.
+    fn park_original(
+        &self,
+        client: &NatsClient,
+        sequence: u64,
+        original: Option<&StreamMessage>,
+        attempts: u64,
+        now: Timestamp,
+    ) -> Result<(), ConsumerError> {
+        let decoded = original.and_then(|message| {
             std::str::from_utf8(&message.payload)
                 .ok()
                 .and_then(|value| EventEnvelope::decode(value).ok())
@@ -361,11 +388,10 @@ impl<'a> Reader<'a> {
             client,
             &Exhausted {
                 sequence,
-                payload: original.as_ref().map(|message| &message.payload[..]),
+                payload: original.map(|message| &message.payload[..]),
                 event: decoded.as_ref(),
                 attempts,
                 first_attempt_at: original
-                    .as_ref()
                     .and_then(|message| stream_time(message.time.unix_timestamp_nanos())),
                 failure: NO_OUTCOME.into(),
             },

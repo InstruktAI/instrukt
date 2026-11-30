@@ -455,6 +455,8 @@ fn a_discarded_message_is_recorded_as_loss_instead_of_success() {
         )
         .unwrap();
     assert_eq!((handled, computer.accepted()), (0, 1));
+    // A loss claims no attempts: it is no dead letter.
+    assert!(dead_letters(&server, EventScope::Local).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC1

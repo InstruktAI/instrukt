@@ -348,8 +348,8 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         }
     }
     if request.module != Some(Module::Todos) {
-        // Events no longer travel over Redis: a home that names no cluster
-        // Redis asks nothing of it for events.
+        // Events travel over NATS: a home that names no cluster Redis asks
+        // nothing of Redis for them.
         let events_redis =
             !demand.events.is_empty() && global.cluster_redis_url().ok().flatten().is_some();
         if (request.module != Some(Module::History) && events_redis)

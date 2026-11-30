@@ -108,18 +108,8 @@ fn a_failed_publication_retries_the_committed_occurrence_with_the_same_id() {
             .unwrap();
     assert_eq!(envelope.id, id);
     assert!(!pending_publication(&computer));
-}
-
-// spec: project/instrukt/spec/feature/runner/event-transport UC-ET5
-#[test]
-fn a_publication_whose_answer_was_lost_is_not_stored_twice() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    computer.config(&server, None);
-    computer.tick();
-    computer.change();
-    computer.tick();
-    // The stream stored it, but the answer never reached the log.
+    // The stream stored it again, but its answer never reached the log: the
+    // republication under the same identity is not stored twice.
     computer
         .db()
         .execute("UPDATE events SET publication_state = 'pending'", [])
