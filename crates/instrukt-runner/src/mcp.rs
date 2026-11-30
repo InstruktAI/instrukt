@@ -11,8 +11,8 @@ mod _discover;
 mod _http;
 mod _logins;
 mod _oauth;
-mod _redis_mcp;
 mod _registrations;
+mod _sign_in_store;
 mod _tokens;
 
 use std::collections::BTreeMap;
@@ -28,11 +28,11 @@ pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSI
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover};
 pub use _logins::StoredLogins;
 pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
-pub use _redis_mcp::{SignInReturnEntry, StoreOutcome, claim_sign_in_return, store_sign_in_return};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
 };
+pub use _sign_in_store::{SignInReturnEntry, SignInStore, SignInStoreError, StoreOutcome};
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {

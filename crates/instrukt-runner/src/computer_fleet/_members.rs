@@ -1,17 +1,18 @@
 //! The fleet membership record (`project/instrukt/spec/domain/runner`,
-//! "Fleet query and membership"): one hash in cluster Redis, a field per
-//! member's computer identity holding when it was last seen. Each computer
-//! writes only its own field; nothing removes one.
+//! "Fleet query and membership"): one key-value bucket on the cluster NATS
+//! endpoint, a key per member's computer identity holding when it was last
+//! seen. Each computer writes only its own key; nothing removes one.
 
+use async_nats::jetstream::kv;
 use instrukt_core::machine::MachineId;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::_query::Fleet;
-use crate::transport::{Endpoint, EventScope, TransportError};
+use crate::transport::{NatsClient, NatsError};
 
-/// The record's key.
-const MEMBERS: &str = "instrukt:fleet:members";
+/// The record's bucket.
+const MEMBERS: &str = "instrukt_fleet_members";
 
 /// One member's entry value.
 #[derive(Serialize, Deserialize)]
@@ -52,39 +53,43 @@ pub enum MembersUnread {
     Refused,
 }
 
-/// Sets `computer`'s own entry: last seen at `now`. One command, its own
-/// field only.
+/// Makes sure of the record's bucket on `cluster`: it keeps only each key's
+/// latest value and never expires one.
+pub(crate) fn provision(cluster: &NatsClient) -> Result<(), NatsError> {
+    cluster.ensure_bucket(kv::Config {
+        bucket: MEMBERS.into(),
+        history: 1,
+        ..Default::default()
+    })
+}
+
+/// Sets `computer`'s own entry: last seen at `now`. One write, its own key
+/// only.
 pub(crate) fn write(
-    endpoint: &Endpoint,
+    cluster: &NatsClient,
     computer: &MachineId,
     now: Timestamp,
-) -> Result<(), TransportError> {
-    let value = serde_json::to_string(&Entry { last_seen: now }).map_err(|error| {
-        TransportError::Redis {
-            source_id: endpoint.identity.clone(),
-            kind: format!("membership entry not encoded: {error}"),
-            class: crate::transport::RedisFailure::Reply,
-        }
-    })?;
-    endpoint.command::<()>(
-        redis::cmd("HSET")
-            .arg(MEMBERS)
-            .arg(computer.as_str())
-            .arg(value),
-    )
+) -> Result<(), NatsError> {
+    let value =
+        serde_json::to_vec(&Entry { last_seen: now }).map_err(|error| NatsError::Failed {
+            what: "membership entry",
+            detail: error.to_string(),
+        })?;
+    provision(cluster)?;
+    cluster.put(MEMBERS, computer.as_str(), value)
 }
 
 /// The record from its fields as found: an entry naming no computer
 /// identity is counted, one whose time cannot be read is a member last seen
 /// at an unknown time. This is the one place record fields are read.
-fn decode(fields: Vec<(String, String)>) -> Members {
+fn decode(fields: Vec<(String, Vec<u8>)>) -> Members {
     let mut members = Members::default();
     for (field, value) in fields {
         let Some(computer) = MachineId::parse(&field) else {
             members.unidentified += 1;
             continue;
         };
-        let last_seen = serde_json::from_str::<Entry>(&value)
+        let last_seen = serde_json::from_slice::<Entry>(&value)
             .map_or(LastSeen::Unknown, |entry| LastSeen::At(entry.last_seen));
         members.members.push(Member {
             computer,
@@ -96,29 +101,22 @@ fn decode(fields: Vec<(String, String)>) -> Members {
 }
 
 impl Fleet {
-    /// Keeps this computer's entry on the membership record: `computer`
-    /// last seen at `now`.
-    pub fn keep_member(&self, computer: &MachineId, now: Timestamp) -> Result<(), TransportError> {
-        write(self.endpoint(), computer, now)
-    }
-
     /// The whole membership record, in one read.
     pub fn members(&self) -> Result<Members, MembersUnread> {
-        self.endpoint()
-            .command::<Vec<(String, String)>>(redis::cmd("HGETALL").arg(MEMBERS))
+        self.cluster()
+            .and_then(|cluster| {
+                provision(&cluster)?;
+                cluster.entries(MEMBERS)
+            })
             .map(decode)
             .map_err(|error| {
                 tracing::warn!(event = "fleet_members_unread", %error);
-                if error.is_connection_failure() {
+                if error.is_unreachable() {
                     MembersUnread::Unreachable
                 } else {
                     MembersUnread::Refused
                 }
             })
-    }
-
-    fn endpoint(&self) -> &Endpoint {
-        self.transport().endpoint(EventScope::Cluster)
     }
 }
 

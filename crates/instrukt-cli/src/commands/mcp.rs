@@ -54,7 +54,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Verify local `ingress.url` and cluster Redis reachability through the real
+    /// Verify local `ingress.url` and cluster NATS endpoint reachability through the real
     /// sign-in return path without inspecting any other computer's configuration.
     CheckIngress {
         #[arg(long)]
@@ -190,7 +190,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out.json(&report)?;
             } else {
                 ctx.out.line(&format!(
-                    "ingress reachable: {} (cluster Redis ok, sign-in return probe verified)",
+                    "ingress reachable: {} (cluster NATS endpoint ok, sign-in return probe verified)",
                     report.ingress_url
                 ))?;
             }

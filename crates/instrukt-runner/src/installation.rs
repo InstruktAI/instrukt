@@ -621,11 +621,11 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
         );
     }
 }
-/// Where a cluster connection is configured and the computer has a demand
+/// Where a cluster NATS endpoint is configured and the computer has a demand
 /// this run covers that keeps a runner or a cluster reader — history,
 /// events, an MCP server with sign-in, the minute wake-up or the runner
-/// service — the cluster user must permit the computer fleet's query
-/// (`project/instrukt/spec/feature/runner/module-installation`).
+/// service — the endpoint must serve the computer fleet's query for this
+/// computer's key (`project/instrukt/spec/feature/runner/module-installation`).
 fn fleet_permissions(
     request: &Request<'_>,
     demand: &Demand,
@@ -633,7 +633,7 @@ fn fleet_permissions(
     report: &mut Report,
 ) {
     let demanded = || -> anyhow::Result<bool> {
-        if global.cluster_redis_url()?.is_none() {
+        if global.nats_declaration()?.is_none() {
             return Ok(false);
         }
         let history = !demand.history.is_empty();
@@ -657,11 +657,20 @@ fn fleet_permissions(
     match demanded() {
         Ok(false) => {}
         Ok(true) => {
-            if let Err(error) = _redis::fleet(request) {
-                report.finding("fleet Redis", error);
+            let prepared = match crate::computer_fleet::open(global) {
+                Ok(fleet) => fleet.prepare(request.check).map_err(|error| {
+                    anyhow::anyhow!(
+                        "{error}; let this computer's key provision and use the fleet query's stream and membership bucket on the cluster NATS endpoint, then run `instrukt install`"
+                    )
+                }),
+                Err(crate::computer_fleet::Unopened::Unusable(error)) => Err(error.into()),
+                Err(crate::computer_fleet::Unopened::NotConfigured) => Ok(()),
+            };
+            if let Err(error) = prepared {
+                report.finding("fleet NATS", error);
             }
         }
-        Err(error) => report.finding("fleet Redis", error),
+        Err(error) => report.finding("fleet NATS", error),
     }
 }
 
