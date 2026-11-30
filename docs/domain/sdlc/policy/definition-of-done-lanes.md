@@ -256,6 +256,10 @@ Check whether the implementation follows existing codebase paradigms:
    it, even one whose every part reuses an existing module
    (`sdlc/policy/substrate-anchoring`)? An undeclared parallel is **Critical**. A declared
    divergence whose reason does not hold is **Important**.
+   Being prescribed by a reviewed spec, plan or design does not declare a
+   divergence: a parallel is declared only where its reason for leaving the
+   existing path is stated, and that reason is judged here. The existing path
+   includes the homes the project's architecture design names.
    The existing path can lie outside the repository: a shared repository the
    project consumes — shared workflows, presets, packages — is part of the
    system it already has, and a local mechanism reproducing one is a parallel

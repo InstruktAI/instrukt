@@ -408,6 +408,10 @@ the command-line parser's own text and exit status 2.
 - **Agents read; instrukt computes.** Freshness, ownership and state are
   instrukt's to compute; agents consume answers that name what they reflect
   (a SHA, a version).
+- **One home per concern.** The map of homes is
+  `project/instrukt/design/architecture/homes`: for each cross-cutting concern
+  the one place that owns it, the concerns with no home yet, and the known
+  divergences (`project/instrukt/principle/one-home-per-concern`).
 
 ## Primary flows
 
