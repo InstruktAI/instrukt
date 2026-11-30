@@ -600,9 +600,9 @@ omitted — silence is not coverage.
   (`sdlc/policy/substrate-anchoring`): name that alternative, and give a reason
   for every task, file, or mechanism the plan carries beyond it.
 - The plan states its **size budget**, derived from that smallest alternative:
-  the production lines it expects to add and remove, and every new module,
-  durable state, storage file and dependency, each tied to the criterion it
-  serves. Test lines are budgeted separately, against the use cases the plan
+  the net production lines it expects, and every new durable state, storage
+  file and dependency, each tied to the criterion it serves; how the builder
+  decomposes those lines stays the builder's. Test lines are budgeted separately, against the use cases the plan
   binds. The budget binds the build
   (`sdlc/policy/preparation-artifact-quality`).
 
