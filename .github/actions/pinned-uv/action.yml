@@ -1,0 +1,28 @@
+# uv at the version scripts/test-tools.env pins, fetched once per pin:
+# astral-sh/setup-uv takes uv from the runner's tool cache when it is there
+# and downloads it otherwise, and a fresh runner's tool cache is empty. Here
+# the tool-cache entry an earlier run made comes back from the Actions cache,
+# keyed on the version, the operating system and the architecture.
+name: Pinned uv
+description: Sets up uv at its pinned version, fetching it at most once per pin.
+inputs:
+  version:
+    description: The pinned version, from scripts/test-tools.env.
+    required: true
+outputs:
+  python-version:
+    description: The Python that uv finds, as astral-sh/setup-uv reports it.
+    value: ${{ steps.setup.outputs.python-version }}
+runs:
+  using: composite
+  steps:
+    - name: Restore the pinned uv
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.tool_cache }}/uv/${{ inputs.version }}
+        key: uv-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
+    - name: Set up the pinned uv
+      id: setup
+      uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      with:
+        version: ${{ inputs.version }}

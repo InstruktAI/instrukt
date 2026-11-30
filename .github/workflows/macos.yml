@@ -28,16 +28,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: clippy
+      - uses: ./.github/actions/pinned-rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install disposable-test Redis
         run: brew install redis
       - name: Install the pinned disposable-test NATS server
-        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
+        uses: ./.github/actions/pinned-nats-server
       - name: clippy, macOS tests and doctests
         run: scripts/ci-macos.sh

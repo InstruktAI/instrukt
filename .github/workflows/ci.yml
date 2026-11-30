@@ -91,13 +91,12 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
-        with:
-          version: ${{ steps.test-tools.outputs.UV_VERSION }}
       - name: Install the commit-check framework
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
-        run: uv tool install "pre-commit==${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}"
+        uses: ./.github/actions/pinned-pre-commit
+        with:
+          uv-version: ${{ steps.test-tools.outputs.UV_VERSION }}
+          pre-commit-version: ${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}
       - name: shellcheck
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         run: pre-commit run shellcheck --all-files
@@ -121,15 +120,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
+      - uses: ./.github/actions/pinned-rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-        with:
-          version: ${{ steps.test-tools.outputs.UV_VERSION }}
       - name: Install the commit-check framework
-        run: uv tool install "pre-commit==${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}"
+        uses: ./.github/actions/pinned-pre-commit
+        with:
+          uv-version: ${{ steps.test-tools.outputs.UV_VERSION }}
+          pre-commit-version: ${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}
       # Every check of .pre-commit-config.yaml over every file, document
       # validation with an instrukt built from this revision among them.
       # SKIP always leaves out three hook IDs, whatever the classifier
@@ -174,13 +174,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/pinned-rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      # Fetched here, once per run at most, so every shard that runs from this
+      # archive finds it in the Actions cache rather than fetching it itself.
+      - name: Fetch the pinned disposable-test NATS server for the shards
+        uses: ./.github/actions/pinned-nats-server
       - name: test archive
         run: cargo nextest archive --workspace --locked --archive-file nextest-archive.tar.zst
       - name: Upload the test archive
@@ -222,15 +228,16 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Refresh the package index
         run: sudo apt-get update
       - name: Install disposable-test Redis and shasum
         run: sudo apt-get install -y redis-server libdigest-sha-perl
       - name: Install the pinned disposable-test NATS server
-        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
+        uses: ./.github/actions/pinned-nats-server
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: nextest-archive-ubuntu
@@ -291,14 +298,17 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
+      - uses: ./.github/actions/pinned-rust-toolchain
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - name: Read pinned test tools
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
         with:
-          tool: cargo-deny@${{ steps.test-tools.outputs.DENY_VERSION }}
+          tool: cargo-deny
+          version: ${{ steps.test-tools.outputs.DENY_VERSION }}
       - name: dependency audit
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
         run: cargo deny --locked check
@@ -313,6 +323,8 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
+      - uses: ./.github/actions/pinned-rust-toolchain
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         with:
@@ -321,14 +333,15 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - uses: ./.github/actions/pinned-uv
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         with:
           version: ${{ steps.test-tools.outputs.UV_VERSION }}
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install disposable-test Redis
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl
@@ -346,6 +359,8 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
+      - uses: ./.github/actions/pinned-rust-toolchain
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         with:
@@ -354,10 +369,11 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install shared CLI harness prerequisites
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl

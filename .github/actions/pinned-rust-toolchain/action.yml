@@ -1,0 +1,32 @@
+# The Rust toolchain rust-toolchain.toml pins, fetched once per pin. Every
+# cargo command in this repository runs that toolchain, which no runner image
+# ships, so rustup installs it on first use in each job. Here the toolchain an
+# earlier run installed comes back from the Actions cache, keyed on
+# rust-toolchain.toml, the operating system and the architecture, and rustup
+# installs it only when the cache does not hold it. Run it after
+# dtolnay/rust-toolchain and before Swatinem/rust-cache, whose first rustc call
+# would otherwise install the toolchain itself.
+name: Pinned Rust toolchain
+description: Installs the toolchain rust-toolchain.toml pins, fetching it at most once per pin.
+runs:
+  using: composite
+  steps:
+    - name: Read the pinned Rust toolchain
+      id: pin
+      shell: sh
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        [ -n "$channel" ] || { echo "rust-toolchain.toml names no channel" >&2; exit 1; }
+        printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+    - name: Restore the pinned Rust toolchain
+      id: cache
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ~/.rustup/toolchains/${{ steps.pin.outputs.channel }}-*
+        key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+    # rustup installs the toolchain and components rust-toolchain.toml names
+    # on its first call in this checkout.
+    - name: Install the pinned Rust toolchain
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: sh
+      run: rustc --version

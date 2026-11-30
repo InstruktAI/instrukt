@@ -1,0 +1,18 @@
+# The pinned disposable-test NATS server, fetched once per pin: the release
+# scripts/install-nats-server.sh installed in an earlier run comes back from
+# the Actions cache, keyed on the pinned checksum file, the operating system
+# and the architecture, and the script downloads, verifies and installs only
+# when the cache does not hold it. Either way the script puts it on the path.
+name: Pinned NATS server
+description: Puts the pinned nats-server release on the path, fetching it at most once per pin.
+runs:
+  using: composite
+  steps:
+    - name: Restore the pinned NATS server
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ~/.cache/instrukt-ci/nats-server
+        key: nats-server-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/instrukt-runner/src/installation/nats-server.sha256') }}
+    - name: Install the pinned NATS server
+      shell: sh
+      run: scripts/install-nats-server.sh "$HOME/.cache/instrukt-ci/nats-server"

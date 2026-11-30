@@ -1,0 +1,44 @@
+# The commit-check framework at the version scripts/test-tools.env pins, with
+# the hook repositories and environments .pre-commit-config.yaml pins, each
+# fetched once per pin. The framework an earlier run installed comes back from
+# the Actions cache, keyed on its version, uv's version, the Python uv finds,
+# the operating system and the architecture, and uv installs it only when the
+# cache does not hold it. The framework's store of cloned hook repositories
+# and their environments comes back keyed on .pre-commit-config.yaml as well,
+# and per job, because each job installs the environments of the hooks it runs.
+name: Pinned commit-check framework
+description: Installs the pinned pre-commit and restores its hook store, fetching each at most once per pin.
+inputs:
+  uv-version:
+    description: The pinned uv version, from scripts/test-tools.env.
+    required: true
+  pre-commit-version:
+    description: The pinned pre-commit version, from scripts/test-tools.env.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set up the pinned uv
+      id: uv
+      uses: ./.github/actions/pinned-uv
+      with:
+        version: ${{ inputs.uv-version }}
+    - name: Restore the pinned commit-check framework
+      id: cache
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: |
+          ~/.local/share/uv/tools/pre-commit
+          ~/.local/bin/pre-commit
+        key: pre-commit-${{ inputs.pre-commit-version }}-uv-${{ inputs.uv-version }}-python-${{ steps.uv.outputs.python-version }}-${{ runner.os }}-${{ runner.arch }}
+    - name: Install the commit-check framework
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: sh
+      env:
+        VERSION: ${{ inputs.pre-commit-version }}
+      run: uv tool install "pre-commit==$VERSION"
+    - name: Restore the pinned hook store
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ~/.cache/pre-commit
+        key: pre-commit-hooks-${{ github.job }}-${{ hashFiles('.pre-commit-config.yaml') }}-${{ inputs.pre-commit-version }}-python-${{ steps.uv.outputs.python-version }}-${{ runner.os }}-${{ runner.arch }}

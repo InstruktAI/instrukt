@@ -18,13 +18,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/pinned-rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: ./.github/actions/pinned-cargo-tool
         with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install shared CLI harness prerequisites
         run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl
       - name: Check the real pinned release and its fake
