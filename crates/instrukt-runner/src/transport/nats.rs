@@ -110,7 +110,6 @@ answered_inline!(
     context::CreateStreamErrorKind,
     stream::DeleteMessageErrorKind,
     stream::ConsumerErrorKind,
-    stream::ConsumerUpdateErrorKind,
 );
 
 impl Answer for context::ConsumerInfoErrorKind {
