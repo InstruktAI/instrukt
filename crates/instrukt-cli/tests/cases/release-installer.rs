@@ -30,11 +30,13 @@ impl Release {
             &bin.join("uname"),
             "#!/bin/sh\ncase $1 in -s) echo Linux;; -m) echo x86_64;; esac\n",
         );
+        // Serves assets/<release tag>/<file> from a download URL's last two
+        // segments and records every requested URL.
         script(
             &bin.join("curl"),
             &format!(
-                "#!/bin/sh\ncase $* in *releases/latest*) echo https://github.com/InstruktAI/instrukt/releases/tag/v0.1.0; exit;; esac\nfor a in \"$@\"; do url=$a; done\ncat '{}/assets/'\"${{url##*/}}\"\n",
-                env.path("").display()
+                "#!/bin/sh\nfor a in \"$@\"; do url=$a; done\nprintf '%s\\n' \"$url\" >> '{root}/requests'\ncase $url in *releases/latest) echo https://github.com/InstruktAI/instrukt/releases/tag/v0.1.0; exit;; esac\ncat '{root}/assets/'\"${{url#*/releases/download/}}\"\n",
+                root = env.path("").display()
             ),
         );
         std::fs::create_dir_all(env.path("assets")).unwrap();
@@ -42,8 +44,14 @@ impl Release {
         env.set_env("PATH", &path);
         Self { env, bin }
     }
-    fn asset(&self, version: &str, reported: &str) {
-        let name = format!("instrukt-v{version}-x86_64-unknown-linux-gnu");
+    fn stable(&self, version: &str, reported: &str) {
+        self.asset(&format!("v{version}"), &format!("v{version}"), reported);
+    }
+    /// Publishes an archive labelled `label` in the release `tag`, whose
+    /// binary reports `instrukt <reported>`, and points that release's
+    /// `SHA256SUMS` at it.
+    fn asset(&self, tag: &str, label: &str, reported: &str) {
+        let name = format!("instrukt-{label}-x86_64-unknown-linux-gnu");
         let folder = self.env.path(&format!("payload/{name}"));
         std::fs::create_dir_all(&folder).unwrap();
         script(
@@ -51,7 +59,8 @@ impl Release {
             &format!("#!/bin/sh\necho 'instrukt {reported}'\n"),
         );
         std::fs::write(folder.join("README.md"), "release\n").unwrap();
-        let archive = self.env.path(&format!("assets/{name}.tar.gz"));
+        std::fs::create_dir_all(self.env.path(&format!("assets/{tag}"))).unwrap();
+        let archive = self.env.path(&format!("assets/{tag}/{name}.tar.gz"));
         assert!(
             std::process::Command::new("tar")
                 .args(["-czf"])
@@ -66,7 +75,7 @@ impl Release {
         use sha2::{Digest, Sha256};
         let digest = hex::encode(Sha256::digest(std::fs::read(archive).unwrap()));
         std::fs::write(
-            self.env.path("assets/SHA256SUMS"),
+            self.env.path(&format!("assets/{tag}/SHA256SUMS")),
             format!("{digest}  {name}.tar.gz\n"),
         )
         .unwrap();
@@ -91,12 +100,32 @@ impl Release {
     fn installed(&self) -> PathBuf {
         self.env.home().join(".local/bin/instrukt")
     }
+    fn installed_version(&self) -> String {
+        let output = self
+            .env
+            .command(&self.installed(), self.env.home())
+            .arg("--version")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+    fn requests(&self) -> String {
+        std::fs::read_to_string(self.env.path("requests")).unwrap_or_default()
+    }
+    fn stdout(&self, output: &std::process::Output) -> String {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).replace(self.env.home().to_str().unwrap(), "[HOME]")
+    }
 }
 // spec: project/instrukt/spec/feature/distribution/release-installer UC-RI1
 #[test]
 fn installs_verified_latest_binary_and_reports_version_path_and_skill() {
     let release = Release::new();
-    release.asset("0.1.0", "0.1.0");
+    release.stable("0.1.0", "0.1.0");
     let output = release.install(&[]);
     assert!(
         output.status.success(),
@@ -113,7 +142,7 @@ fn installs_verified_latest_binary_and_reports_version_path_and_skill() {
 #[test]
 fn upgrades_pins_and_leaves_matching_binary_untouched() {
     let release = Release::new();
-    release.asset("0.0.9", "0.0.9");
+    release.stable("0.0.9", "0.0.9");
     assert!(release.install(&["--version", "0.0.9"]).status.success());
     let version = || {
         release
@@ -124,7 +153,7 @@ fn upgrades_pins_and_leaves_matching_binary_untouched() {
             .unwrap()
     };
     insta::assert_snapshot!(String::from_utf8_lossy(&version().stdout), @"instrukt 0.0.9");
-    release.asset("0.1.0", "0.1.0");
+    release.stable("0.1.0", "0.1.0");
     assert!(release.install(&[]).status.success());
     insta::assert_snapshot!(String::from_utf8_lossy(&version().stdout), @"instrukt 0.1.0");
     let before = std::fs::metadata(release.installed())
@@ -139,7 +168,7 @@ fn upgrades_pins_and_leaves_matching_binary_untouched() {
             .modified()
             .unwrap()
     );
-    release.asset("0.0.9", "0.0.9");
+    release.stable("0.0.9", "0.0.9");
     assert!(release.install(&["--version", "0.0.9"]).status.success());
     insta::assert_snapshot!(String::from_utf8_lossy(&version().stdout), @"instrukt 0.0.9");
 }
@@ -147,18 +176,18 @@ fn upgrades_pins_and_leaves_matching_binary_untouched() {
 #[test]
 fn checksum_and_binary_version_failures_preserve_old_install() {
     let release = Release::new();
-    release.asset("0.1.0", "0.1.0");
+    release.stable("0.1.0", "0.1.0");
     assert!(release.install(&[]).status.success());
     let old = std::fs::read(release.installed()).unwrap();
-    release.asset("0.2.0", "0.2.0");
+    release.stable("0.2.0", "0.2.0");
     std::fs::write(
-        release.env.path("assets/SHA256SUMS"),
+        release.env.path("assets/v0.2.0/SHA256SUMS"),
         "bad  instrukt-v0.2.0-x86_64-unknown-linux-gnu.tar.gz\n",
     )
     .unwrap();
     assert!(!release.install(&["--version", "0.2.0"]).status.success());
     assert_eq!(old, std::fs::read(release.installed()).unwrap());
-    release.asset("0.2.0", "9.9.9");
+    release.stable("0.2.0", "9.9.9");
     assert!(!release.install(&["--version", "0.2.0"]).status.success());
     assert_eq!(old, std::fs::read(release.installed()).unwrap());
 }
@@ -188,6 +217,62 @@ fn unsupported_platform_refuses_before_download_or_write() {
         std::fs::read_dir(release.env.path("tmp")).unwrap().count(),
         0
     );
+}
+// spec: project/instrukt/spec/feature/distribution/release-installer UC-RI5
+#[test]
+fn edge_channel_installs_stays_idempotent_and_replaces_on_refresh() {
+    let release = Release::new();
+    let a = "0.1.0+edge.aaaaaaaaaaaa";
+    release.asset("edge", "v0.1.0-edge.aaaaaaaaaaaa", a);
+    let installed = release.stdout(&release.install(&["--channel", "edge"]));
+    assert_eq!(release.installed_version(), format!("instrukt {a}\n"));
+    assert!(!installed.contains("npx"), "{installed}");
+    let before = std::fs::metadata(release.installed())
+        .unwrap()
+        .modified()
+        .unwrap();
+    let requested = release.requests().lines().count();
+    insta::assert_snapshot!(release.stdout(&release.install(&["--channel", "edge"])));
+    assert_eq!(
+        before,
+        std::fs::metadata(release.installed())
+            .unwrap()
+            .modified()
+            .unwrap()
+    );
+    let rerun: Vec<String> = release
+        .requests()
+        .lines()
+        .skip(requested)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        rerun,
+        ["https://github.com/InstruktAI/instrukt/releases/download/edge/SHA256SUMS"]
+    );
+    release.asset(
+        "edge",
+        "v0.1.0-edge.bbbbbbbbbbbb",
+        "0.1.0+edge.bbbbbbbbbbbb",
+    );
+    release.stdout(&release.install(&["--channel", "edge"]));
+    insta::assert_snapshot!(release.installed_version(), @"instrukt 0.1.0+edge.bbbbbbbbbbbb");
+}
+// spec: project/instrukt/spec/feature/distribution/release-installer UC-RI6
+#[test]
+fn default_install_stays_on_stable_while_edge_is_published() {
+    let release = Release::new();
+    release.stable("0.1.0", "0.1.0");
+    release.asset(
+        "edge",
+        "v0.2.0-edge.cccccccccccc",
+        "0.2.0+edge.cccccccccccc",
+    );
+    insta::assert_snapshot!(release.stdout(&release.install(&[])));
+    assert_eq!(release.installed_version(), "instrukt 0.1.0\n");
+    let requests = release.requests();
+    assert!(!requests.is_empty());
+    assert!(!requests.contains("/download/edge/"), "{requests}");
 }
 
 // Smoke/wiring: validated release assets reach gh in draft-then-publish order.
