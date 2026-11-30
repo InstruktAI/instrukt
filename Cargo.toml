@@ -112,6 +112,7 @@ unimplemented = "deny"
 
 [profile.dev]
 debug = "line-tables-only"
+incremental = false
 
 # Third-party dependencies of the dev profile (and the test profile, which
 # inherits it) compile optimized: the CLI's integration tests start the debug
