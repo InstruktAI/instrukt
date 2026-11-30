@@ -2,6 +2,21 @@
 
 ## 0.1.0
 
+### Upgrading a home is an explicit `instrukt install`
+
+After installing a new release, run `instrukt install` on each computer
+before anything else. Until it has run, every other command — and the
+runner — refuses a home whose state stores or machine configuration
+(`instrukt.yaml`, `agents.yaml`, company documents) an earlier release wrote,
+naming the file, its version and `instrukt install`; nothing converts on
+first use any more. `instrukt install --check` lists what is pending.
+`instrukt install` first writes an owner-only backup of what it is about to
+migrate under `~/.instrukt/backups/pre-migrate-<time>/`, then migrates, then
+restarts a registered runner service onto the migrated home. Remove a backup
+yourself once the upgrade is verified; instrukt never prunes them.
+`instrukt backup restore` into the live home does the same for what it
+restored.
+
 ### Ephemeral project working directories move under `.instrukt/`
 
 All instrukt-owned ephemeral project working directories now live under the
@@ -129,9 +144,9 @@ plugin, and `instrukt docs render --plugin --check` checks it.
 A company home keeps its settings in `company.yaml`, beside the project
 layer its repository commits as `instrukt.yaml`. A home whose settings are
 still its root `instrukt.yaml` declaring `company` needs nothing done: it is
-read as it stands, and the next writing command (`instrukt config patch
---company`, `instrukt config init --company`) adds the `/company.yaml` ignore
-line and renames the file to `company.yaml` with every setting it holds. A
+refused by ordinary commands until `instrukt install` renames the file to
+`company.yaml` with every setting it holds; `instrukt config init --company`
+then adds the `/company.yaml` ignore line. A
 home that holds both files is reported naming both and left as it is; keep the
 one that holds the settings and remove the other.
 
@@ -765,11 +780,12 @@ conversation prints its `thread` and `messages` without the `runs`,
 `subagents` and `turnItems` collections. Conversations an earlier import
 retained keep their document and are found by the same text as before.
 
-The first history operation after upgrading, on each computer, converts
-`state/history.db` in place and then rewrites it to free the space the
-dropped records held, holding the history lock throughout; on a large store
-each step takes a while. While the conversion runs, every history command
-fails once its wait for the lock times out. Once the conversion has
+`instrukt install` after upgrading, on each computer, backs `state/history.db`
+up, converts it in place and then rewrites it to free the space the dropped
+records held, holding the history lock throughout; on a large store each step
+takes a while, and the backup needs free disk the size of the store. While
+the conversion runs, every history command fails once its wait for the lock
+times out. Once the conversion has
 committed, and provided this computer had already finished moving its earlier
 history out of `state/instrukt.db`, `history show` and the search's own read
 work again while the rewrite continues; `history extract` still times out,
@@ -779,11 +795,8 @@ failed. If that earlier move had not finished, every history command,
 included, keeps waiting for the lock and can time out until the rewrite and
 the move complete. The runner retries its extraction throughout. What the
 store held of tool records, runs and subagents is dropped by the conversion
-and nothing restores it. To keep a copy, take one before installing the new
-build, while the store is still in its earlier shape, with SQLite's online
-backup, which is safe while instrukt uses the store:
-
-    sqlite3 ~/.instrukt/state/history.db ".backup '/path/to/history-before-upgrade.db'"
+and nothing restores it but the backup `instrukt install` writes first, which
+holds the store in its earlier shape.
 
 ### Worktree reclamation: declared regenerable output
 

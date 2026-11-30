@@ -70,7 +70,7 @@ not permission for an upstream module to depend on its consumer.
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
-| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and the refusal of older machine configuration |
 | configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Module switch and engine selection |
@@ -209,7 +209,7 @@ Home backup adds these crossings; its contract is
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
+| configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged), current company-home settings, and the machine-configuration migration the upgrade boundary invokes (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`, `project/instrukt/spec/feature/runner/module-installation`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
 Workflow and runner coordinate integration without making the workflow engine

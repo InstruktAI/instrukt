@@ -130,14 +130,19 @@ be absent outside that runtime and does not change runtime selection.
   declared by its connector (`project/instrukt/spec/domain/company`);
   blueprint, work, workflow, runner and company read the
   keys and module switches governing their capabilities; the flavor's
-  procedures run the checks the project documents. Configuration migration
-  precedes refusal or skip on every path; configuration owns its ordering and conversion.
+  procedures run the checks the project documents. Configuration owns its
+  documents' conversion and the order they convert in. A machine-owned
+  document converts only when the upgrade boundary invokes that operation;
+  every other path refuses an older one, directing to `instrukt install`. A
+  committed project layer converts in memory, and in a commit.
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
   each also addressing a company home with `--company <name>`, and `get` and
   `patch` addressing the agents file with `--agents`;
-  the migration operation every entry path invokes before refusal or skip; the
+  the machine-configuration migration the upgrade boundary (`instrukt
+  install`, `instrukt backup restore`) invokes, which inspects and converts
+  the machine-owned documents in configuration's order; the
   configuration schema type the editor schema of `instrukt.yaml` is generated
   from (`project/instrukt/spec/feature/publication/editor-schemas`); the runtime selection and adapter caller-identity lookup used by
   commit composition.
@@ -229,8 +234,8 @@ JSON.
   and repository's company home adoption carries that decision out
   (`project/instrukt/spec/domain/repository`). `instrukt config init
   --company <name>` writes the settings document alone. Changed by `patch` and
-  the secrets commands; converted and migrated like a layer document on every
-  writing path; never deleted by instrukt.
+  the secrets commands; converted, as the machine's other documents are, only
+  at the upgrade boundary; never deleted by instrukt.
 
 #### Layer document (aggregate)
 
@@ -250,8 +255,9 @@ JSON.
   project layer is created with the company skeleton, holding `project:
   company-<name>`, `company_repository: true`, `company_name` with the name
   generation was given, `modules.todos: false` and `review.automatic: true`;
-  changed by `patch`; migrated before refusal or skip on every entry path when
-  an older schema is found; never deleted by instrukt.
+  changed by `patch`; converted as any committed project layer is when an
+  older schema is found (`project/instrukt/spec/feature/configuration/owned-files`);
+  never deleted by instrukt.
 - **The `company_repository` declaration:** `true` makes the repository a
   company's; `false`, `null` or no key leaves it an ordinary project; any other
   value is a finding naming the key.
@@ -308,8 +314,9 @@ This context emits no events.
   interpolation through the CLI.
 - **Publication** — customer / supplier: configuration supplies the project
   slug, runtime choice and the configuration schema type the editor schema of
-  `instrukt.yaml` is generated from. Publication also invokes configuration’s
-  migration operation; it is a callable contract, not a configuration key. What a
+  `instrukt.yaml` is generated from. Publication is refused, with the `instrukt
+  install` door, by configuration when the machine's documents are older; that
+  check is a callable contract, not a configuration key. What a
   project publishes follows from its `docs/general/` and `docs/domain/<x>/`
   positions, never from a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
