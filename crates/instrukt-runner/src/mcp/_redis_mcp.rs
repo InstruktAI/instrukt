@@ -1,7 +1,6 @@
-//! Cluster Redis storage for MCP sign-in return entries and public per-company
-//! OIDC issuer metadata (`mcp-access`, "The return" & "Built-in per-company OIDC issuer").
+//! Cluster Redis storage for MCP sign-in return entries (`mcp-access`, "The return").
 //!
-//! No private signing key or OAuth client secret ever enters Redis.
+//! No OAuth client secret ever enters Redis.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,11 +14,6 @@ const SIGN_IN_ACTIVE_ZSET: &str = "instrukt:mcp:sign-in:active";
 pub const SIGN_IN_RETURN_TTL_SECS: u64 = 600;
 /// Maximum concurrent sign-in return entries held in cluster Redis.
 pub const SIGN_IN_MAX_ENTRIES: usize = 1000;
-
-/// Prefix for public per-company OIDC issuer documents in cluster Redis.
-const ISSUER_PREFIX: &str = "instrukt:mcp:issuer:";
-/// Maximum byte length of a published public discovery or JWKS document.
-pub const MAX_ISSUER_DOC_BYTES: usize = 64 * 1024;
 
 /// One sign-in return written by ingress and claimed by the waiting computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,46 +114,6 @@ pub fn claim_sign_in_return(
         return Ok(None);
     };
     Ok(serde_json::from_str(&raw).ok())
-}
-
-/// Publish bounded public discovery and JWKS JSON for `issuer_id` into cluster Redis.
-pub fn publish_issuer_metadata(
-    transport: &ScopedTransport,
-    issuer_id: &str,
-    discovery_json: &str,
-    jwks_json: &str,
-) -> Result<(), TransportError> {
-    let discovery_key = format!("{ISSUER_PREFIX}{issuer_id}:discovery");
-    let jwks_key = format!("{ISSUER_PREFIX}{issuer_id}:jwks");
-    transport.endpoint(EventScope::Cluster).run(|conn| {
-        redis::pipe()
-            .atomic()
-            .set(&discovery_key, discovery_json)
-            .set(&jwks_key, jwks_json)
-            .query::<()>(conn)
-    })
-}
-
-/// Read public OIDC discovery JSON for `issuer_id` from cluster Redis.
-pub fn read_issuer_discovery(
-    transport: &ScopedTransport,
-    issuer_id: &str,
-) -> Result<Option<String>, TransportError> {
-    let key = format!("{ISSUER_PREFIX}{issuer_id}:discovery");
-    transport
-        .endpoint(EventScope::Cluster)
-        .command(redis::cmd("GET").arg(&key))
-}
-
-/// Read public JWKS JSON for `issuer_id` from cluster Redis.
-pub fn read_issuer_jwks(
-    transport: &ScopedTransport,
-    issuer_id: &str,
-) -> Result<Option<String>, TransportError> {
-    let key = format!("{ISSUER_PREFIX}{issuer_id}:jwks");
-    transport
-        .endpoint(EventScope::Cluster)
-        .command(redis::cmd("GET").arg(&key))
 }
 
 /// Verify cluster Redis responds to `PING`.

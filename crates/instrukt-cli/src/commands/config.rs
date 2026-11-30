@@ -358,7 +358,7 @@ fn patch(
     let layer = layer(args.global, args.company.as_ref(), ctx)?;
     let patch = parse_patch(&patch_text(&args)?)?;
     if let Some(own_company) = company_scope {
-        const DOOR: &str = "ask in a direct message as a workspace administrator for non-secret `mcp` settings (`sign_in.client_ref`, dynamic registration, or `sign_in.mode: issuer`), or have the local operator run the command outside any session";
+        const DOOR: &str = "ask in a direct message as a workspace administrator for non-secret `mcp` settings (`sign_in.client_ref` or dynamic registration), or have the local operator run the command outside any session";
         reject_yaml_tags(&patch, "patch", own_company)?;
         let Some(map) = patch.as_mapping() else {
             anyhow::bail!("patch must be a YAML mapping");
@@ -516,7 +516,7 @@ fn enforce_admin_dm_mcp_allowlist(
     existing_mcp: Option<&Value>,
     company: &ProjectSlug,
 ) -> anyhow::Result<()> {
-    const SECRET_DOOR: &str = "use a host `sign_in.client_ref`, dynamic registration, or `sign_in.mode: issuer`, or have the local operator update secret-bearing entries outside any session";
+    const SECRET_DOOR: &str = "use a host `sign_in.client_ref` or dynamic registration, or have the local operator update secret-bearing entries outside any session";
 
     if incoming_mcp.is_null() {
         return Ok(());

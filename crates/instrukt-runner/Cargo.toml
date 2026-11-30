@@ -40,7 +40,6 @@ instrukt-blueprint.workspace = true
 instrukt-runtime.workspace = true
 jiff.workspace = true
 jsonwebtoken.workspace = true
-pem.workspace = true
 redis.workspace = true
 ring.workspace = true
 serde.workspace = true

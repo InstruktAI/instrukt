@@ -9,7 +9,6 @@
 mod _client;
 mod _discover;
 mod _http;
-mod _issuer;
 mod _logins;
 mod _oauth;
 mod _redis_mcp;
@@ -26,15 +25,9 @@ use serde_json::Value;
 
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover};
-pub use _issuer::{
-    IssuerInfo, init_company_issuer, republish_company_issuers, show_company_issuer,
-};
 pub use _logins::StoredLogins;
 pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
-pub use _redis_mcp::{
-    SignInReturnEntry, StoreOutcome, claim_sign_in_return, read_issuer_discovery, read_issuer_jwks,
-    store_sign_in_return,
-};
+pub use _redis_mcp::{SignInReturnEntry, StoreOutcome, claim_sign_in_return, store_sign_in_return};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
@@ -349,7 +342,7 @@ impl View {
     }
 
     /// Resolve a call's login and scrub list, supporting both stored credentials
-    /// and `speaker_login: sign-in` (authorization-code and built-in issuer).
+    /// and `speaker_login: sign-in`.
     ///
     /// `rejected_authorization` is the `Authorization` value the server just
     /// refused with HTTP 401, on a retry; a cached sign-in login other than
