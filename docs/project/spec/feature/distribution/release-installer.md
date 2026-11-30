@@ -96,8 +96,11 @@ intact download of what that release published, not who published it.
 
 ### Upgrade
 
-Upgrading is running the installer again. With no version it installs the
-latest release; with `--version` it installs exactly that one, older or
+Upgrading is running the installer again, then `instrukt install`, which
+backs up and migrates what the earlier release left in the home; until then
+every other command refuses it, naming `instrukt install`
+(`project/instrukt/spec/feature/runner/module-installation`). With no version
+the installer installs the latest release; with `--version` it installs exactly that one, older or
 newer. When the binary in the install directory already reports the target
 version, the installer says so and changes nothing. A failed upgrade leaves
 the previous binary in place.

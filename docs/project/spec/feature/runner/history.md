@@ -279,9 +279,10 @@ what the state database holds:
   is recorded complete.
 - **The state database is at its current schema and holds no history tables.**
   The move is recorded complete without taking the writer lock.
-- **The state database holds history tables.** An older database is first
-  brought to its current schema under the writer lock, which earlier builds
-  then refuse to open. The retained rows are copied and then removed.
+- **The state database holds history tables.** An older database is refused,
+  directing to `instrukt install`, which migrates it before it moves the
+  history in; earlier builds then refuse to open it. The retained rows are
+  copied and then removed.
 
 Copying reads the state database without the writer lock. Each retained
 conversation is written with its key in the store's current shape, by the rule

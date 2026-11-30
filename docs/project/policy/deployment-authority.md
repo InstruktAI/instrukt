@@ -1,64 +1,59 @@
 ---
-description: CI is the sole builder of release-marked instrukt binaries and machine self-update is the sole deployer; agents never manually install into ~/.local/bin/instrukt or restart host services.
+description: Release binaries come from CI release automation; local work runs development builds against isolated homes; a machine's installed binary changes through the installer followed by `instrukt install`.
 ---
 
 # Deployment Authority — Policy
 
 ## Rules
 
-- Agents MUST NEVER manually build and install `instrukt` into
-  `~/.local/bin/instrukt` (or any live install prefix).
-- Agents MUST NEVER restart or reload host-managed `instrukt` services directly
-  (`launchctl`, `systemctl`, `ai.instrukt.runner`, or owned receiver, Redis,
-  wake-up, and backup timer units).
-- Agents MUST NEVER compile with `INSTRUKT_RELEASE_BUILD=1` outside explicit
-  human-directed recovery.
-- GitHub Actions release automation (`.github/workflows/release.yml` and the
-  edge release channel) is the sole builder of release-marked binaries
-  (`INSTRUKT_RELEASE_BUILD=1` on the release profile).
-- Machine self-update (`machine-channel-self-update`) is the sole deployer of
-  installed `instrukt` binaries on live machines, relying on `instrukt install`
-  as the explicit live-home backup, schema-migration, and service-restart
-  boundary.
-- Local development builds (`cargo build`, `cargo test`, `cargo run`, and local
-  `cargo build --release`) compile without release build identity,
-  unconditionally refuse `$HOME/.instrukt`, and automatically fence writes to
-  `$HOME/.instrukt` and `$HOME/.local/bin/instrukt`. Local verification uses
-  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`.
+- Release binaries come from CI release automation
+  (`.github/workflows/release.yml`), the one place that compiles with release
+  build identity (`INSTRUKT_RELEASE_BUILD=1` on the release profile). Every
+  other build, local `cargo build --release` included, is a development build.
+- Local runs and verification use development builds through
+  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`; a development build
+  keeps itself off the live home and the installed binary
+  (`project/instrukt/spec/feature/configuration/owned-files`, Worktree
+  isolation).
+- A machine's installed binary changes by running the installer, then
+  `instrukt install`, the boundary that backs the home up, migrates it and
+  restarts the runner service onto it
+  (`project/instrukt/spec/feature/runner/module-installation`). Work in this
+  repository leaves the installed binary, the live home and the host services
+  to that path, and reports a broken host to the human operator, whose
+  direction for that incident is the recovery.
 
 ## Rationale
 
-An ad-hoc build copied into `~/.local/bin/instrukt` or pointed at
-`$HOME/.instrukt` bypasses review, CI verification, pre-migration backup, and
-channel deployment. A single unreviewed local build running against a live home
-can silently mutate `~/.instrukt/state/instrukt.db` or owned configuration to an
-unreleased schema, leaving the installed binary unable to read the machine's
-own work record and services. Separating compile-time release identity,
-explicit `instrukt install` migration with pre-migration backup, and CI/channel
-deployment authority keeps development builds away from live operational state.
+A build that reaches the live home outside that path skips review, CI
+verification and the pre-migration backup. One unreviewed local build run
+against a live home can move `~/.instrukt/state/instrukt.db` or owned
+configuration to an unreleased schema, leaving the installed binary unable to
+read the machine's own work record and its services unable to run. Keeping
+release identity in CI, migration at `instrukt install`, and development builds
+on isolated homes keeps live operational state with the releases that can read
+it.
 
 ## Scope
 
-Every agent session, developer workflow, and script operating in this
-repository or on any machine running `instrukt`.
+Every agent session, developer workflow and script operating in this
+repository or on a machine running `instrukt`.
 
 ## Enforcement
 
-- **Compile-time and runtime fence:** non-release builds unconditionally refuse
-  `$HOME/.instrukt` in `Home::from_env()` with no runtime opt-out, and
-  automatically fence `$HOME/.instrukt` and `$HOME/.local/bin/instrukt` at
-  process startup. Compiling with `INSTRUKT_RELEASE_BUILD=1` on a non-release
-  profile fails at compile time.
-- **Review:** reviewers reject agent instructions and development tooling that
-  manually replace the installed binary or restart host services outside the
-  install/self-update boundary. They reject release markers outside CI release
-  automation and runtime bypasses around the live-home fence.
+- The binary enforces the development side: a development build refuses the
+  live home before it reads anything and fences its writes
+  (`project/instrukt/spec/feature/configuration/owned-files`), and the build
+  script fails a release identity requested on a non-release profile.
+- Review rejects agent instructions, procedures and tooling that change a
+  machine's installed binary, home or host services other than through the
+  installer and `instrukt install`, that set the release marker outside CI
+  release automation, or that route around the development build's refusal.
 
 ## Exceptions
 
-- Explicit human-directed emergency recovery on a broken host, authorized
-  directly by the human operator for that specific incident and never encoded
-  into automated agent procedures or repository scripts.
+- Recovery the human operator directs on a broken host, for that incident; it
+  is never encoded into automated agent procedures or repository scripts.
 
 ## See Also
 

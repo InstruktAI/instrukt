@@ -621,11 +621,10 @@ The evaluation kind's uses of the cluster store — `instrukt run`'s evaluation
 responder, `instrukt tick`'s fleet step, membership writes and the evaluation
 report's asking — write nothing into the state database: the transport they
 use keeps no reachability record, and whether the store can be reached
-shows in `state/computer-fleet.json` instead. The one exception is an answer read from a
-state database older than this build's schema, which first brings it to the
-current schema once under the writer lock, as every read of an older database
-does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
-never wait on, or hold, the writer lock that work commands wait on
+shows in `state/computer-fleet.json` instead. A state database older than
+this build's schema is refused, directing to `instrukt install`, as every
+read of an older database is (`project/instrukt/spec/feature/work/state-database`).
+They never wait on, or hold, the writer lock that work commands wait on
 (`sdlc/policy/state-storage`, Write isolation). Background event transport,
 inbound webhook relay and the history-search responder keep each logical Redis's
 one reachability record in `state/redis-reachability.db`, outside the state
