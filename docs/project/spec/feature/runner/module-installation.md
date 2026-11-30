@@ -63,7 +63,9 @@ adds no wake-up/Redis/receiver demand.
 `instrukt install` is the upgrade boundary of an existing home, and
 `instrukt backup restore` into the live home is the same boundary for what it
 restored. Every other command refuses older owned state and directs to
-`instrukt install` (`project/instrukt/spec/feature/work/state-database`,
+`instrukt install`, except the diagnostic reads those owners name, which read
+older configuration converted in memory and report an older store with the
+`instrukt install` door (`project/instrukt/spec/feature/work/state-database`,
 `project/instrukt/spec/feature/configuration/owned-files`).
 
 - **Inspection.** `instrukt install --check` reports each SQLite store the
@@ -76,25 +78,36 @@ restored. Every other command refuses older owned state and directs to
   owner-only backup of the home as found: the state database and every store
   about to migrate, each a verified SQLite copy, and the machine-owned
   configuration documents. Each context that owns a store or a document
-  declares it to the boundary; the boundary keeps no list of its own. If the
-  backup cannot be written or verified, nothing migrates and the boundary
-  reports why.
+  declares it, and the boundary backs up and migrates what those
+  declarations name. If the backup cannot be written or verified, nothing
+  migrates and the boundary reports why.
 - **Migration.** Each store then migrates under its own lock and
   configuration converts its documents in the order configuration owns
   (`project/instrukt/spec/domain/configuration`). The notices name the backup
   and each completed migration. A migration that fails reports the backup's
   location and the migrations that completed before it.
-- **Restart.** Once the migrations complete, a registered owned runner
-  service is restarted onto the migrated home, whichever module the install
-  names.
-- **Caller.** On a home whose state is older than this build, the caller's
-  recorded assignment cannot be read until the boundary has run; the boundary
-  then runs as for a caller without a recorded assignment, as an inspection
-  whose caller cannot be determined does.
-- **Backups kept.** The backups under `<home>/backups/` are recovery copies
-  the operator owns: one directory per upgrade that migrated something, never
-  read by instrukt and never pruned by it. The operator removes one once the
-  upgrade it precedes is verified.
+- **Restart.** Only once every migration has completed is a registered owned
+  runner service restarted onto the migrated home, whichever module the
+  install names.
+- **Caller.** The boundary admits or refuses its caller as on a current home,
+  by the caller's recorded assignment, its role's grants and the
+  company-session rule
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`),
+  before anything is backed up or migrated. On a home whose state is older
+  than this build, that assignment is read from the state as found
+  (`project/instrukt/spec/feature/work/state-database`) and the machine's
+  configuration converted in memory; nothing is migrated or copied to read
+  them.
+- **Backups kept.** `<home>/backups/pre-migrate-<time>/` holds one owner-only
+  directory per upgrade that migrated something. Nature: derived, a copy of
+  the migrated stores and machine-owned configuration documents as found
+  before that upgrade. Owner: the upgrade boundary, its only writer; instrukt
+  never reads or prunes them. Loss cost: nothing for the migrated home; only
+  the local way back to the state before that upgrade, which an offsite home
+  backup taken earlier may still supply over the network
+  (`project/instrukt/spec/feature/runner/home-backup`). Scope and retirement:
+  this home; the operator removes a directory once the upgrade it precedes is
+  verified.
 
 `modules.events` is authoritative. Sources with events off are a configuration
 finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
@@ -668,19 +681,21 @@ When the operator removes home backup from the global configuration and runs ins
 Then the owned backup timer is withdrawn while local state, credentials and remote backups remain untouched
 ```
 
+<!-- planned:live-home-build-identity-and-migration-boundary -->
 ### UC-MI17: Upgrade a home an earlier release left behind
 
 ```gherkin
-Given an earlier install registered the runner service and an earlier release wrote the home's machine configuration
+Given an earlier install registered the runner service and an earlier release left the home's state and machine configuration behind
 When the operator checks the installation
-Then the pending migration is reported naming instrukt install, the check exits nonzero, and nothing changes
+Then each pending migration is reported naming instrukt install, the check exits nonzero, and nothing changes
 When the operator installs, whichever module the install names
 Then an owner-only backup of the state and machine configuration as found is written before anything migrates
-And the machine configuration is at the current schema with its settings kept
-And the runner service is restarted onto the migrated home
+And the state and the machine configuration are at the current schema with every record and setting kept
+And the runner service is restarted onto the home only once every migration has completed
 But when that backup cannot be written
 Then nothing migrates and installation reports why
 ```
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
 
 ## Known caveats
 

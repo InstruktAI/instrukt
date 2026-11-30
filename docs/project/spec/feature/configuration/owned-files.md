@@ -1,5 +1,5 @@
 ---
-description: Machine-local secrets for every instrukt entry path, versioned owned shapes and migration before configuration refusal or skip.
+description: Machine-local secrets for every instrukt entry path, versioned owned shapes converted at the upgrade boundary, and isolated homes for developing instrukt itself.
 ---
 # Owned Files — Spec
 
@@ -179,22 +179,40 @@ And no output discloses its value
 But an unreadable or insufficiently protected required file refuses the dependent operation
 ```
 
-### UC-OF2: Migrate machine configuration at the upgrade boundary while committed project layers convert on commit
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
+### UC-OF2: Migrate before publication, even when main has not moved
 
 ```gherkin
 Given the machine and project configurations use an older owned schema
 And canonical main equals the last published commit
-When sync or a tick runs after an instrukt upgrade
-Then it is refused naming instrukt install and the machine configuration is left as found
-When the operator runs instrukt install
-Then the machine configuration is written at the current schema with its settings kept while the project configuration stays as committed
-And sync then publishes
-And ordinary reads inspect the converted project configuration without writing it and report the pending migration
-But when a machine configuration cannot be converted
-Then instrukt install preserves the source and reports the failure
+When sync runs after an instrukt upgrade
+Then configuration migrates before anything is published
+And the machine configuration is written at the current schema while the project configuration stays as committed
+And ordinary reads inspect the converted configuration without writing it and report the pending migration
+And ticks persist the machine migration before schema-based refusal or skip
+And a failed conversion preserves the source and reports the failure
 When the developer next commits in that repository
 Then the commit carries the project configuration at the current schema
 ```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-OF2: Machine configuration converts at the upgrade boundary, a committed project layer in a commit
+
+```gherkin
+Given the machine and project configurations use an older owned schema
+And canonical main equals the last published commit
+When sync or a scheduled tick runs after an instrukt upgrade
+Then it is refused naming instrukt install and the machine configuration is left as found
+And validating the configuration reads it converted in memory and reports that instrukt install converts it
+When the operator runs instrukt install
+Then the machine configuration is at the current schema with every setting kept while the project configuration stays as committed
+And sync then publishes
+And reading the project configuration converts it in memory without writing it and reports its pending conversion
+But when a machine configuration cannot be converted
+Then instrukt install leaves its source as found and reports why
+When the developer next commits in that repository
+Then the commit carries the project configuration at the current schema
+```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-OF3: Keep worktree homes separate
 

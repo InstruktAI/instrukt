@@ -41,14 +41,12 @@ repository or on a machine running `instrukt`.
 
 ## Enforcement
 
-- The binary enforces the development side: a development build refuses the
-  live home before it reads anything and fences its writes
+- The binary enforces the development side: a development build refuses to
+  target the live home and fences its writes to the live home and the
+  installed binary
   (`project/instrukt/spec/feature/configuration/owned-files`), and the build
   script fails a release identity requested on a non-release profile.
-- Review rejects agent instructions, procedures and tooling that change a
-  machine's installed binary, home or host services other than through the
-  installer and `instrukt install`, that set the release marker outside CI
-  release automation, or that route around the development build's refusal.
+- Review holds agent instructions, procedures and tooling to these Rules.
 
 ## Exceptions
 

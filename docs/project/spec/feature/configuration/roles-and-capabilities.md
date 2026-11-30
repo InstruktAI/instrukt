@@ -210,6 +210,20 @@ inline changes none. Current role configuration supplies its grants and model
 preferences; configuration edits do not rewrite an assignment's recorded role,
 todo, home or placement.
 
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+A home an earlier release left behind changes none of this. The upgrade
+boundary (`instrukt install` and `instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`) resolves its
+caller's assignment from the older state as found and admits or refuses the
+caller by that assignment's grants and the company-session rule, as on a
+current home, before it backs anything up or migrates anything. The state
+database owns which older versions can be read that way
+(`project/instrukt/spec/feature/work/state-database`). A recognized caller
+whose assignment cannot be read from older state is a resolution failure:
+the boundary is refused, naming the operator's door, and nothing is backed up
+or migrated.
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
+
 ### Shipped bundles and role entries
 
 `crates/instrukt-core/src/config/shipped/agents.yaml` is the single source of
@@ -329,6 +343,23 @@ When it commits there
 Then the hook runs its commit triggers are admitted
 But a hook run it starts outside its assigned worktree is refused before it runs, with its reporting path
 ```
+
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+### UC-RCAP5: The upgrade boundary admits its caller by the caller's own grants on a home an earlier release left behind
+
+```gherkin
+Given a home whose state an earlier release left behind, with assignments recorded for an agent's session
+When a focused agent whose role lacks installation-write runs instrukt install
+Then it is refused by its grants, as on a current home, and nothing is backed up or migrated
+And the refusal does not direct it to run instrukt install
+When an agent whose role holds installation-write runs instrukt install
+Then the home is backed up and migrated
+But when a session whose assignment names a company runs instrukt backup restore
+Then it is refused naming the operator's door, and nothing is restored or migrated
+But when the state is older than its recorded assignments can be read from
+Then a recognized agent session is refused naming the operator's door, and nothing is backed up or migrated
+```
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
 
 ## Known caveats
 
