@@ -225,14 +225,12 @@ impl ReadKey {
 
 /// What a source's unit is compared with.
 #[derive(Debug, Clone)]
-enum Parity {
-    Snippet {
-        project: Option<ProjectSlug>,
-        configs: Vec<String>,
-        links: BTreeSet<String>,
-        reads: BTreeSet<ReadKey>,
-        visible: BTreeSet<String>,
-    },
+struct Parity {
+    project: Option<ProjectSlug>,
+    configs: Vec<String>,
+    links: BTreeSet<String>,
+    reads: BTreeSet<ReadKey>,
+    visible: BTreeSet<String>,
 }
 
 /// What an entrypoint rendering holds in full: a delivered snippet, with
@@ -300,7 +298,7 @@ impl Source {
             name: id.as_str().to_owned(),
             path: path.to_owned(),
             digest,
-            parity: Parity::Snippet {
+            parity: Parity {
                 project: project.cloned(),
                 configs: config_paths(prose),
                 links: docs::reference_link_targets(prose).into_iter().collect(),
@@ -336,9 +334,7 @@ impl Source {
             .map(|directive| found(UnitFindingKind::ForbiddenDirective { directive }))
             .collect();
         let unit_configs = config_paths(&unit.body);
-        let source_configs = match &self.parity {
-            Parity::Snippet { configs, .. } => configs,
-        };
+        let source_configs = &self.parity.configs;
         if &unit_configs != source_configs {
             out.push(found(UnitFindingKind::ConfiguredValues {
                 unit: unit_configs,
@@ -351,29 +347,26 @@ impl Source {
                 out.push(finding);
             }
         };
-        match &self.parity {
-            Parity::Snippet {
-                project,
-                links,
-                reads,
-                visible,
-                ..
-            } => {
-                for link in docs::reference_link_targets(&unit.body) {
-                    if !links.contains(&link) {
-                        extra(link);
-                    }
-                }
-                for read in docs::body_required_reads(&unit.body, project.as_ref()) {
-                    if !reads.contains(&ReadKey::of(&read)) {
-                        extra(read.raw);
-                    }
-                }
-                for reference in docs::visible_references(&unit.body) {
-                    if !visible.contains(&reference) {
-                        extra(format!("@{reference}"));
-                    }
-                }
+        let Parity {
+            project,
+            links,
+            reads,
+            visible,
+            ..
+        } = &self.parity;
+        for link in docs::reference_link_targets(&unit.body) {
+            if !links.contains(&link) {
+                extra(link);
+            }
+        }
+        for read in docs::body_required_reads(&unit.body, project.as_ref()) {
+            if !reads.contains(&ReadKey::of(&read)) {
+                extra(read.raw);
+            }
+        }
+        for reference in docs::visible_references(&unit.body) {
+            if !visible.contains(&reference) {
+                extra(format!("@{reference}"));
             }
         }
         out
