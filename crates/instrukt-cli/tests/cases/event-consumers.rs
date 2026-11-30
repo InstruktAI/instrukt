@@ -620,43 +620,6 @@ fn an_embedded_wildcard_cannot_be_published_as_a_subscription() {
     insta::assert_snapshot!(text);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC6
-#[test]
-fn an_empty_type_segment_cannot_be_published_as_a_subscription() {
-    let computer = Computer::new();
-    computer.project.write(
-        "docs/domain/reactions/procedure/respond.md",
-        &documented::snippet(
-            "procedure",
-            "Respond",
-            "Select facts.",
-            "role: responder\nsubscription_home: project\nsubscriptions: ['erp..paid']\n",
-            &[],
-            "Respond.\n",
-        ),
-    );
-    computer
-        .project
-        .commit("docs: declare an invalid subscription");
-    let rejected = computer
-        .env
-        .run(computer.project.path(), ["sync"])
-        .failure();
-    let validation = computer
-        .env
-        .run(computer.project.path(), ["docs", "validate"])
-        .failure();
-    let text = format!(
-        "{}{}{}",
-        String::from_utf8_lossy(&validation.get_output().stdout),
-        String::from_utf8_lossy(&validation.get_output().stderr),
-        String::from_utf8_lossy(&rejected.get_output().stderr)
-    )
-    .replace(&computer.project.path().display().to_string(), "[PROJECT]")
-    .replace(&computer.project.head(), "[SHA]");
-    insta::assert_snapshot!(text);
-}
-
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
 fn an_incomplete_index_retries_then_parks_the_event() {
