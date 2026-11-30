@@ -423,7 +423,9 @@ to pre-satisfy:
   alternative that reaches the plan's outcome through paths the system already
   has, before reading the plan's own, so the planner's framing does not set the
   baseline. A task, file, or mechanism beyond that alternative without a
-  grounded reason is an Important finding.
+  grounded reason is an Important finding. A missing size budget, or one larger
+  than that alternative without a reason per excess part, is an Important
+  finding (`sdlc/procedure/lifecycle/prepare/plan-draft`).
 - **Domain ownership** (`ownership`): map every changed rule to its domain spec
   and layer, name each cross-context contract, and reject any task that
   implements another context's rule locally. Pattern consistency in adjacent

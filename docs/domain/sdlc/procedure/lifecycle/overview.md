@@ -299,7 +299,10 @@ Runner wake-up of an orchestrator serves approvals that arrive out of band
    the same way: `verifier` is a shared child in `<slug>/work` that follows
    `build-reviewer` once its attempt is released (Step 4b), works at the
    candidate HEAD it is bound to, and leaves no worktree, branch or thread
-   placement of its own.
+   placement of its own. A brief points the worker at its reviewed artifacts,
+   findings and current state; it carries no design, mechanism, storage or
+   scope of its own. A design the worker needs and the artifacts lack returns
+   to the phase that owns that artifact, never to a brief.
 4. **Verify review substance and contest invalid findings before acting on verdicts.**
    Confirm the findings artifact exists, covers all applicable review lanes,
    discloses each finding's `Method:` (finding format in

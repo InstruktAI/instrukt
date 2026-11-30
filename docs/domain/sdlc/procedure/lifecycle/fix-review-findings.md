@@ -108,7 +108,11 @@ procedure is ever dispatched.
    you fix:
    - Understand the issue and its referenced location.
    - Apply the minimal fix that satisfies the independently validated invariant.
-     The reviewer's closure wording is neither design nor authority for a
+     A fix that removes or narrows code comes before one that adds it; when the
+     finding is against a mechanism no criterion needs, remove the mechanism
+     instead of hardening it. Before committing, compare the fix's added volume
+     with the finding: growth beyond what closing it requires is scope
+     expansion. The reviewer's closure wording is neither design nor authority for a
      mechanism. You may not fold reviewer conjecture, or your own, into the artifact:
      every mechanism you add is defensible from authorized intent or from a
      principle applied to verified substrate, or it is invention.
