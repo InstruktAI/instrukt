@@ -303,9 +303,9 @@ fn human_dialogue_survives_source_removal_and_disable() {
         vec!["history", "extraction", receipt],
     ] {
         let failure = env.run(env.home(), args).failure();
-        assert_eq!(
-            String::from_utf8_lossy(&failure.get_output().stderr),
-            "instrukt: the history module is off; switch it on with `modules.history: true` in instrukt.yaml\n"
+        insta::assert_snapshot!(
+            "module-off-refusal",
+            String::from_utf8_lossy(&failure.get_output().stderr)
         );
     }
     std::fs::write(&config, original).unwrap();
@@ -432,10 +432,7 @@ fn operator_nodes_merge_retained_dialogue() {
             .collect::<Vec<_>>(),
         vec!["bbbbbbbbbbbbbbbb"]
     );
-    assert_eq!(
-        partial["failures"],
-        serde_json::json!([{"computer":"aaaaaaaaaaaaaaaa","operation":"local_search","detail":"history needs owner maintenance; run `instrukt history extract` and inspect its receipt"}])
-    );
+    insta::assert_json_snapshot!("partial-local-search-failure", partial["failures"]);
     drop(local_writer);
     drop(remote_writer);
     drop(runner);
@@ -620,14 +617,7 @@ fn host_search_attributes_companies_without_writes() {
             .collect::<Vec<_>>(),
         vec!["earlier", "large"]
     );
-    assert_eq!(
-        value["failures"][0]["detail"],
-        "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
-    );
-    assert_eq!(
-        value["failures"][1]["detail"],
-        "history inspection exceeds its memory, concurrency or time budget; inspect the owner's history logs"
-    );
+    insta::assert_json_snapshot!("hosted-search-failures", value["failures"]);
     assert_eq!(retained_files(&catalog), before);
 
     let redis = common::redis::RedisServer::loopback(&env);
@@ -656,14 +646,9 @@ fn host_search_attributes_companies_without_writes() {
             command.arg("bbbbbbbbbbbbbbbb");
         }
         let result = command.assert().failure();
-        let expected = if option == "--computer" {
-            "instrukt: company history cannot join the operator search bus; search locally or from its host\n"
-        } else {
-            "instrukt: hosted company history can be searched only from the operator environment\n"
-        };
-        assert_eq!(
-            String::from_utf8_lossy(&result.get_output().stderr),
-            expected
+        insta::assert_snapshot!(
+            format!("tenant-{}-refusal", option.trim_start_matches("--")),
+            String::from_utf8_lossy(&result.get_output().stderr)
         );
     }
     assert_eq!(connections(&mut connection), count);
