@@ -144,6 +144,24 @@ fn open_models_accept_native_options_but_reject_malformed_shapes() {
         .filter(|role| *role != "builder")
         .collect();
     assert_eq!(agents.undeclared_roles(&installed), vec!["builder"]);
+    // An invalid native option value is a validation finding.
+    let env = TestEnv::new();
+    env.run(env.home(), ["config", "init", "--global"])
+        .success();
+    common::agent_profiles(
+        &env,
+        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: high, serviceTier: imaginary}]\n",
+    );
+    let result = env
+        .run(env.home(), ["config", "validate", "--global"])
+        .failure();
+    insta::assert_snapshot!(
+        "unknown-option-finding",
+        String::from_utf8_lossy(&result.get_output().stdout).replace(
+            env.path("").to_str().unwrap().trim_end_matches('/'),
+            "[TMP]"
+        )
+    );
 }
 
 // spec: project/instrukt/spec/feature/configuration/agent-selection UC-AS4

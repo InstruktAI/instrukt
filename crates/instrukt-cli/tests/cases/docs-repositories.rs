@@ -366,34 +366,21 @@ fn workflow_consumer(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
 #[test]
-fn validating_a_project_whose_workflow_domain_is_unpublished_names_it() {
+fn validating_or_publishing_a_project_whose_workflow_domain_is_unpublished_names_it() {
     let env = machine();
     let app = workflow_consumer(&env);
 
     let refused = env.run(app.path(), ["docs", "validate"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
-}
-
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn publishing_a_project_whose_workflow_domain_is_unpublished_names_it() {
-    let env = machine();
-    let app = workflow_consumer(&env);
-
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
-}
 
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn publishing_reads_the_todos_switch_from_committed_main_not_the_working_tree() {
-    let env = machine();
-    let app = workflow_consumer(&env);
+    // Publishing reads the todos switch from committed main, not the
+    // working tree.
     app.write(
         "instrukt.yaml",
         &layer("app", "workflow: {domain: flows}\n"),
     );
-
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
 }
@@ -419,20 +406,12 @@ fn dependent_consumer(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
 #[test]
-fn validating_a_snippet_that_requires_an_unpublished_domain_names_it() {
+fn validating_or_publishing_a_snippet_that_requires_an_unpublished_domain_names_it() {
     let env = machine();
     let app = dependent_consumer(&env);
 
     let refused = env.run(app.path(), ["docs", "validate"]).failure();
     insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
-}
-
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn publishing_a_snippet_that_requires_an_unpublished_domain_names_it() {
-    let env = machine();
-    let app = dependent_consumer(&env);
-
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }

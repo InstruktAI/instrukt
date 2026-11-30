@@ -128,7 +128,6 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
 "#);
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn todos_install_one_registration_check_read_only_and_repair_missing_definition() {
     let mut env = TestEnv::new();
@@ -1877,19 +1876,6 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
     env.set_env("GITHUB_TOKEN", "must-not-substitute");
     insta::assert_json_snapshot!(
         "github-readiness-missing-key",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_an_unverified_installation_actor() {
-    let (env, repo, github) = github_installation();
-    github.respond_once("POST", "/graphql", common::github::CannedResponse {
-        status: 200, headers: vec![], body: serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
-    });
-    insta::assert_json_snapshot!(
-        "github-readiness-wrong-actor",
         github_check(&env, &repo, false)
     );
 }

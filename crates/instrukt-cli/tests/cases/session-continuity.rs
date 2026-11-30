@@ -843,7 +843,6 @@ fn planner_attempt_output(crew: &workflow::Crew, slug: &str) -> String {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-// spec: project/instrukt/spec/feature/work/todos UC-TD7
 #[test]
 fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     let crew = workflow::Crew::new();

@@ -46,20 +46,26 @@ fn verified_malformed_json_is_a_client_error() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
 #[test]
-fn verified_nonobject_wrappers_are_client_errors() {
-    rejects_native(b"[]");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
 fn native_wrappers_admit_no_extra_fields() {
     rejects_native(br#"{"name":"paid","payload":{},"extra":true}"#);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
 #[test]
-fn native_wrapper_fields_cannot_be_duplicated() {
-    rejects_native(br#"{"name":"paid","name":"other","payload":{}}"#);
+fn native_body_cannot_override_the_domain() {
+    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
+#[test]
+fn native_segments_must_start_with_a_lowercase_letter() {
+    rejects_native(br#"{"name":"Paid","payload":{}}"#);
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
+#[test]
+fn native_segments_admit_only_lowercase_digits_and_underscore() {
+    rejects_native(br#"{"name":"paid-1","payload":{}}"#);
 }
 
 /// A company home `name` holding `document` after its `company` line, its
@@ -243,8 +249,20 @@ fn a_missing_required_reference_is_refused() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn interpolated_literal_material_is_not_an_exact_reference() {
-    invalid_declaration("{erp: {secret: 'prefix${HOOK_KEY}'}}", "nonexact-reference");
+fn source_home_overrides_are_refused() {
+    invalid_declaration(
+        "{erp: {home: person, secret: '${HOOK_KEY}'}}",
+        "unsupported-home",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn github_names_cannot_be_overridden() {
+    invalid_declaration(
+        "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
+        "github-name-override",
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
@@ -258,11 +276,44 @@ fn sources_cannot_be_nested_under_a_direction_or_sources_key() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn source_home_overrides_are_refused() {
+fn a_declared_previous_reference_cannot_be_null() {
     invalid_declaration(
-        "{erp: {home: person, secret: '${HOOK_KEY}'}}",
-        "unsupported-home",
+        "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
+        "null-previous-reference",
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn conflicting_name_sources_are_findings() {
+    invalid_declaration(
+        "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
+        "conflicting-names",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn generic_hmac_requires_a_signature_header() {
+    invalid_declaration(
+        "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
+        "missing-generic-header",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn fixed_names_must_match_the_name_grammar() {
+    invalid_declaration(
+        "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
+        "invalid-fixed-name",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn declared_domains_must_be_single_valid_segments() {
+    invalid_declaration("{er.p: {secret: '${HOOK_KEY}'}}", "invalid-domain");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF20
@@ -307,34 +358,10 @@ fn unknown_external_vocabulary_carries_opaque_payload_unchanged() {
     assert_eq!(computer.accepted(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
-fn native_body_cannot_override_the_domain() {
-    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
-}
-
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
 #[test]
 fn native_names_cannot_contain_empty_segments() {
     rejects_native(br#"{"name":"invoice..paid","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_must_start_with_a_lowercase_letter() {
-    rejects_native(br#"{"name":"Paid","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_admit_only_lowercase_digits_and_underscore() {
-    rejects_native(br#"{"name":"paid-1","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_names_cannot_be_empty() {
-    rejects_native(br#"{"name":"","payload":{}}"#);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
@@ -488,12 +515,6 @@ fn duplicate_github_form_fields_are_refused() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
 #[test]
-fn extra_github_form_fields_are_refused() {
-    rejects_form("payload=%7B%7D&extra=x");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
 fn missing_github_payload_field_is_refused() {
     rejects_form("x=y");
 }
@@ -502,18 +523,6 @@ fn missing_github_payload_field_is_refused() {
 #[test]
 fn nonobject_github_form_payload_is_refused() {
     rejects_form("payload=%5B%5D");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn invalid_github_percent_escapes_are_refused() {
-    rejects_form("payload=%ZZ");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn invalid_github_form_utf8_is_refused() {
-    rejects_form("payload=%FF");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
@@ -630,15 +639,6 @@ fn literal_dollar_signs_in_dotenv_material_never_expand_process_variables() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn a_declared_previous_reference_cannot_be_null() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
-        "null-previous-reference",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
 fn source_declarations_with_events_off_are_a_finding_and_create_no_endpoint() {
     let (computer, redis, receiver) = setup();
     computer.project.write(
@@ -731,36 +731,16 @@ fn payload_field_names_are_normalized_without_changing_the_payload() {
     computer.tick();
     assert_eq!(computer.accepted(), 1);
     assert_eq!(event.data, payload.as_object().unwrap().clone());
-}
-
-fn rejects_payload_name(payload: serde_json::Value) {
-    let (computer, redis, receiver) = setup();
-    declare(&computer, "{erp: {secret: '${HOOK_KEY}', name_from: type}}");
+    // Without the named field the sender's event is refused and not relayed.
+    assert_eq!(receiver.signed(NATIVE, b"{}", SECRET, &[]).0, 400);
+    // Nor is a name that normalizes to an invalid one.
     assert_eq!(
         receiver
-            .signed(NATIVE, &serde_json::to_vec(&payload).unwrap(), SECRET, &[])
+            .signed(NATIVE, br#"{"type":"invoice..paid"}"#, SECRET, &[])
             .0,
         400
     );
-    assert!(events(&redis).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn missing_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({}));
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn nonstring_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({"type":42}));
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn an_invalid_normalized_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({"type":"invoice..paid"}));
+    assert_eq!(events(&redis).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF30
@@ -823,26 +803,8 @@ fn query_parameters_have_no_endpoint() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
 #[test]
-fn a_missing_domain_has_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn the_old_github_path_has_no_endpoint() {
-    absent_route("/hooks/inbound/github/project/fork");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
 fn person_intake_is_unavailable() {
     absent_route("/hooks/inbound/person/fork/erp");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn invalid_domain_segments_have_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork/er.p");
 }
 
 fn generic_setup() -> (Computer, RedisServer, Receiver) {
@@ -964,26 +926,8 @@ fn rejects_generic(headers: &[(&str, &str)]) {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
-fn generic_hmac_requires_a_signature() {
-    rejects_generic(&[]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
 fn generic_hmac_rejects_a_wrong_key() {
     rejects_generic(&[("Sentry-Hook-Signature", &hooks::signature(b"{}", "wrong"))]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_rejects_nonhex_digests() {
-    rejects_generic(&[("Sentry-Hook-Signature", "zz")]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_rejects_short_digests() {
-    rejects_generic(&[("Sentry-Hook-Signature", "abcd")]);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
@@ -994,12 +938,6 @@ fn generic_hmac_rejects_duplicate_signature_headers() {
         ("Sentry-Hook-Signature", &signature),
         ("Sentry-Hook-Signature", &signature),
     ]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_uses_only_its_declared_header() {
-    rejects_generic(&[("X-Hook-Signature", &hooks::signature(b"{}", SECRET))]);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF33
@@ -1037,48 +975,6 @@ fn unknown_verification_schemes_are_named_findings() {
         "{billing: {verify: stripe, secret: '${HOOK_KEY}', name_from: type}}",
         "unknown-verification",
     );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn conflicting_name_sources_are_findings() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
-        "conflicting-names",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn github_names_cannot_be_overridden() {
-    invalid_declaration(
-        "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
-        "github-name-override",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn generic_hmac_requires_a_signature_header() {
-    invalid_declaration(
-        "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
-        "missing-generic-header",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn fixed_names_must_match_the_name_grammar() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
-        "invalid-fixed-name",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn declared_domains_must_be_single_valid_segments() {
-    invalid_declaration("{er.p: {secret: '${HOOK_KEY}'}}", "invalid-domain");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF34

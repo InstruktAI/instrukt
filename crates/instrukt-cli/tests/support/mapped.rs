@@ -101,7 +101,7 @@ enum GateState {
 /// (`worker-<rev>`, its process id), fails when another run's process is
 /// still alive, waits until the test opens the gate ([`Gate::open`]) — or ends without
 /// output when the test aborts it ([`Gate::abort`]) — then prints
-/// `map.json` and marks its end (`finished-<rev>`).
+/// `map.json`.
 pub struct Gate {
     dir: PathBuf,
     pub engine: PathBuf,
@@ -180,8 +180,7 @@ impl Gate {
                  touch \"{control}/started-$rev\"\n\
                  trap 'rm -f \"{control}/running\"' EXIT\n\
                  python3 -c \"import socket; s=socket.create_connection(('{ip}', {port})); raise SystemExit(0 if s.recv(1) == b'o' else 9)\"\n\
-                 cat \"$1/map.json\"\n\
-                 touch \"{control}/finished-$rev\"\n"
+                 cat \"$1/map.json\"\n"
             ),
         );
         Self {
@@ -202,18 +201,6 @@ impl Gate {
     pub fn wait_started(&self, rev: &str) {
         wait_until(&format!("the engine to start for {rev}"), || {
             self.started(rev)
-        });
-    }
-
-    /// Whether the engine run for `rev` printed its map.
-    pub fn finished(&self, rev: &str) -> bool {
-        self.dir.join(format!("finished-{rev}")).exists()
-    }
-
-    /// Waits until the engine run for `rev` printed its map.
-    pub fn wait_finished(&self, rev: &str) {
-        wait_until(&format!("the engine to finish for {rev}"), || {
-            self.dir.join(format!("finished-{rev}")).exists()
         });
     }
 

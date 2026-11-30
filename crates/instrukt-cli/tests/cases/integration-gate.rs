@@ -184,62 +184,12 @@ fn work_head(project: &Tracked) -> String {
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
-fn finalized_work_starts_the_standing_integrator_with_its_handoff() {
+fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
     let project = finalized(true);
     log_snapshot!(
         "integrator-started-for-finalized-work",
         work::redact(&project.rt.opening(INTEGRATOR))
     );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
-#[test]
-fn a_green_candidate_wakes_the_integrator_naming_that_exact_commit() {
-    let project = finalized(true);
-    let candidate = work_head(&project);
-    push_candidate(&project, &candidate);
-    project.github.set_check_run(
-        REPOSITORY,
-        &candidate,
-        "test",
-        CheckRun::Completed(Conclusion::Success),
-    );
-
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
-    log_snapshot!(
-        "green-candidate",
-        project
-            .rt
-            .sent(INTEGRATOR, 1)
-            .replace(&candidate, "<candidate>")
-    );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
-#[test]
-fn an_unfinished_candidate_wakes_no_one() {
-    let project = finalized(true);
-    let candidate = work_head(&project);
-    push_candidate(&project, &candidate);
-    project.tick();
-    project
-        .github
-        .set_check_run(REPOSITORY, &candidate, "test", CheckRun::InProgress);
-    project.tick();
-
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        0,
-        "nothing completed yet"
-    );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
-#[test]
-fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
-    let project = finalized(true);
     let failed = work_head(&project);
     push_candidate(&project, &failed);
     project.github.set_check_run(
@@ -268,6 +218,15 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         project.rt.sent_count(INTEGRATOR),
         1,
         "the repaired candidate is pending"
+    );
+    project
+        .github
+        .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress);
+    project.tick();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "the repaired candidate's CI is still running"
     );
 
     project.github.set_check_run(
