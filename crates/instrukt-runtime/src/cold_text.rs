@@ -1,4 +1,6 @@
-//! Non-live cold conversation text mirror contract (used only by history ingestion).
+//! Non-live cold conversation text mirror contract. History capture reads
+//! dialogue through it; native purge loss sets carry its dialogue, source and
+//! incarnation identities so retention can match them to that capture.
 use std::path::PathBuf;
 
 use instrukt_core::ids::{InputId, RunId, SessionId};
@@ -239,7 +241,8 @@ pub enum SourceError {
     Shape(&'static str),
 }
 
-/// Optional non-live cold conversation text mirror used solely by history ingestion.
+/// Optional non-live cold conversation text mirror. History capture reads it;
+/// purge observations stamp their loss sets with its source identity.
 pub trait ColdTextSource: Send {
     fn identity(&self) -> &str;
     fn text_since(&self, position: Option<&SourcePosition>) -> Result<TextChanges, SourceError>;
