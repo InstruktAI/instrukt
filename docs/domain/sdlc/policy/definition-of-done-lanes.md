@@ -159,11 +159,12 @@ Findings:
 - For a change/bug, a behavioral delta the intent does not call for — including one introduced alongside a necessary change, or one resolving a forced decision by new behavior where established behavior or human escalation was the path → **Critical**.
 - Directive text authored where the intent called only for its removal or correction → **Critical**. Replacing an instruction the intent condemned with a different instruction of the author's own devising is a behavioral delta wearing the shape of the requested edit; the one-line diff and the honest commit subject are what let it pass. `general/policy/documentation-discipline` owns which text is directive.
 - Gold-plating (scope creep beyond the authorized intent) → Important.
-- Volume beyond the plan's size budget — production code, modules, durable
-  state, storage or dependencies — that no criterion requires → **Important**.
-  The finding names the part to remove. A mechanism, store or module that
-  neither the reviewed plan nor the intent names, introduced by the build or by
-  a dispatch brief, is reviewed as this finding, whatever its quality.
+- Volume beyond the plan's size budget — net production lines, durable state,
+  storage or dependencies — that no criterion requires → **Important**. The
+  finding names the part to remove. A mechanism or store that neither the
+  reviewed plan nor the intent names, introduced by the build or by a dispatch
+  brief, is reviewed as this finding, whatever its quality. A split or
+  deepening of planned code is decomposition, not volume.
 
 A reviewer cannot approve while any Scope verification entry is missing its
 reviewed change or satisfaction analysis. In a project that opts into tests, the
@@ -858,7 +859,7 @@ A routing or documentation finding must satisfy the validity and closure rules i
 
 **Authority:** `sdlc/principle/design-fundamentals` on simplicity and naming clarity.
 
-Run after all other lanes pass. Simplify changed code for clarity, consistency, and maintainability without changing behaviour.
+Run after all other lanes pass. Simplify changed code for clarity, consistency, and maintainability without changing behaviour, and remove the code the change supersedes or makes redundant.
 
 Focus on:
 
@@ -867,14 +868,14 @@ Focus on:
 3. **Naming** — Improve variable and function names that don't communicate intent.
 4. **Over-abstraction** — Remove abstractions with a single consumer. Three similar lines are better than a premature abstraction.
 5. **Clarity over brevity** — Avoid nested ternaries; prefer explicit if/else or switch. Explicit code beats compact code.
-6. **Removal** — Code in the modules the change touches that no criterion, caller or published contract needs: a path the change supersedes, a legacy read fallback whose migration has run, an unused dependency, a hand-built equivalent of a dependency already in the lockfile.
+6. **Removal** — Code the change supersedes or makes redundant: a path its new path replaces, a read fallback whose migration it completes, a dependency it leaves unused, a hand-built equivalent of a dependency it adopts or that is already in the lockfile.
 
 Constraints:
 
 - Never change what the code does — only how it does it.
 - Do not combine too many concerns into single functions.
 - Do not remove helpful abstractions that improve organisation.
-- Scope to the modules the change touches, including their unchanged code.
+- Scope to changed code and to the code the change supersedes or makes redundant.
 
 Simplification findings are **Important** severity. The simplify lane only flags concrete violations of KISS, design-fundamentals (over-abstraction, dead code), or naming-clarity policy — those are real maintainability concerns and they affect the verdict. If an observation cannot be tied to one of those policies, drop it; it is not a finding.
 

@@ -99,8 +99,9 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `implementation-plan`, followed by independent `plan-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-plan`).
   2. Where the work makes a structural decision, introduces or modifies an
-     external protocol, API client, auth/OAuth flow, or retry/backoff
-     integration, or spans multiple crates, the plan carries its architecture
+     external protocol, API client, auth/OAuth flow, retry/backoff
+     integration, or general-purpose machinery an established library
+     provides, or spans multiple crates, the plan carries its architecture
      and outward existing-solutions reasoning (`sdlc/policy/preparation-artifact-quality`,
      `sdlc/policy/substrate-anchoring`) and `plan-reviewer` judges it even when
      `architecture` is skipped on `change` todos. `architect` and

@@ -52,7 +52,7 @@ Each feature use case is realized by exactly one named test checking its
 complete situation and outcomes (`sdlc/policy/testing`, rule 8). The binding
 allowances in `instrukt-coverage-baseline.json` only shrink: a further test for
 a use case merges into that case's one test or binds a use case of its own, and
-`instrukt specs coverage --update-baseline` never raises or adds an allowance.
+a change never leaves the baseline with a raised or added allowance.
 
 
 - This repository's pre-commit check runs what the content of the commit
