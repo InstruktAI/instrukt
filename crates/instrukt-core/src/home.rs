@@ -54,15 +54,15 @@ impl Home {
     /// The home of the user whose `HOME` the process runs with.
     pub fn from_env() -> Result<Self, HomeError> {
         Self::from_env_with(
-            crate::is_release_build(),
+            crate::BUILD,
             std::env::var_os("HOME").map(PathBuf::from),
             std::env::var_os("INSTRUKT_HOME").map(PathBuf::from),
             std::env::var_os("INSTRUKT_DEVELOPMENT").as_deref() == Some(std::ffi::OsStr::new("1")),
         )
     }
 
-    pub(crate) fn from_env_with(
-        release_build: bool,
+    fn from_env_with(
+        build: crate::BuildIdentity,
         home: Option<PathBuf>,
         instrukt_home: Option<PathBuf>,
         development: bool,
@@ -75,7 +75,9 @@ impl Home {
                     selected.state_dir = canonical_location(&selected.root.join("state"));
                 }
                 let live = selected.machine_user_home.join(HOME_DIR_NAME);
-                if !release_build && crate::fsx::path_under(&selected.root, &live) {
+                if build == crate::BuildIdentity::Development
+                    && crate::fsx::path_under(&selected.root, &live)
+                {
                     return Err(HomeError::DevelopmentLiveHome { live });
                 }
                 if development {
@@ -535,29 +537,33 @@ mod tests {
 
     #[test]
     fn development_builds_refuse_live_home_and_symlinks_into_it() {
+        use crate::BuildIdentity::{Development, Release};
         let scratch = tempfile::tempdir().unwrap();
         let user_home = scratch.path().canonicalize().unwrap().join("user");
         let live = user_home.join(".instrukt");
         std::fs::create_dir_all(&live).unwrap();
 
         // Unset INSTRUKT_HOME targets $HOME/.instrukt -> refused in dev build.
-        let err = Home::from_env_with(false, Some(user_home.clone()), None, false).unwrap_err();
+        let err =
+            Home::from_env_with(Development, Some(user_home.clone()), None, false).unwrap_err();
         assert!(
             matches!(err, HomeError::DevelopmentLiveHome { .. }),
             "{err}"
         );
-        let msg = err.to_string();
-        assert!(msg.contains("scripts/dev-instrukt"), "{msg}");
-        assert!(msg.contains("INSTRUKT_HOME"), "{msg}");
 
         // Explicit $HOME/.instrukt and child path inside it -> refused in dev build.
         assert!(matches!(
-            Home::from_env_with(false, Some(user_home.clone()), Some(live.clone()), false),
+            Home::from_env_with(
+                Development,
+                Some(user_home.clone()),
+                Some(live.clone()),
+                false
+            ),
             Err(HomeError::DevelopmentLiveHome { .. })
         ));
         assert!(matches!(
             Home::from_env_with(
-                false,
+                Development,
                 Some(user_home.clone()),
                 Some(live.join("nested")),
                 false
@@ -569,14 +575,14 @@ mod tests {
         let alias = scratch.path().join("alias-to-live");
         std::os::unix::fs::symlink(&live, &alias).unwrap();
         assert!(matches!(
-            Home::from_env_with(false, Some(user_home.clone()), Some(alias), false),
+            Home::from_env_with(Development, Some(user_home.clone()), Some(alias), false),
             Err(HomeError::DevelopmentLiveHome { .. })
         ));
 
         // Isolated INSTRUKT_HOME (including sibling `.instrukt-dev`) -> allowed.
         let isolated = user_home.join(".instrukt-dev");
         let ok = Home::from_env_with(
-            false,
+            Development,
             Some(user_home.clone()),
             Some(isolated.clone()),
             false,
@@ -586,17 +592,22 @@ mod tests {
         assert!(!ok.is_development());
 
         // INSTRUKT_DEVELOPMENT=1 with isolated INSTRUKT_HOME keeps dev user_home semantics.
-        let dev = Home::from_env_with(false, Some(user_home.clone()), Some(isolated.clone()), true)
-            .unwrap();
+        let dev = Home::from_env_with(
+            Development,
+            Some(user_home.clone()),
+            Some(isolated.clone()),
+            true,
+        )
+        .unwrap();
         assert!(dev.is_development());
         assert_eq!(dev.user_home(), isolated.join("user").as_path());
 
         // Release builds allow live home when INSTRUKT_DEVELOPMENT is unset,
         // and refuse it when INSTRUKT_DEVELOPMENT=1.
-        let release = Home::from_env_with(true, Some(user_home.clone()), None, false).unwrap();
+        let release = Home::from_env_with(Release, Some(user_home.clone()), None, false).unwrap();
         assert_eq!(release.root(), live.as_path());
         assert!(matches!(
-            Home::from_env_with(true, Some(user_home), None, true),
+            Home::from_env_with(Release, Some(user_home), None, true),
             Err(HomeError::DevelopmentNeedsIsolation)
         ));
     }

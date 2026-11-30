@@ -2,15 +2,18 @@
 //!
 //! The launching process names them in `INSTRUKT_WRITE_FENCE`, read once at
 //! startup through the typed environment, together with a place of its own
-//! where each refusal is recorded. A write whose target lies under a fenced
+//! where each refusal is recorded. A development build adds the live home
+//! `$HOME/.instrukt` and the installed binary `$HOME/.local/bin/instrukt` to
+//! whatever the variable names. A write whose target lies under a fenced
 //! location, as the file system stands when the write is checked, is refused
 //! before it happens: a line in the record, a line on stderr, a [`Refusal`]
 //! error that travels through the operation's own error and rollback path,
 //! and exit status [`EXIT`] when the binary ends. The record is the one way a
 //! refusal reaches the launcher: a refusal the record cannot keep removes the
 //! record instead, which the launcher reads as a failure just the same. The
-//! fence only refuses; it never redirects a write or permits one. Unset, each
-//! write costs one check of an empty cell.
+//! fence only refuses; it never redirects a write or permits one. A release
+//! build launched without the variable has no fence, and each write costs
+//! one check of an empty cell.
 //!
 //! It is not a sandbox. Programs this process starts do not read it, and a
 //! path that another process retargets between the check and the write is
@@ -74,11 +77,11 @@ pub(crate) enum RootSource {
     DevBuild,
 }
 
-impl RootSource {
-    fn clause(self) -> &'static str {
+impl std::fmt::Display for RootSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EnvVariable => "INSTRUKT_WRITE_FENCE keeps off limits",
-            Self::DevBuild => "development builds keep off limits",
+            Self::EnvVariable => write!(f, "{VARIABLE} keeps off limits"),
+            Self::DevBuild => f.write_str("development builds keep off limits"),
         }
     }
 }
@@ -96,7 +99,7 @@ struct FencedRoot {
     path.display(),
     target.display(),
     root.display(),
-    origin.clause()
+    origin
 )]
 pub struct Refusal {
     path: PathBuf,
@@ -248,33 +251,15 @@ pub fn admit(path: &Path) -> io::Result<()> {
     let Some(fence) = FENCE.get() else {
         return Ok(());
     };
-    let absolute = absolute(path);
     let mut parents = Parents::default();
-    // The entry itself (what a rename or removal changes) and, through a
-    // final symbolic link, what a write into it changes; the latter is
-    // checked only where it leads somewhere else. Both share the parent's
-    // resolution with the roots.
-    let shared = split(&absolute).and_then(|(parent, name)| Some((parents.of(parent)?, name)));
-    let (entry, whole) = match shared {
-        Some((parent, name)) => (
-            Resolved {
-                path: parent.path.join(name),
-                existing: parent.existing,
-            },
-            beneath(parent, name).unwrap_or_else(|| resolved(&absolute)),
-        ),
-        None => {
-            let whole = resolved(&absolute);
-            (entry(&absolute).unwrap_or_else(|| whole.clone()), whole)
-        }
-    };
+    let absolute = absolute(path);
+    let places = places(&absolute, &mut parents);
     let roots: Vec<(Root<'_>, RootSource)> = fence
         .roots
         .iter()
         .map(|root| (Root::at(&root.path, &mut parents), root.origin))
         .collect();
-    let second = (whole != entry).then_some(whole);
-    for target in std::iter::once(entry).chain(second) {
+    for target in places {
         let mut target = Target::new(&target);
         if let Some((root, origin)) = roots.iter().find(|(root, _)| root.holds(&mut target)) {
             return Err(refuse(
@@ -289,22 +274,44 @@ pub fn admit(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `candidate` itself or what it resolves to lies at or under `root`
-/// (or where `root` leads when `root` is a symbolic link).
+/// The places a write to `absolute` changes: the entry itself (what a
+/// rename or removal changes) and, through a final symbolic link, what a
+/// write into it changes; the latter only where it leads somewhere else.
+/// Both share the parent's resolution with the roots resolved through
+/// `parents`.
+fn places(
+    absolute: &Path,
+    parents: &mut Parents,
+) -> std::iter::Chain<std::iter::Once<Resolved>, std::option::IntoIter<Resolved>> {
+    let shared = split(absolute).and_then(|(parent, name)| Some((parents.of(parent)?, name)));
+    let (entry, whole) = match shared {
+        Some((parent, name)) => (
+            Resolved {
+                path: parent.path.join(name),
+                existing: parent.existing,
+            },
+            beneath(parent, name).unwrap_or_else(|| resolved(absolute)),
+        ),
+        None => {
+            let whole = resolved(absolute);
+            (entry(absolute).unwrap_or_else(|| whole.clone()), whole)
+        }
+    };
+    let second = (whole != entry).then_some(whole);
+    std::iter::once(entry).chain(second)
+}
+
+/// Whether a place `candidate` names lies at or under `root` (or where
+/// `root` leads when `root` is a symbolic link), by the rule [`admit`]
+/// applies to each fenced root.
 pub(crate) fn path_under(candidate: &Path, root: &Path) -> bool {
     let mut parents = Parents::default();
+    let absolute = absolute(candidate);
+    let places: Vec<Resolved> = places(&absolute, &mut parents).collect();
     let root = Root::at(root, &mut parents);
-    let abs = absolute(candidate);
-    let whole = resolved(&abs);
-    let entry_res = entry(&abs).unwrap_or_else(|| whole.clone());
-    let second = (whole != entry_res).then_some(whole);
-    for place in std::iter::once(entry_res).chain(second) {
-        let mut target = Target::new(&place);
-        if root.holds(&mut target) {
-            return true;
-        }
-    }
-    false
+    places
+        .iter()
+        .any(|place| root.holds(&mut Target::new(place)))
 }
 
 fn refuse(fence: &Fence, path: &Path, target: &Path, root: &Path, origin: RootSource) -> io::Error {

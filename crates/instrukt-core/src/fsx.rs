@@ -32,12 +32,12 @@ pub use _fence::{
 /// for the rest of this process. Called once, first, by the binary; a record
 /// it names that cannot be opened stops the binary before it does anything.
 pub fn fence(env: &crate::config::Env) -> Result<(), FenceRecordUnavailable> {
-    let dev_roots = dev_build_fence_roots(crate::is_release_build(), env);
+    let dev_roots = dev_build_fence_roots(crate::BUILD, env);
     _fence::install_with_dev_roots(&env.write_fence(), &dev_roots)
 }
 
-fn dev_build_fence_roots(release_build: bool, env: &crate::config::Env) -> Vec<PathBuf> {
-    if release_build {
+fn dev_build_fence_roots(build: crate::BuildIdentity, env: &crate::config::Env) -> Vec<PathBuf> {
+    if build == crate::BuildIdentity::Release {
         return Vec::new();
     }
     let Some(home) = env.get("HOME").filter(|value| !value.is_empty()) else {

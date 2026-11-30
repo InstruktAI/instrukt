@@ -37,14 +37,22 @@ pub mod capabilities;
 #[cfg(all(instrukt_release_build, debug_assertions))]
 compile_error!("INSTRUKT_RELEASE_BUILD=1 cannot be enabled when debug_assertions are active");
 
-/// Whether this binary was compiled as a release build (`INSTRUKT_RELEASE_BUILD=1`).
-///
-/// Only the release workflow sets `INSTRUKT_RELEASE_BUILD=1`; every local
-/// `cargo build`, `cargo test`, `cargo run`, and local `cargo build --release`
-/// compiles as a development build.
-pub const fn is_release_build() -> bool {
-    cfg!(instrukt_release_build)
+/// What this binary was compiled as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildIdentity {
+    /// Built by the release workflow, with `INSTRUKT_RELEASE_BUILD=1`.
+    Release,
+    /// Every other build: local `cargo build`, `cargo test`, `cargo run` and
+    /// local `cargo build --release` alike.
+    Development,
 }
+
+/// This binary's build identity, fixed when it was compiled.
+pub const BUILD: BuildIdentity = if cfg!(instrukt_release_build) {
+    BuildIdentity::Release
+} else {
+    BuildIdentity::Development
+};
 
 /// The installer command printed when stored state requires a newer release.
 pub const INSTALLER_COMMAND: &str =
