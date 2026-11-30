@@ -267,23 +267,20 @@ impl NatsClient {
     }
 
     /// Creates the durable consumer `config` names on `stream`, or brings an
-    /// existing one whose settings differ to `config`.
+    /// existing one whose settings differ to `config`: the server's create
+    /// or update of a durable consumer, keeping an existing one's position.
     pub fn ensure_consumer(
         &self,
         stream: &str,
         config: consumer::pull::Config,
     ) -> Result<consumer::Info, NatsError> {
         wait("consumer", async {
-            let stream = self.stream(stream).await?;
-            let mut ensured = match stream.create_consumer(config.clone()).await {
-                Ok(created) => created,
-                // An existing consumer with other settings is kept as it is
-                // by a create: those settings are applied as an update.
-                Err(_) => stream
-                    .update_consumer(config)
-                    .await
-                    .map_err(|error| NatsError::answered("consumer", error))?,
-            };
+            let mut ensured = self
+                .stream(stream)
+                .await?
+                .create_consumer(config)
+                .await
+                .map_err(|error| NatsError::answered("consumer", error))?;
             ensured
                 .info()
                 .await
@@ -452,19 +449,28 @@ impl NatsClient {
         })
     }
 
-    /// Removes `stream`'s message at `sequence`; `false` when another
-    /// removal took it first.
+    /// Removes `stream`'s message at `sequence`; `false` when it was already
+    /// removed, by another removal that took it first.
     pub fn delete_message(&self, stream: &str, sequence: u64) -> Result<bool, NatsError> {
         wait("delete message", async {
-            match self.stream(stream).await?.delete_message(sequence).await {
-                Ok(deleted) => Ok(deleted),
-                Err(error) => match NatsError::answered("delete message", error) {
-                    error if error.refusal() == Some(ErrorCode::STREAM_MESSAGE_DELETE_FAILED) => {
-                        Ok(false)
-                    }
-                    error => Err(error),
-                },
+            let stream = self.stream(stream).await?;
+            let refused = match stream.delete_message(sequence).await {
+                Ok(deleted) => return Ok(deleted),
+                Err(error) => NatsError::answered("delete message", error),
+            };
+            // The server's deletion failure covers more than a message that
+            // is gone: only a message it no longer holds is a lost race.
+            if refused.refusal() != Some(ErrorCode::STREAM_MESSAGE_DELETE_FAILED) {
+                return Err(refused);
             }
+            let gone = match stream.get_raw_message(sequence).await {
+                Ok(_) => false,
+                Err(error) => {
+                    NatsError::answered("delete message", error).refusal()
+                        == Some(ErrorCode::NO_MESSAGE_FOUND)
+                }
+            };
+            if gone { Ok(false) } else { Err(refused) }
         })
     }
 
