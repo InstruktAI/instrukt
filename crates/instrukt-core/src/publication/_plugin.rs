@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 mod _catalog;
 mod _skills;
 
+pub(super) use _catalog::is_earlier_manifest;
+
 pub use _skills::{SkillDrift, SkillFinding, SkillPlan};
 pub(super) use _skills::{plan as plan_skills, skill_folder};
 

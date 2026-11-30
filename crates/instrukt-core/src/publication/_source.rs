@@ -164,13 +164,16 @@ impl ReadIssues<'_> {
 }
 
 impl Committed {
-    /// Skill inputs plus output state, with ignored source links still confined.
+    /// Skill inputs plus output state — the skills folder, the catalog and
+    /// each earlier rendering's manifest whose version an entry carries
+    /// forward — with ignored source links still confined.
     pub(super) fn working_tree_skills(root: &Path) -> Result<Self, PublicationError> {
         let mut tree = Self::working_tree_places(
             root,
             Places {
                 folder: "skills",
                 files: &[super::_plugin::CATALOG],
+                earlier_manifests: true,
             },
         )?;
         for boundary in [CONFIG_FILE_NAME, "docs"] {
@@ -583,12 +586,16 @@ pub(super) struct Places<'a> {
     /// The folder, without a trailing `/`.
     pub folder: &'a str,
     pub files: &'a [&'a str],
+    /// Whether every earlier rendering's plugin manifest is read too.
+    pub earlier_manifests: bool,
 }
 
 impl Places<'_> {
-    /// Whether `path` is the file, or lies inside the folder.
+    /// Whether `path` is one of the files, an earlier rendering's manifest
+    /// where those are read, or lies inside the folder.
     fn holds(&self, path: &str) -> bool {
         self.files.contains(&path)
+            || (self.earlier_manifests && super::_plugin::is_earlier_manifest(path))
             || path
                 .strip_prefix(self.folder)
                 .is_some_and(|rest| rest.starts_with('/'))
@@ -783,6 +790,7 @@ mod tests {
             Places {
                 folder: "plugins/acme",
                 files: &[".claude-plugin/marketplace.json"],
+                earlier_manifests: false,
             },
         )
         .unwrap();

@@ -8,10 +8,18 @@ use super::super::_source::Committed;
 use super::super::PublicationError;
 use super::{CATALOG, PluginVersion};
 
-/// The manifest an earlier rendering of the plugin of `key` wrote, from the
+/// The manifest an earlier rendering of the plugin `name` wrote, from the
 /// repository's root: read for its version alone, never written or removed.
-pub(in crate::publication) fn earlier_manifest(key: &str) -> String {
-    format!("plugins/{key}/.claude-plugin/plugin.json")
+pub(in crate::publication) fn earlier_manifest(name: &str) -> String {
+    format!("plugins/{name}/.claude-plugin/plugin.json")
+}
+
+/// Whether the repository path `path` is an earlier rendering's manifest
+/// ([`earlier_manifest`]) of some plugin.
+pub(in crate::publication) fn is_earlier_manifest(path: &str) -> bool {
+    path.strip_prefix("plugins/")
+        .and_then(|rest| rest.strip_suffix("/.claude-plugin/plugin.json"))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 /// The version the catalog `document`'s entry for `key` holds: `None` when
