@@ -625,7 +625,8 @@ And the member can continue asking questions after the answer is delivered
 ### UC-CV17: Keep serving conversations after an upgrade (retired)
 
 Retired: every store starts from its baseline, so no upgrade crosses stored
-shapes; resuming an interrupted delivery is UC-CV16; this id is not reused.
+shapes; resuming an interrupted delivery is UC-CV16 and keeping confirmed
+pieces confirmed is UC-CV14; this id is not reused.
 
 ### UC-CV18: Keep asking questions after unsuccessful work
 

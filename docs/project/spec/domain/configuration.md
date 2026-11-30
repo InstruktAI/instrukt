@@ -391,7 +391,7 @@ This context emits no events.
 
 - **Runner (home backup)** — customer / supplier: configuration supplies the
   computer's admitted global `backup` declaration (withholding only home backup
-  when the loaded global layer carries `backup` findings), validates backup
+  when the loaded global layer carries `backup` findings) and validates backup
   configuration at entry
   (`project/instrukt/spec/feature/configuration/layered-configuration`).
 

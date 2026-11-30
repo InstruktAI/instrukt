@@ -1410,7 +1410,6 @@ fn an_interrupted_answer_is_reconciled_and_the_member_can_keep_asking() {
         scope.spawn(an_answer_can_post_while_its_notice_is_being_reconciled);
         scope.spawn(the_status_tracks_a_slow_answer_and_its_receipt);
         scope.spawn(an_answer_whose_post_was_tried_before_a_restart_shows_the_unavailable_text);
-        scope.spawn(legacy_messages_keep_status_and_the_notice_anchor);
     });
 }
 
@@ -2124,73 +2123,6 @@ fn pruning_keeps_younger_and_unsuperseded_failures() {
     );
     assert_eq!(superseded_at(&c, "unserved"), Some(None));
     assert_eq!(superseded_at(&c, "answered"), Some(None));
-}
-
-fn legacy_messages_keep_status_and_the_notice_anchor() {
-    let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
-    c.runtime.flag("separate-completion", true);
-    let channel = "D14";
-    let sender = "USTEVEN";
-    projected(&c);
-    let first = c.slack.direct(channel, sender, "Is there anything to do?");
-    let session = started(&c, &[]);
-    wait_for_binding(&c.env, &session);
-    c.set_status_line(&session, None, "Checking.");
-    wait("the running turn's update", || {
-        c.slack.status(channel, &first).as_deref() == Some("Checking.")
-    });
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    c.runtime.flag("show-failure", true);
-    let opened = interval_at(&c, &first);
-    c.runtime.flag("start-failure", true);
-    let anonymous = c.slack.direct("D15", "UANNA", "What did I miss?");
-    let anonymous_at = interval_at(&c, &anonymous);
-    db.execute(
-        "UPDATE conversation_messages SET sender=NULL,admitted_at=NULL WHERE message=?1",
-        [&anonymous],
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE conversation_messages SET admitted_at=NULL WHERE message=?1",
-        [&first],
-    )
-    .unwrap();
-    c.slack.fate(&notice_text(sender), Fate::Lost, 1);
-    set_clock(&clock, opened.max(anonymous_at) + minute());
-    wait(
-        "the member's notice despite a legacy row without sender",
-        || notices(&c, sender) == 1,
-    );
-    wait(
-        "the legacy row still gets a status without a sender",
-        || c.slack.status("D15", &anonymous).as_deref() == Some(UNAVAILABLE),
-    );
-    assert_eq!(notices(&c, "UANNA"), 0);
-    // Completing the legacy message clears its outage.
-    c.runtime.flag("show-failure", false);
-    c.finish_turn(&session, 0, "Nothing urgent.");
-    wait("the legacy trigger finished", || {
-        shown(&c, channel, &first).last().map(String::as_str) == Some("")
-    });
-    c.runtime.flag("send-failure", true);
-    let later = c.slack.direct(channel, sender, "And tomorrow?");
-    interval_at(&c, &later);
-    wait(
-        "the legacy message's notice attempt retired after recovery",
-        || notice_state(&c, channel, sender).is_none(),
-    );
-    assert_eq!(notices(&c, sender), 1);
-    c.runtime.flag("send-failure", false);
-    wait("the follow-up accepted", || {
-        c.runtime.message_count(&session) == 2
-    });
-    c.finish_turn(&session, 1, "Tomorrow is clear.");
-    wait("the follow-up answered", || {
-        c.slack.posts_beginning("Tomorrow is clear.") == 1
-    });
 }
 
 fn an_answer_can_post_while_its_notice_is_being_reconciled() {

@@ -297,8 +297,7 @@ instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
 from company's single-company container export and import
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/company/company-containers`). It does not own
-global `backup` configuration schema, entry validation, or company-home
-settings resolution and forward conversion (configuration), workspace lifecycle
+global `backup` configuration schema or entry validation (configuration), workspace lifecycle
 or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
 `instrukt status` rendering (publication).
 
@@ -676,11 +675,8 @@ and plain upload framing, never routed through `instrukt-outside`
 
 - **Snapshot confinement and streaming staging:** `instrukt backup run`
   serializes on `state/backup.lock` without taking `state/writer.lock` or
-  `state/runner.lock`. Before snapshot collection, runner delegates company
-  settings resolution and forward conversion to configuration (which enforces
-  symlink confinement on its own company documents,
-  `project/instrukt/spec/domain/configuration`). Runner confines its own backup
-  roots and post-conversion snapshot inputs, pruning excluded trees before
+  `state/runner.lock`. Runner confines its own backup roots and snapshot
+  inputs, company homes' `company.yaml` among them, pruning excluded trees before
   descent (including regenerable `companies/<name>/.instrukt/schemas/`,
   `state/.backup-staging-*`, `state/.backup-restore-staging-*`,
   `state/.backup-restore-rollback-*`, and local backup bookkeeping files) and
@@ -1148,8 +1144,7 @@ project's todos that have not reached a terminal outcome. The runtime adapter li
 (`project/instrukt/spec/domain/context-map`).
 
 For home backup, configuration supplies admitted global `backup` settings
-(withheld alone when invalid) and company-home settings forward conversion,
-runner's S3-compatible storage adapter forms an anti-corruption layer over
+(withheld alone when invalid), runner's S3-compatible storage adapter forms an anti-corruption layer over
 provider-neutral S3 APIs, and runner supplies publication's `instrukt status`
 with the local-only, lock-free `HomeBackupStanding` query behind an interface
 core declares and the CLI wires (`project/instrukt/spec/domain/context-map`).
