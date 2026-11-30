@@ -1925,6 +1925,25 @@ fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
+fn github_readiness_refuses_disabled_repository_issues() {
+    let (env, repo, github) = github_installation();
+    github.respond_once(
+        "GET",
+        "/repos/fixture/project",
+        common::github::CannedResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::json!({"has_issues":false}),
+        },
+    );
+    insta::assert_json_snapshot!(
+        "github-readiness-disabled-issues",
+        github_check(&env, &repo, false)
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
+#[test]
 fn github_readiness_reports_an_unavailable_configured_board_without_replacing_it() {
     let (env, repo, github) = github_installation();
     repo.write("instrukt.yaml", "schema_version: 6\nproject: github-ready\nmodules: {history: false, todos: true}\nrunner: {runtime: t3}\ngithub: {repository: fixture/project}\nboard: fixture/99\n");
