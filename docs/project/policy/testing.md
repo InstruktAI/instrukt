@@ -103,10 +103,11 @@ a change never leaves the baseline with a raised or added allowance.
     and doctests. A failure that shows only on macOS is detected by that
     job: a red nightly run marks `main` as failing, and a red run on a tagged
     revision blocks that release's publication. Neither blocks a pull
-    request.
-  - A pull request runs, of the checks above, only those its changed files
-    reach, as `scripts/ci-changes.sh` classifies them; a `main` push or tagged
-    release runs every check. A shipped document or configuration file a
+    request. A nightly run that was cancelled before its job ran, for want
+    of a hosted runner, says nothing about `main`: it is started again.
+  - A pull request runs, of the Linux checks above, only those its changed
+    files reach, as `scripts/ci-changes.sh` classifies them; a `main` push or
+    tagged release runs all of them. A shipped document or configuration file a
     workspace test reads is a Rust input, and a change to it runs the Rust
     checks alongside the document checks. A change confined to documents and
     configuration that no Rust check or test reads, root `instrukt.yaml`
