@@ -21,8 +21,7 @@ pub use _wake::{
     NotWoken, WakeOutcome, WakeTarget, WakeTargetLookup, check_wake, wake, wake_target,
 };
 
-/// The bytes `encode` escapes: every ASCII byte but letters, digits and `-_.~`
-/// (the crate escapes every non-ASCII byte whatever the set).
+/// The ASCII bytes `encode` escapes: all but letters, digits and `-_.~`.
 pub(crate) const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
