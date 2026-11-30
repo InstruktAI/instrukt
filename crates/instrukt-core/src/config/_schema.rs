@@ -158,8 +158,10 @@ enum Shape {
     /// `schema_version`: a [`Shape::Version`] with that key's contract.
     SchemaVersion,
     RedisTimeout,
-    /// `nats.url`: a local NATS client address.
+    /// `nats.local.url`: a local NATS client address.
     NatsUrl,
+    /// `nats.cluster.url`: a NATS address with a host and a port.
+    NatsClusterUrl,
     Webhooks,
     Members,
     Connectors,
@@ -280,9 +282,15 @@ fn schema() -> Node {
         (
             super::_nats::NATS_KEY,
             map(vec![
-                ("url", Leaf(GlobalOnly, Shape::NatsUrl)),
+                (
+                    "local",
+                    map(vec![("url", Leaf(GlobalOnly, Shape::NatsUrl))]),
+                ),
                 ("seed", Leaf(GlobalOnly, Shape::Credential)),
-                ("domain", Leaf(GlobalOnly, Shape::MachineId)),
+                (
+                    "cluster",
+                    map(vec![("url", Leaf(GlobalOnly, Shape::NatsClusterUrl))]),
+                ),
             ]),
         ),
         ("webhooks", Leaf(Rule::ProjectOrCompany, Shape::Webhooks)),
@@ -583,6 +591,11 @@ fn check_shape(
                 .is_none()
             {
                 out.push(invalid("expected nats://127.0.0.1:<port>"));
+            }
+        }
+        Shape::NatsClusterUrl => {
+            if !value.as_str().is_some_and(super::_nats::is_nats_address) {
+                out.push(invalid("expected nats://<host>:<port>"));
             }
         }
         Shape::RedisTimeout => {
