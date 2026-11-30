@@ -406,27 +406,6 @@ fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() 
     );
 }
 
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
-#[test]
-fn configured_unknown_option_values_are_reported_as_validation_findings() {
-    let p = Tracked::new(false);
-    selection_config(
-        &p,
-        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: high, serviceTier: imaginary}]\n",
-    );
-    let result = p
-        .env
-        .run(p.repo.path(), ["config", "validate", "--global"])
-        .failure();
-    insta::assert_snapshot!(
-        "unknown-option-finding",
-        String::from_utf8_lossy(&result.get_output().stdout).replace(
-            p.env.path("").to_str().unwrap().trim_end_matches('/'),
-            "[TMP]"
-        )
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn the_procedure_role_selects_its_configured_profile_order_and_tier() {

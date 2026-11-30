@@ -164,6 +164,8 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
     assert!(accepted);
     assert_eq!(fake.threads().len(), 1);
     assert_eq!(fake.message_count("s2"), 1);
+    // Replacing a confirmed-gone thread is not an anomaly.
+    assert!(p.rt.notifications().is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
@@ -843,7 +845,6 @@ fn planner_attempt_output(crew: &workflow::Crew, slug: &str) -> String {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-// spec: project/instrukt/spec/feature/work/todos UC-TD7
 #[test]
 fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     let crew = workflow::Crew::new();

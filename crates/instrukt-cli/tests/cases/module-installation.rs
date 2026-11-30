@@ -128,7 +128,6 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
 "#);
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn todos_install_one_registration_check_read_only_and_repair_missing_definition() {
     let mut env = TestEnv::new();
