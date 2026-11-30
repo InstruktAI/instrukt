@@ -353,11 +353,14 @@ denominator every finding is judged against. When the target is an
 implementation, the plan's file placement, helper names, and decomposition are
 not part of that denominator (`sdlc/policy/preparation-artifact-quality`).
 Remediation closes valid findings
-within that scope; a valid omission finding may add material, but scope growth
-is semantic and line count proves nothing either way. A remediation changes the
-target, not its authority: it does not introduce new binding specification
-promises solely to defend an added mechanism against an earlier finding, and
-every addition remains answerable to the same frozen denominator.
+within that scope; a valid omission finding may add material. Volume is
+evidence: production code, modules, durable state, storage and dependencies
+beyond the plan's size budget (`sdlc/procedure/lifecycle/prepare/plan-draft`)
+are each answerable to a criterion that requires them, or they are removed. A
+remediation changes the target, not its authority: it does not introduce new
+binding specification promises solely to defend an added mechanism against an
+earlier finding, every addition remains answerable to the same frozen
+denominator, and its volume stays proportionate to the finding it closes.
 
 The first review of a target is one complete discovery pass over the frozen
 digest. A remediation review closes existing findings and inspects the
@@ -379,8 +382,8 @@ points converges one leftover per pass
 (`sdlc/policy/preparation-artifact-quality`). The re-derivation begins at the
 criterion the failing invariant serves: it is traced to the authorized intent
 before the mechanism is rebuilt, and a criterion the intent does not carry is
-taken out rather than defended by further mechanism. On a second failure in the
-same mechanism or invariant, pruning precedes patching: before requesting
+taken out rather than defended by further mechanism. On any further failure in
+the same mechanism or invariant, pruning precedes patching: before requesting
 another pass that adds rules, state, or coordination, establish whether a
 simpler policy-compliant boundary satisfies every approved criterion and
 eliminates the failing interaction; if so, cut the mechanism back to that

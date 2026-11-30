@@ -49,7 +49,10 @@ without implementation visibility changes. The `t3-contract` feature selects
 this suite; missing prerequisites fail a selected run. The pre-commit hook and the
 default test commands run without a T3 release or provider.
 Each feature use case is realized by exactly one named test checking its
-complete situation and outcomes (`sdlc/policy/testing`, rule 8).
+complete situation and outcomes (`sdlc/policy/testing`, rule 8). The binding
+allowances in `instrukt-coverage-baseline.json` only shrink: a further test for
+a use case merges into that case's one test or binds a use case of its own, and
+`instrukt specs coverage --update-baseline` never raises or adds an allowance.
 
 
 - This repository's pre-commit check runs what the content of the commit
