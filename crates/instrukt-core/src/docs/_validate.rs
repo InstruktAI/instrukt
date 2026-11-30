@@ -63,19 +63,26 @@ impl Validation {
         mut findings: Vec<Finding>,
     ) -> Result<(), DocsError> {
         let scope = scope_of(request.repo_root, request.paths)?;
-        if !scope.is_empty() {
-            findings.retain(|finding| {
-                std::iter::once(&finding.path)
-                    .chain(&finding.involves)
-                    .any(|path| scope.iter().any(|s| path.starts_with(s)))
-            });
-        }
-        self.findings.extend(findings);
-        self.findings
-            .sort_by(|a, b| (&a.path, a.code, &a.value).cmp(&(&b.path, b.code, &b.value)));
-        self.findings.dedup();
+        findings.append(&mut self.findings);
+        self.findings = scoped_in_order(findings, &scope);
         Ok(())
     }
+}
+
+/// The findings of `findings` within `scope` (all of them when it is empty) —
+/// one whose file, or any file it involves, lies there — in path, code and
+/// value order, each once.
+fn scoped_in_order(mut findings: Vec<Finding>, scope: &[PathBuf]) -> Vec<Finding> {
+    if !scope.is_empty() {
+        findings.retain(|finding| {
+            std::iter::once(&finding.path)
+                .chain(&finding.involves)
+                .any(|path| scope.iter().any(|s| path.starts_with(s)))
+        });
+    }
+    findings.sort_by(|a, b| (&a.path, a.code, &a.value).cmp(&(&b.path, b.code, &b.value)));
+    findings.dedup();
+    findings
 }
 
 /// Validates the documentation of `request.repo_root`'s working tree and
@@ -95,17 +102,11 @@ pub fn validate(request: &ValidationRequest<'_>) -> Result<Validation, DocsError
         }
     }
     if !scope.is_empty() {
-        findings.retain(|finding| {
-            std::iter::once(&finding.path)
-                .chain(&finding.involves)
-                .any(|path| scope.iter().any(|s| path.starts_with(s)))
-        });
         notices.retain(|notice| scope.iter().any(|s| notice.path.starts_with(s)));
     }
     notices.sort();
     notices.dedup();
-    findings.sort_by(|a, b| (&a.path, a.code, &a.value).cmp(&(&b.path, b.code, &b.value)));
-    findings.dedup();
+    let findings = scoped_in_order(findings, &scope);
     let mut by_code: BTreeMap<&str, usize> = BTreeMap::new();
     for finding in &findings {
         *by_code.entry(finding.code.as_str()).or_default() += 1;
