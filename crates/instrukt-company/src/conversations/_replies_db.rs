@@ -6,7 +6,7 @@ use instrukt_core::config::{Configuration, SessionScope, connector_declaration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, SessionRef};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
-use instrukt_core::state_db::{Migration, Read, StateRead, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Read, Schema, StateRead, Store, StoreDb, StoreError, StoreLock};
 use instrukt_runner::keyed;
 use instrukt_runner::runtime::RuntimeAdapter;
 use instrukt_runner::state::{self, RunnerState, StateError};
@@ -46,7 +46,11 @@ CREATE TABLE explicit_replies (
 CREATE INDEX explicit_replies_queued_at ON explicit_replies(queued_at);
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1)];
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: V1,
+    migrations: &[],
+};
 
 const STORE_NAME: &str = "the company explicit replies store";
 
@@ -55,7 +59,7 @@ fn store(home: &Home) -> Store {
         name: STORE_NAME,
         file: home.company_replies_db_file(),
         lock: StoreLock::Exclusive(home.company_replies_lock_file(), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 

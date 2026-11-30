@@ -16,8 +16,7 @@ fn stable_sources(mut result: Value) -> Value {
 }
 
 /// Removes the history store and its sidecars, so the next history operation
-/// finds only what the state database holds, as after upgrading from a build
-/// that kept history there.
+/// creates it.
 fn remove_history_store(env: &TestEnv) {
     for name in ["history.db", "history.db-wal", "history.db-shm"] {
         let file = env.instrukt_home().join("state").join(name);
@@ -110,14 +109,7 @@ fn extracted_conversations_survive_restart_and_source_deletion() {
     // source alone; what it stored survives and is searched again once
     // history is back on.
     let config = env.instrukt_home().join("instrukt.yaml");
-    let original = std::fs::read_to_string(&config).unwrap().replacen(
-        "schema_version: 1",
-        &format!(
-            "schema_version: {}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-        1,
-    );
+    let original = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         &config,
         format!("{original}\nmodules: {{history: false}}\n"),
@@ -547,97 +539,11 @@ fn development_history_reads_the_machine_runtime_instead_of_its_output_home() {
     std::fs::create_dir_all(&development).unwrap();
     std::fs::write(
         development.join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("INSTRUKT_HOME", development.to_str().unwrap())
         .set_env("INSTRUKT_DEVELOPMENT", "1");
-    assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        2
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn upgrading_history_preserves_previously_retained_text_absent_from_the_runtime() {
-    let env = TestEnv::new();
-    let _source = fixture::T3Store::new(&env);
-    let found = search(&env, "jewels");
-    let source_id = found["matches"][0]["source"].as_str().unwrap().to_owned();
-    let file = env.instrukt_home().join("state/instrukt.db");
-    std::fs::remove_file(&file).unwrap();
-    remove_history_store(&env);
-    let db = instrukt_core::state_db::rusqlite::Connection::open(&file).unwrap();
-    db.execute_batch(include_str!("../fixtures/state-v6.sql"))
-        .unwrap();
-    db.execute_batch(include_str!("../fixtures/history-v7.sql"))
-        .unwrap();
-    let document = serde_json::json!({"thread":{"id":"child","title":"Retained child","lineage":{"parentThreadId":"parent"}},"messages":[{"id":"pre-upgrade","threadId":"child","role":"assistant","text":"Upgradetoken retained only in history."}],"turnItems":[{"id":"retained-tool","threadId":"child","type":"command_execution","text":"Textonlytoken","input":"Inputonlytoken","output":"Outputonlytoken","markdown":"Markdownonlytoken","diffStr":"Diffonlytoken"}]});
-    db.execute("INSERT INTO history_conversations(source,native_id,computer,title,parent,aliases,document,body,limitations) VALUES(?1,'child','aaaaaaaaaaaaaaaa','Retained child','parent','[]',?2,'Upgradetoken retained only in history. Textonlytoken Inputonlytoken Outputonlytoken Markdownonlytoken Diffonlytoken','[]')",instrukt_core::state_db::rusqlite::params![source_id,document.to_string()]).unwrap();
-    // A conversation an earlier import retained from a source instrukt no
-    // longer reads, under an alias that differs from its native id.
-    let retired = "archive:retired";
-    db.execute("INSERT INTO history_conversations(source,native_id,computer,title,parent,aliases,document,body,limitations) VALUES(?1,'archive-session','old-computer','Retained archive',NULL,'[\"source-alias\"]','{}','Archivedtoken kept from the archive.','[]')",[retired]).unwrap();
-    db.execute(
-        "INSERT INTO history_sources(source,position,imported) VALUES(?1,1,1)",
-        [retired],
-    )
-    .unwrap();
-    drop(db);
-    // The retained conversation keeps its thread and its message, its text
-    // once, and nothing its tool records held.
-    let out = env
-        .run(env.home(), ["history", "show", &source_id, "child"])
-        .success();
-    let document: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!("upgraded-document", document);
-    assert_eq!(
-        search(&env, "Upgradetoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    // The moved tables and the pages they freed have left the state database.
-    let length = std::fs::metadata(&file).unwrap().len();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(&file).unwrap();
-    let (tables, free, pages, page): (i64, i64, u64, u64) = db
-        .query_row(
-            "SELECT (SELECT count(*) FROM sqlite_master WHERE name IN ('history_conversations','history_fts','history_projection_records','history_source_positions','history_sources')),(SELECT freelist_count FROM pragma_freelist_count),(SELECT page_count FROM pragma_page_count),(SELECT page_size FROM pragma_page_size)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .unwrap();
-    drop(db);
-    assert_eq!((tables, free, pages * page), (0, 0, length));
-    // The retained conversation is found, and its alias reads the same
-    // conversation its native id does.
-    assert_eq!(
-        search(&env, "Archivedtoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let shown = |conversation: &str| {
-        env.run(env.home(), ["history", "show", retired, conversation])
-            .success()
-            .get_output()
-            .stdout
-            .clone()
-    };
-    assert_eq!(shown("source-alias"), shown("archive-session"));
-    assert_eq!(
-        search(
-            &env,
-            "Textonlytoken OR Inputonlytoken OR Outputonlytoken OR Markdownonlytoken OR Diffonlytoken"
-        )["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
     assert_eq!(
         search(&env, "jewels")["matches"].as_array().unwrap().len(),
         2

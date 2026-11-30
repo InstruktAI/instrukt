@@ -37,7 +37,7 @@ fn rust_tests(bindings: &[(&str, &str)]) -> String {
 /// A project `demo` with one feature spec holding UC-TH1, UC-TH2, UC-TH3.
 fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 1\nproject: demo\n")
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
         .write(
             SPEC_PATH,
             &spec(&format!(

@@ -530,7 +530,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
     let yaml = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
     let handler = crate::fixtures::handler::Handler::activate(None, |_| {});
     let mut full = yaml(SHIPPED_AGENTS);
-    full["schema_version"] = Value::from(3_u64);
+    full["schema_version"] = Value::from(4_u64);
     let (other_role, reversed_order) = full["roles"]
         .as_mapping()
         .unwrap()

@@ -371,8 +371,8 @@ fn pre_commit(
 /// Brings each file the commit being made carries into its committed form
 /// and stages that form in the index `index` names: a project layer at an
 /// older schema version is converted, and a file an editor schema describes
-/// gets its modeline at the top. A root document that is no project layer —
-/// a company's, or one that cannot be read — is not converted. A file the
+/// gets its modeline at the top. A root document that cannot be read is not
+/// converted. A file the
 /// checkout holds with the staged bytes is rewritten too, so the commit
 /// leaves no change behind; an unstaged edit is left as it is. Appends a
 /// handoff line per file it staged and returns the files staged, relative

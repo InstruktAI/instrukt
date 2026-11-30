@@ -426,7 +426,7 @@ fn progress_agents_record_adds_nothing_to_the_conversation_people_hold_on_the_is
     let project = Project::new();
     project.repo.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo, approvers: [maintainer]}\n",
+        "schema_version: 6\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo, approvers: [maintainer]}\n",
     );
     project.create("nested-lists", "feature", INTENT);
     project.tick();
@@ -1313,7 +1313,7 @@ fn a_github_decision_wakes_only_its_live_claimant_and_replay_creates_no_second_n
 #[test]
 fn a_confirmation_failure_retries_without_reapplying_the_github_decision() {
     let project = Project::new();
-    project.repo.write("instrukt.yaml","schema_version: 1\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo, approvers: [maintainer]}\n");
+    project.repo.write("instrukt.yaml","schema_version: 6\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo, approvers: [maintainer]}\n");
     project.create(
         "reply-work",
         "feature",

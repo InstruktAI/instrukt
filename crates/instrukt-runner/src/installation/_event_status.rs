@@ -131,12 +131,12 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     workers.extend(crate::computer_fleet::failure_status(request.home));
     workers.sort_by(|a, b| a["worker"].as_str().cmp(&b["worker"].as_str()));
     // The run loop's last skipped wake, read lock-free from
-    // `Home::runner_skipped_wake_file` (or an un-migrated legacy row).
+    // `Home::runner_skipped_wake_file`.
     let skipped_wake =
         crate::state::read_skipped_wake(request.home)?.map(crate::state::SkippedWake::into_json);
     // What the running runner last did with the configuration it admitted:
     // replaced its generation, or kept the one in force, read lock-free from
-    // `Home::runner_admission_file` (or an un-migrated legacy row).
+    // `Home::runner_admission_file`.
     let runner = crate::state::read_runner_admission(request.home)?
         .map(crate::state::RunnerAdmission::into_json);
     let conversations = request
@@ -168,7 +168,8 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let mut status = match retained_event_status(request) {
         Ok(status) => status,
         Err(InstallationError::State(crate::state::StateError::Db(
-            error @ instrukt_core::state_db::StateDbError::Newer { .. },
+            error @ (instrukt_core::state_db::StateDbError::Newer { .. }
+            | instrukt_core::state_db::StateDbError::Older { .. }),
         ))) => {
             serde_json::json!({"state_database": {"path": home.state_db_file(), "reason": error.to_string()}})
         }

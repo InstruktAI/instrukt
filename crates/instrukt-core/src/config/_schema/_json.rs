@@ -12,18 +12,7 @@ use super::{LayerKind, Node, Rule, SHIPPED_BLUEPRINT_ENGINES, Shape, schema};
 /// project layer with: a key only the global layer may hold is absent, and
 /// every map admits exactly the keys validation admits.
 pub fn editor_schema() -> serde_json::Value {
-    let mut schema = json_node(&schema(), LayerKind::Project).unwrap_or_else(|| json!({}));
-    if let Some(object) = schema.as_object_mut() {
-        object.insert("required".to_owned(), json!(["schema_version"]));
-        let mut head = serde_json::Map::new();
-        head.insert(
-            "$schema".to_owned(),
-            json!("https://json-schema.org/draft/2020-12/schema"),
-        );
-        head.insert("title".to_owned(), json!("instrukt.yaml (project layer)"));
-        head.extend(std::mem::take(object));
-        *object = head;
-    }
+    let mut schema = layer_json_schema(LayerKind::Project);
     schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
     schema
 }
@@ -364,9 +353,10 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::RedisTimeout => json!({ "type": "integer", "minimum": 11 }),
         Shape::Version => json!({ "type": "integer", "minimum": 1 }),
         Shape::SchemaVersion => described(
-            json_shape(Shape::Version, layer),
+            json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
             "The schema version this document is written in; `instrukt config init` writes \
-             the current one, an older document is converted and a newer one refused.",
+             the current one, an older one from the kind's baseline is converted, and one \
+             below that baseline or newer is refused.",
         ),
         Shape::CompanyName => described(
             json_shape(Shape::Slug, layer),

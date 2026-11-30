@@ -967,154 +967,6 @@ fn a_deliberate_standing_entry_records_native_evidence_and_preserves_attendance(
         "t3:s1"
     );
 }
-// spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA11
-#[test]
-fn an_interrupted_historical_reservation_retries_its_captured_native_selection_after_upgrade() {
-    let r = Responsibility::new("");
-    common::agent_profiles(
-        &r.computer.env,
-        "default: {order: [codex], tier: strong}\nprofiles:\n  codex:\n    instance: captured-account\n    strong: [{model: captured-model, effort: high, serviceTier: priority}]\n",
-    );
-    let root = r.computer.project.path();
-    let reserve = || {
-        r.computer
-            .env
-            .instrukt(root)
-            .env("T3CODE_THREAD_ID", "manual-parent")
-            .args([
-                "events",
-                "bind",
-                "reactions/procedure/respond",
-                "--reserve",
-                "--json",
-            ])
-            .assert()
-            .success()
-    };
-    let calls_before = r.runtime.calls().len();
-    let first = reserve();
-    let original: instrukt_runner::standing::ManualReservation =
-        serde_json::from_slice(&first.get_output().stdout).unwrap();
-    assert!(original.start_allowed);
-    // Schema 9's producer persisted this same semantic effort plus native options.
-    // The caller is interrupted before it can start or bind a native thread.
-    let db = r.computer.db();
-    let original_fields: serde_json::Value =
-        serde_json::from_slice(&first.get_output().stdout).unwrap();
-    let mut old: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/manual-reservation-v14.json")).unwrap();
-    for (field, value) in old.as_object_mut().unwrap() {
-        *value = original_fields[field].clone();
-    }
-    db.execute(
-        "UPDATE manual_standing_reservations SET request=?1",
-        [old.to_string()],
-    )
-    .unwrap();
-    db.execute_batch("DROP TABLE conversation_relay_positions; DROP TABLE conversation_links;")
-        .unwrap();
-    db.execute_batch("ALTER TABLE poll_deferrals DROP COLUMN cause;")
-        .unwrap();
-    db.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-    crate::common::recreate_pre_v40_listing_copies(&db);
-    db.pragma_update(None, "user_version", 9).unwrap();
-    drop(db);
-
-    // The real retained-reservation consumer upgrades the database before replay.
-    let replay = reserve();
-    let replay: instrukt_runner::standing::ManualReservation =
-        serde_json::from_slice(&replay.get_output().stdout).unwrap();
-    assert!(!replay.start_allowed);
-    assert_eq!(replay.title, original.key);
-    let normalized: String = r
-        .computer
-        .db()
-        .query_row(
-            "SELECT request FROM manual_standing_reservations",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let normalized: serde_json::Value = serde_json::from_str(&normalized).unwrap();
-    assert_eq!(normalized["title"], original.key);
-
-    assert_eq!(
-        r.computer
-            .db()
-            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
-            .unwrap(),
-        instrukt_core::state_db::schema_version()
-    );
-    r.computer
-        .env
-        .instrukt(root)
-        .env("T3CODE_THREAD_ID", "manual-parent")
-        .args([
-            "events",
-            "bind",
-            "reactions/procedure/respond",
-            "--reservation",
-            &original.reservation,
-            "--not-started",
-            "--reason",
-            "native inspection confirms no thread and no in-flight start",
-        ])
-        .assert()
-        .success();
-    common::agent_profiles(&r.computer.env, "default: {order: [claude], tier: light}\n");
-    let retry = reserve();
-    let retried: instrukt_runner::standing::ManualReservation =
-        serde_json::from_slice(&retry.get_output().stdout).unwrap();
-    assert!(retried.start_allowed);
-    assert_eq!(retried.reservation, original.reservation);
-    assert_eq!(retried.key, original.key);
-    assert_eq!(retried.brief, original.brief);
-    assert_eq!(retried.checkout, original.checkout);
-    assert_eq!(retried.preferences, original.preferences);
-    assert_eq!(retried.selection, original.selection);
-    assert_eq!(replay.selection, original.selection);
-    insta::assert_snapshot!(
-        "historical-reservation-native-retry",
-        String::from_utf8_lossy(&retry.get_output().stdout)
-            .replace(&original.reservation, "[RESERVATION]")
-            .replace(root.to_str().unwrap(), "[PROJECT]")
-    );
-    assert_eq!(r.runtime.calls().len(), calls_before + 1);
-
-    r.runtime.seed("s1", root, &retried.key, &retried.brief);
-    let evidence =
-        serde_json::json!({"session":"t3:s1","title":retried.title,"assignment":retried.brief});
-    r.computer
-        .env
-        .instrukt(root)
-        .env("T3CODE_THREAD_ID", "manual-parent")
-        .args([
-            "events",
-            "bind",
-            "reactions/procedure/respond",
-            "--reservation",
-            &retried.reservation,
-            "--session",
-            "t3:s1",
-            "--evidence",
-            "-",
-        ])
-        .write_stdin(evidence.to_string())
-        .assert()
-        .success();
-    r.computer
-        .env
-        .instrukt(root)
-        .env("T3CODE_THREAD_ID", "manual-parent")
-        .args(["events", "bind", "reactions/procedure/respond", "--reserve"])
-        .assert()
-        .failure();
-    r.append("after-historical-retry");
-    r.tick();
-    assert_eq!(r.runtime.threads().len(), 1);
-    assert_eq!(r.runtime.message_count("s1"), 2);
-}
-
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED8
 #[test]
 fn a_confirmed_closed_home_gets_its_next_event_in_a_new_generation() {
@@ -1226,14 +1078,13 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
         .join("companies/acme")
         .canonicalize()
         .unwrap();
-    // The home's document was written by an older instrukt, and it orders
-    // its sessions' profiles.
+    // The home's document orders its sessions' profiles.
     let document = company.join("company.yaml");
-    let older = instrukt_core::config::COMPANY_SCHEMA_VERSION - 1;
+    let current = instrukt_core::config::COMPANY_SCHEMA_VERSION;
     let profile = instrukt_core::ids::ProfileName::parse("antigravity").unwrap();
     std::fs::write(
         &document,
-        format!("schema_version: {older}\ncompany: acme\nprofiles: [{profile}]\n"),
+        format!("schema_version: {current}\ncompany: acme\nprofiles: [{profile}]\n"),
     )
     .unwrap();
     // The company role's tier is not the machine default's.
@@ -1273,14 +1124,6 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
         .collect();
     expected.sort();
     assert_eq!(folders, expected);
-    // The writing tick persisted the company document at the current
-    // schema before work ran there.
-    let stored: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&std::fs::read(&document).unwrap()).unwrap();
-    assert_eq!(
-        stored["schema_version"].as_u64(),
-        Some(instrukt_core::config::COMPANY_SCHEMA_VERSION)
-    );
     // Each agent's assignment, as instrukt resolves it for that session,
     // names the home it works in; only the company agent's names a company.
     let acme =

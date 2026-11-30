@@ -907,21 +907,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offline_project_reads_upcycle_the_layer_before_lookup() {
-        let defaults = OfflineDefaults::from_project_bytes(Some(
-            b"schema_version: 1\nproject: demo\nmodules: {todos: false}\n",
-        ))
-        .unwrap();
-        assert_eq!(
-            defaults
-                .get(Some("modules.todos"), &Env::default())
-                .unwrap()
-                .as_bool(),
-            Some(false)
-        );
-    }
-
-    #[test]
     fn offline_project_reads_refuse_an_unknown_schema() {
         assert!(matches!(
             OfflineDefaults::from_project_bytes(Some(b"project: demo\n")),
