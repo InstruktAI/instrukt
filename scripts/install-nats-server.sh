@@ -22,7 +22,9 @@ version=${asset#nats-server-v}
 version=${version%%-*}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-curl -fsSL -o "$work/$asset" \
+# The release host fails a single request now and then; a download that
+# still fails after these retries is a real failure.
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$work/$asset" \
     "https://github.com/nats-io/nats-server/releases/download/v$version/$asset"
 (cd "$work" && printf '%s\n' "$line" | shasum -a 256 -c -)
 tar -xzf "$work/$asset" -C "$work"
