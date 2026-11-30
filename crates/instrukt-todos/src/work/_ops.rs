@@ -302,10 +302,10 @@ impl Work {
     /// The project's todos as this computer's state database holds them:
     /// no listing ever reads GitHub.
     pub fn list(&self, project: &ProjectRef, selection: Selection) -> Result<Listing, WorkError> {
-        // A local read: no GitHub request, and no lock on a current schema;
-        // a database behind this build's schema migrates once under the
-        // writer lock (`state-database`, "Writing"). Withdrawn work past its
-        // recovery window is left out; a writing command purges it.
+        // A local read: no GitHub request and no lock; a database behind
+        // this build's schema is refused, directing to `instrukt install`
+        // (`state-database`). Withdrawn work past its recovery window is
+        // left out; a writing command purges it.
         let store = self.local_store_checked(project)?;
         let items = store.items()?;
         let now = self.now();
@@ -1009,8 +1009,8 @@ impl Work {
     }
 
     /// The record `address` names as this computer holds it (`github-record`,
-    /// "Artifacts and stamps"), with no GitHub request and, on a current
-    /// schema, no lock (an older one migrates once under the writer lock).
+    /// "Artifacts and stamps"), with no GitHub request and no lock (an older
+    /// database is refused, directing to `instrukt install`).
     /// A plain slug is the live local item; `<slug>@<identity-prefix>` an
     /// exact local entry, retained ones included. A todo this computer's
     /// record does not hold is unknown.

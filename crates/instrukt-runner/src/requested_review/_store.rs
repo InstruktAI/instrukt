@@ -13,7 +13,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{
     self, Connection, OptionalExtension, Row, Transaction, params,
 };
-use instrukt_core::state_db::{Migration, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Access, Migration, Store, StoreDb, StoreError, StoreLock};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -457,10 +457,11 @@ pub(super) fn close_unaccepted(
     })
 }
 
-/// A read-only connection to the store without its lock; `None` when it holds
-/// nothing yet. Refuses older schemas directing to `instrukt install`.
+/// A snapshot of the store without its lock, permitting queries only;
+/// `None` when it holds nothing yet. An older store is refused, directing to
+/// `instrukt install`.
 fn reader(home: &Home) -> Result<Option<Connection>, StoreError> {
-    store(home).read()
+    store(home).read(Access::Snapshot)
 }
 
 /// Every recorded ask of `head`, oldest first.

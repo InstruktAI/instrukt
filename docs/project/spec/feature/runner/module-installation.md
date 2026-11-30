@@ -53,39 +53,48 @@ unused; withdrawal waits for a complete demand read.
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 
 A brand-new local database is initialized on commands that need it under its
-own contract, while upgrading an existing older live-home database or
-machine-owned configuration happens exclusively through `instrukt install`
+own contract; an existing older one is upgraded only at the upgrade boundary
 (below). Todos may record finalize-ready events locally while events are off;
 this creates no Redis dependency or event activation. Blueprint's hook behavior
 adds no wake-up/Redis/receiver demand.
 
-### Live-home schema migration and pre-migration backup
+### Upgrading a home an earlier release left behind
 
-`instrukt install` is the sole explicit upgrade boundary for live-home schema
-migrations across machine-owned configuration (`instrukt.yaml`, `agents.yaml`,
-company documents including legacy `companies/<name>/instrukt.yaml`) and every
-home-owned SQLite store (`state/instrukt.db`, `state/history.db`,
-`state/requested-review.db`, `state/review-observation.db`,
-`state/redis-reachability.db`, `state/review.db`,
-`state/review-publication.db`, and company `knowledge-proposals.db`).
+`instrukt install` is the upgrade boundary of an existing home, and
+`instrukt backup restore` into the live home is the same boundary for what it
+restored. Every other command refuses older owned state and directs to
+`instrukt install` (`project/instrukt/spec/feature/work/state-database`,
+`project/instrukt/spec/feature/configuration/owned-files`).
 
-- **`instrukt install --check`** inspects all machine-owned configurations and
-  SQLite stores read-only without taking locks or modifying files, reporting
-  every pending migration as an unmet finding naming the path, versions, and
-  `instrukt install`, and exiting non-zero when any migration is pending.
-- **`instrukt install`** (without `--check`), whenever at least one
-  configuration or SQLite migration is pending, first writes an owner-only
-  (`0700`/`0600`) pre-migration snapshot under
-  `<home>/backups/pre-migrate-<timestamp>/` containing present owned
-  configuration files and SQLite `online_backup` snapshots (each verified with
-  `PRAGMA quick_check`) of `state/instrukt.db` and every migrating SQLite
-  store. If any backup or verification step fails (including a symlink at the
-  backup directory or source file), installation aborts before running any
-  migration or mutating any live file.
-- After the backup succeeds, `instrukt install` applies each pending
-  configuration and SQLite migration under its own lock, reports the backup
-  path and completed migrations in its notices, and ensures any registered
-  owned runner service restarts onto the upgraded home.
+- **Inspection.** `instrukt install --check` reports each SQLite store the
+  home owns and each machine-owned configuration document that is older than
+  this build as an unmet finding naming `instrukt install`, and exits nonzero
+  while any is pending. A company whose configuration cannot be read is
+  reported as such. It reads schema versions without copying a store and
+  writes nothing.
+- **Backup first.** When anything is pending, the boundary first writes an
+  owner-only backup of the home as found: the state database and every store
+  about to migrate, each a verified SQLite copy, and the machine-owned
+  configuration documents. Each context that owns a store or a document
+  declares it to the boundary; the boundary keeps no list of its own. If the
+  backup cannot be written or verified, nothing migrates and the boundary
+  reports why.
+- **Migration.** Each store then migrates under its own lock and
+  configuration converts its documents in the order configuration owns
+  (`project/instrukt/spec/domain/configuration`). The notices name the backup
+  and each completed migration. A migration that fails reports the backup's
+  location and the migrations that completed before it.
+- **Restart.** Once the migrations complete, a registered owned runner
+  service is restarted onto the migrated home, whichever module the install
+  names.
+- **Caller.** On a home whose state is older than this build, the caller's
+  recorded assignment cannot be read until the boundary has run; the boundary
+  then runs as for a caller without a recorded assignment, as an inspection
+  whose caller cannot be determined does.
+- **Backups kept.** The backups under `<home>/backups/` are recovery copies
+  the operator owns: one directory per upgrade that migrated something, never
+  read by instrukt and never pruned by it. The operator removes one once the
+  upgrade it precedes is verified.
 
 `modules.events` is authoritative. Sources with events off are a configuration
 finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
@@ -128,8 +137,8 @@ one rule whatever the root is:
 | `instrukt config get [<path>] [--global] [--json]` and `instrukt config get --revision [--global]` | Read settings and revision with credentials redacted or references preserved. |
 | `instrukt config patch --revision <rev> [--global] --from-file <file>` | Validate and atomically record desired configuration; standard input and `--yaml` retain their existing alternatives. Installs nothing. |
 | `instrukt config validate [--global]` | Validate layer, effective module/runtime prerequisites and source references; names findings without exposing secret values. |
-| `instrukt install [--module todos\|events\|history\|blueprint\|conversations]` | Back up and migrate any pending live-home configurations and SQLite stores, read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. |
-| `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, pending live-home schema migrations, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, pending migrations or unsafe drift. Older configuration is inspected in memory and reported as an unmet finding naming `instrukt install`. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, group position or data. |
+| `instrukt install [--module todos\|events\|history\|blueprint\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. |
+| `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, group position or data. |
 | `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
 | `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, scoped Redis reachability, per-consumer stream positions/lag/pending, activation/delivery failures, undeliverable requested-review verdict notices with their count and the most recent ones, receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
 | `instrukt events dead-letters` | Inspect retained dead-letter identity, original transport coordinate and failure facts without arbitrary Redis operations. |
@@ -657,6 +666,20 @@ But when the timer is missing or drifted, or a required backup credential is mis
 Then checking installation reports unmet demand naming the repair door without mutating anything or disclosing secret values
 When the operator removes home backup from the global configuration and runs installation again
 Then the owned backup timer is withdrawn while local state, credentials and remote backups remain untouched
+```
+
+### UC-MI17: Upgrade a home an earlier release left behind
+
+```gherkin
+Given an earlier install registered the runner service and an earlier release wrote the home's machine configuration
+When the operator checks the installation
+Then the pending migration is reported naming instrukt install, the check exits nonzero, and nothing changes
+When the operator installs, whichever module the install names
+Then an owner-only backup of the state and machine configuration as found is written before anything migrates
+And the machine configuration is at the current schema with its settings kept
+And the runner service is restarted onto the migrated home
+But when that backup cannot be written
+Then nothing migrates and installation reports why
 ```
 
 ## Known caveats

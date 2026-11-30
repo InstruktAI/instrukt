@@ -47,28 +47,20 @@ resolves current and previous signing references at each request for rotation.
 ### Owned-shape migration
 
 Owned file shapes are versioned and migrated explicitly when they change.
-For the files instrukt owns on the machine — the global layer
-(`~/.instrukt/instrukt.yaml`), `agents.yaml`, and company home documents
-(including legacy `companies/<name>/instrukt.yaml` awaiting rename to
-`company.yaml`) — `instrukt install` is the sole explicit migration boundary
-(`project/instrukt/spec/feature/runner/module-installation`). Before mutating
-any machine-owned configuration file or SQLite store, `instrukt install` writes
-an owner-only pre-migration backup snapshot under
-`<home>/backups/pre-migrate-<timestamp>/` and aborts before any mutation if
-backup creation fails.
+The files instrukt owns on the machine — the global layer, `agents.yaml` and
+company home documents, a legacy company document awaiting its rename among
+them — are converted only at the upgrade boundary: `instrukt install`, and
+`instrukt backup restore` into the live home
+(`project/instrukt/spec/feature/runner/module-installation`, which owns the
+backup taken before anything converts). Configuration decides the order its
+documents convert in (`project/instrukt/spec/domain/configuration`).
 
-Ordinary commands (reads and writes alike, including `config get`,
-`config patch`, `config init` on an existing older machine file, `sync`,
-`tick`, and `todo` commands) never silently migrate machine-owned
-configuration on disk: they refuse an older machine-owned configuration or
-legacy company document, naming the file, version and the `instrukt install`
-door, and leave the bytes on disk untouched. Diagnostic inspection commands
-(`instrukt status`, `instrukt events status`, `instrukt ticks status`,
-`instrukt config validate`, and `instrukt install --check`) convert older
-machine-owned configuration in memory, leave files and locks untouched, and
-report that `instrukt install` migrates them. Guarded live-home restore
-(`instrukt backup restore`) explicitly migrates any older-schema machine
-configuration restored into the live home.
+Every other command, reading or writing, refuses an older machine-owned
+document, naming the file, its version and the `instrukt install` door, and
+leaves it as found. The diagnostic commands — `instrukt status`,
+`instrukt events status`, `instrukt ticks status`, `instrukt config validate`
+and `instrukt install --check` — instead read it converted in memory, leave
+files and locks untouched, and report that `instrukt install` converts it.
 
 A project layer is committed to its repository, so it changes only in a commit,
 as do the editor modelines and the repository's generated root `AGENTS.md`
@@ -187,20 +179,19 @@ And no output discloses its value
 But an unreadable or insufficiently protected required file refuses the dependent operation
 ```
 
-### UC-OF2: Migrate machine configuration explicitly through install while committed project layers convert on commit
+### UC-OF2: Migrate machine configuration at the upgrade boundary while committed project layers convert on commit
 
 ```gherkin
 Given the machine and project configurations use an older owned schema
 And canonical main equals the last published commit
-When an ordinary command such as sync or tick runs before migration
-Then it refuses the older machine configuration naming instrukt install without rewriting files
-And diagnostic inspection inspects the converted configuration in memory without writing it and reports the pending instrukt install migration
-When instrukt install runs
-Then it writes an owner-only pre-migration backup snapshot before mutating anything
-And the machine configuration is migrated to the current schema while the project configuration stays as committed
-And a failed conversion or backup preserves the source and reports the failure
-When sync runs afterwards
-Then publication runs against the migrated machine configuration and the in-memory project configuration
+When sync or a tick runs after an instrukt upgrade
+Then it is refused naming instrukt install and the machine configuration is left as found
+When the operator runs instrukt install
+Then the machine configuration is written at the current schema with its settings kept while the project configuration stays as committed
+And sync then publishes
+And ordinary reads inspect the converted project configuration without writing it and report the pending migration
+But when a machine configuration cannot be converted
+Then instrukt install preserves the source and reports the failure
 When the developer next commits in that repository
 Then the commit carries the project configuration at the current schema
 ```

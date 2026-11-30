@@ -93,6 +93,11 @@ enum Command {
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),
     /// Converge/check machine backup timer and module infrastructure across adopted projects; repair with the same command.
+    ///
+    /// It is also the upgrade of a home an earlier release left behind: older
+    /// state stores and machine configuration, which every other command
+    /// refuses, are backed up under the home's `backups/` and then migrated,
+    /// and a registered runner service is restarted onto the migrated home.
     Install(runner::InstallArgs),
     /// Encrypted offsite backup, generation listing and guarded restore of this instrukt home.
     Backup(backup::BackupArgs),
@@ -132,7 +137,14 @@ fn run() -> ExitCode {
         Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
             let result = (|| -> anyhow::Result<Option<clap::Error>> {
                 let ctx = Ctx::inspection()?;
-                let Some((assignment, caps)) = authorization::caller(&ctx)? else {
+                // Help stays readable on a home older than this build: it
+                // is unscoped until `instrukt install` migrates the state
+                // the caller's assignment is read from.
+                let caller = match authorization::caller(&ctx) {
+                    Err(error) if authorization::older_state(&error) => None,
+                    caller => caller?,
+                };
+                let Some((assignment, caps)) = caller else {
                     return Ok(None);
                 };
                 let command = authorization::help(Cli::command(), &mut Vec::new(), &caps)
@@ -257,14 +269,27 @@ fn run() -> ExitCode {
         }
     }
     // As for `instrukt status`: an inspection whose caller cannot be
-    // determined still runs, and a refused permission still refuses it.
+    // determined still runs, and a refused permission still refuses it. The
+    // upgrade boundary runs the same way on a home whose state is older than
+    // this build: it is the command that makes the caller's recorded
+    // assignment readable again.
     match authorization::check(&ctx, &matches) {
         Ok(()) => {}
         Err(error)
-            if authorization::strict_inspection(&matches)
+            if (authorization::strict_inspection(&matches)
+                || authorization::config_validate(&matches))
                 && !error.is::<authorization::PermissionRefused>() =>
         {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
+        }
+        Err(error)
+            if authorization::upgrade_boundary(&matches) && authorization::older_state(&error) =>
+        {
+            tracing::info!(
+                event = "upgrade_caller_undetermined",
+                %error,
+                "the home's state is older than this build; the upgrade boundary runs without the caller's recorded assignment"
+            );
         }
         Err(error) => return report(&error),
     }

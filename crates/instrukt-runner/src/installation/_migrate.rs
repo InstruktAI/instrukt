@@ -1,135 +1,122 @@
-//! Explicit live-home schema migration and automatic pre-migration snapshot
-//! backup (`project/instrukt/spec/feature/runner/module-installation`,
-//! `project/instrukt/spec/feature/work/state-database`,
-//! `project/instrukt/spec/feature/configuration/owned-files`).
-//!
-//! `instrukt install` is the sole boundary that migrates machine-owned
-//! configuration (`instrukt.yaml`, `agents.yaml`, company documents) and
-//! SQLite state stores. Before any migration writes to disk, this module takes
-//! an owner-only (`0700`/`0600`) snapshot under
-//! `<home>/backups/pre-migrate-<timestamp>/` using SQLite's online backup API
-//! (`quick_check` verified) and plain copies of present owned configuration
-//! files, aborting before any mutation if backup creation fails.
+//! The install/restore upgrade boundary for an existing home
+//! (`project/instrukt/spec/feature/runner/module-installation`): every
+//! owned SQLite store and machine-owned configuration document an older
+//! release left behind is backed up, then migrated. Ordinary commands
+//! refuse such state and direct to `instrukt install`; `instrukt install`
+//! and `instrukt backup restore` into the live home are the two callers of
+//! this module. Configuration decides its documents' conversion order
+//! ([`config::machine_migration`]); this module decides only that the
+//! backup precedes every conversion.
 
 use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use instrukt_core::config::{self, Agents, AgentsMigration, Layer};
+use instrukt_core::config::{self, MachineDocument, MachineMigration, PendingDocument};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::ProjectSlug;
-use instrukt_core::state_db::{self, StateDb, StateDbError, Store, StoreDb, StoreError};
+use instrukt_core::state_db::{self, Store, StoreDb, StoreError};
 use jiff::Timestamp;
 
 use super::{InstallationError, Report, Request};
 
-struct PendingLayer {
-    path: PathBuf,
-    notice: String,
+/// Why the upgrade boundary could not back up or migrate the home.
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationError {
+    #[error("cannot {action} {} for the pre-migration backup: {source}", path.display())]
+    BackupIo {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("refusing pre-migration backup at {}: {reason}", path.display())]
+    UnsafeBackupPath { path: PathBuf, reason: &'static str },
+    #[error("cannot allocate a unique pre-migration backup directory under {}", root.display())]
+    BackupName { root: PathBuf },
+    #[error("pre-migration backup of {} failed: {source}", path.display())]
+    BackupStore {
+        path: PathBuf,
+        #[source]
+        source: Box<StoreError>,
+    },
+    #[error(transparent)]
+    Filesystem(#[from] fsx::FsError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    History(#[from] crate::history::HistoryError),
+    #[error(transparent)]
+    Configuration(#[from] config::ConfigError),
+    #[error(
+        "{source}; the pre-migration backup is at {}; migrated before the failure: {}",
+        backup.display(),
+        if completed.is_empty() { "nothing".to_owned() } else { completed.join(", ") }
+    )]
+    AfterBackup {
+        backup: PathBuf,
+        completed: Vec<String>,
+        #[source]
+        source: Box<MigrationError>,
+    },
 }
 
-struct PendingCompany {
-    name: ProjectSlug,
-    path: PathBuf,
-    notice: String,
-}
-
+/// What an existing home owes before this build can use it.
 struct Pending {
-    global: Option<PendingLayer>,
-    agents: Option<(AgentsMigration, String)>,
-    companies: Vec<PendingCompany>,
+    configuration: MachineMigration,
     stores: Vec<(Store, u32, u32)>,
-    newer_stores: Vec<(String, PathBuf, String)>,
+    newer_stores: Vec<StoreError>,
 }
 
 impl Pending {
     fn has_migrations(&self) -> bool {
-        self.global.is_some()
-            || self.agents.is_some()
-            || !self.companies.is_empty()
-            || !self.stores.is_empty()
+        !self.configuration.is_empty() || !self.stores.is_empty()
     }
 }
 
 /// Every SQLite store owned by this instrukt home: core state, runner stores,
-/// and caller-supplied module stores (review, review publication, knowledge
-/// proposals), deduplicated by file path.
-pub(crate) fn collect_stores(home: &Home, extra_stores: &[Store]) -> Vec<Store> {
-    let mut stores = Vec::with_capacity(5 + extra_stores.len());
+/// and the module stores other contexts declare, deduplicated by file path.
+fn collect_stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
     let mut seen = BTreeSet::new();
-    let base = [
+    [
         Store::state(home),
         crate::history::store(home),
         crate::requested_review::store(home),
         crate::review::observation_store(home),
         crate::transport::reachability_store(home),
-    ];
-    for store in base.into_iter().chain(extra_stores.iter().cloned()) {
-        if seen.insert(store.file.clone()) {
-            stores.push(store);
-        }
-    }
-    stores
+    ]
+    .into_iter()
+    .chain(module_stores.iter().cloned())
+    .filter(|store| seen.insert(store.file.clone()))
+    .collect()
 }
 
-/// Read-only inspection of every pending config and SQLite migration under
-/// `home`. Takes no locks and writes nothing.
-fn inspect_pending(home: &Home, extra_stores: &[Store]) -> Result<Pending, InstallationError> {
+/// Read-only inspection of every pending configuration and SQLite migration
+/// under `home`. Takes no locks, writes nothing and holds no store image.
+fn inspect_pending(home: &Home, module_stores: &[Store]) -> Result<Pending, InstallationError> {
     let inspection = home.for_inspection();
-    let global = match config::inspect_layer(&inspection, &Layer::Global) {
-        Ok(view) => view.migration.map(|notice| PendingLayer {
-            path: view.path,
-            notice,
-        }),
-        Err(error) => return Err(InstallationError::Configuration(error)),
-    };
-    let agents = match Agents::pending_migration(&inspection)? {
-        Some(kind) => {
-            let notice = Agents::inspection_notice(&inspection)?.unwrap_or_else(|| {
-                format!(
-                    "{} needs migration; run `instrukt install`",
-                    home.agents_file().display()
-                )
-            });
-            Some((kind, notice))
-        }
-        None => None,
-    };
-    let mut companies = Vec::new();
-    for (name, unreadable) in config::company_folders(&inspection)? {
-        if unreadable.is_some() {
-            continue;
-        }
-        if let Ok(view) = config::inspect_layer(&inspection, &Layer::Company(name.clone()))
-            && let Some(notice) = view.migration
-        {
-            companies.push(PendingCompany {
-                name,
-                path: view.path,
-                notice,
-            });
-        }
+    let configuration = config::machine_migration(&inspection)?;
+    for skipped in &configuration.uninspected {
+        tracing::warn!(
+            event = "company_configuration_uninspected",
+            company = %skipped.company,
+            reason = %skipped.reason,
+            "a company's configuration could not be inspected for migration; it is left as found"
+        );
     }
     let mut stores = Vec::new();
     let mut newer_stores = Vec::new();
-    for store in collect_stores(&inspection, extra_stores) {
+    for store in collect_stores(&inspection, module_stores) {
         match store.needs_migration() {
             Ok(Some((found, known))) => stores.push((store, found, known)),
             Ok(None) => {}
-            Err(error @ StoreError::Newer { .. }) => {
-                newer_stores.push((store.name.to_owned(), store.file.clone(), error.to_string()));
-            }
-            Err(error) => {
-                return Err(InstallationError::State(StateDbError::from(error).into()));
-            }
+            Err(error @ StoreError::Newer { .. }) => newer_stores.push(error),
+            Err(error) => return Err(MigrationError::Store(error).into()),
         }
     }
     Ok(Pending {
-        global,
-        agents,
-        companies,
+        configuration,
         stores,
         newer_stores,
     })
@@ -138,35 +125,25 @@ fn inspect_pending(home: &Home, extra_stores: &[Store]) -> Result<Pending, Insta
 /// Inspects pending live-home schema migrations.
 ///
 /// - When `request.check` is true, records every pending migration (and any
-///   newer store) as an unmet finding on `report` without mutating anything.
-/// - When `request.check` is false and at least one migration is owed, writes
-///   an owner-only pre-migration snapshot backup under
-///   `<home>/backups/pre-migrate-<timestamp>/` (aborting before any mutation if
-///   backup fails), executes every pending config and SQLite migration under
-///   its own lock, records notices on `report`, and returns `Ok(true)`.
+///   newer store or uninspectable company) as an unmet finding on `report`
+///   without mutating anything.
+/// - Otherwise, when at least one migration is owed, writes the pre-migration
+///   backup (aborting before any mutation if it fails), then runs every
+///   pending configuration and SQLite migration under its own lock, records
+///   notices on `report`, and returns `Ok(true)`.
 pub(crate) fn run(request: &Request<'_>, report: &mut Report) -> Result<bool, InstallationError> {
-    let pending = inspect_pending(request.home, &request.extra_stores)?;
+    let mut pending = inspect_pending(request.home, &request.module_stores)?;
+    for skipped in &pending.configuration.uninspected {
+        report.finding(
+            format!("company {} configuration", skipped.company),
+            format!("cannot be inspected for migration: {}", skipped.reason),
+        );
+    }
     if request.check {
-        if let Some(global) = &pending.global {
+        for document in &pending.configuration.pending {
             report.finding(
-                format!("configuration {}", global.path.display()),
-                &global.notice,
-            );
-        }
-        if let Some((_, notice)) = &pending.agents {
-            report.finding(
-                format!("configuration {}", request.home.agents_file().display()),
-                notice,
-            );
-        }
-        for company in &pending.companies {
-            report.finding(
-                format!(
-                    "company {} configuration {}",
-                    company.name,
-                    company.path.display()
-                ),
-                &company.notice,
+                format!("configuration {}", document.path.display()),
+                &document.notice,
             );
         }
         for (store, found, known) in &pending.stores {
@@ -177,131 +154,134 @@ pub(crate) fn run(request: &Request<'_>, report: &mut Report) -> Result<bool, In
                 ),
             );
         }
-        for (name, path, detail) in &pending.newer_stores {
-            report.finding(format!("{name} ({})", path.display()), detail);
+        for error in &pending.newer_stores {
+            report.finding("newer store", error);
         }
         return Ok(false);
     }
-
-    if let Some((_, _, detail)) = pending.newer_stores.first() {
-        return Err(InstallationError::Migration(detail.clone()));
+    if let Some(error) = pending.newer_stores.pop() {
+        return Err(MigrationError::Store(error).into());
     }
     if !pending.has_migrations() {
         return Ok(false);
     }
-
-    let backup_dir = take_pre_migration_backup(request.home, request.now, &pending)?;
+    let backup = take_pre_migration_backup(request.home, request.now, &pending)?;
     report.notices.push(format!(
         "pre-migration backup written to {}",
-        backup_dir.display()
+        backup.display()
     ));
-
-    apply_pending(request.home, &pending, Some(report))?;
+    let completed = apply_pending(request.home, &pending, &backup)?;
+    report.notices.extend(completed);
     Ok(true)
 }
 
-/// Explicitly migrates any older machine-owned configuration and SQLite stores
-/// restored into the live home by `instrukt backup restore`. Skips absent and
-/// uninitialized (`user_version == 0`) SQLite files.
+/// Backs up and migrates older machine-owned configuration and SQLite stores
+/// that `instrukt backup restore` restored into the live home. Absent and
+/// empty (`user_version == 0`) stores owe nothing.
 pub(crate) fn migrate_restored(
     home: &Home,
-    extra_stores: &[Store],
+    module_stores: &[Store],
+    now: Timestamp,
 ) -> Result<(), InstallationError> {
-    let pending = inspect_pending(home, extra_stores)?;
-    if let Some((_, _, detail)) = pending.newer_stores.first() {
-        return Err(InstallationError::Migration(detail.clone()));
+    let mut pending = inspect_pending(home, module_stores)?;
+    if let Some(error) = pending.newer_stores.pop() {
+        return Err(MigrationError::Store(error).into());
     }
     if !pending.has_migrations() {
         return Ok(());
     }
-    let backup = take_pre_migration_backup(home, Timestamp::now(), &pending)?;
-    tracing::info!(event = "pre_migration_backup", path = %backup.display());
-    apply_pending(home, &pending, None)
+    let backup = take_pre_migration_backup(home, now, &pending)?;
+    apply_pending(home, &pending, &backup)?;
+    Ok(())
 }
 
+/// Runs every pending migration after the backup at `backup` was written,
+/// returning one line per completed migration. A failure carries the backup's
+/// location and what completed before it, to the caller and to the log.
 fn apply_pending(
     home: &Home,
     pending: &Pending,
-    mut report: Option<&mut Report>,
-) -> Result<(), InstallationError> {
-    if let Some((kind, _)) = &pending.agents {
-        Agents::migrate_file(home)?;
-        let message = match kind {
-            AgentsMigration::RemoveDefaultsCopy => format!(
-                "removed redundant defaults copy {}",
-                home.agents_file().display()
-            ),
-            AgentsMigration::Convert { from, to } => format!(
-                "migrated {} from schema_version {from} to {to}",
-                home.agents_file().display()
-            ),
-        };
-        tracing::info!(event = "live_home_migrated", target = "agents", %message);
-        if let Some(report) = report.as_deref_mut() {
-            report.notices.push(message);
-        }
-    }
-    if let Some(global) = &pending.global {
-        config::migrate(home, &Layer::Global)?;
-        let message = format!(
-            "migrated {} to schema_version {}",
-            global.path.display(),
-            config::GLOBAL_SCHEMA_VERSION
+    backup: &Path,
+) -> Result<Vec<String>, MigrationError> {
+    let mut completed = Vec::new();
+    let result = migrate_each(home, pending, &mut completed);
+    result.map(|()| completed.clone()).map_err(|source| {
+        tracing::error!(
+            event = "live_home_migration_failed",
+            backup = %backup.display(),
+            completed = completed.len(),
+            error = %source,
+            "a live-home migration failed after its pre-migration backup"
         );
-        tracing::info!(event = "live_home_migrated", target = "global_config", %message);
-        if let Some(report) = report.as_deref_mut() {
-            report.notices.push(message);
+        MigrationError::AfterBackup {
+            backup: backup.to_path_buf(),
+            completed,
+            source: Box::new(source),
         }
-    }
-    for company in &pending.companies {
-        config::migrate(home, &Layer::Company(company.name.clone()))?;
-        let message = format!(
-            "migrated company `{}` configuration to {} (schema_version {})",
-            company.name,
-            Layer::Company(company.name.clone()).path(home).display(),
-            config::COMPANY_SCHEMA_VERSION
-        );
-        tracing::info!(
-            event = "live_home_migrated",
-            target = "company_config",
-            company = %company.name,
-            %message
-        );
-        if let Some(report) = report.as_deref_mut() {
-            report.notices.push(message);
-        }
-    }
-    let state_db_path = home.state_db_file();
-    let history_db_path = home.history_db_file();
+    })
+}
+
+fn migrate_each(
+    home: &Home,
+    pending: &Pending,
+    completed: &mut Vec<String>,
+) -> Result<(), MigrationError> {
+    pending.configuration.apply(home, |document| {
+        completed.push(configuration_migrated(document));
+    })?;
     for (store, found, known) in &pending.stores {
-        if store.file == state_db_path {
-            StateDb::migrate(home).map_err(crate::state::StateError::from)?;
-        } else if store.file == history_db_path {
-            crate::history::migrate(home)
-                .map_err(|error| InstallationError::Migration(error.to_string()))?;
+        if store.file == home.history_db_file() {
+            crate::history::migrate(home)?;
         } else {
-            drop(
-                StoreDb::open_migrating(store)
-                    .map_err(|error| InstallationError::State(StateDbError::from(error).into()))?,
-            );
+            drop(StoreDb::open_migrating(store)?);
         }
-        let message = format!(
-            "migrated {} ({}) from schema version {found} to {known}",
-            store.name,
-            store.file.display()
-        );
         tracing::info!(
             event = "live_home_migrated",
             target = store.name,
+            path = %store.file.display(),
             from = *found,
             to = *known,
-            %message
+            "an owned store moved to this build's schema version"
         );
-        if let Some(report) = report.as_deref_mut() {
-            report.notices.push(message);
-        }
+        completed.push(format!(
+            "migrated {} ({}) from schema version {found} to {known}",
+            store.name,
+            store.file.display()
+        ));
     }
     Ok(())
+}
+
+/// Records one converted configuration document and renders its notice.
+fn configuration_migrated(document: &PendingDocument) -> String {
+    let (target, company) = match &document.document {
+        MachineDocument::Agents(_) => ("agents", None),
+        MachineDocument::Global => ("global_config", None),
+        MachineDocument::Company(name) => ("company_config", Some(name.as_str())),
+    };
+    tracing::info!(
+        event = "live_home_migrated",
+        target,
+        company,
+        path = %document.path.display(),
+        from = document.from,
+        to = document.to,
+        "a machine-owned configuration document moved to this build's schema version"
+    );
+    match (document.from, document.to) {
+        (_, None) => format!(
+            "removed redundant defaults copy {}",
+            document.path.display()
+        ),
+        (Some(from), Some(to)) => format!(
+            "migrated {} from schema_version {from} to {to}",
+            document.path.display()
+        ),
+        (None, Some(to)) => format!(
+            "migrated {} to schema_version {to}",
+            document.path.display()
+        ),
+    }
 }
 
 /// Writes an owner-only (`0700`/`0600`) pre-migration snapshot of present
@@ -312,7 +292,7 @@ fn take_pre_migration_backup(
     home: &Home,
     now: Timestamp,
     pending: &Pending,
-) -> Result<PathBuf, InstallationError> {
+) -> Result<PathBuf, MigrationError> {
     let backups_root = home.root().join("backups");
     ensure_owner_dir(&backups_root)?;
 
@@ -330,6 +310,8 @@ fn take_pre_migration_backup(
         &backup_dir.join("state/agents-deployment.json"),
     )?;
     for (name, unreadable) in config::company_folders(home)? {
+        // A folder that cannot be read is reported as uninspected, and
+        // nothing of it migrates; there is nothing to copy.
         if unreadable.is_some() {
             continue;
         }
@@ -358,36 +340,34 @@ fn take_pre_migration_backup(
         }
     }
     for (store_name, src) in db_targets {
-        state_db::refuse_link(store_name, &src)
-            .map_err(|error| InstallationError::Migration(error.to_string()))?;
+        state_db::refuse_link(store_name, &src)?;
         let dest = backup_destination(home, &backup_dir, &src);
         if let Some(parent) = dest.parent() {
             ensure_owner_dir(parent)?;
         }
-        state_db::online_backup(&src, &dest).map_err(|error| {
-            InstallationError::Migration(format!(
-                "pre-migration backup of {} failed: {error}",
-                src.display()
-            ))
-        })?;
-        state_db::quick_check(&dest).map_err(|error| {
-            InstallationError::Migration(format!(
-                "pre-migration backup verification of {} failed: {error}",
-                dest.display()
-            ))
-        })?;
-        fsx::set_permissions(&dest, Permissions::from_mode(0o600)).map_err(|error| {
-            InstallationError::Migration(format!(
-                "cannot tighten permissions on {}: {error}",
-                dest.display()
-            ))
+        let failed = |source| MigrationError::BackupStore {
+            path: src.clone(),
+            source: Box::new(source),
+        };
+        state_db::online_backup(&src, &dest).map_err(failed)?;
+        state_db::quick_check(&dest).map_err(failed)?;
+        fsx::set_permissions(&dest, Permissions::from_mode(0o600)).map_err(|source| {
+            MigrationError::BackupIo {
+                action: "protect",
+                path: dest.clone(),
+                source,
+            }
         })?;
     }
-
+    tracing::info!(
+        event = "pre_migration_backup",
+        path = %backup_dir.display(),
+        "the home was backed up before its migration"
+    );
     Ok(backup_dir)
 }
 
-fn allocate_backup_dir(backups_root: &Path, stamp: &str) -> Result<PathBuf, InstallationError> {
+fn allocate_backup_dir(backups_root: &Path, stamp: &str) -> Result<PathBuf, MigrationError> {
     for attempt in 1u32..=1000 {
         let name = if attempt == 1 {
             format!("pre-migrate-{stamp}")
@@ -400,76 +380,65 @@ fn allocate_backup_dir(backups_root: &Path, stamp: &str) -> Result<PathBuf, Inst
             return Ok(candidate);
         }
     }
-    Err(InstallationError::Migration(format!(
-        "cannot allocate a unique pre-migration backup directory under {}",
-        backups_root.display()
-    )))
-}
-
-fn ensure_owner_dir(dir: &Path) -> Result<(), InstallationError> {
-    if let Ok(meta) = std::fs::symlink_metadata(dir) {
-        if meta.file_type().is_symlink() {
-            return Err(InstallationError::Migration(format!(
-                "refusing pre-migration backup at {}: path is a symbolic link",
-                dir.display()
-            )));
-        }
-        if !meta.is_dir() {
-            return Err(InstallationError::Migration(format!(
-                "refusing pre-migration backup at {}: path exists and is not a directory",
-                dir.display()
-            )));
-        }
-    } else {
-        fsx::create_dir_all(dir).map_err(|error| {
-            InstallationError::Migration(format!(
-                "cannot create pre-migration backup directory {}: {error}",
-                dir.display()
-            ))
-        })?;
-    }
-    fsx::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|error| {
-        InstallationError::Migration(format!(
-            "cannot set permissions on pre-migration backup directory {}: {error}",
-            dir.display()
-        ))
+    Err(MigrationError::BackupName {
+        root: backups_root.to_path_buf(),
     })
 }
 
-fn copy_if_present(src: &Path, dst: &Path) -> Result<(), InstallationError> {
+fn ensure_owner_dir(dir: &Path) -> Result<(), MigrationError> {
+    let unsafe_path = |reason| MigrationError::UnsafeBackupPath {
+        path: dir.to_path_buf(),
+        reason,
+    };
+    let io = |action| {
+        move |source| MigrationError::BackupIo {
+            action,
+            path: dir.to_path_buf(),
+            source,
+        }
+    };
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(unsafe_path("path is a symbolic link"));
+        }
+        if !meta.is_dir() {
+            return Err(unsafe_path("path exists and is not a directory"));
+        }
+    } else {
+        fsx::create_dir_all(dir).map_err(io("create"))?;
+    }
+    fsx::set_permissions(dir, Permissions::from_mode(0o700)).map_err(io("protect"))
+}
+
+fn copy_if_present(src: &Path, dst: &Path) -> Result<(), MigrationError> {
+    let io = |action, path: &Path| {
+        let path = path.to_path_buf();
+        move |source| MigrationError::BackupIo {
+            action,
+            path,
+            source,
+        }
+    };
     let meta = match std::fs::symlink_metadata(src) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(InstallationError::Migration(format!(
-                "cannot stat {} for pre-migration backup: {error}",
-                src.display()
-            )));
-        }
+        Err(error) => return Err(io("inspect", src)(error)),
     };
     if meta.file_type().is_symlink() {
-        return Err(InstallationError::Migration(format!(
-            "refusing pre-migration backup of {}: path is a symbolic link",
-            src.display()
-        )));
+        return Err(MigrationError::UnsafeBackupPath {
+            path: src.to_path_buf(),
+            reason: "path is a symbolic link",
+        });
     }
     if let Some(parent) = dst.parent() {
         ensure_owner_dir(parent)?;
     }
-    let bytes = std::fs::read(src).map_err(|error| {
-        InstallationError::Migration(format!(
-            "cannot read {} for pre-migration backup: {error}",
-            src.display()
-        ))
-    })?;
-    fsx::atomic_write_with_permissions(dst, &bytes, Permissions::from_mode(0o600)).map_err(
-        |error| {
-            InstallationError::Migration(format!(
-                "cannot write pre-migration backup {}: {error}",
-                dst.display()
-            ))
-        },
-    )
+    let bytes = std::fs::read(src).map_err(io("read", src))?;
+    Ok(fsx::atomic_write_with_permissions(
+        dst,
+        &bytes,
+        Permissions::from_mode(0o600),
+    )?)
 }
 
 fn path_exists_or_symlink(path: &Path) -> bool {

@@ -73,20 +73,14 @@ enum SwapStep {
     MovedSidecar { sidecar: PathBuf, trash: PathBuf },
 }
 
-/// Executes a guarded restore according to `options`, explicitly migrating any
-/// restored older-schema configs and SQLite stores when restoring into the live
-/// home.
-pub fn restore(home: &Home, options: &RestoreOptions) -> Result<RestoreReport, BackupError> {
-    restore_with_stores(home, options, |_| Ok(Vec::new()))
-}
-
-/// Executes a guarded restore according to `options`, also migrating any
-/// module SQLite stores discovered after the live-home swap, including homes
-/// that did not exist before restore.
-pub fn restore_with_stores(
+/// Executes a guarded restore according to `options`. Restoring into the
+/// live home backs up and migrates any older configuration and SQLite stores
+/// it restored, `module_stores` naming the module stores of the restored
+/// home, which may not have existed before the restore.
+pub fn restore(
     home: &Home,
     options: &RestoreOptions,
-    extra_stores: impl FnOnce(&Home) -> Result<Vec<instrukt_core::state_db::Store>, BackupError>,
+    module_stores: impl FnOnce(&Home) -> Result<Vec<instrukt_core::state_db::Store>, BackupError>,
 ) -> Result<RestoreReport, BackupError> {
     let cfg = super::admitted_backup_config(home)?;
     let storage = S3Storage::new(&cfg);
@@ -96,7 +90,7 @@ pub fn restore_with_stores(
         &storage,
         options,
         HEADROOM_FLOOR_BYTES,
-        extra_stores,
+        module_stores,
     )
 }
 
@@ -106,7 +100,7 @@ fn restore_with_storage(
     storage: &S3Storage,
     options: &RestoreOptions,
     headroom_floor_bytes: u64,
-    extra_stores: impl FnOnce(&Home) -> Result<Vec<instrukt_core::state_db::Store>, BackupError>,
+    module_stores: impl FnOnce(&Home) -> Result<Vec<instrukt_core::state_db::Store>, BackupError>,
 ) -> Result<RestoreReport, BackupError> {
     let started = Instant::now();
 
@@ -300,9 +294,13 @@ fn restore_with_storage(
     //     in the live home (skipping uninitialized `user_version == 0` files).
     if live_home {
         let writing_home = home.for_writing();
-        let stores = extra_stores(&writing_home)?;
-        crate::installation::_migrate::migrate_restored(&writing_home, &stores)
-            .map_err(|error| BackupError::Failed(error.to_string()))?;
+        let stores = module_stores(&writing_home)?;
+        crate::installation::_migrate::migrate_restored(
+            &writing_home,
+            &stores,
+            jiff::Timestamp::now(),
+        )
+        .map_err(|error| BackupError::Failed(error.to_string()))?;
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

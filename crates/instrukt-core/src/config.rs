@@ -25,6 +25,7 @@ mod _github_org;
 mod _identity;
 mod _interpolate;
 mod _layer;
+mod _machine;
 mod _mcp;
 mod _merge;
 mod _migrate;
@@ -80,6 +81,9 @@ pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
     bring_current, converted_project_layer, document_lock_path, init, inspect_layer, migrate,
     parse_patch, patch, review_switch, review_target, revision, unloadable_machine_layer,
+};
+pub use _machine::{
+    MachineDocument, MachineMigration, PendingDocument, Uninspected, machine_migration,
 };
 pub use _mcp::{
     CompanyIssuerConfig, DEFAULT_ISSUER_SIGNING_KEY_NAME, McpClient, McpServer, McpSignIn,

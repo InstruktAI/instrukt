@@ -23,6 +23,9 @@ pub enum BackupCommand {
     /// List offsite backup generations for this machine, newest first.
     List,
     /// Download, decrypt, verify every restored SQLite database and restore a backup generation.
+    ///
+    /// Restoring into the live home then backs up and migrates whatever it
+    /// restored that is older than this build, as `instrukt install` does.
     Restore(RestoreArgs),
 }
 
@@ -109,12 +112,11 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 identity,
                 yes: restore_args.yes,
             };
-            let report =
-                instrukt_runner::backup::restore_with_stores(&ctx.home, &options, |home| {
-                    let mut stores = instrukt_todos::work::review::stores(home);
-                    stores.extend(instrukt_company::proposals::stores(home)?);
-                    Ok(stores)
-                })?;
+            let report = instrukt_runner::backup::restore(&ctx.home, &options, |home| {
+                crate::wiring::module_stores(home).map_err(|error| {
+                    instrukt_runner::backup::BackupError::Failed(error.to_string())
+                })
+            })?;
             ctx.out.line(&format!(
                 "restored {} into {} ({} files, {} SQLite databases verified)",
                 report.generation,

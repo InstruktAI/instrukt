@@ -56,10 +56,11 @@ pub fn agents_value(home: &Home, path: Option<&str>) -> Result<Value, ConfigErro
     Ok(value.clone())
 }
 
-/// The effective agent selection as every reading command sees the file —
-/// an older file converted and an older global layer's selection carried
-/// over in memory, merged over the shipped defaults — validated, as literal
-/// data. Nothing is locked or written.
+/// The effective agent selection, merged over the shipped defaults and
+/// validated, as literal data. An ordinary command refuses an older file or
+/// global layer, directing to `instrukt install`; an inspection reads it
+/// converted, an older global layer's selection carried over, in memory.
+/// Nothing is locked or written.
 fn agents_document(home: &Home) -> Result<Value, ConfigError> {
     if !home.is_inspection() {
         super::_layer::require_global_current(home)?;

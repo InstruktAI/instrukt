@@ -28,12 +28,6 @@ impl Ctx {
     pub fn inspection() -> anyhow::Result<Self> {
         Self::load(true)
     }
-    /// Turns a context built for reading into a writing one, for a command
-    /// that learns only after its context exists that it writes.
-    pub fn enter_writing(&mut self) -> anyhow::Result<()> {
-        self.home = self.home.for_writing();
-        Ok(())
-    }
     fn load(inspection: bool) -> anyhow::Result<Self> {
         let home = Home::from_env()?;
         let home = if inspection {

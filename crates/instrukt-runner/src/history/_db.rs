@@ -14,7 +14,7 @@ use super::{
 use instrukt_core::{
     home::Home,
     state_db::{
-        Migration, StateDb, StateRead, Store, StoreDb, StoreLock,
+        Access, Migration, StateDb, StateRead, Store, StoreDb, StoreLock,
         rusqlite::{self, Connection, OptionalExtension, Transaction, params},
     },
 };
@@ -209,18 +209,18 @@ fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Opens the store for reading without the history lock. An inspection home
-/// reads an existing current store strictly read-only without creating or
-/// moving it (`None` when absent; `Err(Older)` when older). Any other home
-/// refuses older schemas directing to `instrukt install`, and runs the write
-/// path only when the store does not yet exist or its move from the state
-/// database is not yet recorded complete.
+/// Opens the store for reading without the history lock; an older store is
+/// refused, directing to `instrukt install`. An inspection home reads a
+/// snapshot of an existing store and never creates or moves it; `None`
+/// means it holds no store. Any other home reads it live, running the write
+/// path first while the store does not exist yet or its move from the state
+/// database is not recorded complete, and always returns it.
 pub(super) fn read(home: &Home) -> Result<Option<Connection>, HistoryError> {
     let store = store(home);
     if home.is_inspection() {
-        return Ok(store.read()?);
+        return Ok(store.read(Access::Snapshot)?);
     }
-    if let Some(conn) = store.read()?
+    if let Some(conn) = store.read(Access::Live)?
         && progress(&conn)? == Some(Progress::Complete)
     {
         return Ok(Some(conn));
@@ -238,7 +238,7 @@ pub(super) fn retained_messages(
     source: &str,
     thread: &str,
 ) -> Result<Option<Vec<RetainedMessage>>, HistoryError> {
-    let Some(conn) = store(home).read()? else {
+    let Some(conn) = store(home).read(Access::Snapshot)? else {
         return Ok(None);
     };
     _store::messages(&conn, source, thread)

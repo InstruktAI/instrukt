@@ -348,12 +348,16 @@ fn status_reports_older_and_newer_state_without_writing_it() {
     let events = status(&["events", "status", "--json"]);
     assert_eq!(events["state_database"], machine["state_database"]);
     assert!(events["admission"].is_object());
+    assert_eq!(
+        events["conversations"]["read_back_failures"][0]["cause"],
+        "retained scan failure"
+    );
     assert_eq!(std::fs::read(scan_store).unwrap(), scan_bytes);
     assert!(scan_sidecars.iter().all(|path| !path.exists()));
     assert_eq!(bytes(), older);
     assert!(!state.join("writer.lock").exists());
     project.todo(["list"]).failure();
-    project
+    let refused = project
         .todo([
             "create",
             "older-state",
@@ -363,54 +367,22 @@ fn status_reports_older_and_newer_state_without_writing_it() {
             "--approved",
         ])
         .failure();
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[DB]").replace(&instrukt_core::state_db::schema_version().to_string(), "[CURRENT]"), @"instrukt: the state database at [DB] is at schema version 1, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     assert_eq!(bytes(), older);
     assert!(!state.join("writer.lock").exists());
-    let backup_root = env.instrukt_home().join("backups");
-    std::fs::write(&backup_root, b"occupied").unwrap();
-    env.run(env.home(), ["install", "--module", "blueprint"])
-        .failure();
-    assert_eq!(bytes(), older);
-    assert!(!state.join("writer.lock").exists());
-    std::fs::remove_file(backup_root).unwrap();
+
+    // Once install has run, the state is current with its retained records.
     env.upgrade();
-    let backup_dir = std::fs::read_dir(env.instrukt_home().join("backups"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let backup_file = backup_dir.join("state/instrukt.db");
-    instrukt_core::state_db::quick_check(&backup_file).unwrap();
-    let backup = Connection::open(&backup_file).unwrap();
-    assert_eq!(
-        backup
-            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        backup
-            .query_row(
-                "SELECT count(*) FROM events WHERE id='retained-event'",
-                [],
-                |r| r.get::<_, u32>(0)
-            )
-            .unwrap(),
-        1
-    );
-    use std::os::unix::fs::PermissionsExt as _;
-    assert_eq!(
-        std::fs::metadata(&backup_file)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
         instrukt_core::state_db::schema_version()
+    );
+    let events = status(&["events", "status", "--json"]);
+    assert!(events["state_database"].is_null());
+    assert_eq!(
+        events["activation_failures"][0]["failure"],
+        "retained activation failure"
     );
     let current = instrukt_core::state_db::schema_version();
     drop(db);

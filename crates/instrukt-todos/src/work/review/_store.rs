@@ -6,7 +6,7 @@
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{Migration, Store, StoreDb, StoreLock};
+use instrukt_core::state_db::{Access, Migration, Store, StoreDb, StoreLock};
 use jiff::Timestamp;
 
 use super::{Moment, ReviewError, Standing, Verdict, Version};
@@ -90,10 +90,11 @@ pub(super) fn open(home: &Home) -> Result<StoreDb, ReviewError> {
     Ok(StoreDb::open(&store(home))?)
 }
 
-/// Opens the store strictly for reading without its lock; `None` when it holds
-/// nothing yet. Older stores are refused directing to `instrukt install`.
+/// Opens the store for reading without its lock, as `home` reads; `None`
+/// when it holds nothing yet. An older store is refused, directing to
+/// `instrukt install`.
 pub(super) fn reader(home: &Home) -> Result<Option<Connection>, ReviewError> {
-    Ok(store(home).read()?)
+    Ok(store(home).read(Access::of(home))?)
 }
 
 /// What this computer holds of a commit's head verdict.

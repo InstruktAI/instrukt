@@ -271,8 +271,8 @@ pub(crate) struct RetainedMessage {
 /// The messages with a role the history store retained of conversation
 /// `thread` from `source`, in order, read without the history lock from a
 /// read-only snapshot that changes nothing on disk; a store at an earlier
-/// schema version is brought forward in that snapshot only. `None` when the
-/// store does not exist or has not retained the conversation.
+/// schema version is refused, directing to `instrukt install`. `None` when
+/// the store does not exist or has not retained the conversation.
 pub(crate) fn retained_messages(
     home: &Home,
     source: &str,

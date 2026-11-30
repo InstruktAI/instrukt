@@ -231,15 +231,26 @@ impl Store {
         self.migrations.len() as u32
     }
 
-    /// Whether an existing store at `self.file` has an older non-zero schema
-    /// version requiring explicit migration via `instrukt install`, returning
-    /// `Some((found, known))` when migration is owed, `None` when absent,
-    /// empty (`user_version == 0`), or already current, and `Err(StoreError::Newer)`
-    /// when newer than this build knows.
+    /// The migration an existing store owes before this build can use it:
+    /// `Some((found, known))` for an older non-empty store, `None` when it
+    /// is absent, empty (`user_version == 0`) or current. A newer store is
+    /// refused.
     pub fn needs_migration(&self) -> Result<Option<(u32, u32)>, StoreError> {
         let Some(found) = self.stored_schema()? else {
             return Ok(None);
         };
+        match self.refuse_mismatch(found) {
+            Ok(()) => Ok(None),
+            Err(StoreError::Older { found, known, .. }) => Ok(Some((found, known))),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Refuses a stored schema version this build cannot use as it is: one
+    /// newer than it knows, or an older non-empty one, which only the
+    /// install/restore boundary migrates. The one owner of that rule for
+    /// every reader, opener and inspection.
+    fn refuse_mismatch(&self, found: u32) -> Result<(), StoreError> {
         let known = self.version();
         if found > known {
             return Err(StoreError::Newer {
@@ -249,13 +260,22 @@ impl Store {
                 known,
             });
         }
-        Ok((found > 0 && found < known).then_some((found, known)))
+        if found > 0 && found < known {
+            return Err(StoreError::Older {
+                store: self.name,
+                path: self.file.clone(),
+                found,
+                known,
+            });
+        }
+        Ok(())
     }
 
     /// The schema version the store's file holds, read without migrating it
     /// or taking its lock; `None` when no file exists yet. A process that
-    /// has not opened the file through SQLite reads an in-memory image, as
-    /// [`Store::read`] does with `snapshot`; one that has reads it from a
+    /// has not opened the file through SQLite reads the version from the
+    /// database header and the write-ahead log's frames, holding neither
+    /// file in memory and creating no sidecar; one that has reads it from a
     /// live connection that permits queries only.
     pub fn stored_schema(&self) -> Result<Option<u32>, StoreError> {
         let path = &self.file;
@@ -263,15 +283,12 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let conn = match _snapshot::read(self.name, path)? {
-            Some(conn) => conn,
-            None => {
-                let conn = open_live(self.name, path)?;
-                conn.pragma_update(None, "query_only", true)
-                    .map_err(StoreError::sqlite(self.name, path))?;
-                conn
-            }
-        };
+        if let Some(found) = _snapshot::user_version(self.name, path)? {
+            return Ok(Some(found));
+        }
+        let conn = open_live(self.name, path)?;
+        conn.pragma_update(None, "query_only", true)
+            .map_err(StoreError::sqlite(self.name, path))?;
         stored_version(&conn, self.name, path).map(Some)
     }
 
@@ -298,77 +315,83 @@ impl Store {
         false
     }
 
-    /// Opens the store strictly for reading without its lock; `None` when no
-    /// file (or no schema) exists yet, which is empty state. Never runs DDL on
-    /// disk or in memory, never acquires any lock, and always enforces
-    /// `PRAGMA query_only = true`. An existing file is read
-    /// without opening it on disk or creating sidecars unless this process has
-    /// already opened it through SQLite. Older (`0 < found < known`) and newer
-    /// (`found > known`) stores are refused with [`StoreError::Older`] and
-    /// [`StoreError::Newer`].
-    pub fn read(&self) -> Result<Option<Connection>, StoreError> {
+    /// Opens the store for reading without its lock; `None` when no file (or
+    /// no schema) exists yet, which is empty state. The connection permits
+    /// queries only and nothing is migrated: an older non-empty store and a
+    /// newer one are refused ([`StoreError::Older`], [`StoreError::Newer`]).
+    /// An [`Access::Live`] read opens the file through SQLite and sees later
+    /// commits; an [`Access::Snapshot`] read takes an in-memory image without
+    /// opening the file on disk or creating sidecars, unless this process
+    /// has opened it through SQLite, which then reads it live. Either refuses
+    /// a store before opening it on disk.
+    pub fn read(&self, access: Access) -> Result<Option<Connection>, StoreError> {
         let path = &self.file;
         refuse_database_links(self.name, path)?;
         if !path.exists() {
             return Ok(None);
         }
-        let conn = match _snapshot::read(self.name, path)? {
+        let copied = match access {
+            Access::Snapshot => _snapshot::read(self.name, path)?,
+            // Outside SQLite the version is read from the header first, so
+            // a store this build refuses is refused before SQLite opens it
+            // and touches its sidecars; inside, the check below decides.
+            Access::Live => match _snapshot::user_version(self.name, path)? {
+                Some(0) => return Ok(None),
+                Some(found) => {
+                    self.refuse_mismatch(found)?;
+                    None
+                }
+                None => None,
+            },
+        };
+        let conn = match copied {
             Some(conn) => {
                 configure(&conn, self.name, path)?;
                 conn
             }
             None => open_live(self.name, path)?,
         };
-        self.checked_reader(conn)
-    }
-
-    // A serving reader must see subsequent committed writes. Check a snapshot
-    // before opening SQLite on disk, so a refused older/newer schema cannot
-    // change sidecars. Once this process owns a SQLite connection, snapshot
-    // inspection already goes through SQLite to preserve its process locks.
-    fn read_live(&self) -> Result<Option<Connection>, StoreError> {
-        if self.read()?.is_none() {
-            return Ok(None);
-        }
-        self.checked_reader(open_live(self.name, &self.file)?)
-    }
-
-    fn checked_reader(&self, conn: Connection) -> Result<Option<Connection>, StoreError> {
-        let path = &self.file;
         conn.pragma_update(None, "query_only", true)
             .map_err(StoreError::sqlite(self.name, path))?;
         let found = stored_version(&conn, self.name, path)?;
-        let known = self.version();
         if found == 0 {
             return Ok(None);
         }
-        if found > known {
-            return Err(StoreError::Newer {
-                store: self.name,
-                path: path.clone(),
-                found,
-                known,
-            });
-        }
-        if found < known {
-            return Err(StoreError::Older {
-                store: self.name,
-                path: path.clone(),
-                found,
-                known,
-            });
-        }
+        self.refuse_mismatch(found)?;
         Ok(Some(conn))
+    }
+}
+
+/// How a lock-free read reaches a store's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Through SQLite on disk, seeing later commits: a serving read.
+    Live,
+    /// Through an in-memory image that leaves the file and its sidecars as
+    /// found: an inspection read.
+    Snapshot,
+}
+
+impl Access {
+    /// The access `home` reads with: a snapshot for an inspection home,
+    /// live otherwise.
+    pub fn of(home: &Home) -> Self {
+        if home.is_inspection() {
+            Self::Snapshot
+        } else {
+            Self::Live
+        }
     }
 }
 
 /// A live connection to the store at `path`, without its lock. It is
 /// opened for writing, as every holder of the file opens it, so that the
-/// open never reads the file outside SQLite to admit it at the fence.
+/// open never reads the file outside SQLite to admit it at the fence; its
+/// readers set `query_only`.
 fn open_live(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
     let conn = crate::fsx::open_database(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(StoreError::sqlite(store, path))?;
     configure(&conn, store, path)?;
@@ -417,6 +440,15 @@ enum Held {
     Exclusive(#[allow(dead_code, reason = "held only for its lock")] LockGuard),
 }
 
+/// What a writer's open does with an existing older store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnOlder {
+    /// Refuse it, directing to `instrukt install`: every ordinary writer.
+    Refuse,
+    /// Apply its pending migrations: the install/restore boundary.
+    Migrate,
+}
+
 /// A store's connection opened for writing, at its current schema version,
 /// with the store's lock held for as long as it lives.
 #[derive(Debug)]
@@ -428,39 +460,28 @@ pub struct StoreDb {
 }
 
 impl StoreDb {
-    /// Takes the store's lock and opens its file, initializing a brand-new or
-    /// empty (`user_version == 0`) store, and refusing any existing older store
-    /// (`0 < found < known`) with [`StoreError::Older`] directing to
+    /// Takes the store's lock and opens its file, creating an absent store
+    /// and initializing an empty (`user_version == 0`) one; an existing
+    /// older store is refused with [`StoreError::Older`], directing to
     /// `instrukt install`.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
-        Self::open_inner(store, false)
+        Self::open_with(store, OnOlder::Refuse)
     }
 
-    /// Takes the store's lock, opens its file, and explicitly applies every
-    /// pending forward migration (`instrukt install`, `instrukt backup restore`,
-    /// and explicit migration tests).
+    /// Takes the store's lock, opens its file and applies every pending
+    /// forward migration: the install/restore upgrade boundary's open.
     pub fn open_migrating(store: &Store) -> Result<Self, StoreError> {
-        Self::open_inner(store, true)
+        Self::open_with(store, OnOlder::Migrate)
     }
 
-    fn open_inner(store: &Store, allow_migration: bool) -> Result<Self, StoreError> {
-        let known = store.version();
-        if !allow_migration && let Some(found) = store.stored_schema()? {
-            if found > known {
-                return Err(StoreError::Newer {
-                    store: store.name,
-                    path: store.file.clone(),
-                    found,
-                    known,
-                });
-            }
-            if found > 0 && found < known {
-                return Err(StoreError::Older {
-                    store: store.name,
-                    path: store.file.clone(),
-                    found,
-                    known,
-                });
+    fn open_with(store: &Store, on_older: OnOlder) -> Result<Self, StoreError> {
+        // An older or newer store is refused before its lock is waited for,
+        // which a running earlier release may hold; the check under the
+        // lock below stays the authority.
+        if on_older == OnOlder::Refuse && store.file.exists() {
+            refuse_database_links(store.name, &store.file)?;
+            if let Some(found) = _snapshot::user_version(store.name, &store.file)? {
+                store.refuse_mismatch(found)?;
             }
         }
         let lock = match &store.lock {
@@ -482,22 +503,9 @@ impl StoreDb {
         }
         let mut conn = crate::fsx::open_database(&path, OpenFlags::default())
             .map_err(StoreError::sqlite(store.name, &path))?;
-        let found = stored_version(&conn, store.name, &path)?;
-        if found > known {
-            return Err(StoreError::Newer {
-                store: store.name,
-                path,
-                found,
-                known,
-            });
-        }
-        if !allow_migration && found > 0 && found < known {
-            return Err(StoreError::Older {
-                store: store.name,
-                path,
-                found,
-                known,
-            });
+        match store.refuse_mismatch(stored_version(&conn, store.name, &path)?) {
+            Err(StoreError::Older { .. }) if on_older == OnOlder::Migrate => {}
+            checked => checked?,
         }
         // SQLite gives the files it keeps beside the database the database's
         // own permissions; protecting the database first protects them too.
@@ -506,7 +514,7 @@ impl StoreDb {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
-        migrate_store(&mut conn, store, true)?;
+        migrate_store(&mut conn, store)?;
         Ok(Self {
             conn,
             path,
@@ -581,27 +589,6 @@ impl StateDb {
         Ok(Self {
             db: StoreDb::open(&Store::state(home))?,
         })
-    }
-
-    /// Takes the writer lock, opens `home`'s database, and explicitly applies
-    /// every pending forward migration (`instrukt install`, `instrukt backup restore`,
-    /// and explicit migration tests).
-    pub fn open_migrating(home: &Home) -> Result<Self, StateDbError> {
-        Ok(Self {
-            db: StoreDb::open_migrating(&Store::state(home))?,
-        })
-    }
-
-    /// Migrates an existing older state database in `home` to the current
-    /// schema under its writer lock. Returns `Ok(Some((from, to)))` when a
-    /// migration ran, or `Ok(None)` when absent, empty, or already current.
-    pub fn migrate(home: &Home) -> Result<Option<(u32, u32)>, StateDbError> {
-        let store = Store::state(home);
-        let Some((from, to)) = store.needs_migration()? else {
-            return Ok(None);
-        };
-        drop(StoreDb::open_migrating(&store)?);
-        Ok(Some((from, to)))
     }
 
     pub fn path(&self) -> &Path {
@@ -680,8 +667,8 @@ impl StateDb {
     }
 }
 
-/// A strictly read-only current-schema reader: never acquires `writer.lock`,
-/// never runs DDL on disk or in memory, and refuses older/newer schemas.
+/// A current-schema reader without the writer lock. It never migrates:
+/// older and newer state are refused.
 #[derive(Debug)]
 pub struct StateRead {
     conn: Connection,
@@ -689,16 +676,12 @@ pub struct StateRead {
 }
 
 impl StateRead {
-    /// Opens `home`'s database strictly for reading; `None` when no database
-    /// (or no schema) exists yet, which is empty state.
+    /// Opens `home`'s database for reading, with the [`Access`] `home` reads
+    /// with; `None` when no database (or no schema) exists yet, which is
+    /// empty state.
     pub fn open(home: &Home) -> Result<Option<Self>, StateDbError> {
         let store = Store::state(home);
-        let reader = if home.is_inspection() {
-            store.read()?
-        } else {
-            store.read_live()?
-        };
-        Ok(reader.map(|conn| Self {
+        Ok(store.read(Access::of(home))?.map(|conn| Self {
             conn,
             path: store.file,
         }))
@@ -749,9 +732,11 @@ fn stored_version(conn: &Connection, store: &'static str, path: &Path) -> Result
 }
 
 /// Applies each of `store`'s migrations past the stored version, each in
-/// its own transaction that sets `user_version` too. Only a migration of
-/// the store's file is reported as the store moving to a new version.
-fn migrate_store(conn: &mut Connection, store: &Store, log_file: bool) -> Result<(), StoreError> {
+/// its own transaction that sets `user_version` too, and records each step.
+/// An empty store is initialized in one transaction instead, so that a
+/// reader finds it either empty or at the current version, never part-way
+/// there and so refused as older.
+fn migrate_store(conn: &mut Connection, store: &Store) -> Result<(), StoreError> {
     let path = &store.file;
     let sql = StoreError::sqlite(store.name, path);
     let found = stored_version(conn, store.name, path)?;
@@ -764,28 +749,36 @@ fn migrate_store(conn: &mut Connection, store: &Store, log_file: bool) -> Result
             known,
         });
     }
-    for (index, migration) in store.migrations.iter().enumerate().skip(found as usize) {
-        let version = index as u32 + 1;
+    let steps: Vec<(u32, &Migration)> = (found + 1..=known)
+        .zip(store.migrations.iter().skip(found as usize))
+        .collect();
+    let batches: Vec<&[(u32, &Migration)]> = if found == 0 {
+        vec![steps.as_slice()]
+    } else {
+        steps.chunks(1).collect()
+    };
+    for batch in batches.into_iter().filter(|batch| !batch.is_empty()) {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(&sql)?;
-        match migration {
-            Migration::Sql(script) => tx.execute_batch(script),
-            Migration::Step(step) => step(&tx),
+        for (_, migration) in batch {
+            match migration {
+                Migration::Sql(script) => tx.execute_batch(script),
+                Migration::Step(step) => step(&tx),
+            }
+            .map_err(&sql)?;
         }
-        .map_err(&sql)?;
+        let version = batch[batch.len() - 1].0;
         tx.pragma_update(None, "user_version", version)
             .map_err(&sql)?;
         tx.commit().map_err(&sql)?;
-        if log_file {
-            tracing::info!(
-                event = "state_db_migrated",
-                store = store.name,
-                path = %path.display(),
-                version,
-                "a store moved to a new schema version"
-            );
-        }
+        tracing::info!(
+            event = "state_db_migrated",
+            store = store.name,
+            path = %path.display(),
+            version,
+            "a store moved to a new schema version"
+        );
     }
     Ok(())
 }
@@ -803,7 +796,7 @@ fn migrate(conn: &mut Connection, path: &Path) -> Result<(), StateDbError> {
         file: path.to_path_buf(),
         ..Store::state(&Home::at_user_home(PathBuf::from("/")))
     };
-    Ok(migrate_store(conn, &store, false)?)
+    Ok(migrate_store(conn, &store)?)
 }
 
 /// Inspect an existing SQLite store; the connection permits queries only.
@@ -1095,7 +1088,7 @@ mod tests {
             migrations: &_schema::MIGRATIONS[..35],
             ..Store::state(&Home::at_user_home(PathBuf::from("/")))
         };
-        migrate_store(&mut conn, &at_35, false).unwrap();
+        migrate_store(&mut conn, &at_35).unwrap();
         assert_eq!(user_version(&conn, path).unwrap(), 35);
         let request = |key: &str, selection: serde_json::Value| {
             serde_json::json!({
@@ -1851,7 +1844,7 @@ mod tests {
         }
         let before_bytes = std::fs::read(&file).unwrap();
         assert!(matches!(
-            Store::state(&home).read(),
+            Store::state(&home).read(Access::Snapshot),
             Err(StoreError::Older { found: 40, .. })
         ));
         assert!(matches!(
@@ -1864,7 +1857,9 @@ mod tests {
             "refused reads and opens leave on-disk database untouched"
         );
 
-        let mut db = StateDb::open_migrating(&home).unwrap();
+        let mut db = StateDb {
+            db: StoreDb::open_migrating(&Store::state(&home)).unwrap(),
+        };
         let worker_rows: u32 = db
             .conn()
             .query_row("SELECT count(*) FROM runner_workers", [], |r| r.get(0))
@@ -1982,7 +1977,7 @@ mod tests {
         }
         let before_bytes = std::fs::read(&file).unwrap();
         assert!(matches!(
-            Store::state(&home).read(),
+            Store::state(&home).read(Access::Snapshot),
             Err(StoreError::Older { found: 42, .. })
         ));
         assert!(matches!(
@@ -1995,7 +1990,9 @@ mod tests {
             "refused reads and opens leave on-disk database untouched"
         );
 
-        let mut db = StateDb::open_migrating(&home).unwrap();
+        let mut db = StateDb {
+            db: StoreDb::open_migrating(&Store::state(&home)).unwrap(),
+        };
         let skipped_rows: u32 = db
             .conn()
             .query_row("SELECT count(*) FROM runner_skipped_wake", [], |r| r.get(0))
@@ -2016,6 +2013,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn a_schema_version_committed_only_to_the_write_ahead_log_is_read_from_it() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let path = dir.path().join("store.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        conn.execute_batch("CREATE TABLE t(x INTEGER); PRAGMA user_version = 3;")
+            .unwrap();
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        let main = std::fs::read(&path).unwrap();
+        assert!(main.len() < 64 || main[60..64] != 7_u32.to_be_bytes());
+        assert_eq!(_snapshot::user_version("store", &path).unwrap(), Some(7));
+        drop(conn);
     }
 
     #[test]

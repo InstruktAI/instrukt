@@ -135,23 +135,15 @@ pub(super) fn carry_into(
 }
 
 /// Extracts any legacy selection from `value` and persists it into `agents.yaml`
-/// under `agents.lock` (reusing `agents_held` when the caller already holds it).
-pub(super) fn carry_over(
-    home: &Home,
-    layer: &Layer,
-    value: &mut Value,
-    agents_held: Option<&LockGuard>,
-) -> Result<(), ConfigError> {
+/// under `agents.lock`.
+pub(super) fn carry_over(home: &Home, layer: &Layer, value: &mut Value) -> Result<(), ConfigError> {
     let Some(carried) = selection(layer, value)? else {
         return Ok(());
     };
-    let _acquired = match agents_held {
-        Some(_) => None,
-        None => Some(LockGuard::acquire(
-            &super::_agents_file::agents_lock(home),
-            std::time::Duration::from_secs(10),
-        )?),
-    };
+    let _agents_lock = LockGuard::acquire(
+        &super::_agents_file::agents_lock(home),
+        std::time::Duration::from_secs(10),
+    )?;
     let dest = home.agents_file();
     let existing = super::_agents_file::read_existing(&dest)?;
     let absent = existing.is_none();

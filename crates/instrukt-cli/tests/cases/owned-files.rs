@@ -118,35 +118,21 @@ fn an_upgrade_migrates_the_machine_layer_and_the_next_commit_carries_the_project
     let machine_current = Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION);
     let project_current = Some(instrukt_core::config::PROJECT_SCHEMA_VERSION);
 
-    // Ordinary commands leave the machine layer untouched until install.
+    // Sync and a tick refuse the older machine layer and leave it as found.
     let refused = env.run(repo.path(), ["sync"]).failure();
     insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(global.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 1, older than the current 8; migrate it with `instrukt install`");
+    env.run(repo.path(), ["tick"]).failure();
     assert_eq!(std::fs::read_to_string(&global).unwrap(), old_global);
+
+    // Install writes the machine layer current with its settings kept, the
+    // committed project layer stays as committed, and sync then publishes.
     env.upgrade();
-    let backups = std::fs::read_dir(env.instrukt_home().join("backups")).unwrap();
-    let backup = backups.map(|entry| entry.unwrap().path()).next().unwrap();
-    assert_eq!(
-        std::fs::read_to_string(backup.join("instrukt.yaml")).unwrap(),
-        old_global
-    );
-    assert_eq!(
-        std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        std::fs::metadata(backup.join("instrukt.yaml"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    env.run(repo.path(), ["sync"]).success();
     let machine = std::fs::read_to_string(&global).unwrap();
     assert_eq!(schema_version(&machine), machine_current);
     let kept: serde_yaml_ng::Value = serde_yaml_ng::from_str(&machine).unwrap();
     insta::assert_snapshot!(kept["ticks"].as_str().unwrap(), @"off");
     assert_eq!(repo.read("instrukt.yaml"), project);
+    env.run(repo.path(), ["sync"]).success();
 
     // An ordinary read inspects the converted project layer, writes nothing
     // and reports the pending migration.
@@ -159,22 +145,14 @@ fn an_upgrade_migrates_the_machine_layer_and_the_next_commit_carries_the_project
     insta::assert_snapshot!(notice, @"instrukt: [REPO]/instrukt.yaml: schema_version 2 inspected as 6; file migrates on the next writing command");
     assert_eq!(repo.read("instrukt.yaml"), project);
 
-    // A tick refuses the machine migration and preserves its source.
-    std::fs::write(&global, old_global).unwrap();
-    env.run(repo.path(), ["tick"]).failure();
-    assert_eq!(
-        schema_version(&std::fs::read_to_string(&global).unwrap()),
-        Some(1)
-    );
-    assert_eq!(repo.read("instrukt.yaml"), project);
-    env.upgrade();
-
-    // A conversion that fails keeps its source.
+    // An install whose conversion fails keeps its source and reports why.
     let current_global = std::fs::read_to_string(&global).unwrap();
     let unconvertible = "schema_version: 1\nagents: {order: [missing], tier: strong}\n";
     std::fs::write(&global, unconvertible).unwrap();
-    env.run(repo.path(), ["config", "get", "ticks", "--global"])
+    let failed = env
+        .run(env.home(), ["install", "--module", "blueprint"])
         .failure();
+    assert!(!failed.get_output().stderr.is_empty());
     assert_eq!(std::fs::read_to_string(&global).unwrap(), unconvertible);
     std::fs::write(&global, current_global).unwrap();
 

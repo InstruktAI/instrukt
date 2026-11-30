@@ -137,8 +137,8 @@ pub(crate) fn ensure_workers_migrated(home: &Home) -> Result<(), StateError> {
 /// Reads all current runner worker failures without locking or creating
 /// [`Home::runner_workers_dir`]. Unreadable or symlink entries surface as
 /// worker failures rather than healthy state; any un-moved legacy
-/// `runner_workers` rows visible through [`StateRead`] (including read-only
-/// older-schema inspection snapshots) are merged without touching disk.
+/// `runner_workers` rows visible through a current-schema [`StateRead`] are
+/// merged without touching disk.
 pub(crate) fn read_worker_failures(home: &Home) -> Result<Vec<WorkerFailure>, StateError> {
     let dir = home.runner_workers_dir();
     super::refuse_symlink(&dir)?;
