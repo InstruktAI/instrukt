@@ -47,6 +47,23 @@ impl NatsServer {
     pub fn from_config(config: &Path, port: u16) -> Self {
         spawn(&["-c", &config.display().to_string()], port)
     }
+
+    /// The global layer's `nats` declaration naming this server as `env`'s
+    /// local endpoint and `cluster`, when given, as its cluster endpoint:
+    /// homes share one cluster server by naming the same one. A fresh key
+    /// for the home is kept in its `secrets.env`; these servers admit any key.
+    pub fn declaration(&self, env: &super::TestEnv, cluster: Option<&NatsServer>) -> String {
+        let home = instrukt_core::home::Home::at_user_home(env.home().into());
+        let seed = nkeys::KeyPair::new_user().seed().unwrap();
+        instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+        let cluster = cluster.map_or(String::new(), |server| {
+            format!("  cluster: {{url: '{}'}}\n", server.url)
+        });
+        format!(
+            "nats:\n  local: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n{cluster}",
+            self.url
+        )
+    }
 }
 
 impl Drop for NatsServer {

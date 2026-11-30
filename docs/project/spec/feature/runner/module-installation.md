@@ -349,16 +349,25 @@ declaration is left exactly as it was.
   prerequisite with its door; `install --check` downloads nothing and reports a
   missing executable as unmet.
 - **Configuration.** On first install a free loopback port is chosen for the
-  client listener and written as `nats.url` in the global layer, with the local
-  JetStream domain as `nats.domain`; later installs reuse both. The server
-  listens on the loopback address only, with no other listener. JetStream is on,
-  with its store under `state/nats/js` capped at a size installation owns, and
-  that one local domain. Access is granted to exactly one key pair: its seed is
-  kept in the machine's `~/.instrukt/secrets.env` and referenced by
-  `nats.seed`, generated when missing and reused when present, and the server
-  admits only its public key. The server's configuration is written whole
-  under `state/nats/` on every install from those settings, and the service is
-  restarted when it changes.
+  client listener and written as `nats.local.url` in the global layer; later
+  installs reuse it. The server listens on the loopback address only, with no
+  other listener. JetStream is on, with its store under `state/nats/js` capped
+  at a size installation owns. Access is granted to exactly one key pair, this
+  computer's: its seed is kept in the machine's `~/.instrukt/secrets.env` and
+  referenced by `nats.seed`, generated when missing and reused when present,
+  and the server admits only its public key. The server's configuration is
+  written whole under `state/nats/` on every install from those settings, and
+  the service is restarted when it changes.
+- **Endpoints.** A home reaches two messaging endpoints, as it reaches a local
+  and a cluster Redis: the local endpoint is this server, at `nats.local.url`;
+  the cluster endpoint is the server named by `nats.cluster.url`, which several
+  computers share by naming the same server. With only the local endpoint
+  configured, the cluster endpoint is the local server, and a client reports
+  that fallback once, when it first takes it. Each endpoint is reached on its
+  own: one that cannot be reached leaves the other serving. Both endpoints are
+  reached with this computer's key over a plain connection: this contract
+  carries no other credentials and no TLS for a cluster server on another
+  machine.
 - **Supervision.** The server runs as an owned native unit under instrukt's own
   name for this home — the same kind of unit as the private Redis — and
   survives runner exit. Cron cannot keep it running: a computer with only cron

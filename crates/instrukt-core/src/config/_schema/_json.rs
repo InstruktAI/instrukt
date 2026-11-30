@@ -354,6 +354,9 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::NatsUrl => {
             json!({ "type": "string", "pattern": "^nats://127\\.0\\.0\\.1:[1-9][0-9]*$" })
         }
+        Shape::NatsClusterUrl => {
+            json!({ "type": "string", "pattern": "^nats://[^/@:]+:[1-9][0-9]*$" })
+        }
         Shape::Version => json!({ "type": "integer", "minimum": 1 }),
         Shape::SchemaVersion => described(
             json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
