@@ -4,7 +4,7 @@ mod _store;
 
 use crate::{
     history::{Capture, SelectionRevision},
-    interfaces::{BehavioralExtractionPort, ColdMembership, ProjectRef, RunnerWiring},
+    interfaces::{ColdMembership, ProjectRef, RunnerWiring},
     runtime::{
         RuntimeAdapter,
         purge::{
@@ -274,20 +274,6 @@ impl Pass {
             .iter()
             .filter(|intent| !intent.phase.terminal())
             .count();
-        if matches!(
-            self.wiring.behavioral_extraction,
-            BehavioralExtractionPort::Unavailable
-        ) {
-            report.push(
-                None,
-                None,
-                Outcome::Deferred {
-                    cause: Deferral::ExtractionUnavailable,
-                },
-            );
-            journal.publish(&report)?;
-            return Ok(report);
-        }
         let initial = match self.inventory(now, &mut report, deadline) {
             Ok(facts) => facts,
             Err(outcome) => {
