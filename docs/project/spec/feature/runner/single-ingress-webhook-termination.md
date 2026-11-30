@@ -29,7 +29,7 @@ A local operator-controlled edge terminates TLS, filters abuse and forwards only
 the inbound prefix. A local request to a source still needs a signature. The
 sign-in return under the same prefix is unsigned and knows no company: it
 checks only the request's form and its path, and hands a code on through
-cluster Redis as a bounded, short-lived entry that is no event
+the cluster NATS endpoint as a bounded, short-lived entry that is no event
 (`project/instrukt/spec/feature/runner/mcp-access`). The edge
 filters abuse of this path, its rate and size, as for sources. No
 session-control, work-command or general public API surface is exposed.
