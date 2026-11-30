@@ -1,0 +1,43 @@
+# A declared local variant of InstruktAI/workflows
+# (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions),
+# for the reason ci.yml gives: its ci-rust.yml runs one Ubuntu job calling
+# `make lint test` and cannot express a macOS runner running the full nextest
+# suite and the doctests. The way back is ci.yml's.
+#
+# The full macOS suite (project/instrukt/policy/testing). No pull request and
+# no push to main runs it. A scheduled run checks out the head of main, so its
+# result is that commit's: a red run marks main as failing.
+name: macos
+
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+  # A release runs it on the tagged revision before it builds.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-check:
+    name: clippy, test, doctests (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Read pinned test tools
+        id: test-tools
+        run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - name: Install disposable-test Redis
+        run: brew install redis
+      - name: Install the pinned disposable-test NATS server
+        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
+      - name: clippy, macOS tests and doctests
+        run: scripts/ci-macos.sh

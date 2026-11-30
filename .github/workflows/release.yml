@@ -20,8 +20,13 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  # The full macOS suite, which no pull request runs, on the tagged revision:
+  # a red run blocks this release (project/instrukt/policy/testing).
+  macos:
+    uses: ./.github/workflows/macos.yml
+
   build:
-    needs: [validate, checks]
+    needs: [validate, checks, macos]
     name: build ${{ matrix.target }}
     strategy:
       fail-fast: false
