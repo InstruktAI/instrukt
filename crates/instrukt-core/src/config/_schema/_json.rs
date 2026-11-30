@@ -12,18 +12,7 @@ use super::{LayerKind, Node, Rule, SHIPPED_BLUEPRINT_ENGINES, Shape, schema};
 /// project layer with: a key only the global layer may hold is absent, and
 /// every map admits exactly the keys validation admits.
 pub fn editor_schema() -> serde_json::Value {
-    let mut schema = json_node(&schema(), LayerKind::Project).unwrap_or_else(|| json!({}));
-    if let Some(object) = schema.as_object_mut() {
-        object.insert("required".to_owned(), json!(["schema_version"]));
-        let mut head = serde_json::Map::new();
-        head.insert(
-            "$schema".to_owned(),
-            json!("https://json-schema.org/draft/2020-12/schema"),
-        );
-        head.insert("title".to_owned(), json!("instrukt.yaml (project layer)"));
-        head.extend(std::mem::take(object));
-        *object = head;
-    }
+    let mut schema = layer_json_schema(LayerKind::Project);
     schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
     schema
 }
