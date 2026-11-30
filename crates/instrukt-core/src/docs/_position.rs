@@ -263,7 +263,7 @@ impl PositionIndex {
     pub fn parse(position: &Position, text: &str) -> Result<Self, serde_yaml_ng::Error> {
         Ok(match position {
             Position::General => PositionIndex::General(document(text)?),
-            Position::Domain(_) => PositionIndex::Domain(document(text)?),
+            Position::Domain(_) => PositionIndex::Domain(DomainIndex::parse(text)?),
             Position::Project => PositionIndex::Project(document(text)?),
         })
     }
@@ -284,6 +284,14 @@ impl PositionIndex {
             PositionIndex::Domain(index) => &index.listed,
             PositionIndex::Project(index) => &index.listed,
         }
+    }
+}
+
+impl DomainIndex {
+    /// Parses a domain's `index.yaml`, as [`PositionIndex::parse`] parses
+    /// the index of a domain position.
+    pub fn parse(text: &str) -> Result<Self, serde_yaml_ng::Error> {
+        document(text)
     }
 }
 

@@ -5,7 +5,9 @@ use std::path::Path;
 use super::_source::Committed;
 use super::{PublicationError, company_base_source};
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
-use crate::docs::{Finding, FindingCode, Position, StandaloneBody, StandalonePosition};
+use crate::docs::{
+    DomainBody, Finding, FindingCode, Position, SourceFile, StandaloneBody, StandalonePosition,
+};
 use crate::ids::{DomainName, ProjectSlug};
 
 /// Complete enabled bodies and present opt-outs from one repository view.
@@ -47,16 +49,11 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
         {
             continue;
         }
-        match layer(tree, position, None) {
-            Ok(layer) => {
-                if let crate::docs::PositionIndex::Domain(index) = &layer.index {
-                    if index.skill {
-                        inputs.bodies.push(StandaloneBody::Domain(layer));
-                    } else {
-                        inputs.disabled.push(domain);
-                    }
-                }
-            }
+        match parts(tree, &position).and_then(|(index, schema, sources)| {
+            DomainBody::parse(domain.clone(), index, schema, sources)
+        }) {
+            Ok(body) if body.index().skill => inputs.bodies.push(StandaloneBody::Domain(body)),
+            Ok(_) => inputs.disabled.push(domain),
             Err(found) => inputs.findings.extend(found),
         }
     }
@@ -118,34 +115,44 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
     Ok(inputs)
 }
 
-fn layer(
-    tree: &Committed,
-    position: Position,
-    project: Option<&ProjectSlug>,
-) -> Result<StandalonePosition, Vec<Finding>> {
+/// What the view holds of one position: its index text, its schema text and
+/// its sources.
+type Parts<'t> = (Option<&'t str>, Option<&'t str>, Vec<SourceFile>);
+
+/// The index and schema text and the sources the view holds of `position`,
+/// or the finding that its index or schema is not UTF-8.
+fn parts<'t>(tree: &'t Committed, position: &Position) -> Result<Parts<'t>, Vec<Finding>> {
     let prefix = format!("{}/", position.dir());
     let text = |name: &str| {
         tree.file(&format!("{prefix}{name}"))
             .map(std::str::from_utf8)
             .transpose()
     };
-    let (index, schema) = match (
+    let (Ok(index), Ok(schema)) = (
         text(crate::docs::INDEX_FILE),
         text(crate::docs::SCHEMA_FILE),
-    ) {
-        (Ok(index), Ok(schema)) => (index, schema),
-        _ => {
-            return Err(vec![Finding::new(
-                &prefix,
-                FindingCode::SkillSource,
-                Some("index or schema is not UTF-8".into()),
-            )]);
-        }
+    ) else {
+        return Err(vec![Finding::new(
+            &prefix,
+            FindingCode::SkillSource,
+            Some("index or schema is not UTF-8".into()),
+        )]);
     };
     let sources = tree
         .doc_sources()
         .into_iter()
         .filter(|s| s.path.starts_with(&prefix))
         .collect();
+    Ok((index, schema, sources))
+}
+
+/// The ordinary layer of `position` the view holds, `project` owning a
+/// project position's identities.
+fn layer(
+    tree: &Committed,
+    position: Position,
+    project: Option<&ProjectSlug>,
+) -> Result<StandalonePosition, Vec<Finding>> {
+    let (index, schema, sources) = parts(tree, &position)?;
     StandalonePosition::parse(position, project, index, schema, sources)
 }
