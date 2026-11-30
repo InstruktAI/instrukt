@@ -367,9 +367,10 @@ where
     .map_err(Into::into)
 }
 
-/// `sessions`, `run` and `tick` refuse only when both `modules.todos` and
-/// `modules.events` are off: in the caller's effective configuration and
-/// in every published project's.
+/// `sessions` refuses only when both `modules.todos` and `modules.events` are
+/// off, in the caller's effective configuration and in every published
+/// project's; `run` and `tick` also serve history and configured retention
+/// (`project/instrukt/spec/feature/runner/work-dispatch`).
 fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
     if matches!(command, "run" | "tick")
@@ -402,7 +403,7 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     }
     if command == "run" {
         bail!(
-            "`instrukt run` serves the todos, events and history modules and conversations, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, or declare a connector in a company home"
+            "`instrukt run` serves the todos, events and history modules, configured retention and conversations, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, configure `runner.purge_finished_after`, or declare a connector in a company home"
         );
     }
     if command == "sessions" {
@@ -411,7 +412,7 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
         );
     }
     bail!(
-        "`instrukt {command}` serves history, todos, events and enabled retention, and all are off; switch on an owning module or explicitly configure retention"
+        "`instrukt {command}` serves the todos, events and history modules and configured retention, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, or configure `runner.purge_finished_after`"
     )
 }
 
