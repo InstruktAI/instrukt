@@ -2108,8 +2108,8 @@ fn pruning_keeps_younger_and_unsuperseded_failures() {
         (4, "answered", "answered", None),
     ] {
         db.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,written_us,written_at,arrived_at,state,text,admission_position,superseded_at)
-             VALUES (?1,'slack','D21',?2,?3,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',?4,'Retained question',?3,?5)",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,state,text,admission_position,superseded_at)
+             VALUES (?1,'slack','D21',?2,'USTEVEN','Steven',?3,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',?4,'Retained question',?3,?5)",
             params![c.company().as_str(), message, position, state, superseded.map(|time| format!("{time:.9}"))],
         ).unwrap();
     }
