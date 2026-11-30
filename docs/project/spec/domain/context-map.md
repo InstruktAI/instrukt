@@ -5,8 +5,8 @@ description: Instrukt's bounded contexts, their module placement and directed re
 
 ## What it is
 
-The semantic map of instrukt: thirteen bounded contexts with separate ownership,
-twelve assembled into modules with downward dependencies and one, distribution,
+The semantic map of instrukt: fourteen bounded contexts with separate ownership,
+thirteen assembled into modules with downward dependencies and one, distribution,
 outside the binary. Contexts own behavior;
 modules determine which capabilities are enabled. The map indexes their domain
 contracts and the designs governing their relationships.
@@ -35,6 +35,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
 | runner | Runtime dispatch, standing agents, event sources, scheduled ticks, agents' MCP access, per-computer searchable history, and encrypted home backup with guarded restore | `project/instrukt/spec/domain/runner` |
 | company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, knowledge proposals, and isolated company hosting on a host | `project/instrukt/spec/domain/company` |
+| screening | Internal capability-free calls to the configured OpenAI-compatible model endpoint (`llm.screening`) and stateless untrusted-text safety screening (`instrukt is-safe`) | `project/instrukt/spec/domain/screening` |
 | distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
 
 
@@ -48,6 +49,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no Redis; uses runtime's non-live `ColdTextSource` for extraction; merged search independently demands cluster Redis, with no events dependency |
 | events | runner's event sources and standing-agent dispatch; runtime | Independently switchable; runtime adapter required; shares the single runner process |
 | conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+| screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
 
 Distribution is in no module: it is release tooling and the skill beside
 the binary, reaching it only through its command surface.
@@ -258,6 +260,15 @@ runtime entrypoint budget check add these crossings; their contracts are
 | docs → publication | Customer / Supplier | Compressed-unit body rendering and offline evaluation consumed by publication (`project/instrukt/spec/domain/docs`) |
 | configuration → publication | Customer / Supplier | Offline project-layer configuration view consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
 
+Screening adds one crossing; its contract is
+`project/instrukt/spec/domain/screening`. Its anti-corruption layer translates
+the configured OpenAI-compatible chat-completions endpoint (`llm.screening`)
+and brings every try through the host-supplied outside gate
+(`project/instrukt/design/architecture/outside-gate`).
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → screening | Customer / Supplier | Admitted global `llm.screening` settings (withheld alone when invalid so other capabilities run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator

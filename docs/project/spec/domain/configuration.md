@@ -456,6 +456,14 @@ This context emits no events.
   lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
 <!-- /planned-change:cold-history-and-thread-purge -->
 
+- **Screening** — customer / supplier: configuration supplies the computer's
+  admitted global `llm.screening` declaration under top-level `llm`
+  (withholding only screening admission when invalid so other capabilities run
+  unchanged), enforces its transport and credential URL boundaries at entry
+  (`project/instrukt/spec/feature/configuration/layered-configuration`), and
+  resolves its optional `${NAME}` `api_key` from `~/.instrukt/secrets.env`
+  (`project/instrukt/spec/feature/configuration/owned-files`,
+  `project/instrukt/spec/domain/screening`).
 These are context relationships; module switches determine enablement, not
 semantic ownership. Configuration is the supplier in each relationship except
 the connector declarations and runtime declarations, which it consumes.
