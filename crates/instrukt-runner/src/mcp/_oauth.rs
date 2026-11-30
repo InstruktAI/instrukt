@@ -28,15 +28,13 @@ use serde_json::{Value, json};
 
 use super::_discover::{self, DiscoveredAuth, discover_auth};
 use super::_http;
-use super::_redis_mcp::{claim_sign_in_return, ping_cluster};
 use super::_registrations::{
     Registration, ensure_company_client_registration, ensure_dynamic_registration,
     ensure_host_client_registration, random_base64url_256, random_hex_128,
 };
+use super::_sign_in_store::{SignInReturnEntry, SignInStore};
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
 use super::{Login, McpError, Speaker};
-use crate::state::RunnerState;
-use crate::transport::ScopedTransport;
 
 const SIGN_IN_WAIT_SECS: u64 = 90;
 const SIGN_IN_LIFETIME_SECS: i64 = 600;
@@ -108,7 +106,7 @@ fn query_login(
     .map_err(StateDbError::sqlite(path))
 }
 
-/// Verify local `ingress.url`, local cluster Redis reachability, and one real
+/// Verify local `ingress.url`, local cluster NATS endpoint reachability, and one real
 /// external GET probe through `<ingress.url>/hooks/inbound/sign-in/<probe_return_id>`.
 pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
     let global = Configuration::load_global(home)?;
@@ -117,18 +115,9 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
         cause: "global `ingress.url` is not configured locally; set it with `instrukt config patch --global`".into(),
     })?;
 
-    let transport = ScopedTransport::cluster_with(
-        &global,
-        &RunnerState::new(home),
-        crate::transport::Reachability::Unrecorded,
-    )
-    .map_err(|error| McpError::Server {
+    let store = SignInStore::open(&global).map_err(|error| McpError::Server {
         server: "ingress".into(),
-        cause: format!("local cluster Redis configuration invalid: {error}"),
-    })?;
-    ping_cluster(&transport).map_err(|error| McpError::Server {
-        server: "ingress".into(),
-        cause: format!("cluster Redis is not reachable locally: {error}"),
+        cause: format!("the cluster NATS endpoint is not reachable locally: {error}"),
     })?;
 
     let probe_return_id = random_hex_128()?;
@@ -157,7 +146,9 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
             Ok::<_, McpError>(response.status().as_u16())
         })??;
     if status != 200 {
-        let _ = claim_sign_in_return(&transport, &state_digest);
+        if let Err(error) = store.claim(&state_digest) {
+            tracing::warn!(event = "ingress_probe_unclaimed", %error);
+        }
         return Err(McpError::Server {
             server: "ingress".into(),
             cause: format!(
@@ -167,9 +158,9 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
         });
     }
 
-    match claim_sign_in_return(&transport, &state_digest).map_err(|error| McpError::Server {
+    match store.claim(&state_digest).map_err(|error| McpError::Server {
         server: "ingress".into(),
-        cause: format!("failed to claim probe return from cluster Redis: {error}"),
+        cause: format!("failed to claim probe return from the cluster NATS endpoint: {error}"),
     })? {
         Some(entry)
             if entry.return_id == probe_return_id && entry.code.as_deref() == Some("probe") =>
@@ -183,11 +174,11 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
         }
         Some(_) => Err(McpError::Server {
             server: "ingress".into(),
-            cause: "probe return claimed from cluster Redis did not match the sent probe".into(),
+            cause: "probe return claimed from the cluster NATS endpoint did not match the sent probe".into(),
         }),
         None => Err(McpError::Server {
             server: "ingress".into(),
-            cause: "external callback probe returned HTTP 200, but no matching entry arrived in cluster Redis".into(),
+            cause: "external callback probe returned HTTP 200, but no matching entry arrived on the cluster NATS endpoint".into(),
         }),
     }
 }
@@ -582,19 +573,14 @@ pub(crate) fn resolve_sign_in_login(
         });
     }
 
-    // 4. Resolve ingress.url & cluster Redis transport.
+    // 4. Resolve ingress.url & the cluster NATS endpoint.
     let ingress_url = ingress_url_opt.ok_or_else(|| McpError::Server {
         server: server.name.to_string(),
         cause: "global `ingress.url` must be configured for MCP sign-in".into(),
     })?;
-    let transport = ScopedTransport::cluster_with(
-        &global,
-        &RunnerState::new(&inspection),
-        crate::transport::Reachability::Unrecorded,
-    )
-    .map_err(|error| McpError::Server {
+    let store = SignInStore::open(&global).map_err(|error| McpError::Server {
         server: server.name.to_string(),
-        cause: format!("cluster Redis is unavailable for MCP sign-in: {error}"),
+        cause: format!("the cluster NATS endpoint is unavailable for MCP sign-in: {error}"),
     })?;
 
     // 5. Enforce issuer pinning BEFORE resolving client secret.
@@ -802,11 +788,11 @@ pub(crate) fn resolve_sign_in_login(
         })?
     };
 
-    // 8. Wait for the return entry in cluster Redis (up to 90s) without holding writer.lock.
+    // 8. Wait for the return entry on the cluster endpoint (up to 90s) without holding writer.lock.
     let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
     let result = wait_and_complete(
         home,
-        &transport,
+        &store,
         company,
         server,
         &person,
@@ -838,7 +824,7 @@ pub(crate) fn resolve_sign_in_login(
 #[allow(clippy::too_many_arguments)]
 fn wait_and_complete(
     home: &Home,
-    transport: &ScopedTransport,
+    store: &SignInStore,
     company: &ProjectSlug,
     server: &McpServer,
     person: &str,
@@ -853,7 +839,7 @@ fn wait_and_complete(
     deadline: Instant,
 ) -> Result<(Login, Vec<Login>), McpError> {
     loop {
-        if let Ok(Some(entry)) = claim_sign_in_return(transport, state_digest) {
+        if let Ok(Some(entry)) = store.claim(state_digest) {
             return complete_claimed_return(
                 home,
                 company,
@@ -1026,7 +1012,7 @@ fn complete_claimed_return(
     generation: i64,
     code_verifier: Option<&str>,
     nonce: Option<&str>,
-    entry: super::_redis_mcp::SignInReturnEntry,
+    entry: SignInReturnEntry,
 ) -> Result<(Login, Vec<Login>), McpError> {
     let now = Timestamp::now();
     let claimed = {

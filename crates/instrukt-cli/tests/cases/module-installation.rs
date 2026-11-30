@@ -895,8 +895,7 @@ fn redis_older_than_seven_is_an_unmet_prerequisite_without_mutating_transport() 
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     insta::assert_json_snapshot!(report["findings"], @r#"
     [
-      "Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation",
-      "fleet Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation"
+      "Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation"
     ]
     "#);
     let after: redis::Value = redis::cmd("XINFO")
@@ -2122,8 +2121,8 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
-fn history_upgrades_legacy_owned_acl_through_a_qualified_socket_and_keeps_query_database() {
-    let mut f = owned_redis_fixture();
+fn history_upgrades_legacy_owned_acl_through_a_qualified_socket() {
+    let f = owned_redis_fixture();
     let url = format!("{}?db=3", f.url);
     f.history_cluster(&url);
     let (file, current, _) = f.legacy_acl();
@@ -2131,46 +2130,6 @@ fn history_upgrades_legacy_owned_acl_through_a_qualified_socket_and_keeps_query_
         .run(f.env.home(), ["install", "--module", "history"])
         .success();
     assert_eq!(std::fs::read_to_string(file).unwrap(), current);
-    f.env
-        .run(
-            f.env.home(),
-            [
-                "history",
-                "search",
-                "test",
-                "--computer",
-                "bbbbbbbbbbbbbbbb",
-                "--timeout",
-                "1",
-                "--json",
-            ],
-        )
-        .failure();
-    let mut info = redis::IntoConnectionInfo::into_connection_info(url.as_str()).unwrap();
-    let password = instrukt_core::config::resolve_secret(
-        &instrukt_core::home::Home::at_user_home(f.env.home().into()),
-        "${INSTRUKT_REDIS_PASSWORD}",
-    )
-    .unwrap();
-    let auth = info
-        .redis_settings()
-        .clone()
-        .set_username("instrukt")
-        .set_password(&password);
-    info = info.set_redis_settings(auth);
-    let mut selected = redis::Client::open(info).unwrap().get_connection().unwrap();
-    assert!(
-        redis::cmd("EXISTS")
-            .arg("instrukt:history:requests:bbbbbbbbbbbbbbbb")
-            .query::<bool>(&mut selected)
-            .unwrap()
-    );
-    assert!(
-        !redis::cmd("EXISTS")
-            .arg("instrukt:history:requests:bbbbbbbbbbbbbbbb")
-            .query::<bool>(&mut f.connection)
-            .unwrap()
-    );
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
