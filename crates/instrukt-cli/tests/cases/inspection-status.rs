@@ -35,8 +35,7 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original =
-        "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [codex], tier: strong}\n";
+    let original = "schema_version: 8\nrunner: {runtime: t3}\n";
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
@@ -44,7 +43,7 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert!(!report["notices"].as_array().unwrap().is_empty());
     let report = status(&env, env.home());
-    assert_eq!(report["machine"]["schema_version"], 1);
+    assert_eq!(report["machine"]["schema_version"], 8);
     env.run(env.home(), ["config", "get", "--global", "--json"])
         .success();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
@@ -210,7 +209,7 @@ fn revision_from_old_inspection_is_accepted_by_the_next_atomic_writing_command()
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original = "schema_version: 2\nticks: off\n";
+    let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
     let revision = env
         .run(env.home(), ["config", "get", "--global", "--revision"])

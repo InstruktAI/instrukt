@@ -9,8 +9,8 @@ expression: "String::from_utf8(bytes).unwrap()"
   "properties": {
     "schema_version": {
       "type": "integer",
-      "minimum": 1,
-      "description": "The schema version this document is written in; `instrukt config init` writes the current one, an older document is converted and a newer one refused."
+      "minimum": 6,
+      "description": "The schema version this document is written in; `instrukt config init` writes the current one, an older one from the kind's baseline is converted, and one below that baseline or newer is refused."
     },
     "project": {
       "type": "string"

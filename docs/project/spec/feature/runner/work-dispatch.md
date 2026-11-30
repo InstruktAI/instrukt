@@ -195,8 +195,7 @@ instrukt event/approval delivery use that same selection.
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
 worktree. A repository todo starts with `t3 thread start <project> - --worktree
 origin/main --branch <slug>/work --title <key>` (continuing from
-`origin/<slug>/work` on another computer, or from a legacy `<slug>/prepare`
-branch during upgrade). Creation refuses an existing local `<slug>/work` branch.
+`origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
 Recorded native placement is verified before binding. `kind: task` creates no
 git worktree.
 

@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 
 use instrukt_core::fsx::{self, FsError};
 use instrukt_core::home::Home;
-use instrukt_core::state_db::rusqlite::Connection;
-use instrukt_core::state_db::{StateDb, StateRead};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -57,88 +55,9 @@ fn unreadable_worker(stem: &str, error: String, since: Option<Timestamp>) -> Wor
     }
 }
 
-fn legacy_workers_table_exists(conn: &Connection, path: &Path) -> Result<bool, StateError> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runner_workers')",
-        [],
-        |row| row.get(0),
-    )
-    .map_err(super::sql(path))
-}
-
-fn read_legacy_worker_rows(
-    conn: &Connection,
-    path: &Path,
-) -> Result<Vec<(String, String, String)>, StateError> {
-    let mut statement = conn
-        .prepare("SELECT worker, failure, since FROM runner_workers")
-        .map_err(super::sql(path))?;
-    let rows = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(super::sql(path))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(super::sql(path))
-}
-
-/// Transfers any active legacy `runner_workers` rows from the state database
-/// into per-worker files under [`Home::runner_workers_dir`] without overwriting
-/// newer files, then drops the legacy table. Lock-free no-op when read-only,
-/// when no state database exists, or when the legacy table is already gone.
-pub(crate) fn ensure_workers_migrated(home: &Home) -> Result<(), StateError> {
-    if home.is_state_read_only() {
-        return Ok(());
-    }
-    let rows = match StateRead::open(home)? {
-        Some(read) => {
-            if !legacy_workers_table_exists(read.conn(), read.path())? {
-                return Ok(());
-            }
-            read_legacy_worker_rows(read.conn(), read.path())?
-        }
-        None => return Ok(()),
-    };
-    super::refuse_symlink(&home.runner_workers_dir())?;
-    for (worker, failure, since_raw) in rows {
-        let path = worker_path(home, &worker);
-        super::refuse_symlink(&path)?;
-        if path.exists() {
-            continue;
-        }
-        let since = match since_raw.parse::<Timestamp>() {
-            Ok(ts) => ts,
-            Err(error) => {
-                tracing::warn!(
-                    event = "runner_worker_state_unread",
-                    worker = %worker,
-                    path = %path.display(),
-                    %error
-                );
-                Timestamp::now()
-            }
-        };
-        let record = WorkerRecord {
-            worker,
-            failure,
-            since,
-        };
-        let bytes = serde_json::to_vec(&record).map_err(|error| {
-            StateError::Fs(FsError::Write {
-                path: path.clone(),
-                source: std::io::Error::other(error),
-            })
-        })?;
-        super::write_bytes(&path, &bytes)?;
-    }
-    let mut db = StateDb::open(home)?;
-    db.remove_runner_workers()?;
-    Ok(())
-}
-
 /// Reads all current runner worker failures without locking or creating
 /// [`Home::runner_workers_dir`]. Unreadable or symlink entries surface as
-/// worker failures rather than healthy state; any un-moved legacy
-/// `runner_workers` rows visible through [`StateRead`] (including read-only
-/// older-schema inspection snapshots) are merged without touching disk.
+/// worker failures rather than healthy state.
 pub(crate) fn read_worker_failures(home: &Home) -> Result<Vec<WorkerFailure>, StateError> {
     let dir = home.runner_workers_dir();
     super::refuse_symlink(&dir)?;
@@ -194,32 +113,6 @@ pub(crate) fn read_worker_failures(home: &Home) -> Result<Vec<WorkerFailure>, St
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(source) => return Err(StateError::Read { path: dir, source }),
-    }
-    if let Some(read) = StateRead::open(home)?
-        && legacy_workers_table_exists(read.conn(), read.path())?
-    {
-        for (worker, failure, since_raw) in read_legacy_worker_rows(read.conn(), read.path())? {
-            if failures.iter().any(|entry| entry.worker == worker) {
-                continue;
-            }
-            let since = match since_raw.parse::<Timestamp>() {
-                Ok(ts) => Some(ts),
-                Err(error) => {
-                    tracing::warn!(
-                        event = "runner_worker_state_unread",
-                        worker = %worker,
-                        path = %read.path().display(),
-                        %error
-                    );
-                    None
-                }
-            };
-            failures.push(WorkerFailure {
-                worker,
-                failure,
-                since,
-            });
-        }
     }
     failures.sort_by(|a, b| a.worker.cmp(&b.worker));
     Ok(failures)
@@ -278,7 +171,6 @@ pub(crate) fn record_worker_failure_at(
     failure: Option<&str>,
     now: Timestamp,
 ) -> Result<(), StateError> {
-    ensure_workers_migrated(home)?;
     super::refuse_symlink(&home.runner_workers_dir())?;
     let path = worker_path(home, worker);
     match failure {

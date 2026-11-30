@@ -2028,7 +2028,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             _ => record.hold = Some(hold),
         }
     }
-    record.number_unsequenced();
     let mut reflection = load_reflection(conn, path, &id)?;
     let refreshed: Option<String> = conn
         .query_row("SELECT refreshed_at FROM todos WHERE id=?1", [&id], |r| {

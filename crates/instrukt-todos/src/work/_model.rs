@@ -243,44 +243,6 @@ impl TodoRecord {
         self.sequence
     }
 
-    /// Gives record-order numbers to versions and stamps written before
-    /// the record kept them: in time order, ties in stored order (versions
-    /// of earlier-stored artifacts first, then stamps). Numbered records are
-    /// left as they are.
-    pub(crate) fn number_unsequenced(&mut self) {
-        let unnumbered = self
-            .artifacts
-            .iter()
-            .flat_map(|a| &a.versions)
-            .any(|v| v.sequence == 0)
-            || self.stamps.iter().any(|s| s.sequence == 0);
-        if !unnumbered {
-            return;
-        }
-        // (time, stored position, artifact index or stamp marker, index)
-        let mut order: Vec<(Timestamp, usize, Option<usize>, usize)> = Vec::new();
-        let mut position = 0;
-        for (a, artifact) in self.artifacts.iter().enumerate() {
-            for (v, version) in artifact.versions.iter().enumerate() {
-                order.push((version.created, position, Some(a), v));
-                position += 1;
-            }
-        }
-        for (s, stamp) in self.stamps.iter().enumerate() {
-            order.push((stamp.at, position, None, s));
-            position += 1;
-        }
-        order.sort_by_key(|(at, position, _, _)| (*at, *position));
-        for (number, (_, _, artifact, index)) in order.into_iter().enumerate() {
-            let sequence = number as u64 + 1;
-            match artifact {
-                Some(a) => self.artifacts[a].versions[index].sequence = sequence,
-                None => self.stamps[index].sequence = sequence,
-            }
-        }
-        self.sequence = position as u64;
-    }
-
     /// The record as the GitHub envelope carries it: artifact contents are
     /// published as native artifacts, never inside the envelope.
     pub(crate) fn without_contents(&self) -> Self {
@@ -533,54 +495,6 @@ mod tests {
             ..version("x", "dev")
         };
         assert!(!current.repeats(&regrounded));
-    }
-
-    #[test]
-    fn records_written_before_sequencing_are_numbered_in_time_then_stored_order() {
-        let at = |s: i64| Timestamp::from_second(s).unwrap();
-        let version = |created: Timestamp| Version {
-            digest: digest_of("x"),
-            writer: Actor::Person { name: "dev".into() },
-            created,
-            derived_from: Vec::new(),
-            sequence: 0,
-            grounding: Grounding::default(),
-            remote: None,
-            content: None,
-        };
-        let stamp = |when: Timestamp| StampRecord {
-            source_comment: None,
-            fact: StampFact::ArchitectureSkipped { reason: "r".into() },
-            at: when,
-            actor: Actor::Person { name: "dev".into() },
-            model: None,
-            eval_fingerprint: None,
-            role: None,
-            human_involved: None,
-            sequence: 0,
-            model_provenance: Default::default(),
-        };
-        let mut record: TodoRecord = serde_json::from_value(serde_json::json!({
-            "schema": 1, "id": "ab".repeat(16), "project": "demo", "slug": "depth",
-            "kind": "change", "status": "active", "created": "2026-01-01T00:00:00Z",
-            "created_by": {"person": {"name": "dev"}}, "revision": 1,
-        }))
-        .unwrap();
-        record.artifacts.push(Artifact {
-            name: ArtifactName::new("prd"),
-            address: None,
-            versions: vec![version(at(5)), version(at(9))],
-        });
-        record.stamps = vec![stamp(at(5)), stamp(at(1))];
-        record.number_unsequenced();
-        let versions: Vec<u64> = record.artifacts[0]
-            .versions
-            .iter()
-            .map(|v| v.sequence)
-            .collect();
-        let stamps: Vec<u64> = record.stamps.iter().map(|s| s.sequence).collect();
-        assert_eq!((versions, stamps), (vec![2, 4], vec![3, 1]));
-        assert_eq!(record.next_sequence(), 5);
     }
 
     /// An active, claimed todo `depth` at `revision` with one reflected

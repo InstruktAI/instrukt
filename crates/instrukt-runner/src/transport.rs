@@ -13,10 +13,7 @@ use crate::events::{EnvelopeError, EventEnvelope};
 use crate::state::RunnerState;
 
 pub(crate) use _endpoint::Endpoint;
-pub(crate) use _reachability::{
-    ensure_migrated as ensure_reachability_migrated,
-    retire_unconfigured as retire_unconfigured_reachability,
-};
+pub(crate) use _reachability::retire_unconfigured as retire_unconfigured_reachability;
 
 /// Logical source identities for the currently configured Redis endpoints,
 /// derived from endpoint URLs alone (no credential resolution). Returns

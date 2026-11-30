@@ -184,9 +184,6 @@ Retired: readiness and quota are parts of the prose contract above.
   which both carry the resolved effort/options; instrukt builds no workaround
   for the host CLI. The upstream request is
   [pingdotgg/t3code#29863](https://github.com/pingdotgg/t3code/issues/29863).
-- Mandatory conversion of a version-one agents file preserves user choices and
-  refuses conflicting retired effort fields with the source intact until they
-  are reconciled.
 - Editor model suggestions are manually maintained and neither tested nor
   used to reject unknown names. Readiness reporting and actual provider
   acceptance remain separate from configuration shape validation.

@@ -148,9 +148,8 @@ pub fn is_company_index(root: &Path, rel: &str) -> Result<bool, PublicationState
 
 /// Whether the working tree whose root is `root` is a company's repository:
 /// its root `instrukt.yaml` and its `docs/index.yaml` decide it by the rule
-/// rendering decides by — a project layer declaring `company_repository`, a
-/// company's settings document, or no root document beside a
-/// `docs/index.yaml`. A company's documents are its knowledge, never
+/// rendering decides by — a project layer declaring `company_repository`, or
+/// no root document beside a `docs/index.yaml`. A company's documents are its knowledge, never
 /// snippets: docs validation, sync and `init` read none of them as such
 /// (`project/instrukt/spec/domain/publication`).
 pub fn is_company_repository(root: &Path) -> Result<bool, PublicationStateError> {

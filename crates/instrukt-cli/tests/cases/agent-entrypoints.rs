@@ -45,7 +45,7 @@ fn snippet(taxonomy: &str, title: &str, extra: &str, reads: &[&str]) -> String {
 }
 
 fn layer(slug: &str) -> String {
-    format!("schema_version: 1\nproject: {slug}\n")
+    format!("schema_version: 6\nproject: {slug}\n")
 }
 
 /// Emitted text with the test's temporary directory shown as `[TMP]`.
