@@ -52,10 +52,18 @@ fn with_automatic_pickup_eligible_work_is_dispatched_to_an_agent() {
         "change",
         "--approved",
     ]);
+    let sent = project.rt.sent_count("s1");
 
     project.tick();
 
+    // Neither started nor delivered into the running session.
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent,
+        "{:?}",
+        project.rt.calls()
+    );
 }
 
 fn create_change(project: &Tracked) {
