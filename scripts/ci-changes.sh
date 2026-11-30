@@ -109,8 +109,9 @@ classify() {
     esac
     case $1 in
     # Release-authored sources compiled by instrukt-core, with optional assets
-    # admitted by the same compiler inventory.
-    docs/domain/company-base/* | docs/_compressed/domain/company-base/* | docs/_assets/company-home/company.md)
+    # admitted by the same compiler inventory, and the authored reading
+    # guidance it embeds.
+    docs/domain/company-base/* | docs/_compressed/domain/company-base/* | docs/_assets/company-home/company.md | docs/_assets/publication/knowledge-reading.md)
         known=true rust=true docs=true ;;
     # Shipped documents the workspace tests read: the instrukt-todos unit
     # tests run against the workflow flavor (docs/domain/sdlc/workflow/), the

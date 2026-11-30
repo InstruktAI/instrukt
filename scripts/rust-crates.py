@@ -56,6 +56,9 @@ OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     PurePath("docs/_compressed/domain/company-base"): ("instrukt-core",),
     # crates/instrukt-core/src/config/_generation.rs: the compiled starter overview.
     PurePath("docs/_assets/company-home/company.md"): ("instrukt-core",),
+    # crates/instrukt-core/build.rs and publication/_reading.rs: the compiled
+    # authored reading guidance.
+    PurePath("docs/_assets/publication/knowledge-reading.md"): ("instrukt-core",),
 }
 
 
