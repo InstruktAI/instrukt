@@ -1,5 +1,5 @@
-//! Snapshot scope collection, owning-root symlink confinement, company
-//! forward-conversion delegation, and pre-staging disk headroom checks
+//! Snapshot scope collection, owning-root symlink confinement, and
+//! pre-staging disk headroom checks
 //! (`project/instrukt/spec/feature/runner/home-backup`, Snapshot scope).
 
 use std::path::{Path, PathBuf};
@@ -87,8 +87,7 @@ pub(super) fn resolve_root(root: &Path) -> Result<PathBuf, BackupError> {
     }
 }
 
-/// Collects every in-scope file and SQLite database from `home`, bringing any
-/// legacy company settings document forward through `configuration` first.
+/// Collects every in-scope file and SQLite database from `home`.
 pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
     let resolved_home = resolve_root(home.root())?;
     let resolved_state = resolve_root(&home.state_dir())?;
@@ -123,9 +122,8 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
         )?;
     }
 
-    // Company homes: confine companies/ and each companies/<name> BEFORE invoking
-    // configuration's forward conversion, then collect company.yaml, secrets.env,
-    // and .instrukt/ (excluding .instrukt/schemas/).
+    // Company homes: confine companies/ and each companies/<name>, then collect
+    // company.yaml, secrets.env, and .instrukt/ (excluding .instrukt/schemas/).
     let companies_rel = Path::new("companies");
     if exists_confined_dir(&resolved_home, companies_rel)? {
         let companies_dir = confine_path(&resolved_home, companies_rel)?;
@@ -158,8 +156,6 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
             };
             let company_rel = companies_rel.join(slug.as_str());
             let _confined_company = confine_path(&resolved_home, &company_rel)?;
-            // Bring any pre-migration legacy company instrukt.yaml forward to company.yaml.
-            instrukt_core::config::convert_company_document(home, &slug)?;
             for file in ["company.yaml", "secrets.env"] {
                 let rel = company_rel.join(file);
                 collect_single_file(&resolved_home, &rel, &rel, &mut plan)?;
@@ -518,13 +514,13 @@ mod tests {
     }
 
     #[test]
-    fn collect_refuses_escaping_symlink_company_before_conversion_and_supports_symlinked_state() {
+    fn collect_refuses_an_escaping_symlink_company_and_supports_symlinked_state() {
         let outside = tempfile::tempdir().unwrap();
         let escaped_company = outside.path().join("escaped");
         std::fs::create_dir_all(&escaped_company).unwrap();
         std::fs::write(
-            escaped_company.join("instrukt.yaml"),
-            "schema_version: 6\ncompany: acme\n",
+            escaped_company.join("company.yaml"),
+            "schema_version: 7\ncompany: acme\n",
         )
         .unwrap();
 
@@ -535,8 +531,6 @@ mod tests {
             collect(&home),
             Err(BackupError::Unconfined { .. })
         ));
-        // Conversion never ran on the escaped target.
-        assert!(!escaped_company.join("company.yaml").exists());
 
         // Symlinked state/ mountpoint is supported as an owning root.
         let root2 = tempfile::tempdir().unwrap();

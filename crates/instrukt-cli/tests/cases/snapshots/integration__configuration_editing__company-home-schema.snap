@@ -83,7 +83,7 @@ members.<name>.credentials.<name> (${NAME} secret reference, optional) — The p
 members.<name>.email (string, required) — The person's email address, by which a speaker's entry is found; two addresses differing only in case are one, and an address is listed by at most one member.
 members.<name>.name (string, optional) — The person's display name; the member key when omitted.
 profiles (list of string, optional) — The ordered profile names, declared in the machine's `agents.yaml`, that every session in the company's home starts on in place of the machine-wide order; an empty list is a finding, and without it the machine-wide order applies.
-schema_version (integer, required) — The schema version this document is written in; `instrukt config init` writes the current one, an older document is converted and a newer one refused.
+schema_version (integer, required) — The schema version this document is written in; `instrukt config init` writes the current one, an older one from the kind's baseline is converted, and one below that baseline or newer is refused.
 webhooks (object, optional) — Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared domain is served at `/hooks/inbound/company/<name>/<domain>`, and a delivery's event type is `<domain>.<name>`.
 webhooks.<name> (object, optional) — One event source, under its event domain: how its deliveries are verified and where each one's event name comes from.
 webhooks.<name>.header (string, optional) — The HTTP header carrying the signature; required with `verify: hmac-sha256` and refused with the other schemes.

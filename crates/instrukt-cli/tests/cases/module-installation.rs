@@ -74,13 +74,13 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 1\nproject: {slug}\nmodules: {modules}\nrunner: {{runtime: t3}}\ngithub: {{repository: fixture/project}}\n"
+            "schema_version: 6\nproject: {slug}\nmodules: {modules}\nrunner: {{runtime: t3}}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo
@@ -116,7 +116,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let _core = project(&env, "core", "{todos: false, events: false}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nmodules: {todos: true, events: true}\n",
+        "schema_version: 9\nmodules: {todos: true, events: true}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -172,7 +172,7 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: first\nmodules: {history: false, todos: false}\n",
+        "schema_version: 6\nproject: first\nmodules: {history: false, todos: false}\n",
     );
     env.run(env.home(), ["install"]).success();
     second.write("instrukt.yaml", "invalid: [");
@@ -180,7 +180,7 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
     assert!(env.path("runtime-bin/active").exists());
     second.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: second\nmodules: {history: false, todos: false}\n",
+        "schema_version: 6\nproject: second\nmodules: {history: false, todos: false}\n",
     );
     std::fs::write(env.instrukt_home().join("state/retained"), "pending work").unwrap();
     env.run(env.home(), ["install"]).success();
@@ -198,7 +198,7 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     env.run(env.home(), ["install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nticks: off\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nticks: off\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -274,7 +274,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{events: true}");
-    repo.write("instrukt.yaml","schema_version: 1\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
     let health = ReceiverHealth::new(&env);
     let redis = common::redis::RedisServer::new(&env);
     event_config(
@@ -2449,7 +2449,7 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     // incomplete: the earlier unit naming it is not withdrawn.
     let broken = second.join("companies/broken");
     std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("instrukt.yaml"), "invalid: [").unwrap();
+    std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     c.env.run(c.env.home(), ["install"]).failure();
     assert!(legacy.exists());
     std::fs::remove_dir_all(&broken).unwrap();
@@ -3059,7 +3059,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // unresolved; the readable company's service still runs.
     let broken = c.env.instrukt_home().join("companies/broken");
     std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("instrukt.yaml"), "invalid: [").unwrap();
+    std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     assert!(!instrukt(&c, &["install"]).status.success());
     assert_eq!(state(&c), ServiceState::Running);
     // Removing the company's last declared connector ends the known demand,

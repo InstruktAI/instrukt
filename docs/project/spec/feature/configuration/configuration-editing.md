@@ -74,13 +74,11 @@ overrides of the shipped agent selection
   As for a layer (`project/instrukt/spec/feature/configuration/owned-files`),
   the patch checks the revision against the bytes it finds on disk and, under
   the same lock, persists what the next writing command does to the file
-  first: its shape conversion or recognised-copy removal
-  (`project/instrukt/spec/feature/configuration/agent-selection`), and an
-  older global layer's selection carried into it. That conversion stays when
-  the patch is refused. The resulting effective selection is validated as one
-  document; any finding refuses the patch and writes none of it. A file that
-  differs from an older global layer's selection is refused by the read and
-  the patch alike, until the two are reconciled.
+  first: its recognised-copy removal
+  (`project/instrukt/spec/feature/configuration/agent-selection`). That removal
+  stays when the patch is refused. The resulting effective selection is
+  validated as one document; any finding refuses the patch and writes none of
+  it.
 - **Overrides only:** the write keeps only what differs from the shipped
   defaults. Mappings — the top-level sections, each role and profile entry,
   and each mapping within them — are compared key by key. Any other value is

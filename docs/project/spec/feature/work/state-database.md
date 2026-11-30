@@ -169,6 +169,14 @@ adapter; an actor as JSON text, one of
   transaction. Opening older owned state for reading first performs that same
   locked migration, then opens a current-schema reader. Current-schema reads
   do not migrate or take the writer lock.
+- The schema starts from a baseline version, owned by the state database's
+  schema declaration: a database not created yet is created at the baseline
+  in one transaction. Version numbers continue from the baseline; each
+  later version is one migration.
+- A database below the baseline is refused for reading and writing; the
+  refusal names the file and its version. A status command reports it as a
+  finding while still reporting independently readable sections, and changes
+  nothing on disk.
 - A database whose version is newer than the running instrukt knows is
   refused for writing; the refusal names both versions and prints the command
   that installs the current instrukt. A status command reads an older database
@@ -187,153 +195,6 @@ adapter; an actor as JSON text, one of
 - A process that has opened the database through SQLite, such as the runner,
   reads it through SQLite from then on, also where a status or documentation
   read takes the in-memory image elsewhere.
-
-
-Version 2 preserves version-1 session bindings while introducing role attempts. Their placement and assignment stay explicitly unknown when the older record supplied no such facts; no native key or successful completion is inferred. Record-envelope schema 2 carries the native attempt evidence and role output bindings.
-
-Version 13 canonicalizes retained native assignments with an omitted dispatcher
-to explicit unknown evidence. Its admission semantics are owned by
-`project/instrukt/spec/feature/runner/session-continuity`.
-
-Version 18 gives each addressed message its sender's connector identity, name
-and email address. A message stored before it keeps the member key it was
-recorded with as its `sender_name` and has no `sender` and no `sender_email`:
-it is delivered as it was admitted, and a tool call during its turn finds no
-login of the speaker's own. No identity or address is derived for it.
-
-Version 20 records when the post of each answer piece was begun
-(`conversation_answers.attempted_at`). Pieces stored before it have none: an
-outstanding one is posted as before, and a posted one keeps its `posted_at`.
-
-Version 21 gives each addressed message its admission time, its no-work
-interval, the newest message the agent has written in its turn and when that
-turn ended (`conversation_messages.admitted_at`, `unavailable_since`,
-`turn_update`, `turn_ended_at`).
-Messages stored before it have none of them: none has an interval open, and
-the relay-wide failure counts for one from that failure's start.
-
-Version 32 removes the history tables (`history_conversations`, `history_fts`,
-`history_projection_records`, `history_source_positions` and `history_sources`)
-when none of them holds a row, so a database created at the current schema
-holds none. Tables that hold rows stay until the history store has copied them
-(`project/instrukt/spec/feature/runner/history`); it then drops them in one
-transaction and has this database reclaim the freed space, in one hold of the
-writer lock. Nothing but that move invokes reclaiming. A database past version
-31 is refused by earlier builds, so no earlier build writes history here once
-the move has begun, and the history store creates a missing database at the
-current schema for the same reason.
-
-Reclaiming rewrites the database without its free pages and then runs one
-checkpoint; it is not a transaction, and the writer lock is held across both.
-The rewrite commits to the write-ahead log: from then on the database holds no
-free pages, while the database file keeps its length until a checkpoint has
-applied every committed change to it. The checkpoint that follows the rewrite
-does that and shortens the file, unless another connection is then reading a
-snapshot taken before the rewrite; it does not wait for that reader. Where
-such a reader prevents it, the file shortens at the next checkpoint that
-reaches the end of the log, which SQLite runs after a commit once the log
-passes its automatic threshold and when the last connection to the database
-closes. Reclaiming does not truncate the log file `-wal`, which keeps its
-length and is reused by later writes.
-
-Persisted runtime requests and manual standing reservations enter domain code
-with a required captured title. Migration fills a missing or null title with
-the request's original key and preserves supplied titles. It covers unresolved
-starts, bound requests, current and retired standing assignments, and manual
-reservations. Native driver placement evidence likewise retains its captured
-title; earlier placements recover it from retained title evidence, including
-verified runtime bindings, or from their recorded role and original phase branch.
-An omitted placement title does not establish a key-only native title.
-
-Version 34 evolves the conversation tables for named company connectors:
-`connected_conversations` adds `role` (default `'company-agent'`),
-`session_scope` (default `'conversation'`), and nullable `opening_conversation`;
-`conversation_messages` adds nullable `conversation_display`; and
-`conversation_refusals` widens its `reason` check constraint to admit
-`'not_admin'` alongside `'not_own'` and `'unavailable'`, preserving all
-existing rows verbatim.
-
-Version 36 rewrites a stored Antigravity manual standing reservation that
-holds `thinking_level` to carry it as T3's `thought_level`.
-
-Version 37 adds `withdrawal_intents` (Work tables), the durable intent of a
-withdrawal whose working resources are being released. It starts empty.
-
-Version 40 ends the shared remote record. It drops `listing_copies` and the
-reflection columns that tracked a record copy on GitHub (`record_comment`,
-`conflicted`), and adds the issue read positions, the published work-branch
-head with why its publication is outstanding, and the kept refusals to
-`reflections`. It replaces the count of
-reflected build reviews with the reviewed verdicts themselves: the first
-`reviews_reflected` build-verdict stamps, in record order, are recorded as
-reviewed. It gives `inbound_commands` the command's time; a command recorded
-before it has none, and its reply, while still pending, is reconciled once
-against the whole conversation. A todo marked conflicted keeps its local
-record and its pending reflection, which reflects it as recorded. Copies of
-other computers' todos are dropped; every local item and all its rows are
-kept.
-
-Version 38 adds lookups of `session_bindings` by `worktree` and by `branch`,
-of `todos` by `branch`, and of `holds` and `github_label_actions` by todo, so
-the todos a computer's worktrees and work branches name, and their records,
-are read without reading the rest of the record
-(`project/instrukt/spec/feature/runner/worktree-reclamation`). It changes no
-table, column or row.
-
-
-Version 41 retires `runner_workers` and `redis_reachability` once their data
-has left the state database (`project/instrukt/spec/domain/runner`, Runner
-background state). Each table is dropped immediately when it holds no rows;
-while either holds active rows, it stays in place until the runner moves those
-rows into `state/runner-workers/` or `state/redis-reachability.db` and drops
-the table. Active failure text, `since` times and last observed reachability
-are therefore preserved across upgrades, and read-only inspection of an older
-database keeps active worker rows visible without modifying the database on
-disk. Every work, runner and conversation row in the remaining tables is kept.
-
-Version 42 adds `review_asks` (Runner tables), the runner's record of each ask
-to a held integration candidate's authoring session. It starts empty.
-
-Version 43 retires `runner_skipped_wake` and `runner_admission` once their rows
-have left the state database (`project/instrukt/spec/domain/runner`, Runner
-background state). Each table is dropped immediately when it holds no row; while
-either holds a row, it stays in place until the runner moves its row into
-`state/runner-skipped-wake.json` or `state/runner-admission.json` and drops both
-tables. Recorded skipped-wake and admission state are therefore preserved across
-upgrades, and read-only inspection of an older database keeps them visible
-without modifying the database on disk. Every work, runner, and conversation row
-in the remaining tables is kept.
-
-Version 44 adds `agent_execution_capacity` (Agent capacity), initially empty.
-Snapshot-derived and manual restrictions remain in their existing tables.
-
-Version 45 ensures the execution-capacity table exists for databases created
-by the prepared frontstage schema, preserving any retained capacity rows, and
-moves company conversations to unconditional explicit frontstage and
-live turn correlation:
-
-- `connected_conversations` drops `reply_mode`, `source_identity`, and
-  `position_json`, and adds `needs_explicit_rollover` (`INTEGER NOT NULL DEFAULT 0`).
-  Existing rows with `reply_mode = 'turn_output'` and either
-  `session IS NOT NULL` or a matching `runtime_bindings` row for the same
-  `semantic_key` are marked `needs_explicit_rollover = 1` for demand-driven
-  one-time explicit-frontstage successor rollover (present-idle rollover or
-  terminal-presence `Absent`/`Archived` succession); unstarted
-  `reply_mode = 'turn_output'` rows with `session IS NULL`, no matching
-  `runtime_bindings` row, and `request IS NOT NULL` clear cached `request`,
-  `opening`, and `opening_conversation` so their first start builds a fresh
-  explicit-frontstage opening brief.
-- `conversation_messages` drops `turn_update`, adds nullable `observed_run_id`,
-  `turn_started_at`, and `terminal_error_queued_at`, and backfills
-  `dispatch_command_id` for existing `state = 'sent'` opening rows whose
-  `dispatch_command_id IS NULL` from `runtime_bindings.start_key` (joined on
-  `semantic_key`, `session`, non-null `start_key`, and
-  `conversation = COALESCE(opening_conversation, conversation)` with
-  `message = opening`).
-- `conversation_answers` adds nullable `source_message` linking explicit reply
-  and terminal error pieces back to their originating `conversation_messages.message`.
-
-
 
 ### Work tables
 
@@ -700,8 +561,7 @@ this computer to a todo's status, hold or attempts
 **History** — retained history is not stored in this database. It lives in the
 history store owned by `project/instrukt/spec/feature/runner/history`, which
 survives source removal and is never reflected to GitHub or stored centrally in
-Redis. History tables an earlier build left here with rows stay only until that
-store has moved them (version 32).
+Redis.
 
 **`events`** — the local event log, oldest first. `seq` is a monotone local
 position, never a transport or occurrence identity. Rows hold the stable event
@@ -911,14 +771,7 @@ status or recorded cause.
 | `return_address` | The return address the client was registered with. |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
-**`company_issuers`** — created by migration 33; no feature reads or writes it. Key: `company`.
-
-| Column | Meaning |
-| --- | --- |
-| `company` | The company home name. |
-| `issuer_id` | A 32-character lowercase hexadecimal identifier, unique. |
-| `public_jwks_json` | A public JWK Set JSON. |
-| `updated_at` | An RFC 3339 UTC timestamp. |
+**`company_issuers`** — dropped by version 46.
 
 **`mcp_generations`** — Key: `(company, person, server)`. Column:
 `generation`, raised by every removal of that person's login or open sign-ins
@@ -1340,8 +1193,7 @@ But a link to an individual database file or sidecar is refused with the directo
 ```gherkin
 Given the computer has a state database from another release
 When the operator inspects status
-Then older state is read with its retained records and no disk changes
-And newer state is reported with the installer command while configuration is still shown
+Then newer state is reported with the installer command while configuration is still shown
 And a write against newer state is refused with the installer command
 ```
 

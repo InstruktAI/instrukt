@@ -119,7 +119,7 @@ fn one_receiver_verifies_multiple_project_protocols_with_isolated_claims() {
     let (computer, redis, receiver) = setup();
     let other = documented::project(&computer.env, "other", &[]);
     documented::sync(&computer.env, &other);
-    other.write("instrukt.yaml", "schema_version: 1\nproject: other\nwebhooks: {erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}\n");
+    other.write("instrukt.yaml", "schema_version: 6\nproject: other\nwebhooks: {erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}\n");
     other.write(".env", &format!("HOOK_KEY={SECRET}\n"));
     for route in [NATIVE, "/hooks/inbound/project/other/erp"] {
         assert_eq!(receiver.signed(route, BODY, SECRET, &[]).0, 202);
