@@ -357,6 +357,18 @@ When T3 creates its database and the developer completes a conversation there
 Then that conversation is in the developer's instrukt history without a search or a tick
 ```
 
+<!-- planned:cold-history-and-thread-purge -->
+### UC-HI5: Search hosted companies' dialogue from the host
+
+```gherkin
+Given a Platform Admin hosts separate company environments with local dialogue history
+When they search the hosted companies' retained dialogue from the host
+Then they receive matches attributed to each company from read-only access to its store
+And a company's unavailable store is reported without preventing other stores from answering
+And the search changes no company's store and needs no shared company search bus
+```
+<!-- /planned:cold-history-and-thread-purge -->
+
 ## Known caveats
 
 - A conversation physically deleted from the runtime before any extraction cannot
