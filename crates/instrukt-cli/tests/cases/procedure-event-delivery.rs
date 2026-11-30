@@ -556,6 +556,25 @@ fn a_large_backlog_is_bounded_and_its_remainder_follows_after_entry() {
     assert_event_ids(&r.runtime.message("s1", 2), 33..40);
     assert!(remainder.len() <= 64 * 1024);
     r.runtime.consume("s1");
+    // Encoded size bounds a log before its entry count does.
+    for i in 0..3 {
+        let event = serde_json::json!({"id":format!("large-{i}"),"type":"example.changed","source":r.computer.computer(),"subject":"todo:demo","home":"project:fork","home_owner":"unresolved","time":"2026-11-05T00:00:00Z","data":{"message":"x".repeat(30*1024)}});
+        redis::cmd("XADD")
+            .arg(EVENT_STREAM)
+            .arg("*")
+            .arg("event")
+            .arg(event.to_string())
+            .query::<String>(&mut r.redis.connection())
+            .unwrap();
+    }
+    r.tick();
+    assert_eq!(r.runtime.message_count("s1"), 4);
+    assert!(r.runtime.message("s1", 3).len() <= 64 * 1024);
+    r.runtime.consume("s1");
+    r.tick();
+    assert_eq!(r.runtime.message_count("s1"), 5);
+    assert!(r.runtime.message("s1", 4).len() <= 64 * 1024);
+    r.runtime.consume("s1");
     append_oversized(&r);
     r.append("after-oversized");
     r.tick();
@@ -709,27 +728,6 @@ fn an_only_at_entry_wake_rechecks_idleness_at_the_handover() {
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
 }
-#[test]
-fn payload_size_bounds_a_batch_before_the_entry_count_limit() {
-    let r = Responsibility::new("");
-    for i in 0..3 {
-        let event = serde_json::json!({"id":format!("large-{i}"),"type":"example.changed","source":r.computer.computer(),"subject":"todo:demo","home":"project:fork","home_owner":"unresolved","time":"2026-11-05T00:00:00Z","data":{"message":"x".repeat(30*1024)}});
-        redis::cmd("XADD")
-            .arg(EVENT_STREAM)
-            .arg("*")
-            .arg("event")
-            .arg(event.to_string())
-            .query::<String>(&mut r.redis.connection())
-            .unwrap();
-    }
-    r.tick();
-    assert_eq!(r.runtime.message_count("s1"), 1);
-    assert!(r.runtime.message("s1", 0).len() <= 64 * 1024);
-    r.tick();
-    assert_eq!(r.runtime.message_count("s1"), 2);
-    assert!(r.runtime.message("s1", 1).len() <= 64 * 1024);
-}
-
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS8
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA10
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED10

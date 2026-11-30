@@ -86,18 +86,7 @@ fn an_app_identity_mismatch_keeps_accepted_work_pending() {
         )
     );
 }
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn an_installation_actor_mismatch_keeps_accepted_work_pending() {
-    insta::assert_snapshot!(
-        "rejected-installation-actor",
-        rejected_credential(
-            "POST",
-            "/graphql",
-            serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
-        )
-    );
-}
+
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
 fn missing_permissions_keep_accepted_work_pending() {
@@ -110,6 +99,20 @@ fn missing_permissions_keep_accepted_work_pending() {
         )
     );
 }
+
+// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
+#[test]
+fn an_installation_actor_mismatch_keeps_accepted_work_pending() {
+    insta::assert_snapshot!(
+        "rejected-installation-actor",
+        rejected_credential(
+            "POST",
+            "/graphql",
+            serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
+        )
+    );
+}
+
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
 fn an_expired_credential_keeps_accepted_work_pending() {
@@ -122,8 +125,6 @@ fn an_expired_credential_keeps_accepted_work_pending() {
         )
     );
 }
-
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_configured_bot_role_commits_in_a_local_repository_without_installation_access() {
