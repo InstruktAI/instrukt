@@ -222,17 +222,26 @@ fn unsupported_platform_refuses_before_download_or_write() {
 #[test]
 fn edge_channel_installs_stays_idempotent_and_replaces_on_refresh() {
     let release = Release::new();
-    let a = "0.1.0+edge.aaaaaaaaaaaa";
-    release.asset("edge", "v0.1.0-edge.aaaaaaaaaaaa", a);
-    let installed = release.stdout(&release.install(&["--channel", "edge"]));
-    assert_eq!(release.installed_version(), format!("instrukt {a}\n"));
-    assert!(!installed.contains("npx"), "{installed}");
+    release.asset(
+        "edge",
+        "v0.1.0-edge.aaaaaaaaaaaa",
+        "0.1.0+edge.aaaaaaaaaaaa",
+    );
+    insta::assert_snapshot!(release.stdout(&release.install(&["--channel", "edge"])), @r#"
+    instrukt 0.1.0+edge.aaaaaaaaaaaa installed at [HOME]/.local/bin/instrukt
+    Add the directory to PATH: export PATH="[HOME]/.local/bin:$PATH"
+    Next: instrukt -h
+    "#);
+    insta::assert_snapshot!(release.installed_version(), @"instrukt 0.1.0+edge.aaaaaaaaaaaa");
     let before = std::fs::metadata(release.installed())
         .unwrap()
         .modified()
         .unwrap();
     let requested = release.requests().lines().count();
-    insta::assert_snapshot!(release.stdout(&release.install(&["--channel", "edge"])));
+    insta::assert_snapshot!(
+        "edge_channel_installs_stays_idempotent_and_replaces_on_refresh",
+        release.stdout(&release.install(&["--channel", "edge"]))
+    );
     assert_eq!(
         before,
         std::fs::metadata(release.installed())
@@ -240,16 +249,9 @@ fn edge_channel_installs_stays_idempotent_and_replaces_on_refresh() {
             .modified()
             .unwrap()
     );
-    let rerun: Vec<String> = release
-        .requests()
-        .lines()
-        .skip(requested)
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(
-        rerun,
-        ["https://github.com/InstruktAI/instrukt/releases/download/edge/SHA256SUMS"]
-    );
+    let requests = release.requests();
+    let rerun: Vec<&str> = requests.lines().skip(requested).collect();
+    insta::assert_snapshot!(rerun.join("\n"), @"https://github.com/InstruktAI/instrukt/releases/download/edge/SHA256SUMS");
     release.asset(
         "edge",
         "v0.1.0-edge.bbbbbbbbbbbb",
@@ -269,10 +271,13 @@ fn default_install_stays_on_stable_while_edge_is_published() {
         "0.2.0+edge.cccccccccccc",
     );
     insta::assert_snapshot!(release.stdout(&release.install(&[])));
-    assert_eq!(release.installed_version(), "instrukt 0.1.0\n");
-    let requests = release.requests();
-    assert!(!requests.is_empty());
-    assert!(!requests.contains("/download/edge/"), "{requests}");
+    insta::assert_snapshot!(release.installed_version(), @"instrukt 0.1.0");
+    // Every request the default install made: none reaches the edge release.
+    insta::assert_snapshot!(release.requests(), @"
+    https://github.com/InstruktAI/instrukt/releases/latest
+    https://github.com/InstruktAI/instrukt/releases/download/v0.1.0/instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+    https://github.com/InstruktAI/instrukt/releases/download/v0.1.0/SHA256SUMS
+    ");
 }
 
 // Smoke/wiring: validated release assets reach gh in draft-then-publish order.
