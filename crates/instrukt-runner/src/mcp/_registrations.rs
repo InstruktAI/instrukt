@@ -12,9 +12,10 @@ use base64::Engine as _;
 use instrukt_core::config::{
     Configuration, LayerKind, McpClient, McpServer, SecretSource, SignInClient, resolve_secret_from,
 };
+use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::machine::{self, sha256_hex};
+use instrukt_core::machine;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;

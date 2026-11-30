@@ -171,7 +171,7 @@ adapter; an actor as JSON text, one of
   do not migrate or take the writer lock.
 - The schema starts from a baseline version, owned by the state database's
   schema declaration: a database not created yet is created at the baseline
-  in one transaction, and a database at the baseline opens unchanged. Version numbers continue from the baseline; each
+  in one transaction. Version numbers continue from the baseline; each
   later version is one migration.
 - A database below the baseline is refused for reading and writing; the
   refusal names the file and its version. A status command reports it as a
@@ -771,8 +771,7 @@ status or recorded cause.
 | `return_address` | The return address the client was registered with. |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
-**`company_issuers`** — retired from this database in version 46, which drops
-the table; no feature read or wrote it.
+**`company_issuers`** — dropped by version 46.
 
 **`mcp_generations`** — Key: `(company, person, server)`. Column:
 `generation`, raised by every removal of that person's login or open sign-ins
