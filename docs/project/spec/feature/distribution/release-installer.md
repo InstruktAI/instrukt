@@ -66,7 +66,7 @@ all three supported targets (`aarch64-apple-darwin`,
 | Asset | Content |
 | --- | --- |
 | per-target `.tar.gz` archive | per supported target, a folder holding the `instrukt` binary and `README.md` (`instrukt-v<version>-<target>.tar.gz` for `stable`; rolling `edge` archives packaged the same way) |
-| `SHA256SUMS` | one line per archive, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
+| `SHA256SUMS` | one line per archive of the release's current build, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
 | `install.sh` | the POSIX release installer from the published commit |
 
 - **`stable` channel (default):** a push of a tag `v<version>` builds and
