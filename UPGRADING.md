@@ -2,7 +2,6 @@
 
 ## 0.1.0
 
-<!-- planned:cold-history-and-thread-purge -->
 ### Cold dialogue and destructive runtime retention
 
 This release separates retained dialogue from temporary runtime detail and
@@ -42,7 +41,9 @@ requires explicit enablement for destructive retention.
    suite. The verified pin is `crates/instrukt-runtime-t3/t3.version`;
    `project/instrukt/spec/feature/runtime/t3-contract` owns the check. The
    installed CLI's version and inspected source do not prove running-server
-   compatibility. An incompatible realization leaves retention unsupported;
+   compatibility. This build qualifies native purge for that release on
+   Darwin arm64 only; elsewhere retention reports itself unsupported. An
+   incompatible realization leaves retention unsupported;
    never bypass it by modifying native SQLite tables. Configure only the
    policy admitted by configuration's typed retention declaration. There is
    one shared window across thread categories.
@@ -66,7 +67,6 @@ active. Native deletion is irreversible through Instrukt; restoring cold text
 does not restore runtime execution. Native provider transcript homes and their
 retention settings remain outside this upgrade, and the backup protocol is
 unchanged.
-<!-- /planned:cold-history-and-thread-purge -->
 
 ### Living workspaces and the plain-git clone cache
 
@@ -113,13 +113,8 @@ Company-assigned sessions remain refused all workspace commands.
 Live runtime operations now run exclusively over the runtime adapter's live
 control/read surface (authenticated `orchestration.getThreadProjection` on T3)
 with zero live operational reads of T3's internal `statev2.sqlite`. Only
-<!-- planned-change:cold-history-and-thread-purge -->
-offline cold history extraction (`instrukt history`) and thread archival
-retention (`thread-retention`) remain on T3's internal database.
-<!-- change:cold-history-and-thread-purge -->
 non-live cold-source and purge observations remain read-only users of T3's
 internal database. Native deletion and cleanup use runtime commands.
-<!-- /planned-change:cold-history-and-thread-purge -->
 
 - **Automatic forward migrations:**
   - `company.yaml` migrates automatically from `schema_version: 6` to `7`,
@@ -903,47 +898,12 @@ order:
    a company home; point an editor there at it by hand. The domain index
    schema now requires `description`, as validation already did.
 
-<!-- planned-change:cold-history-and-thread-purge -->
-### History keeps only what was said
-
-History now retains, of each conversation, its identity, title, parent,
-archive aliases and the runtime's record of it, and its messages with their
-roles, times and text, each message text stored once
-(`project/instrukt/spec/feature/runner/history`). It no longer retains what a
-conversation's tools ran and returned, the files it changed, its reasoning
-traces, its runs or its subagents; that text is no longer found by
-`instrukt history search`, and `instrukt history show` of a runtime
-conversation prints its `thread` and `messages` without the `runs`,
-`subagents` and `turnItems` collections. Conversations an earlier import
-retained keep their document and are found by the same text as before.
-
-The first history operation after upgrading, on each computer, converts
-`state/history.db` in place and then rewrites it to free the space the
-dropped records held, holding the history lock throughout; on a large store
-each step takes a while. While the conversion runs, every history command
-fails once its wait for the lock times out. Once the conversion has
-committed, and provided this computer had already finished moving its earlier
-history out of `state/instrukt.db`, `history show` and the search's own read
-work again while the rewrite continues; `history extract` still times out,
-and `history search` returns what is retained and reports its catch-up as
-failed. If that earlier move had not finished, every history command,
-`history show` and `history search`
-included, keeps waiting for the lock and can time out until the rewrite and
-the move complete. The runner retries its extraction throughout. What the
-store held of tool records, runs and subagents is dropped by the conversion
-and nothing restores it. To keep a copy, take one before installing the new
-build, while the store is still in its earlier shape, with SQLite's online
-backup, which is safe while instrukt uses the store:
-
-    sqlite3 ~/.instrukt/state/history.db ".backup '/path/to/history-before-upgrade.db'"
-<!-- change:cold-history-and-thread-purge -->
 ### History keeps only human dialogue
 
 Follow the Cold dialogue and destructive runtime retention steps above before
 owner maintenance removes positively established automated-only history.
 Search and lookup no longer catch up, migrate or compact stores. Unknown and
 legacy imported human history keeps its identity, dialogue and searchability.
-<!-- /planned-change:cold-history-and-thread-purge -->
 
 ### Worktree reclamation: declared regenerable output
 
