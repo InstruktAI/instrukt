@@ -298,11 +298,12 @@ fn fold(
     Ok(reproduced.then(|| format!("fold of {todo} reproduced from {parent}")))
 }
 
-/// Whether `commit` is exactly the rendering of the agent material of a
-/// company repository, reproduced from `parent`'s tree through
-/// publication's one operation; a parent that is no company repository by
-/// the rule rendering decides by, or whose rendering finds anything, covers
-/// nothing.
+/// Whether `commit` is exactly the rendering of a company repository's
+/// entrypoints, reproduced from `parent`'s tree through publication's one
+/// entrypoint operation and compared over the whole changed tree; a parent
+/// that is no company repository by the rule rendering decides by, or whose
+/// rendering finds anything, covers nothing. Skills and their catalog are CI
+/// publication material: a commit changing them is never reproduced here.
 fn rendering(
     root: &Path,
     commit: &CommitSha,
@@ -962,49 +963,44 @@ mod tests {
     fn the_same_paths_with_the_same_blobs_or_absent_alike_are_the_same_change() {
         let reproduced = [
             written("AGENTS.md", "a1"),
-            written("skills/acme/SKILL.md", "s1"),
-            ("skills/acme/references/old.md".to_owned(), None),
+            written("docs/AGENTS.md", "s1"),
+            ("tools/AGENTS.md".to_owned(), None),
         ];
         let committed = holds(&[
             ("AGENTS.md", Some("a1")),
-            ("skills/acme/SKILL.md", Some("s1")),
-            ("skills/acme/references/old.md", None),
+            ("docs/AGENTS.md", Some("s1")),
+            ("tools/AGENTS.md", None),
         ]);
-        let changed = paths(&[
-            "skills/acme/references/old.md",
-            "AGENTS.md",
-            "skills/acme/SKILL.md",
-        ]);
+        let changed = paths(&["tools/AGENTS.md", "AGENTS.md", "docs/AGENTS.md"]);
         assert!(same_change(&reproduced, &changed, &committed));
     }
 
     #[test]
     fn the_same_paths_with_other_content_are_not_the_same_change() {
-        let reproduced = [
-            written("AGENTS.md", "a1"),
-            written("skills/acme/SKILL.md", "s1"),
-        ];
-        let committed = holds(&[
-            ("AGENTS.md", Some("a2")),
-            ("skills/acme/SKILL.md", Some("s1")),
-        ]);
-        let changed = paths(&["AGENTS.md", "skills/acme/SKILL.md"]);
+        let reproduced = [written("AGENTS.md", "a1"), written("docs/AGENTS.md", "s1")];
+        let committed = holds(&[("AGENTS.md", Some("a2")), ("docs/AGENTS.md", Some("s1"))]);
+        let changed = paths(&["AGENTS.md", "docs/AGENTS.md"]);
         assert!(!same_change(&reproduced, &changed, &committed));
     }
 
     #[test]
     fn a_commit_changing_a_path_the_reproduction_did_not_is_not_the_same_change() {
+        // A skill or catalog beside the entrypoint is no reproduced rendering.
         let reproduced = [written("AGENTS.md", "a1")];
         let committed = holds(&[("AGENTS.md", Some("a1"))]);
-        let changed = paths(&["AGENTS.md", "docs/company.md"]);
+        let changed = paths(&[
+            "AGENTS.md",
+            "skills/acme/SKILL.md",
+            ".claude-plugin/marketplace.json",
+        ]);
         assert!(!same_change(&reproduced, &changed, &committed));
     }
 
     #[test]
     fn a_removal_the_commit_still_holds_is_not_the_same_change() {
-        let reproduced = [("skills/acme/references/old.md".to_owned(), None)];
-        let committed = holds(&[("skills/acme/references/old.md", Some("o1"))]);
-        let changed = paths(&["skills/acme/references/old.md"]);
+        let reproduced = [("tools/AGENTS.md".to_owned(), None)];
+        let committed = holds(&[("tools/AGENTS.md", Some("o1"))]);
+        let changed = paths(&["tools/AGENTS.md"]);
         assert!(!same_change(&reproduced, &changed, &committed));
     }
 

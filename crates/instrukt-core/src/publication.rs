@@ -343,24 +343,37 @@ pub fn write_agent_material(
 }
 
 /// Whether the repository path `path`, relative to the root, is company
-/// knowledge: a Markdown document under `docs/`, the company index
-/// `docs/index.yaml`, or the root `AGENTS.md` rendered from them. What a
-/// knowledge proposal may change with no person.
+/// knowledge in the ordinary source format: a taxonomy Markdown document of
+/// the company's project position (`docs/project/<taxonomy>/…/*.md`), its
+/// index `docs/project/index.yaml`, its optional schema
+/// `docs/project/schema.yaml`, or the root `AGENTS.md` rendered from them.
+/// What a knowledge proposal may change with no person; no generated skill,
+/// catalog, settings or other path is.
 pub fn is_company_knowledge(path: &Path) -> bool {
     use std::path::Component;
-    let mut components = path.components();
-    let normal = |c: Component<'_>| matches!(c, Component::Normal(_));
-    if !path.components().all(normal) {
+    if !path
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+    {
         return false;
     }
-    if path == Path::new(_render::AGENTS_FILE) || path == Path::new("docs/index.yaml") {
+    if path == Path::new(_render::AGENTS_FILE) {
         return true;
     }
-    let under_docs = components
+    let Ok(within) = path.strip_prefix("docs/project") else {
+        return false;
+    };
+    if within == Path::new(crate::docs::INDEX_FILE) || within == Path::new(crate::docs::SCHEMA_FILE)
+    {
+        return true;
+    }
+    let mut parts = within.components();
+    let taxonomy = parts
         .next()
-        .is_some_and(|first| first.as_os_str() == "docs");
-    under_docs
-        && components.next().is_some()
+        .and_then(|first| first.as_os_str().to_str())
+        .and_then(crate::docs::Taxonomy::from_dir);
+    taxonomy.is_some()
+        && parts.next().is_some()
         && path.extension().is_some_and(|extension| extension == "md")
 }
 
@@ -629,22 +642,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn company_knowledge_is_its_markdown_documents_its_index_and_the_root_agents_file() {
+    fn company_knowledge_is_its_project_taxonomy_documents_index_schema_and_root_agents_file() {
         for path in [
-            "docs/a.md",
-            "docs/_compressed/a.md",
-            "docs/index.yaml",
+            "docs/project/concept/company.md",
+            "docs/project/procedure/sales/quote.md",
+            "docs/project/index.yaml",
+            "docs/project/schema.yaml",
             "AGENTS.md",
-            "docs/AGENTS.md",
         ] {
             assert!(is_company_knowledge(Path::new(path)), "{path}");
         }
         for path in [
+            "docs/a.md",
+            "docs/index.yaml",
+            "docs/project/a.md",
+            "docs/project/notes/a.md",
+            "docs/project/concept",
+            "docs/project/concept/a.txt",
+            "docs/_compressed/project/concept/a.md",
+            "docs/domain/company-base/procedure/a.md",
+            "docs/AGENTS.md",
             "instrukt.yaml",
             "skills/k/SKILL.md",
             ".claude-plugin/marketplace.json",
-            "docs/schema.yaml",
-            "docs/../AGENTS.md",
+            "docs/project/../../AGENTS.md",
             "docs",
         ] {
             assert!(!is_company_knowledge(Path::new(path)), "{path}");
