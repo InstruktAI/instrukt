@@ -167,7 +167,7 @@ impl Admitted {
                 .into());
             }
         };
-        let agents = Arc::new(Agents::from_documents(agents_bytes, raw_global.as_ref())?);
+        let agents = Arc::new(Agents::from_documents(agents_bytes)?);
         let records: Vec<PublishedRecord> = PublishedRecord::load_all(home)?;
         let published = !records.is_empty();
         let mut layers = Vec::new();
@@ -917,7 +917,7 @@ mod tests {
     /// A generation with nothing in it but whether a project is published.
     fn generation(published: bool) -> Admitted {
         let home = Home::at_user_home(PathBuf::from("/nonexistent"));
-        let agents = Arc::new(Agents::from_documents(None, None).unwrap());
+        let agents = Arc::new(Agents::from_documents(None).unwrap());
         Admitted {
             global: Configuration::from_layers(&home, None, None).unwrap(),
             global_layer: None,

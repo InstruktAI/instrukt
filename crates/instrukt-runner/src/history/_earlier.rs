@@ -1,7 +1,6 @@
 //! Retained conversations of the earlier shape brought to the current one,
 //! by the rules of `project/instrukt/spec/feature/runner/history` (History
-//! store): the store's own migration and the move out of the state database
-//! both convert through here. A runtime source, named by its identity,
+//! store): the store's own migration converts through here. A runtime source, named by its identity,
 //! selects the runtime rule; for any other source, the shape of the earlier
 //! document selects the mirror rule or the rule for any other document.
 use super::{
@@ -48,7 +47,7 @@ impl From<ConversionError> for rusqlite::Error {
 }
 
 /// The columns of an earlier-shape conversation row, read from
-/// `history_conversations` of the history store or the state database. A
+/// `history_conversations` of the history store. A
 /// runtime conversation's document and searchable text are never loaded:
 /// its records hold everything the current shape keeps of it.
 pub(super) fn earlier_sql() -> String {
@@ -86,11 +85,6 @@ pub(super) struct Earlier {
     pub id: i64,
     pub source: String,
     pub native_id: String,
-    pub computer: String,
-    pub title: String,
-    pub parent: Option<String>,
-    pub aliases: String,
-    pub limitations: String,
     /// The earlier document and searchable text, absent for a runtime
     /// conversation.
     held: Option<(String, String)>,
@@ -105,18 +99,8 @@ impl Earlier {
             id: r.get(0)?,
             source: r.get(1)?,
             native_id: r.get(2)?,
-            computer: r.get(3)?,
-            title: r.get(4)?,
-            parent: r.get(5)?,
-            aliases: r.get(6)?,
-            limitations: r.get(7)?,
             held: document.zip(body),
         })
-    }
-
-    /// The retained bytes the row carries.
-    pub(super) fn bytes(&self) -> usize {
-        self.held.as_ref().map_or(0, |(d, b)| d.len() + b.len())
     }
 }
 
@@ -124,18 +108,6 @@ impl Earlier {
 pub(super) struct Current {
     pub document: Value,
     pub texts: Vec<Text>,
-}
-
-impl Current {
-    /// The retained bytes the current shape keeps.
-    pub(super) fn bytes(&self) -> usize {
-        self.document.to_string().len()
-            + self
-                .texts
-                .iter()
-                .map(|t| t.text.len() + t.place.record_bytes())
-                .sum::<usize>()
-    }
 }
 
 /// Converts `earlier`, reading a runtime conversation's records from

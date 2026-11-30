@@ -1,5 +1,3 @@
--- Empty v33 database produced by the shipped migrations through eef420c.
-BEGIN;
 CREATE TABLE todos (
     id               TEXT PRIMARY KEY NOT NULL,
     project          TEXT NOT NULL,
@@ -77,40 +75,25 @@ CREATE TABLE reflections (
     issue_number      INTEGER,
     remote_revision   INTEGER,
     pending           INTEGER NOT NULL,
-    conflicted        INTEGER NOT NULL,
     failure           TEXT,
     pull_number       INTEGER,
     issue_id          INTEGER,
-    record_comment    INTEGER,
     etag              TEXT,
     pull_outstanding  TEXT,
-    reviews_reflected INTEGER NOT NULL,
     pull_closed       INTEGER NOT NULL,
     board             TEXT,
     board_item        TEXT,
     board_status      TEXT,
     board_failure     TEXT
-);
+, comments_since TEXT, events_page INTEGER, events_last INTEGER, published_head TEXT, publication_outstanding TEXT, refusals TEXT NOT NULL DEFAULT '[]', reviews TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE inbound_commands (
     todo_id    TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
-    comment_id INTEGER NOT NULL, reply TEXT, reply_pending INTEGER NOT NULL DEFAULT 0,
+    comment_id INTEGER NOT NULL, reply TEXT, reply_pending INTEGER NOT NULL DEFAULT 0, commanded_at TEXT,
     PRIMARY KEY (todo_id, comment_id)
 );
 CREATE TABLE provider_deferrals (
     project TEXT PRIMARY KEY NOT NULL,
     until   TEXT NOT NULL
-);
-CREATE TABLE listing_copies (
-    project         TEXT NOT NULL,
-    issue_number    INTEGER NOT NULL,
-    slug            TEXT NOT NULL,
-    kind            TEXT NOT NULL,
-    status          TEXT NOT NULL,
-    remote_revision INTEGER NOT NULL,
-    claim_machine   TEXT,
-    record          TEXT NOT NULL,
-    copied_at       TEXT NOT NULL,
-    PRIMARY KEY (project, issue_number)
 );
 CREATE TABLE events (
     seq             INTEGER PRIMARY KEY NOT NULL,
@@ -127,10 +110,6 @@ CREATE TABLE events (
 );
 CREATE INDEX events_pending_publications ON events (publication_scope, seq)
 WHERE publication_state = 'pending';
-CREATE TABLE redis_reachability (
-    source TEXT PRIMARY KEY NOT NULL,
-    reachable INTEGER NOT NULL
-);
 CREATE TABLE event_coordinates (
     source   TEXT NOT NULL,
     stream   TEXT NOT NULL,
@@ -340,9 +319,7 @@ CREATE TABLE connected_conversations (
     opening         TEXT,
     request         TEXT,
     session         TEXT,
-    source_identity TEXT,
-    position_json   TEXT,
-    failure         TEXT, display_title TEXT,
+    failure         TEXT, display_title TEXT, role TEXT NOT NULL DEFAULT 'company-agent', session_scope TEXT NOT NULL DEFAULT 'conversation', opening_conversation TEXT, needs_explicit_rollover INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (company, connector, conversation)
 );
 CREATE TABLE conversation_relay (
@@ -357,21 +334,6 @@ CREATE TABLE connector_states (
     failure    TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (company, connector)
-);
-CREATE TABLE runner_workers (
-    worker  TEXT PRIMARY KEY,
-    failure TEXT NOT NULL,
-    since   TEXT NOT NULL
-);
-CREATE TABLE runner_skipped_wake (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    at    TEXT NOT NULL,
-    cause TEXT NOT NULL
-);
-CREATE TABLE runner_admission (
-    id      INTEGER PRIMARY KEY CHECK (id = 1),
-    at      TEXT NOT NULL,
-    outcome TEXT NOT NULL CHECK (outcome IN ('replaced', 'kept'))
 );
 CREATE TABLE "consumer_sources" (
     consumer TEXT NOT NULL,
@@ -401,10 +363,9 @@ CREATE TABLE "conversation_messages" (
     failure      TEXT,
     admitted_at  TEXT,
     unavailable_since TEXT,
-    turn_update  TEXT,
     turn_ended_at TEXT,
     admission_position INTEGER,
-    superseded_at TEXT, retry_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, context_delivery_ids TEXT, send_unknown_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0,
+    superseded_at TEXT, retry_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, context_delivery_ids TEXT, send_unknown_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, conversation_display TEXT, thread TEXT, observed_run_id TEXT, turn_started_at TEXT, terminal_error_queued_at TEXT,
     PRIMARY KEY (company, connector, conversation, message)
 );
 CREATE UNIQUE INDEX conversation_admission_order
@@ -438,17 +399,11 @@ CREATE TABLE conversation_missed_identities (
 );
 CREATE INDEX conversation_missed_identities_by_time
     ON conversation_missed_identities(written_us);
-CREATE TABLE "conversation_refusals" (
-    company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL,
-    sender TEXT NOT NULL, reason TEXT NOT NULL CHECK(reason IN ('not_own','unavailable')),
-    received_at TEXT NOT NULL, replied_at TEXT, failure TEXT, attempted_at TEXT,
-    PRIMARY KEY(company,connector,conversation,sender,reason)
-);
 CREATE TABLE "conversation_answers" (
         company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL,
         turn TEXT NOT NULL, piece INTEGER NOT NULL, text TEXT NOT NULL,
         posted_at TEXT, failure TEXT, attempted_at TEXT, admission_position INTEGER,
-        provider_post_id TEXT,
+        provider_post_id TEXT, source_message TEXT,
         PRIMARY KEY(company,connector,conversation,turn,piece)
     );
 CREATE TABLE runtime_generations (
@@ -538,5 +493,55 @@ CREATE TABLE mcp_sign_in_waiters (
             waiting_until  TEXT NOT NULL,
             PRIMARY KEY (state_digest, waiter)
         );
-PRAGMA user_version=33;
-COMMIT;
+CREATE TABLE "conversation_refusals" (
+            company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL,
+            sender TEXT NOT NULL, reason TEXT NOT NULL CHECK(reason IN ('not_own','not_admin','unavailable')),
+            received_at TEXT NOT NULL, replied_at TEXT, failure TEXT, attempted_at TEXT,
+            PRIMARY KEY(company,connector,conversation,sender,reason)
+        );
+CREATE TABLE withdrawal_intents (
+    todo_id     TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
+    branch      TEXT,
+    branch_head TEXT,
+    worktrees   TEXT NOT NULL,
+    workspace_path TEXT NOT NULL,
+    workspace   TEXT NOT NULL CHECK (workspace IN ('absent', 'present', 'released')),
+    branch_state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (branch_state IN ('pending', 'partial_marker', 'deleted')),
+    started_at  TEXT NOT NULL
+);
+CREATE INDEX session_bindings_worktree ON session_bindings (worktree);
+CREATE INDEX session_bindings_branch ON session_bindings (branch);
+CREATE INDEX todos_branch ON todos (branch);
+CREATE INDEX holds_todo ON holds (todo_id);
+CREATE INDEX github_label_actions_todo ON github_label_actions (todo_id);
+CREATE TABLE input_waits (
+    project TEXT NOT NULL,
+    todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+    session TEXT NOT NULL,
+    wait    INTEGER NOT NULL,
+    waiting INTEGER NOT NULL,
+    PRIMARY KEY (project, todo_id, session)
+);
+CREATE TABLE attention_episodes (
+    project   TEXT PRIMARY KEY,
+    opened_by TEXT NOT NULL
+);
+CREATE TABLE review_asks (
+    project    TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    session    TEXT NOT NULL,
+    candidate  TEXT NOT NULL,
+    attempt    INTEGER NOT NULL,
+    input_id   TEXT NOT NULL,
+    state      TEXT NOT NULL CHECK (state IN ('queued','asked','undelivered')),
+    cause      TEXT,
+    queued_at  TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    PRIMARY KEY (project, commit_sha, session)
+);
+CREATE TABLE agent_execution_capacity (
+ runtime TEXT NOT NULL, instance TEXT NOT NULL, model TEXT NOT NULL,
+ run_id TEXT NOT NULL, event_at TEXT NOT NULL, status_until TEXT, reason TEXT,
+ PRIMARY KEY(runtime,instance,model)
+);

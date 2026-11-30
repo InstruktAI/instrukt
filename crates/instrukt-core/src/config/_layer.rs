@@ -190,14 +190,28 @@ enum Version {
     Current,
     Older(u64),
     Newer(u64),
+    /// Below the baseline this instrukt brings forward.
+    Unsupported(u64),
     Unknown,
+}
+
+/// The refusal of a document at `path` of `kind` at schema version `found`,
+/// below the baseline this instrukt brings forward.
+fn unsupported(path: PathBuf, found: u64, kind: LayerKind) -> ConfigError {
+    ConfigError::UnsupportedSchema {
+        path,
+        found,
+        baseline: kind.baseline_schema_version(),
+    }
 }
 
 fn version(value: &Value, kind: LayerKind) -> Version {
     let current = kind.current_schema_version();
+    let baseline = kind.baseline_schema_version();
     match value.get("schema_version").and_then(Value::as_u64) {
         Some(v) if v == current => Version::Current,
-        Some(v) if (1..current).contains(&v) => Version::Older(v),
+        Some(v) if (1..baseline).contains(&v) => Version::Unsupported(v),
+        Some(v) if (baseline..current).contains(&v) => Version::Older(v),
         Some(v) if v > current => Version::Newer(v),
         _ => Version::Unknown,
     }
@@ -215,6 +229,7 @@ pub(crate) fn require_usable(layer: &Layer, path: &Path, value: &Value) -> Resul
             found,
             current,
         }),
+        Version::Unsupported(found) => Err(unsupported(path.to_path_buf(), found, layer.kind())),
         Version::Older(found) => Err(ConfigError::OlderSchema {
             path: path.to_path_buf(),
             found,
@@ -325,6 +340,7 @@ pub fn unloadable_machine_layer(home: &Home) -> Option<ConfigError> {
             found,
             current: LayerKind::Global.current_schema_version(),
         }),
+        Version::Unsupported(found) => Some(unsupported(path, found, LayerKind::Global)),
         Version::Unknown => Some(ConfigError::UnknownSchema { path }),
         Version::Current | Version::Older(_) => None,
     }
@@ -367,7 +383,6 @@ pub(crate) fn inspected(
     mut value: Value,
 ) -> Result<Value, ConfigError> {
     if let Version::Older(from) = version(&value, layer.kind()) {
-        super::_migrate::selection(layer, &mut value)?;
         value = super::_migrate::upcycle(value, from, layer.kind());
     }
     require_usable(layer, path, &value)?;
@@ -474,7 +489,6 @@ pub fn patch(
     if matches!(layer, Layer::Global | Layer::Company(_))
         && let Version::Older(from) = version(&doc.value, layer.kind())
     {
-        super::_migrate::carry_over(home, layer, &mut doc.value, None)?;
         doc.value = super::_migrate::upcycle(doc.value, from, layer.kind());
         write(&path, &doc.bytes, &doc.value)?;
         doc = read(&path)?.ok_or_else(|| ConfigError::NoLayer {
@@ -658,6 +672,7 @@ pub fn bring_current(home: &Home, layer: &Layer) -> Result<(), ConfigError> {
             found,
             current: layer.kind().current_schema_version(),
         }),
+        Version::Unsupported(found) => Err(unsupported(path, found, layer.kind())),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
     }
 }
@@ -677,34 +692,12 @@ pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u
             found,
             current: LayerKind::Project.current_schema_version(),
         }),
+        Version::Unsupported(found) => Err(unsupported(path, found, LayerKind::Project)),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
         Version::Older(from) => {
             let value = super::_migrate::upcycle(value, from, LayerKind::Project);
             render(&path, bytes, &value).map(Some)
         }
-    }
-}
-
-/// Acquires `layer`'s write lock when the stored document is of an older
-/// schema version; returns `None` when absent or already current, and refuses
-/// a newer or unknown schema before taking any lock.
-pub(super) fn lock_if_older(home: &Home, layer: &Layer) -> Result<Option<LockGuard>, ConfigError> {
-    let Some((path, doc)) = read_layer(home, layer)? else {
-        return Ok(None);
-    };
-    let current = layer.kind().current_schema_version();
-    match version(&doc.value, layer.kind()) {
-        Version::Current => Ok(None),
-        Version::Older(_) => Ok(Some(LockGuard::acquire(
-            &lock_path(home, &layer.path(home)),
-            WRITE_LOCK_TIMEOUT,
-        )?)),
-        Version::Newer(found) => Err(ConfigError::NewerSchema {
-            path,
-            found,
-            current,
-        }),
-        Version::Unknown => Err(ConfigError::UnknownSchema { path }),
     }
 }
 
@@ -716,16 +709,14 @@ pub(super) fn lock_if_older(home: &Home, layer: &Layer) -> Result<Option<LockGua
 pub fn migrate(home: &Home, layer: &Layer) -> Result<MigrationOutcome, ConfigError> {
     _company_document::converted(home, layer)?;
     let lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
-    migrate_holding(home, layer, &lock, None)
+    migrate_holding(home, layer, &lock)
 }
 
-/// Migrates `layer` while its write lock is already held, forwarding
-/// `agents_held` so legacy selection carry-over never re-acquires `agents.lock`.
-pub(super) fn migrate_holding(
+/// Migrates `layer` while its write lock is already held.
+fn migrate_holding(
     home: &Home,
     layer: &Layer,
     _layer_lock: &LockGuard,
-    agents_held: Option<&LockGuard>,
 ) -> Result<MigrationOutcome, ConfigError> {
     let started = Instant::now();
     let Some((path, doc)) = read_layer(home, layer)? else {
@@ -739,11 +730,10 @@ pub(super) fn migrate_holding(
             found,
             current,
         }),
+        Version::Unsupported(found) => Err(unsupported(path, found, layer.kind())),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
         Version::Older(from) => {
-            let mut migrated = doc.value;
-            super::_migrate::carry_over(home, layer, &mut migrated, agents_held)?;
-            let migrated = super::_migrate::upcycle(migrated, from, layer.kind());
+            let migrated = super::_migrate::upcycle(doc.value, from, layer.kind());
             let revision = write(&path, &doc.bytes, &migrated)?;
             tracing::debug!(
                 event = "config_migrated",
@@ -937,25 +927,13 @@ mod tests {
     }
 
     #[test]
-    fn an_older_committed_project_layer_converts_with_its_modeline_and_a_current_one_does_not() {
+    fn a_current_committed_project_layer_needs_no_conversion() {
         let root = Path::new("repo");
-        let modeline = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json";
-        let older = format!("{modeline}\nschema_version: 2\nproject: p\nactions: {{test: t}}\n");
-        let converted = converted_project_layer(root, older.as_bytes())
-            .unwrap()
-            .unwrap();
+        let current = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: p\n");
         assert_eq!(
-            crate::modeline::leading(&converted),
-            crate::modeline::leading(older.as_bytes()),
-            "the modeline is kept"
+            converted_project_layer(root, current.as_bytes()).unwrap(),
+            None
         );
-        let value = yaml(&String::from_utf8(converted.clone()).unwrap());
-        assert_eq!(
-            value["schema_version"].as_u64(),
-            Some(PROJECT_SCHEMA_VERSION)
-        );
-        assert!(value.get("actions").is_none());
-        assert_eq!(converted_project_layer(root, &converted).unwrap(), None);
         let newer = format!("schema_version: {}\n", PROJECT_SCHEMA_VERSION + 1);
         assert!(matches!(
             converted_project_layer(root, newer.as_bytes()),

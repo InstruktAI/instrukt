@@ -28,10 +28,6 @@ pub const COMPANY_SCHEMA_VERSION: u64 = 7;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 
-/// The key below `modules` that switched conversations on in schema
-/// versions before 6; conversion removes it.
-pub(super) const CONVERSATIONS: &str = "conversations";
-
 /// The `blueprint.engine` values that name a shipped adapter: the only
 /// values a project layer may give it. Any other value is a command, which
 /// only the global layer may configure — a cloned repository does not
@@ -61,6 +57,16 @@ impl LayerKind {
     pub fn current_schema_version(self) -> u64 {
         match self {
             LayerKind::Global => GLOBAL_SCHEMA_VERSION,
+            LayerKind::Project => PROJECT_SCHEMA_VERSION,
+            LayerKind::Company => COMPANY_SCHEMA_VERSION,
+        }
+    }
+
+    /// The oldest schema version of this kind of document this instrukt
+    /// brings forward; an older one is refused.
+    pub fn baseline_schema_version(self) -> u64 {
+        match self {
+            LayerKind::Global => 8,
             LayerKind::Project => PROJECT_SCHEMA_VERSION,
             LayerKind::Company => COMPANY_SCHEMA_VERSION,
         }

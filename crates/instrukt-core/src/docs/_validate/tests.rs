@@ -351,12 +351,12 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
     std::fs::create_dir_all(home.path().join(".instrukt")).unwrap();
     std::fs::write(
         home.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 1\nmodules:\n  todos: false\n",
+        "schema_version: 9\nmodules:\n  todos: false\n",
     )
     .unwrap();
     std::fs::write(
         repo.path().join(CONFIG_FILE_NAME),
-        format!("schema_version: 1\nproject: demo\nrequires: [todos]\n{project_modules}"),
+        format!("schema_version: 6\nproject: demo\nrequires: [todos]\n{project_modules}"),
     )
     .unwrap();
     let home = Home::at_user_home(home.path().to_path_buf());

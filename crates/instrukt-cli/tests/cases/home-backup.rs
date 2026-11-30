@@ -267,7 +267,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     std::fs::create_dir_all(company.join(".git")).unwrap();
     std::fs::write(
         company.join("instrukt.yaml"),
-        "schema_version: 5\ncompany: acme\n",
+        "schema_version: 7\ncompany: acme\n",
     )
     .unwrap();
     std::fs::write(company.join("secrets.env"), "COMPANY_KEY=secret\n").unwrap();

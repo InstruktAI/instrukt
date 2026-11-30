@@ -231,7 +231,7 @@ impl Agents {
     /// `text` parsed, checked for schema version and coordinator-role conflict,
     /// with retired grants stripped and merged over the shipped defaults.
     pub(super) fn effective_document(text: &str) -> Result<Value, ConfigError> {
-        let mut value: Value = serde_yaml_ng::from_str(text).map_err(|e| invalid(e.to_string()))?;
+        let value: Value = serde_yaml_ng::from_str(text).map_err(|e| invalid(e.to_string()))?;
         match value.get("schema_version") {
             None => {
                 return Err(ConfigError::UnknownSchema {
@@ -246,6 +246,15 @@ impl Agents {
                         path: "agents.yaml".into(),
                         found,
                         current: VERSION,
+                    });
+                }
+                if let Some(found) = found.as_u64()
+                    && found < VERSION
+                {
+                    return Err(ConfigError::UnsupportedSchema {
+                        path: "agents.yaml".into(),
+                        found,
+                        baseline: VERSION,
                     });
                 }
             }
@@ -265,7 +274,6 @@ impl Agents {
                 current: SDLC_COORDINATOR_ROLE,
             });
         }
-        super::_agents_migrate::retire_session_recover(&mut value);
         effective(value)
     }
 
@@ -346,13 +354,12 @@ impl Agents {
         }
         if home.is_inspection() {
             let existing = read_existing(&home.agents_file())?;
-            let global = super::_layer::read(&home.global_config())?.map(|doc| doc.value);
-            return Self::from_documents(existing, global.as_ref());
+            return Self::from_documents(existing);
         }
         super::_layer::migrate_if_needed(home, &super::Layer::Global)?;
         Self::converge_file(home)?;
         let existing = read_existing(&home.agents_file())?;
-        Self::from_documents(existing, None)
+        Self::from_documents(existing)
     }
 
     /// Read `agents.yaml` merged over the shipped defaults without consulting
@@ -360,46 +367,24 @@ impl Agents {
     /// runner's admitted generation while `instrukt.yaml` is temporarily broken).
     pub fn load_agents_only(home: &Home) -> Result<Self, ConfigError> {
         let existing = read_existing(&home.agents_file())?;
-        Self::from_documents(existing, None)
+        Self::from_documents(existing)
     }
 
     /// The selection document text from `agents.yaml`'s bytes (`None` when
-    /// there is no file) and the global layer as read (`None` when there is
-    /// none), without reading or writing anything: an older `agents.yaml`
-    /// converted in memory, an older global layer's selection carried over
-    /// through `_migrate::carry_into`, and the shipped defaults when neither
-    /// states any.
-    pub(super) fn selection_text(
-        agents: Option<Vec<u8>>,
-        global: Option<&Value>,
-    ) -> Result<String, ConfigError> {
-        let existing = match agents {
-            Some(bytes) => Some(
-                super::_agents_migrate::current(&bytes)?.map_or(bytes, |converted| converted.bytes),
-            ),
-            None => None,
-        };
-        let bytes = match super::_migrate::carried_selection(global)? {
-            Some(carried) => Some(super::_migrate::carry_into(existing, &carried)?),
-            None => existing,
-        };
-        match bytes {
+    /// there is no file), without reading or writing anything: the shipped
+    /// defaults when there is no file.
+    pub(super) fn selection_text(agents: Option<Vec<u8>>) -> Result<String, ConfigError> {
+        match agents {
             Some(bytes) => String::from_utf8(bytes).map_err(|_| invalid("expected UTF-8")),
             None => Ok(SHIPPED_AGENTS.to_owned()),
         }
     }
 
     /// The effective selection from `agents.yaml`'s bytes (`None` when there
-    /// is no file) and the global layer as read (`None` when there is none),
-    /// without reading or writing anything: an older `agents.yaml` converted
-    /// in memory, the selection of an older global layer carried over, each
-    /// merged over the shipped defaults, and the shipped defaults alone when
-    /// neither states any.
-    pub(crate) fn from_documents(
-        agents: Option<Vec<u8>>,
-        global: Option<&Value>,
-    ) -> Result<Self, ConfigError> {
-        Self::parse(&Self::selection_text(agents, global)?)
+    /// is no file), without reading or writing anything: the file merged over
+    /// the shipped defaults, or the shipped defaults alone when there is none.
+    pub(crate) fn from_documents(agents: Option<Vec<u8>>) -> Result<Self, ConfigError> {
+        Self::parse(&Self::selection_text(agents)?)
     }
 
     pub fn undeclared_roles<'a>(&'a self, installed: &[&str]) -> Vec<&'a str> {
