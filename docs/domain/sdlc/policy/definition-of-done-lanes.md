@@ -36,10 +36,10 @@ approved intent enlarges the horizon and is invalid
 not reallocate ownership); a genuine intent gap is reported as an investigation
 lead, never encoded as a blocking demand.
 
-Investigator assignment, grouping and dispatch follow
-`sdlc/procedure/lifecycle/review`. Each lane retains its own applicability,
-proof obligations and reported findings or clean-pass evidence when it shares
-an investigator.
+Who answers a lane — the reviewer itself or an investigator it assigns —
+follows `sdlc/procedure/lifecycle/review`. Each lane retains its own
+applicability, proof obligations and reported findings or clean-pass evidence
+whoever answers it.
 
 A project-scope testing ruling (for example a test moratorium) supersedes the
 tests lane and every per-criterion named-test demand in Scope verification for
@@ -944,7 +944,13 @@ wrong about it, not a general softening of root-cause rigor.
 
 ## Rationale
 
-Separate investigators protect focused attention. Related questions can share
+A lane is a question a review answers; an investigator is one way of answering
+it. Separate investigators protect focused attention where a change is larger
+than one reviewer can hold whole. On a change the reviewer holds whole they add
+no attention a single careful read lacks, and each repeats the same source
+reading. Sizing a review by what the change is and what a wrong version would
+cost keeps its cost with its risk; sizing it by how many lanes the change
+touches turns every small change into a full dispatch. Related questions can share
 an investigation without repeating its source discovery: error handling and
 logging overlap in failure propagation and diagnostic evidence, while logging
 also covers ordinary operations. Grouping gives up a separate investigator for
