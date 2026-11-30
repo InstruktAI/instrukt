@@ -2217,7 +2217,6 @@ dependencies = [
  "notify",
  "oauth2",
  "octocrab",
- "pem",
  "proptest",
  "redis",
  "reqwest",

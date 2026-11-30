@@ -190,36 +190,11 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         port = ingress.port,
         "signed webhook receiver ready on loopback"
     );
-    // Rebuild derived public per-company OIDC issuer documents in cluster Redis
-    // from authoritative `company_issuers` + current `ingress.url` without rotating keys.
-    let mut last_ingress_url = ingress.url.clone();
-    if last_ingress_url.is_some()
-        && let Err(error) = crate::mcp::republish_company_issuers(&inspection, None)
-    {
-        tracing::warn!(
-            event = "issuer_republish_failed",
-            error = %error,
-            "could not republish public company issuer metadata at receiver startup"
-        );
-    }
     loop {
         // A valid placement change withdraws this receiver even when no requests arrive.
         match Configuration::load_global(&inspection).and_then(|config| config.ingress()) {
             Ok(current) if current.computer != computer => return Err(WebhookError::Placement),
-            Ok(current) => {
-                if current.url != last_ingress_url {
-                    last_ingress_url = current.url;
-                    if last_ingress_url.is_some()
-                        && let Err(error) = crate::mcp::republish_company_issuers(&inspection, None)
-                    {
-                        tracing::warn!(
-                            event = "issuer_republish_failed",
-                            error = %error,
-                            "could not republish public company issuer metadata after ingress.url change"
-                        );
-                    }
-                }
-            }
+            Ok(_) => {}
             Err(error) => tracing::warn!(event = "webhook_configuration_invalid", error = %error),
         }
         let Some(mut request) = server
@@ -495,14 +470,6 @@ impl HttpReply {
         }
     }
 
-    fn json(status: u16, body: String) -> Self {
-        Self {
-            status,
-            body,
-            headers: vec![("Content-Type", "application/json")],
-        }
-    }
-
     fn sign_in_page() -> Self {
         Self {
             status: 200,
@@ -549,9 +516,6 @@ fn receive_http(
             reply.headers.push(("Referrer-Policy", "no-referrer"));
         }
         return reply;
-    }
-    if url.starts_with("/hooks/inbound/issuers/") {
-        return receive_issuer(home, request);
     }
     let (status, body) = receive(home, env, computer, request, now);
     HttpReply::plain(status, body)
@@ -678,57 +642,6 @@ fn valid_percent_encoding(query: &str) -> bool {
         }
     }
     true
-}
-
-/// Handle read-only built-in per-company OIDC issuer endpoints:
-/// - `GET /hooks/inbound/issuers/<issuer_id>/.well-known/openid-configuration`
-/// - `GET /hooks/inbound/issuers/<issuer_id>/jwks.json`
-fn receive_issuer(home: &Home, request: &Request) -> HttpReply {
-    if request.method() != &Method::Get {
-        return HttpReply::plain(405, "GET required\n".into());
-    }
-    let path = request.url();
-    if path.contains('?') {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    }
-    let Some(rest) = path.strip_prefix("/hooks/inbound/issuers/") else {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    };
-    let Some((issuer_id, suffix)) = rest.split_once('/') else {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    };
-    if !is_hex_128(issuer_id) {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    }
-    let is_discovery = match suffix {
-        ".well-known/openid-configuration" => true,
-        "jwks.json" => false,
-        _ => return HttpReply::plain(404, "endpoint absent\n".into()),
-    };
-
-    let inspection = home.for_inspection();
-    let global = match Configuration::load_global(&inspection) {
-        Ok(config) => config,
-        Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
-    };
-    let transport = match ScopedTransport::cluster_with(
-        &global,
-        &RunnerState::new(&inspection),
-        crate::transport::Reachability::Unrecorded,
-    ) {
-        Ok(transport) => transport,
-        Err(_) => return HttpReply::plain(502, "cluster Redis unavailable\n".into()),
-    };
-    let doc = if is_discovery {
-        crate::mcp::read_issuer_discovery(&transport, issuer_id)
-    } else {
-        crate::mcp::read_issuer_jwks(&transport, issuer_id)
-    };
-    match doc {
-        Ok(Some(json_body)) => HttpReply::json(200, json_body),
-        Ok(None) => HttpReply::plain(404, "issuer not found\n".into()),
-        Err(_) => HttpReply::plain(502, "cluster Redis unavailable\n".into()),
-    }
 }
 
 fn receive(

@@ -356,7 +356,6 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Members => super::super::_company::members_schema(),
         Shape::Mcp => super::super::_mcp::mcp_json_schema(layer),
         Shape::McpClients => super::super::_mcp::mcp_clients_json_schema(),
-        Shape::Issuer => super::super::_mcp::issuer_json_schema(),
         Shape::IngressUrl => json!({ "type": "string", "format": "uri" }),
         Shape::Connectors => super::super::_company::connectors_schema(),
         Shape::MachineId => json!({"type": "string", "pattern": "^[0-9a-f]{16,64}$"}),
