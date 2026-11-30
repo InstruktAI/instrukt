@@ -87,6 +87,17 @@ pub enum HistoryError {
 }
 
 impl HistoryError {
+    /// Another maintainer holds the store's writer lock: work is under way,
+    /// which is neither this maintainer's failure nor its result.
+    pub(crate) fn contended(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(instrukt_core::state_db::StoreError::Lock(
+                instrukt_core::fsx::FsError::LockTimeout { .. }
+            ))
+        )
+    }
+
     /// What a caller is told, here and across the fleet boundary: no path,
     /// version or internal detail; a refusal names its recovery.
     pub fn public_message(&self) -> Cow<'static, str> {
