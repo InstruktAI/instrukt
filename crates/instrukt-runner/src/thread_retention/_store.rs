@@ -1,8 +1,9 @@
 //! Fixed-command effect intents, separate from history, requests and work.
 use super::{_eligibility::Release, Outcome, Report};
-use crate::runtime::purge::PurgeCommand;
+use crate::runtime::purge::{PurgeCommand, PurgeCommandId};
 use instrukt_core::{
     home::Home,
+    ids::SessionRef,
     state_db::{
         Migration, Store, StoreDb, StoreLock,
         rusqlite::{OptionalExtension, params},
@@ -124,7 +125,7 @@ impl Journal {
             tx.execute("INSERT INTO last_pass VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET report=excluded.report",[serde_json::to_string(report)?])?;
             for entry in &report.outcomes {
                 if entry.outcome.terminal() && let Some(command)=&entry.command {
-                    tx.execute("UPDATE intents SET delivered=1 WHERE command_id=?1",[command])?;
+                    tx.execute("UPDATE intents SET delivered=1 WHERE command_id=?1",[command.as_str()])?;
                 }
             }
             Ok(())
@@ -134,8 +135,8 @@ impl Journal {
 
 #[derive(Debug, Serialize)]
 pub struct Pending {
-    pub command: String,
-    pub root: String,
+    pub command: PurgeCommandId,
+    pub root: SessionRef,
     pub outcome: Outcome,
 }
 
@@ -185,8 +186,9 @@ pub(super) fn read(home: &Home) -> Result<Retained, super::RetentionError> {
             let (command, root, state) = row?;
             let phase: Phase = serde_json::from_str(&state)?;
             Ok(Pending {
-                command,
-                root,
+                command: PurgeCommandId::parse(command)
+                    .map_err(|_| super::RetentionError::StorageShape)?,
+                root: SessionRef::parse(&root).map_err(|_| super::RetentionError::StorageShape)?,
                 outcome: super::outcome_of_phase(phase),
             })
         })
