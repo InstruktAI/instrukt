@@ -31,6 +31,7 @@ rmcp.workspace = true
 tokio.workspace = true
 tungstenite.workspace = true
 url.workspace = true
+percent-encoding.workspace = true
 hmac.workspace = true
 hex.workspace = true
 form_urlencoded.workspace = true
