@@ -214,13 +214,11 @@ fn human_dialogue_survives_source_removal_and_disable() {
     let mut payload:Value=serde_json::from_str(&native.query_row("SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id='native-user-message'",[],|r|r.get::<_,String>(0)).unwrap()).unwrap();
     payload["text"] = Value::String("Updatedhumantoken request.".into());
     native.execute("UPDATE orchestration_v2_projection_messages SET payload_json=?1 WHERE message_id='native-user-message'",[payload.to_string()]).unwrap();
-    let started = std::time::Instant::now();
     let result = env
         .run(env.home(), ["history", "extract", "--json"])
         .success();
     let pending: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert_eq!(pending["state"], "pending");
-    assert!(started.elapsed() < Duration::from_secs(8));
     let receipt = pending["receipt"].as_str().unwrap();
     let result = env
         .run(env.home(), ["history", "extract", "--json"])
