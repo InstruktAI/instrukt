@@ -793,6 +793,7 @@ pub(crate) fn purge_dialogue(
     let mut imported = false;
     for (projection, row) in &read.finished {
         match projection {
+            // T3 writes `historyOrigin` only on imports; a native thread omits it.
             Projection::Threads => imported = row.payload["historyOrigin"] == "v1_import",
             Projection::Messages => {
                 let observed = provenance(&row.payload)?;
