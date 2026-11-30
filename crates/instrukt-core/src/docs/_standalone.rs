@@ -7,11 +7,11 @@ use super::_finding::{Finding, FindingCode};
 use super::_refs::{self, Slot, SlotSection};
 use super::_render::{resolve_values, splice, strip_required_reads};
 use super::{
-    Corpus, DocsError, Lens, Listing, Position, PositionIndex, PositionSchema, RefTarget,
-    SourceFile, Values, View,
+    Corpus, DocsError, DomainIndex, Lens, Listing, Position, PositionIndex, PositionSchema,
+    RefTarget, SourceFile, Values, View,
 };
 use crate::config::SkillValues;
-use crate::ids::{ProjectSlug, SnippetId};
+use crate::ids::{DomainName, ProjectSlug, SnippetId};
 
 /// An explicit ordinary source layer, with its owning index and schema.
 #[derive(Debug, Clone)]
@@ -33,38 +33,10 @@ impl StandalonePosition {
         schema: Option<&str>,
         sources: Vec<SourceFile>,
     ) -> Result<Self, Vec<Finding>> {
-        let path = PathBuf::from(position.dir()).join(super::INDEX_FILE);
-        let Some(index) = index else {
-            return Err(vec![Finding::new(
-                path,
-                FindingCode::SkillSource,
-                Some("required position index is missing".into()),
-            )]);
-        };
-        let index_text = index.to_owned();
-        let index = PositionIndex::parse(&position, index).map_err(|err| {
-            // The index owner explains an undecodable index in detail; its
-            // findings are the same ones ordinary validation reports.
-            let corpus = Corpus::from_sources(project.cloned(), None, sources.iter().cloned());
-            match super::position_index_findings(&corpus, &position, index, &BTreeMap::new()) {
-                Ok(found) if !found.is_empty() => found,
-                _ => vec![Finding::new(
-                    &path,
-                    FindingCode::IndexInvalid,
-                    Some(err.to_string()),
-                )],
-            }
+        let (index, index_text) = decode_index(&position, project, index, &sources, |text| {
+            PositionIndex::parse(&position, text)
         })?;
-        let schema = schema
-            .map(PositionSchema::parse)
-            .transpose()
-            .map_err(|err| {
-                vec![Finding::new(
-                    PathBuf::from(position.dir()).join(super::SCHEMA_FILE),
-                    FindingCode::SchemaInvalid,
-                    Some(err.to_string()),
-                )]
-            })?;
+        let schema = decode_schema(&position, schema)?;
         Ok(Self {
             position,
             index,
@@ -75,10 +47,105 @@ impl StandalonePosition {
     }
 }
 
+/// A position's index decoded by `typed`, with its text; or the index owner's
+/// findings when it is missing or does not decode. The owner explains an
+/// undecodable index in detail, with the same findings ordinary validation
+/// reports.
+fn decode_index<I>(
+    position: &Position,
+    project: Option<&ProjectSlug>,
+    index: Option<&str>,
+    sources: &[SourceFile],
+    typed: impl FnOnce(&str) -> Result<I, serde_yaml_ng::Error>,
+) -> Result<(I, String), Vec<Finding>> {
+    let path = PathBuf::from(position.dir()).join(super::INDEX_FILE);
+    let Some(text) = index else {
+        return Err(vec![Finding::new(
+            path,
+            FindingCode::SkillSource,
+            Some("required position index is missing".into()),
+        )]);
+    };
+    let decoded = typed(text).map_err(|err| {
+        let corpus = Corpus::from_sources(project.cloned(), None, sources.iter().cloned());
+        match super::position_index_findings(&corpus, position, text, &BTreeMap::new()) {
+            Ok(found) if !found.is_empty() => found,
+            _ => vec![Finding::new(
+                &path,
+                FindingCode::IndexInvalid,
+                Some(err.to_string()),
+            )],
+        }
+    })?;
+    Ok((decoded, text.to_owned()))
+}
+
+/// A position's optional schema, or the finding that it does not decode.
+fn decode_schema(
+    position: &Position,
+    schema: Option<&str>,
+) -> Result<Option<PositionSchema>, Vec<Finding>> {
+    schema
+        .map(PositionSchema::parse)
+        .transpose()
+        .map_err(|err| {
+            vec![Finding::new(
+                PathBuf::from(position.dir()).join(super::SCHEMA_FILE),
+                FindingCode::SchemaInvalid,
+                Some(err.to_string()),
+            )]
+        })
+}
+
+/// A domain position's declared body: the domain, its domain index, and the
+/// ordinary layer they were decoded from. Only a domain position is one.
+#[derive(Debug, Clone)]
+pub struct DomainBody {
+    domain: DomainName,
+    index: DomainIndex,
+    layer: StandalonePosition,
+}
+
+impl DomainBody {
+    /// Decode the domain `domain`'s layer from supplied source bytes, with no
+    /// filesystem fallback.
+    pub fn parse(
+        domain: DomainName,
+        index: Option<&str>,
+        schema: Option<&str>,
+        sources: Vec<SourceFile>,
+    ) -> Result<Self, Vec<Finding>> {
+        let position = Position::Domain(domain.clone());
+        let (index, index_text) =
+            decode_index(&position, None, index, &sources, DomainIndex::parse)?;
+        let schema = decode_schema(&position, schema)?;
+        let layer = StandalonePosition {
+            position,
+            index: PositionIndex::Domain(index.clone()),
+            schema,
+            sources,
+            index_text,
+        };
+        Ok(Self {
+            domain,
+            index,
+            layer,
+        })
+    }
+
+    pub fn domain(&self) -> &DomainName {
+        &self.domain
+    }
+
+    pub fn index(&self) -> &DomainIndex {
+        &self.index
+    }
+}
+
 /// The declared source boundary; references cannot extend it.
 #[derive(Debug, Clone)]
 pub enum StandaloneBody {
-    Domain(StandalonePosition),
+    Domain(DomainBody),
     Company {
         base: StandalonePosition,
         project: Box<StandalonePosition>,
@@ -89,7 +156,7 @@ pub enum StandaloneBody {
 impl StandaloneBody {
     pub fn positions(&self) -> Vec<&StandalonePosition> {
         match self {
-            Self::Domain(position) => vec![position],
+            Self::Domain(body) => vec![&body.layer],
             Self::Company { base, project, .. } => vec![base, project.as_ref()],
         }
     }

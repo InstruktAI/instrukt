@@ -38,8 +38,8 @@ use crate::config::{
     SkillValues, catalog_owner, company_identity,
 };
 use crate::docs::{
-    self, Corpus, Finding, Lens, Position, PositionIndex, RefTarget, StandaloneBody,
-    StandaloneDocument, StandaloneRequest, StandaloneSelection,
+    self, Corpus, Finding, Lens, Position, RefTarget, StandaloneBody, StandaloneDocument,
+    StandaloneRequest, StandaloneSelection,
 };
 use crate::ids::{DomainName, SnippetId};
 
@@ -166,7 +166,11 @@ pub(in crate::publication) fn skill_folder(name: &str) -> String {
 /// Who a documentation body renders for, and how its skill is named.
 #[derive(Debug, Clone)]
 enum Owner {
-    Domain(DomainName),
+    /// A domain, with its index's description.
+    Domain {
+        domain: DomainName,
+        description: String,
+    },
     /// The company, with the release's authored usage wording, its identity
     /// slot not yet substituted.
     Company {
@@ -326,12 +330,10 @@ pub(in crate::publication) fn plan(tree: &Committed) -> Result<SkillPlan, Public
 /// layer of `tree` declares, with the release's authored usage wording.
 fn owner(tree: &Committed, body: &StandaloneBody) -> Result<Owner, SkillFinding> {
     match body {
-        StandaloneBody::Domain(position) => match &position.position {
-            Position::Domain(domain) => Ok(Owner::Domain(domain.clone())),
-            other => Err(SkillFinding::Release {
-                reason: format!("{}: is no domain position", other.dir()),
-            }),
-        },
+        StandaloneBody::Domain(body) => Ok(Owner::Domain {
+            domain: body.domain().clone(),
+            description: body.index().description.clone().unwrap_or_default(),
+        }),
         StandaloneBody::Company { .. } => {
             let identity =
                 company_identity(tree.file(CONFIG_FILE_NAME)).map_err(SkillFinding::Identity)?;
@@ -431,23 +433,16 @@ fn render(
     reading: &Reading,
 ) -> Result<Rendered, Vec<SkillFinding>> {
     let (name, title, description, entry_description, author) = match owner {
-        Owner::Domain(domain) => {
-            let description = body
-                .positions()
-                .first()
-                .and_then(|position| match &position.index {
-                    PositionIndex::Domain(index) => index.description.clone(),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            (
-                domain.to_string(),
-                domain.to_string(),
-                description.clone(),
-                description,
-                None,
-            )
-        }
+        Owner::Domain {
+            domain,
+            description,
+        } => (
+            domain.to_string(),
+            domain.to_string(),
+            description.clone(),
+            description.clone(),
+            None,
+        ),
         Owner::Company {
             identity,
             plugin_description,
