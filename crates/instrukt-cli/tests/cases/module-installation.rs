@@ -374,7 +374,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
         [
-          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the local NATS server, the minute timer"
+          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the minute timer"
         ]
         "#);
         // Installation reports the same one finding, and leaves the
@@ -384,7 +384,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
             serde_json::from_slice(&install.get_output().stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
         [
-          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the local NATS server, the minute timer"
+          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the minute timer"
         ]
         "#);
         // Its one line points at the findings the JSON holds.
@@ -1047,8 +1047,7 @@ fi
         wrapper
             .replacen(
                 "operation=$1",
-                // Unit files only: the manager still reports its unit path.
-                "operation=$1\nif [ \"$operation\" = show ] && [ \"${2:-}\" != --property=UnitPath ]; then echo not-found; exit 0; fi",
+                "operation=$1\nif [ \"$operation\" = show ]; then echo not-found; exit 0; fi",
                 1,
             )
             .replace("loaded active running", "not-found active running"),
@@ -1453,7 +1452,8 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
         common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
     env.run(repo.path(), ["install", "--check"]).success();
     assert_eq!(original.as_bytes(), std::fs::read(&path).unwrap());
-    assert!(inspection_only.changed().is_empty());
+    let changed = inspection_only.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // Installing finds the wake-up by its name, unchanged, and removes the
     // record its names replace.
     let table_before = std::fs::read(&table).unwrap();
@@ -1620,7 +1620,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let before = fixture.request(&["inspect", unit]);
     let untouched = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check"]).failure();
-    assert!(untouched.changed().is_empty());
+    let changed = untouched.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     let copied = env.path("replacement-instrukt");
     std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &copied).unwrap();
     env.set_env("PATH", "/usr/bin:/bin:/effective-runtime");
@@ -1650,7 +1651,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     std::fs::rename(repo.path(), &moved).unwrap();
     let inspection_only = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(inspect().status.success());
-    assert!(inspection_only.changed().is_empty());
+    let changed = inspection_only.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     std::fs::rename(moved, repo.path()).unwrap();
     fixture.request(&["force-legacy", unit]);
     common::wait_until(
@@ -1663,7 +1665,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     );
     let unchanged = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(!inspect().status.success());
-    assert!(unchanged.changed().is_empty());
+    let changed = unchanged.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // A misleading unsigned 401 is insufficient when the native override did not apply.
     fixture.request(&["ignore-debug", "on"]);
     assert!(!install().status.success());
@@ -3149,6 +3152,37 @@ fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     env.run(env.home(), ["install"]).success();
     assert!(!definition.exists());
     assert!(dir.join("js").is_dir());
+}
+
+// Smoke/wiring: a declaration naming a local NATS server installation did
+// not place reuses it unchanged: no configuration or unit is placed, the
+// server is reported operator-owned, and inspection fails once it stops
+// answering.
+#[test]
+fn operator_supplied_nats_is_reused_unchanged() {
+    let (mut env, mut server) = nats_home(None);
+    manager(&mut env);
+    let installed = json(&env, &["install", "--json"]);
+    let nats = installed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "nats")
+        .unwrap();
+    assert_eq!(nats["disposition"], "externally_supplied", "{installed}");
+    assert!(!env.instrukt_home().join("state/nats").exists());
+    let definition = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.nats.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-nats.service"))
+    };
+    assert!(!definition.exists());
+    server.stop();
+    env.run(env.home(), ["install", "--check"]).failure();
 }
 
 /// A home whose global layer declares its own local NATS server and, when

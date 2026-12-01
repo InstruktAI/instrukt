@@ -309,9 +309,9 @@ local Redis. Event transport does not use Redis
 
 While the global layer declares `nats`
 (`project/instrukt/spec/feature/configuration/layered-configuration`), which
-event responses require, installation demands one owned NATS
-server on this computer; an unfiltered `install` or `install --check`, or one
-filtered to events, converges or checks it. Event transport uses it, on both
+event responses require, installation demands one local NATS server on this
+computer; an unfiltered `install` or `install --check`, or one filtered to
+events, converges or checks it. Event transport uses it, on both
 messaging endpoints (`project/instrukt/spec/feature/runner/event-transport`):
 while events are enabled, each install provisions the event streams, the
 dead-letter streams, the advisory stream and this computer's readers on each
@@ -320,6 +320,16 @@ unmet. The fleet query (history's merged search and the evaluation report's
 answers), the fleet membership record and the MCP sign-in return use its
 cluster endpoint. A home without the declaration is left exactly as it was.
 
+- **Ownership.** The server is installation's own when installation chose its
+  address: a declaration without `nats.local.url` has installation create
+  `state/nats/` and then write that address, and that directory marks the
+  server as its own on every later install. When `nats.local.url` names a
+  server and `state/nats/` does not exist, the server is operator-supplied and
+  reused unchanged, as an operator-owned local Redis is: installation looks up
+  no executable and writes no server configuration, places no unit, and only
+  checks that the server answers this computer's key with JetStream on,
+  reporting it as operator-owned. The executable, configuration, supervision
+  and health clauses below are the owned server's.
 - **Executable.** A `nats-server` on `PATH` that reports a version at or above
   the release pin installation owns is used as it is. Otherwise installation
   downloads that pinned release for this platform (macOS or Linux, arm64 or

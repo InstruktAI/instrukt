@@ -1,8 +1,9 @@
 //! The local NATS server (`project/instrukt/spec/feature/runner/module-installation`,
 //! Local NATS server): while the global layer declares `nats`, its
 //! executable, settings, key, configuration and owned unit are converged and
-//! its health checked; without the declaration its unit is withdrawn.
-use super::{_services, Report, Request, ResourceKind};
+//! its health checked, or an operator-supplied server is checked unchanged;
+//! without the declaration the owned unit is withdrawn.
+use super::{_services, Disposition, Report, Request, ResourceKind};
 use crate::install::Scheduler;
 use crate::transport::NatsClient;
 use instrukt_core::config::{self, Configuration, Layer, NATS_KEY, NatsDeclaration};
@@ -57,24 +58,39 @@ fn ensure(
     declared: NatsDeclaration,
     report: &mut Report,
 ) -> anyhow::Result<()> {
+    let dir = request.home.state_dir().join("nats");
+    // Installation creates its directory before it writes the address it
+    // chose: an address with no such directory names an operator's server.
+    if declared.local_url.is_some() && !dir.exists() {
+        if !request.check {
+            write_settings(request, &declared)?;
+        }
+        let settings = Configuration::load_global(request.home)?.nats()?;
+        NatsClient::connect_local(&settings).and_then(|client| client.health())?;
+        report.resource(
+            ResourceKind::Nats,
+            Disposition::ExternallySupplied,
+            vec![],
+            &[],
+            "operator-owned local NATS server: configuration and service unchanged",
+        );
+        return Ok(());
+    }
     anyhow::ensure!(
         request.scheduler != Scheduler::Crontab,
         "the local NATS server needs launchd or systemd user services; cron cannot keep a process running"
     );
     let server = super::_package::nats_server(request)?;
     if !request.check {
+        instrukt_core::fsx::create_dir_all(&dir)?;
+        instrukt_core::fsx::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         write_settings(request, &declared)?;
     }
     let settings = Configuration::load_global(request.home)?.nats()?;
     let port = config::nats_loopback_port(&settings.local)
         .ok_or_else(|| anyhow::anyhow!("`nats.local.url` must be nats://127.0.0.1:<port>"))?;
     let public = nkeys::KeyPair::from_seed(&settings.seed)?.public_key();
-    let dir = request.home.state_dir().join("nats");
     let conf = dir.join("nats.conf");
-    if !request.check {
-        instrukt_core::fsx::create_dir_all(&dir)?;
-        instrukt_core::fsx::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
     let mut definition = _services::nats(request, &server, &conf);
     definition
         .kept
