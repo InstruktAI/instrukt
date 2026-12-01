@@ -40,8 +40,8 @@ project layer carries its modeline from the commit that creates it, so a sync
 of the home changes no committed file.
 <!-- change:domain-skill-publication -->
 The table lists the files carrying modelines. Company repositories use the
-ordinary project index and snippet schemas. The obsolete company-only index
-schema is retired at ordinary-model activation. Domain keys are generated from
+ordinary project index and snippet schemas; no company-only index schema is
+generated. Domain keys are generated from
 the one docs-owned typed index model, including its structural skill field;
 this feature adds no second grammar or authored schema table
 (`project/instrukt/spec/feature/docs/position-index`).

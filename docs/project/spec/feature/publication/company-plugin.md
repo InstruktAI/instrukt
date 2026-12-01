@@ -342,10 +342,9 @@ plugin its base held.
 The hidden CI operation exposes the render/check/validate modes of
 `project/instrukt/spec/domain/publication`. Render compares all selected bodies
 before applying one repository plan; check and validate write nothing.
-Local generation, hooks and integration render entrypoints only. The public
-company plugin command and `docs render --plugin` are retired. Catalog/version
-semantics above remain the shared owner contract; the renderer stages and
-commits nothing.
+Local generation, hooks and integration render entrypoints only, and no
+public command renders the plugin. Catalog/version semantics above are the
+shared owner contract; the renderer stages and commits nothing.
 <!-- /planned-change:domain-skill-publication -->
 ## Use cases
 <!-- planned-change:domain-skill-publication -->

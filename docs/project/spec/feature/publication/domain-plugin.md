@@ -103,25 +103,19 @@ the single typed domain-only skill boolean and corresponding structural/schema
 contract (`project/instrukt/spec/domain/docs`). Source availability changes no
 live company consumer by itself.
 
-Publication activates the ordinary company source model and CI company-skill
-composition in one coordinated cutover. Company generation uses the ordinary
-project source/index, committed entrypoints and company documentation
-validation/discovery/reads/publication use that model, and unit/plugin planning
-and candidate reproduction consume the ordinary company-project replacement.
-Local generation and integration render company-project entrypoints only,
-without the release base. The base participates only in the CI skill's declared
-body and its skill validation; CI remains the sole skill-output writer.
+Company generation uses the ordinary project source/index; committed
+entrypoints, company documentation validation/discovery/reads/publication, unit
+and skill planning and candidate reproduction use the same ordinary company
+source model. Local generation and integration render company-project
+entrypoints only, without the release base. The base participates only in the
+CI skill's declared body and its skill validation; CI is the sole skill-output
+writer.
 Knowledge-proposal source-format admission follows the owning company contract
 (`project/instrukt/spec/feature/company/conversations`), and candidate admission
 follows `project/instrukt/spec/feature/workflow/integration-gate`.
 
-The replacement serves these consumers before the obsolete company parser,
-selection/passage injection and legacy consumer paths are removed in that same
-activation. Company instructions remain available through the cutover. There
-is one source model and renderer at activation, with no temporary adapter,
-parallel retirement path or permanent legacy fallback. Replacement content and
-the complete legacy instruction inventory are supplied by the company source
-contract; their authored availability alone certifies no runtime retirement.
+There is one company source model and one renderer, with no company-only
+parser, selection or passage injection, adapter or legacy fallback.
 
 ### What a domain skill holds
 

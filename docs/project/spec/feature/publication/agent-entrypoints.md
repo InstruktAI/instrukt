@@ -233,6 +233,7 @@ same content with the same instrukt release write the same bytes.
 
 ### A commit made without the hook
 
+<!-- planned-change:domain-skill-publication -->
 A commit made in GitHub's web editor, by a cloud agent or anywhere the hook
 section is not installed leaves its entrypoints as they were. The
 repository's own CI runs `instrukt docs render --check`, which fails such a
@@ -246,6 +247,18 @@ shared workflows repository (`project/instrukt/policy/shared-workflows`).
 Where the company's standing integrator renders each candidate
 (`project/instrukt/spec/feature/workflow/integration-gate`), that workflow is a second writer of the default branch beside the
 integrator (`general/policy/commits`).
+<!-- change:domain-skill-publication -->
+A commit made in GitHub's web editor, by a cloud agent or anywhere the hook
+section is not installed leaves its entrypoints as they were. The
+repository's own CI runs `instrukt docs render --check`, which fails such a
+commit naming each stale entrypoint; the repair is `instrukt docs render` and
+a commit, or a commit through the hook. A repository that carries the shared
+workflows repository's publishing workflow receives from it only the
+generated outputs `general/policy/commits` admits for its generated
+documentation CI writer, never an entrypoint; that workflow and its renderer
+belong to the shared workflows repository
+(`project/instrukt/policy/shared-workflows`).
+<!-- /planned-change:domain-skill-publication -->
 <!-- planned-change:domain-skill-publication -->
 ### Company home entrypoint
 
@@ -428,11 +441,9 @@ query, digest-address expectation or base-dependent local prose requirement.
 Generic reading text remains the release asset rather than a competing
 instructional Rust literal.
 
-The committed-entrypoint configured-value restriction above still applies.
+The committed-entrypoint configured-value restriction above applies.
 An unready or invalid ordinary company source preserves the existing root
-entrypoint; it is not absence authorizing deletion. The old flat index,
-company-only parser and fixed company passage are retired with this consumer
-activation, once company-project instructions serve the local callers. Publication's
+entrypoint; it is not absence authorizing deletion. Publication's
 entrypoint operation is used by hooks, local rendering and integration;
 none of those callers renders skills or the catalog. The runner starts from
 the committed entrypoint without rendering it.
@@ -605,6 +616,7 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   be parsed is left untouched and named, and the sync goes on: that file is
   the user's (`general/policy/agent-artifact-governance`: an agent's user
   settings belong to its user).
+<!-- planned-change:domain-skill-publication -->
 - **No other agent configuration.** A sync writes no skill, MCP server, hook
   or other agent setting into an agent runtime's home. Agents reach declared
   MCP servers through `instrukt mcp`
@@ -612,6 +624,15 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   either. The skill instrukt renders is the one in a company's plugin, into
   the company's repository and on request, which no sync renders
   (`project/instrukt/spec/feature/publication/company-plugin`).
+<!-- change:domain-skill-publication -->
+- **No other agent configuration.** A sync writes no skill, MCP server, hook
+  or other agent setting into an agent runtime's home. Agents reach declared
+  MCP servers through `instrukt mcp`
+  (`project/instrukt/spec/feature/runner/mcp-access`), which writes none
+  either. Skills reach a repository through its CI publication alone, which
+  no sync performs
+  (`project/instrukt/spec/feature/publication/domain-plugin`).
+<!-- /planned-change:domain-skill-publication -->
 
 A compressed unit that keeps a reference left for an agent program never
 enters a global file: the file holds that source's prose in the unit's place,

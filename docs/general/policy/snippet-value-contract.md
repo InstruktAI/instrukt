@@ -306,11 +306,19 @@ Applies to all snippet authoring contexts and company home knowledge:
 - Manual snippet authoring via `general/procedure/doc-snippet-authoring`.
 - Automated authoring during `sdlc/procedure/project-analysis` via
   `sdlc/procedure/project-analysis`.
+<!-- planned-change:domain-skill-publication -->
 - Company home knowledge (the documents anywhere under `docs/` in a company
   repository and the `docs/index.yaml` that selects them): the value test,
   `general/policy/agent-facing-text`, and all anti-patterns (including
   Narration) apply in full while company documents remain self-contained
   without taxonomy IDs or external doctrine references.
+<!-- change:domain-skill-publication -->
+- Company home knowledge (a company repository's ordinary project snippets
+  and their index): the value test, `general/policy/agent-facing-text`, and
+  all anti-patterns (including Narration) apply in full, within the
+  self-contained reference boundary of a body selected for skill publication
+  (`general/policy/referencing-doc-snippets`).
+<!-- /planned-change:domain-skill-publication -->
 - Future authoring flows (scaffolding, manual updates).
 
 The contract is procedural, not structural. It is enforced by the author

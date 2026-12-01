@@ -211,8 +211,7 @@ routes above. For a company home without CI, `instrukt docs render --plugin
 <!-- change:domain-skill-publication -->
 A company candidate's source model, entrypoint rendering and reproduction use
 the same activated company model supplied by publication
-(`project/instrukt/spec/feature/publication/domain-plugin`). Source foundation
-availability by itself changes no live candidate-reproduction path.
+(`project/instrukt/spec/feature/publication/domain-plugin`).
 
 Every company candidate carries the root `AGENTS.md` rendered only from its
 company-owned ordinary project sources. Company-base is not included in local
@@ -220,7 +219,6 @@ candidate entrypoints or their reproduction. The integrator renders and checks t
 entrypoint before candidate verification. Skills and catalog publication remain
 the reviewed CI writer's responsibility under `general/policy/commits`; the
 integrator neither renders nor requires a new skill rendering in its candidate.
-The local `instrukt docs render --plugin` path is absent.
 
 A refused or non-reproducible entrypoint leaves the candidate unpromoted under
 the existing remediation routes. For a company home without CI,

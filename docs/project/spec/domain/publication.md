@@ -1019,9 +1019,12 @@ consumer contract; they are not company-base content.
     where confinement, read, or parse failures error explicitly rather than
     defaulting to absent); an orphaned unit is never rendered. The findings and
     what each reader does with them are listed below.
+  <!-- planned-change:domain-skill-publication -->
   - No index entry, required read or reference of a company's knowledge
     names a path under the place for units: such a name is a finding, as a
     path not ending in `.md` is.
+  <!-- change:domain-skill-publication -->
+  <!-- /planned-change:domain-skill-publication -->
 - **Identifier:** the source's path relative to `docs/`.
 - **Lifecycle:** written and renewed by an agent — in a change that alters
   the source, or by the repository's post-merge automation — and committed;
@@ -1100,11 +1103,9 @@ entrypoint. The classifier is source-format data, not role/path permission
 policy; proposal authority remains `project/instrukt/spec/domain/company`.
 
 Source loading, entrypoints, units, validation, committed project publication,
-generation and candidate reproduction activate the ordinary company model
-together. Source readiness alone switches no live consumer. Obsolete company
-parser/selection/passage paths retire with replacement availability for the
-company-owned project instructions. The target has no local base reader or
-fallback. Per-target source findings preserve existing committed/generated/
+generation and candidate reproduction use the ordinary company model; no
+company-only parser, selection or passage path exists. Publication has no local
+base reader or fallback. Per-target source findings preserve existing committed/generated/
 published outputs under their ordinary owner contracts.
 <!-- /planned:domain-skill-publication -->
 
