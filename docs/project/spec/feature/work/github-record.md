@@ -124,8 +124,9 @@ is output, never an inbound command or a workflow fact.
 The board is a display of the records: instrukt does not read back or write
 again what it wrote there. A todo's card is owed when its issue is not yet on
 the current board, when the `Record status` or `Needs you` the record gives
-differs from what instrukt last wrote to that card, or when setup in the same
-pass creates or re-creates an owned field or option, which owes every card.
+differs from what instrukt last wrote to that card, while a failure of its
+last board update is kept for retry, or when setup in the same pass creates or
+re-creates an owned field or option, which owes every card.
 Reflection touches the board only in a pass that owes a card, or when no board
 is recorded or the board named in the project layer differs from the recorded
 one. Such a pass runs setup first and then writes the owed cards; a pass that
