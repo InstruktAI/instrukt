@@ -2,15 +2,18 @@
 //!
 //! The launching process names them in `INSTRUKT_WRITE_FENCE`, read once at
 //! startup through the typed environment, together with a place of its own
-//! where each refusal is recorded. A write whose target lies under a fenced
+//! where each refusal is recorded. A development build adds the live home
+//! `$HOME/.instrukt` and the installed binary `$HOME/.local/bin/instrukt` to
+//! whatever the variable names. A write whose target lies under a fenced
 //! location, as the file system stands when the write is checked, is refused
 //! before it happens: a line in the record, a line on stderr, a [`Refusal`]
 //! error that travels through the operation's own error and rollback path,
 //! and exit status [`EXIT`] when the binary ends. The record is the one way a
 //! refusal reaches the launcher: a refusal the record cannot keep removes the
 //! record instead, which the launcher reads as a failure just the same. The
-//! fence only refuses; it never redirects a write or permits one. Unset, each
-//! write costs one check of an empty cell.
+//! fence only refuses; it never redirects a write or permits one. A release
+//! build launched without the variable has no fence, and each write costs
+//! one check of an empty cell.
 //!
 //! It is not a sandbox. Programs this process starts do not read it, and a
 //! path that another process retargets between the check and the write is
@@ -66,18 +69,43 @@ impl Setting {
     }
 }
 
+/// Why a root is fenced: explicit `INSTRUKT_WRITE_FENCE` entry, or automatic
+/// development-build protection of live-home locations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootSource {
+    EnvVariable,
+    DevBuild,
+}
+
+impl std::fmt::Display for RootSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EnvVariable => write!(f, "{VARIABLE} keeps off limits"),
+            Self::DevBuild => f.write_str("development builds keep off limits"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FencedRoot {
+    path: PathBuf,
+    origin: RootSource,
+}
+
 /// A write the fence refused.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "write refused at the fence: {} resolves to {}, under {} which {VARIABLE} keeps off limits",
+    "write refused at the fence: {} resolves to {}, under {} which {}",
     path.display(),
     target.display(),
-    root.display()
+    root.display(),
+    origin
 )]
 pub struct Refusal {
     path: PathBuf,
     target: PathBuf,
     root: PathBuf,
+    origin: RootSource,
 }
 
 /// The fence's record could not be opened, so nothing is run.
@@ -89,7 +117,7 @@ pub struct RecordUnavailable {
 }
 
 struct Fence {
-    roots: Vec<PathBuf>,
+    roots: Vec<FencedRoot>,
     record: Option<Record>,
 }
 
@@ -102,23 +130,39 @@ struct Record {
 static FENCE: OnceLock<Fence> = OnceLock::new();
 static REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// Fences `setting` for the rest of this process. No roots install
-/// nothing; a second installation changes nothing. A named record must
-/// already exist as a regular file in a directory outside every fenced
-/// location; it is opened here, once, without following a link, so a
-/// refusal never looks a path up again.
-pub fn install(setting: &Setting) -> Result<(), RecordUnavailable> {
-    if setting.roots.is_empty() {
+/// Fences `setting` and any automatic `dev_roots` for the rest of this
+/// process. `setting.roots` come first so explicit `INSTRUKT_WRITE_FENCE`
+/// entries keep their precedence and wording; `dev_roots` follow for
+/// non-release builds. No roots install nothing; a second installation changes
+/// nothing. A named record must already exist as a regular file in a directory
+/// outside every fenced location; it is opened here, once, without following a
+/// link, so a refusal never looks a path up again.
+pub fn install_with_dev_roots(
+    setting: &Setting,
+    dev_roots: &[PathBuf],
+) -> Result<(), RecordUnavailable> {
+    let mut roots: Vec<FencedRoot> = setting
+        .roots
+        .iter()
+        .cloned()
+        .map(|path| FencedRoot {
+            path,
+            origin: RootSource::EnvVariable,
+        })
+        .collect();
+    roots.extend(dev_roots.iter().cloned().map(|path| FencedRoot {
+        path,
+        origin: RootSource::DevBuild,
+    }));
+    if roots.is_empty() {
         return Ok(());
     }
+    let root_paths: Vec<PathBuf> = roots.iter().map(|root| root.path.clone()).collect();
     let record = match &setting.record {
-        Some(directory) => Some(open_record(&setting.roots, directory)?),
+        Some(directory) => Some(open_record(&root_paths, directory)?),
         None => None,
     };
-    let _ = FENCE.set(Fence {
-        roots: setting.roots.clone(),
-        record,
-    });
+    let _ = FENCE.set(Fence { roots, record });
     Ok(())
 }
 
@@ -207,47 +251,76 @@ pub fn admit(path: &Path) -> io::Result<()> {
     let Some(fence) = FENCE.get() else {
         return Ok(());
     };
-    let absolute = absolute(path);
     let mut parents = Parents::default();
-    // The entry itself (what a rename or removal changes) and, through a
-    // final symbolic link, what a write into it changes; the latter is
-    // checked only where it leads somewhere else. Both share the parent's
-    // resolution with the roots.
-    let shared = split(&absolute).and_then(|(parent, name)| Some((parents.of(parent)?, name)));
+    let absolute = absolute(path);
+    let places = places(&absolute, &mut parents);
+    let roots: Vec<(Root<'_>, RootSource)> = fence
+        .roots
+        .iter()
+        .map(|root| (Root::at(&root.path, &mut parents), root.origin))
+        .collect();
+    for target in places {
+        let mut target = Target::new(&target);
+        if let Some((root, origin)) = roots.iter().find(|(root, _)| root.holds(&mut target)) {
+            return Err(refuse(
+                fence,
+                path,
+                &target.resolved.path,
+                root.name,
+                *origin,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The places a write to `absolute` changes: the entry itself (what a
+/// rename or removal changes) and, through a final symbolic link, what a
+/// write into it changes; the latter only where it leads somewhere else.
+/// Both share the parent's resolution with the roots resolved through
+/// `parents`.
+fn places(
+    absolute: &Path,
+    parents: &mut Parents,
+) -> std::iter::Chain<std::iter::Once<Resolved>, std::option::IntoIter<Resolved>> {
+    let shared = split(absolute).and_then(|(parent, name)| Some((parents.of(parent)?, name)));
     let (entry, whole) = match shared {
         Some((parent, name)) => (
             Resolved {
                 path: parent.path.join(name),
                 existing: parent.existing,
             },
-            beneath(parent, name).unwrap_or_else(|| resolved(&absolute)),
+            beneath(parent, name).unwrap_or_else(|| resolved(absolute)),
         ),
         None => {
-            let whole = resolved(&absolute);
-            (entry(&absolute).unwrap_or_else(|| whole.clone()), whole)
+            let whole = resolved(absolute);
+            (entry(absolute).unwrap_or_else(|| whole.clone()), whole)
         }
     };
-    let roots: Vec<Root<'_>> = fence
-        .roots
-        .iter()
-        .map(|root| Root::at(root, &mut parents))
-        .collect();
     let second = (whole != entry).then_some(whole);
-    for target in std::iter::once(entry).chain(second) {
-        let mut target = Target::new(&target);
-        if let Some(root) = roots.iter().find(|root| root.holds(&mut target)) {
-            return Err(refuse(fence, path, &target.resolved.path, root.name));
-        }
-    }
-    Ok(())
+    std::iter::once(entry).chain(second)
 }
 
-fn refuse(fence: &Fence, path: &Path, target: &Path, root: &Path) -> io::Error {
+/// Whether a place `candidate` names lies at or under `root` (or where
+/// `root` leads when `root` is a symbolic link), by the rule [`admit`]
+/// applies to each fenced root.
+pub(crate) fn path_under(candidate: &Path, root: &Path) -> bool {
+    let mut parents = Parents::default();
+    let absolute = absolute(candidate);
+    let places: Vec<Resolved> = places(&absolute, &mut parents).collect();
+    let root = Root::at(root, &mut parents);
+    places
+        .iter()
+        .any(|place| root.holds(&mut Target::new(place)))
+}
+
+fn refuse(fence: &Fence, path: &Path, target: &Path, root: &Path, origin: RootSource) -> io::Error {
     REFUSED.store(true, Ordering::SeqCst);
     let refusal = Refusal {
         path: path.to_path_buf(),
         target: target.to_path_buf(),
         root: root.to_path_buf(),
+        origin,
     };
     let line = format!("instrukt: {refusal}");
     // The record first, before any diagnostic. A refusal it cannot keep
@@ -790,5 +863,25 @@ mod tests {
                 record: Some(PathBuf::from("/test/fence")),
             }
         );
+    }
+
+    #[test]
+    fn path_under_resolves_symlinks_ancestors_and_component_boundaries() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(scratch.path()).unwrap();
+        let live = base.join("user/.instrukt");
+        std::fs::create_dir_all(&live).unwrap();
+        let link = base.join("alias");
+        std::os::unix::fs::symlink(&live, &link).unwrap();
+        let dangling = base.join("dangling");
+        std::os::unix::fs::symlink(live.join("missing/child"), &dangling).unwrap();
+
+        assert!(path_under(&live, &live));
+        assert!(path_under(&live.join("state/instrukt.db"), &live));
+        assert!(path_under(&link, &live));
+        assert!(path_under(&link.join("nested"), &live));
+        assert!(path_under(&dangling, &live));
+        assert!(!path_under(&base.join("user/.instrukt-dev"), &live));
+        assert!(!path_under(&base.join("isolated"), &live));
     }
 }
