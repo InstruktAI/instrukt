@@ -37,6 +37,11 @@ jobs:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install disposable-test Redis
         run: brew install redis
+      - name: Keep the pinned disposable-test NATS server between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/nats-server
+          key: nats-server-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/instrukt-runner/src/installation/nats-server.sha256') }}
       - name: Install the pinned disposable-test NATS server
         run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
       - name: clippy, macOS tests and doctests

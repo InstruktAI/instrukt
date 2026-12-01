@@ -20,17 +20,20 @@ line=$(grep -- "-$os-$arch\.tar\.gz\$" "$sums")
 asset=${line##* }
 version=${asset#nats-server-v}
 version=${version%%-*}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-# The release host fails a single request now and then; a download that
-# still fails after these retries is a real failure.
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$work/$asset" \
-    "https://github.com/nats-io/nats-server/releases/download/v$version/$asset"
-(cd "$work" && printf '%s\n' "$line" | shasum -a 256 -c -)
-tar -xzf "$work/$asset" -C "$work"
-mkdir -p "$dir"
-mv "$work/${asset%.tar.gz}/nats-server" "$dir/nats-server"
-"$dir/nats-server" --version
+# A kept copy of the pinned release, from an earlier run, is used as it is.
+if ! { [ -x "$dir/nats-server" ] && "$dir/nats-server" --version | grep -q "v$version\$"; }; then
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    # The release host fails a single request now and then; a download that
+    # still fails after these retries is a real failure.
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$work/$asset" \
+        "https://github.com/nats-io/nats-server/releases/download/v$version/$asset"
+    (cd "$work" && printf '%s\n' "$line" | shasum -a 256 -c -)
+    tar -xzf "$work/$asset" -C "$work"
+    mkdir -p "$dir"
+    mv "$work/${asset%.tar.gz}/nats-server" "$dir/nats-server"
+    "$dir/nats-server" --version
+fi
 if [ -n "${GITHUB_PATH:-}" ]; then
     (cd "$dir" && pwd) >> "$GITHUB_PATH"
 fi
