@@ -347,7 +347,8 @@ requests (rate limiting). Key: `project`.
 
 **`project_boards`** — per project, the GitHub project board
 (`<owner>/<number>`) reflection set up or found when the project layer names
-none (`project/instrukt/spec/feature/work/github-record`). Key: `project`.
+none, or the named board once its setup has succeeded
+(`project/instrukt/spec/feature/work/github-record`). Key: `project`.
 
 
 **`withdrawal_intents`** — a withdrawal of a local item whose working

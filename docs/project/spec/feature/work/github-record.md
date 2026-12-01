@@ -78,8 +78,9 @@ The GitHub project board and its views are the developer's cockpit. With todos
 enabled, instrukt sets them up and repairs them automatically, without an opt-in.
 The developer may name the board in the project layer (`board: <owner>/<number>`)
 through `instrukt config`. Otherwise instrukt sets up or finds the project's board
-and records its reference in the machine's work record; reflection never writes
-the committed project layer
+and records its reference in the machine's work record; a named board's
+reference is recorded there too once its setup has succeeded. Reflection never
+writes the committed project layer
 (`project/instrukt/spec/feature/configuration/owned-files`). An absent
 reference calls for setup, never silently disables the cockpit. Repeated setup,
 on any computer, reconciles existing resources instead of creating duplicate
@@ -126,7 +127,7 @@ the current board, when the `Record status` or `Needs you` the record gives
 differs from what instrukt last wrote to that card, or when setup in the same
 pass creates or re-creates an owned field or option, which owes every card.
 Reflection touches the board only in a pass that owes a card, or when no board
-is known or the board named in the project layer differs from the recorded
+is recorded or the board named in the project layer differs from the recorded
 one. Such a pass runs setup first and then writes the owed cards; a pass that
 owes none makes no board request. A card moved, removed or archived by hand
 stays as it is until the record next changes that card.
