@@ -126,6 +126,7 @@ be absent outside that runtime and does not change runtime selection.
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`);
   configuration owns the composed grants, with admission consuming owner-supplied
   assignment facts.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Does not own** — what any key does: docs and publication read
   `project`; repository decides when publication runs and its commit
   composition reads adapter caller identity and `agents.<name>.git_author` and decides the
@@ -137,6 +138,24 @@ be absent outside that runtime and does not change runtime selection.
   keys and module switches governing their capabilities; the flavor's
   procedures run the checks the project documents. Configuration migration
   precedes refusal or skip on every path; configuration owns its ordering and conversion.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Does not own** — what any key does: docs and publication read
+  `project`; repository decides when publication runs and its commit
+  composition reads adapter caller identity and `agents.<name>.git_author` and decides the
+  commit author and trailers, including the selected App bot author for bound
+  bot roles; the GitHub boundary owns installation-token issuance and actor
+  verification; the fields each connector kind's declaration takes are
+  declared by its connector (`project/instrukt/spec/domain/company`);
+  blueprint, work, workflow, runner and company read the
+  keys and module switches governing their capabilities; the flavor's
+  procedures run the checks the project documents. Configuration owns its
+  documents' conversion and the order they convert in. A machine-owned document
+  converts only when the upgrade boundary invokes that operation; every other
+  path refuses an older one, directing to `instrukt install`, except the
+  diagnostic reads, which read it converted in memory
+  (`project/instrukt/spec/feature/configuration/owned-files`). A committed
+  project layer converts in memory, and in a commit.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 <!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
@@ -232,6 +251,7 @@ Company-assigned callers are checked before the role-class shortcut. An
 explicit scope reads no unrelated checkout layer; implicit project identity
 comes from the configuration owner's inspection API.
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 The workspace command family enters with side-effect-free owned-configuration
 and state inspection. Reads retain that mode through completion, including
 diagnostics, with no file logger, configuration conversion, lock creation or
@@ -242,6 +262,18 @@ invoking checkout's layer or open a writing work-record session. The CLI
 startup adapter owns this ordering; workspace owns no configuration migration
 or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
 `sdlc/policy/domain-ownership`).
+<!-- change:live-home-build-identity-and-migration-boundary -->
+The workspace command family enters with side-effect-free owned-configuration
+and state inspection. Reads retain that mode through completion, including
+diagnostics, with no file logger, configuration conversion, lock creation or
+database write. Refused admission retains it as well. Admitted mutations
+transition only the home to writing, and an older machine-owned document
+refuses them through its owner before they take the workspace lock; they do not converge the
+invoking checkout's layer or open a writing work-record session. The CLI
+startup adapter owns this ordering; workspace owns no configuration migration
+or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
+`sdlc/policy/domain-ownership`).
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 Role-keyed model selection lives in `~/.instrukt/agents.yaml`, with `default`,
 `roles` and typed provider-instance `profiles`, under
@@ -272,6 +304,7 @@ JSON.
     ignored by the home's repository; validation reports one that is tracked
     or not ignored.
 - **Identifier:** the company name, unique among the machine's company homes.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Lifecycle:** generated when the company is added: configuration decides,
   from the company's key, the computer's `github.org` and whether the
   company's repository exists, whether the home is created with its
@@ -282,6 +315,18 @@ JSON.
   --company <name>` writes the settings document alone. Changed by `patch` and
   the secrets commands; converted and migrated like a layer document on every
   writing path; never deleted by instrukt.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Lifecycle:** generated when the company is added: configuration decides,
+  from the company's key, the computer's `github.org` and whether the
+  company's repository exists, whether the home is created with its
+  repository, checked out by contract or refused
+  (`project/instrukt/spec/feature/configuration/company-homes`, Generation),
+  and repository's company home adoption carries that decision out
+  (`project/instrukt/spec/domain/repository`). `instrukt config init
+  --company <name>` writes the settings document alone. Changed by `patch` and
+  the secrets commands; converted and migrated like a layer document, at the
+  upgrade boundary only (`project/instrukt/spec/feature/configuration/owned-files`); never deleted by instrukt.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 #### Layer document (aggregate)
 
@@ -296,6 +341,7 @@ JSON.
   - A patch applies only against the revision it was made from.
 - **Identifier:** its layer — the machine for the global layer, the
   repository root for a project layer.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Lifecycle:** created by `instrukt config init` (or `instrukt init`, which
   writes the project layer with the same defaults); a company repository's
   project layer is created with the company skeleton, holding `project:
@@ -303,6 +349,16 @@ JSON.
   generation was given, `modules.todos: false` and `review.automatic: true`;
   changed by `patch`; migrated before refusal or skip on every entry path when
   an older schema is found; never deleted by instrukt.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Lifecycle:** created by `instrukt config init` (or `instrukt init`, which
+  writes the project layer with the same defaults); a company repository's
+  project layer is created with the company skeleton, holding `project:
+  company-<name>`, `company_repository: true`, `company_name` with the name
+  generation was given, `modules.todos: false` and `review.automatic: true`;
+  changed by `patch`; read converted in memory on every path when an older
+  schema is found, and converted in a commit
+  (`project/instrukt/spec/feature/configuration/owned-files`); never deleted by instrukt.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - **The `company_repository` declaration:** `true` makes the repository a
   company's; `false`, `null` or no key leaves it an ordinary project; any other
   value is a finding naming the key.
@@ -357,7 +413,11 @@ This context emits no events.
 
 ## Use cases
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **layered-configuration** — `project/instrukt/spec/feature/configuration/layered-configuration` — a machine's settings and a project's settings combine, a cloned project cannot decide what runs on the machine, and older documents keep working.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **layered-configuration** — `project/instrukt/spec/feature/configuration/layered-configuration` — a machine's settings and a project's settings combine, a cloned project cannot decide what runs on the machine, and older documents are converted, a machine's by `instrukt install`.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - **company-homes** — [project/instrukt/spec/feature/configuration/company-homes](../feature/configuration/company-homes.md) — a company is added to a computer as its own home, each company's secrets stay in its own home, and its people's own tool logins are kept with their email addresses.
 - **configuration-editing** — `project/instrukt/spec/feature/configuration/configuration-editing` — settings are created, read and changed without losing a concurrent change or writing an invalid document.
 - **roles-and-capabilities** — [project/instrukt/spec/feature/configuration/roles-and-capabilities](../feature/configuration/roles-and-capabilities.md) — class, scoped action grants, bundles, assignment-based object resolution, focused enforcement and awareness help.

@@ -42,9 +42,16 @@ everything a forced one did.
   positions. Project documentation is published under
   `~/.instrukt/docs/project/<slug>/…`, where its ids remain
   `project/<slug>/…`.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Configuration first.** Before publishing, sync brings both configuration
   layers to the current schema version before any refusal or publication
   (`project/instrukt/spec/domain/configuration`).
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Configuration first.** Before publishing, sync reads the project layer
+  converted to the current schema version and is refused, directing to
+  `instrukt install`, while a machine-owned document is older
+  (`project/instrukt/spec/domain/configuration`).
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - **A company's repository publishes no knowledge.** In a company's
   repository (`project/instrukt/spec/feature/publication/agent-entrypoints`,
   What makes a repository a company home), the company's index and documents

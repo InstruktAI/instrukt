@@ -295,6 +295,7 @@ The runner keeps each admitted ask in a store of its own.
 | --- | --- | --- | --- |
 | `state/requested-review.db` | The admitted asks. | `instrukt review start` only: a command its caller waits on. | `state/requested-review.lock` |
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 | Property | Value |
 | --- | --- |
 | Holds | Per project and head: each admitted ask with its kind, its coordinates, its rendering and that rendering's SHA-256 digest, the session that asked or that none resolved, for a re-review the earlier head it was traced to, the start key of the requested reviewer it reaches, which is another head's of the same project when it reaches an earlier head's reviewer of record, whether a start or a wake delivers it, a wake's command identity, the generation it reached, and when it was admitted, accepted, or closed when an unaccepted wake's target session was archived, deleted or succeeded before replay. |
@@ -307,6 +308,20 @@ The runner keeps each admitted ask in a store of its own.
 | Notices | Queued by the runner, once work hands it a recorded version (`project/instrukt/spec/feature/work/github-apps`), into its input deliveries to the sessions that asked, in the state database (`project/instrukt/spec/feature/work/state-database`). This store records nothing of them. |
 | Scope | One computer: the requested reviewer runs on this computer's runtime. Moving review evidence between computers moves no ask (`project/instrukt/spec/feature/work/github-apps`). |
 | Lifecycle | A head's asks are current while the canonical branch does not contain the head, and history once it does, as the head's review evidence is. History is retired after the retention period of review evidence history (`project/instrukt/spec/feature/work/github-apps`), inside `instrukt review start`. |
+<!-- change:live-home-build-identity-and-migration-boundary -->
+| Property | Value |
+| --- | --- |
+| Holds | Per project and head: each admitted ask with its kind, its coordinates, its rendering and that rendering's SHA-256 digest, the session that asked or that none resolved, for a re-review the earlier head it was traced to, the start key of the requested reviewer it reaches, which is another head's of the same project when it reaches an earlier head's reviewer of record, whether a start or a wake delivers it, a wake's command identity, the generation it reached, and when it was admitted, accepted, or closed when an unaccepted wake's target session was archived, deleted or succeeded before replay. |
+| Nature | Authoritative: the requested reviewer's assignment, from which its role, project and placement resolve from the latest open or accepted ask under its start key (`project/instrukt/spec/feature/configuration/roles-and-capabilities`), and the only record of which session asked. Closed unaccepted wakes are excluded from assignment resolution and Outstanding. |
+| Owner | The runner; written only by `instrukt review start`. |
+| Loss cost | The requested reviewer resolves no assignment and records no verdict, and its verdict no longer reaches the session that asked: lost intent. |
+| Medium | A SQLite database of its own with its own migrations: the asks grow with every head asked for, are read by head, by start key and by report destination, and a head's asks change together. |
+| Write isolation | Its own lock, taken only by `instrukt review start` and held for each of that command's transactions, never while the command waits on the runtime or takes the state database's writer lock. No background writer takes it, and no write to this store takes the writer lock (`sdlc/policy/state-storage`). Readers, the requested reviewer's assignment resolution and `instrukt review record` among them, take no lock and never migrate it; `instrukt review start` creates it, and an older one is refused, directing to `instrukt install`, which alone brings it to its current version. |
+| Recording | The ask, with the session that asked and a wake's command identity, is recorded before its start or wake reaches the runtime, and its acceptance and generation once the runtime accepted it. The start key joins it to the runner's runtime binding, which the keyed start records in the state database as every keyed start does. |
+| Notices | Queued by the runner, once work hands it a recorded version (`project/instrukt/spec/feature/work/github-apps`), into its input deliveries to the sessions that asked, in the state database (`project/instrukt/spec/feature/work/state-database`). This store records nothing of them. |
+| Scope | One computer: the requested reviewer runs on this computer's runtime. Moving review evidence between computers moves no ask (`project/instrukt/spec/feature/work/github-apps`). |
+| Lifecycle | A head's asks are current while the canonical branch does not contain the head, and history once it does, as the head's review evidence is. History is retired after the retention period of review evidence history (`project/instrukt/spec/feature/work/github-apps`), inside `instrukt review start`. |
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ## Use cases
 

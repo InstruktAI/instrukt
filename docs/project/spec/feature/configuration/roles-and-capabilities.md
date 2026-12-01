@@ -232,7 +232,9 @@ caller's assignment from the older state as found
 (`project/instrukt/spec/feature/work/state-database`), reads the machine's
 configuration converted in memory, and admits or refuses the caller by that
 assignment's grants and the company-session rule, as on a current home,
-before it backs anything up or migrates anything.
+before it backs anything up or migrates anything. Role-aware help that cannot
+read the caller's assignment because the home is behind shows the unscoped
+help, which admits nothing.
 <!-- /planned:live-home-build-identity-and-migration-boundary -->
 
 ### Shipped bundles and role entries

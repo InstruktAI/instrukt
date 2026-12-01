@@ -1,14 +1,23 @@
 ---
-description: Machine-local secrets for every instrukt entry path, versioned owned shapes and migration before configuration refusal or skip.
+description: Machine-local secrets for every instrukt entry path, versioned owned shapes and the paths that convert them, and isolated homes for developing instrukt itself.
 ---
 # Owned Files — Spec
 
 ## What it is
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 instrukt keeps secret material on the computer that uses it and evolves its
 owned file shapes through versioned migrations. Interactive commands, hooks,
 receiver requests and scheduled ticks use the same protected secret source and
 migration rules. A valid older configuration remains usable after an upgrade.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+instrukt keeps secret material on the computer that uses it and evolves its
+owned file shapes through versioned migrations. Interactive commands, hooks,
+receiver requests and scheduled ticks use the same protected secret source and
+migration rules. After an upgrade, a valid older project layer is read
+converted, and the machine's older documents are converted by
+`instrukt install`.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ## Canonical fields
 
@@ -257,7 +266,9 @@ Given the machine configuration uses an older owned schema
 And canonical main equals the last published commit
 When sync or a scheduled tick runs after an instrukt upgrade
 Then it is refused naming instrukt install and the machine configuration is left as found
-And validating the configuration reads it converted in memory and reports that instrukt install converts it
+When the developer reads the configuration or the documentation
+Then the read is refused naming instrukt install and the machine configuration is left as found
+But validating the configuration reads it converted in memory and reports that instrukt install converts it
 When the operator runs instrukt install
 Then the machine configuration is at the current schema with every setting kept while the project configuration stays as committed
 But when a machine configuration cannot be converted
