@@ -164,6 +164,16 @@ Then each uses its own stream's coordinates and position
 And no local sequence or stream sequence from the other scope advances it
 ```
 
+### UC-ET8: Announce a committed local fact at once
+
+```gherkin
+Given events are enabled and an instrukt command records a fact
+When the command finishes
+Then the stream has accepted the fact under its occurrence ID
+But when the stream cannot be reached
+Then the command still succeeds and the fact stays pending for the next tick or run
+```
+
 ## Known caveats
 
 - The stream and SQLite share no transaction. A side effect before an acknowledgement can be repeated after a crash, and requires owner idempotency.
@@ -171,6 +181,7 @@ And no local sequence or stream sequence from the other scope advances it
 - Stream discarding, a new or lost reader, or a repeat after the duplicate window prevents a permanent exactly-once guarantee.
 - Credentials and TLS for a cluster server on another machine are outside this contract: the cluster endpoint is reached with this computer's key over a plain connection.
 - This contract creates no live UI consumer. Live delivery, where an actual owner admits it, captures a current position, uses bounded memory and source recovery rather than readers or historical replay.
+- While a messaging endpoint cannot be reached, a command that records a fact waits up to the connect timeout before it returns.
 
 ## See Also
 
