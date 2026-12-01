@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use instrukt_core::config::{
-    self, ApprovalGate as ConfigGate, ConfigError, Configuration, Env, Module,
-};
+use instrukt_core::config::{self, ConfigError, Configuration, Env, Module};
 use instrukt_core::docs::Position;
 use instrukt_core::git::{self, GitError};
 use instrukt_core::home::Home;
@@ -28,7 +26,7 @@ use crate::evidence::{TodoEvidence, TodoStatus, WorkEvidence};
 use super::_flavor::{Flavor, FlavorError};
 use super::_observe::{ObservationError, observe};
 use super::_provider::{
-    Approvers, PrerequisiteStanding, TodoLedger, derive_ledger, finalize_handoff_pending,
+    PrerequisiteStanding, TodoLedger, derive_ledger, finalize_handoff_pending,
     progress_fingerprint, standings, task_approval_satisfied, waiting_for_human_approval,
 };
 
@@ -111,7 +109,7 @@ impl Workflow {
     pub fn ledger(&self, cwd: &Path, todo: &TodoSlug) -> Result<TodoLedger, WorkflowError> {
         let reading = self.read_project_for_ledger(cwd)?;
         let evidence = self.todo_evidence(&reading.project, todo)?;
-        self.build_ledger(&reading.config, &reading.project, &evidence)
+        self.build_ledger(&reading.project, &evidence)
     }
 
     /// Read-only factual ledger derived directly from an already-loaded
@@ -129,7 +127,7 @@ impl Workflow {
             view.record.clone(),
             view.expanded_prerequisites.clone(),
         );
-        self.build_ledger(&reading.config, &reading.project, &evidence)
+        self.build_ledger(&reading.project, &evidence)
     }
 
     /// Deliberate pickup (`instrukt todo work <slug>`): records the calling
@@ -160,7 +158,7 @@ impl Workflow {
             Pickup::ReadOnly(_) => evidence,
             _ => self.todo_evidence(&reading.project, todo)?,
         };
-        let ledger = self.build_ledger(&reading.config, &reading.project, &evidence)?;
+        let ledger = self.build_ledger(&reading.project, &evidence)?;
         tracing::debug!(
             event = "workflow_pickup",
             project = %reading.project.slug,
@@ -207,7 +205,6 @@ impl Workflow {
             root: primary.clone(),
         })?;
         Ok(LedgerProject {
-            config,
             project: ProjectRef {
                 slug,
                 root: primary,
@@ -253,7 +250,6 @@ impl Workflow {
 
     fn build_ledger(
         &self,
-        config: &Configuration,
         project: &ProjectRef,
         evidence: &TodoEvidence,
     ) -> Result<TodoLedger, WorkflowError> {
@@ -262,21 +258,12 @@ impl Workflow {
         let prereqs = standings(&evidence.prerequisites, |slug| {
             self.evidence.evidence(project, slug)
         })?;
-        let approvers = approvers_of(config)?;
-        Ok(derive_ledger(evidence, &observed, approvers, prereqs))
+        Ok(derive_ledger(evidence, &observed, prereqs))
     }
 }
 
 struct LedgerProject {
-    config: Configuration,
     project: ProjectRef,
-}
-
-fn approvers_of(config: &Configuration) -> Result<Approvers, ConfigError> {
-    Ok(Approvers {
-        prd: config.approver(ConfigGate::Prd)?,
-        task: config.approver(ConfigGate::Task)?,
-    })
 }
 
 impl WorktreeStandings for Workflow {
@@ -327,11 +314,7 @@ impl WorkflowAssignments for Workflow {
         {
             return Ok(None);
         }
-        let approvers =
-            approvers_of(&reading.config).map_err(|err| WorkflowInterfaceError::Flavor {
-                message: err.to_string(),
-            })?;
-        let Some(published) = published(&evidence, holder, approvers) else {
+        let Some(published) = published(&evidence, holder) else {
             return Ok(None);
         };
         let others = related_evidence(self.evidence.as_ref(), project, &evidence)?;
@@ -347,7 +330,7 @@ impl WorkflowAssignments for Workflow {
             return Ok(None);
         }
         let state = progress_fingerprint(&evidence, &observed);
-        if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence, approvers.task) {
+        if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
             return Ok(Some(Assignment {
                 lane: Lane::TaskRun,
                 orchestrator: None,
@@ -395,18 +378,10 @@ fn record_admits(evidence: &TodoEvidence, holder: Option<&SessionRef>) -> bool {
 /// re-dispatch until the approval arrives. An admitted unclaimed record is
 /// never held, so its person wait is exactly that approval gate; a held
 /// record's wait is decided by the hold without reading approval history.
-fn published(
-    evidence: &TodoEvidence,
-    holder: Option<SessionRef>,
-    approvers: Approvers,
-) -> Option<Published> {
+fn published(evidence: &TodoEvidence, holder: Option<SessionRef>) -> Option<Published> {
     let shown = crate::work::ShownStatus::of(evidence.status, evidence.hold.is_some());
     let Ok(waits_on_person) = crate::work::waits_on_person(shown, || {
-        Ok::<_, Infallible>(waiting_for_human_approval(
-            evidence,
-            approvers.prd,
-            approvers.task,
-        ))
+        Ok::<_, Infallible>(waiting_for_human_approval(evidence))
     });
     if evidence.claim.is_none() && waits_on_person {
         return None;
@@ -624,15 +599,10 @@ mod tests {
 
     #[test]
     fn an_admitted_todo_names_its_claim_holder_and_whether_it_waits_on_a_person() {
-        use instrukt_core::config::Approver;
-        let approvers = |approver| Approvers {
-            prd: approver,
-            task: approver,
-        };
-        let admit = |evidence: &TodoEvidence, approver| {
+        let admit = |evidence: &TodoEvidence| {
             let holder = claim_holder(evidence);
             record_admits(evidence, holder.as_ref())
-                .then(|| published(evidence, holder, approvers(approver)))
+                .then(|| published(evidence, holder))
                 .flatten()
         };
         let holder = Some(session("orchestrator"));
@@ -649,22 +619,15 @@ mod tests {
                 })
         };
         assert_eq!(
-            admit(&at_prd_approval().claimed().build(), Approver::Human),
+            admit(&at_prd_approval().claimed().build()),
             Some(Published {
                 holder: holder.clone(),
                 waits_on_person: true,
             })
         );
+        assert_eq!(admit(&at_prd_approval().build()), None);
         assert_eq!(
-            admit(&at_prd_approval().claimed().build(), Approver::Peer),
-            Some(Published {
-                holder: holder.clone(),
-                waits_on_person: false,
-            })
-        );
-        assert_eq!(admit(&at_prd_approval().build(), Approver::Human), None);
-        assert_eq!(
-            admit(&at_prd_approval().held().claimed().build(), Approver::Human),
+            admit(&at_prd_approval().held().claimed().build()),
             Some(Published {
                 holder: holder.clone(),
                 waits_on_person: true,
@@ -673,7 +636,7 @@ mod tests {
 
         let held_and_claimed = todo(TodoKind::Change).held().claimed().build();
         assert_eq!(
-            admit(&held_and_claimed, Approver::Peer),
+            admit(&held_and_claimed),
             Some(Published {
                 holder,
                 waits_on_person: true,
@@ -681,7 +644,7 @@ mod tests {
         );
 
         let held_unclaimed = todo(TodoKind::Change).held().build();
-        assert_eq!(admit(&held_unclaimed, Approver::Peer), None);
+        assert_eq!(admit(&held_unclaimed), None);
     }
 
     #[test]
@@ -698,15 +661,12 @@ mod tests {
         .unwrap();
         std::fs::write(
             home_dir.join(".instrukt/instrukt.yaml"),
-            format!(
-                "schema_version: {}\nmodules:\n  todos: true\n",
-                instrukt_core::config::GLOBAL_SCHEMA_VERSION
-            ),
+            "schema_version: 9\nmodules:\n  todos: true\n",
         )
         .unwrap();
         std::fs::write(
             repo_dir.join("instrukt.yaml"),
-            "schema_version: 1\nproject: demo\n",
+            "schema_version: 6\nproject: demo\n",
         )
         .unwrap();
         git::run(&repo_dir, ["init", "-q"]).unwrap();

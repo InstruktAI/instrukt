@@ -15,7 +15,7 @@ the runner owns envelope shape and the generated catalog. Consumers own reaction
 
 | Attribute | Contract |
 | --- | --- |
-| `id` | Nonempty occurrence identity; a retryable occurrence keeps its ID and distinct occurrences have distinct IDs. Neither SQLite seq nor Redis entry ID is this identity. |
+| `id` | Nonempty occurrence identity; a retryable occurrence keeps its ID and distinct occurrences have distinct IDs. Neither SQLite seq nor a stream sequence is this identity; publication carries it as the message identity, so a retry is dropped as a repeat. |
 | `type` | Dotted owner-qualified name. New platform types use `instrukt`; producing domains own their vocabulary. Existing `runner.*` and `workflow.*` remain declared vocabulary. External types use the producer's domain and name. |
 | `source` | Stable emitting computer identity. Ingress is the source of relayed requests. |
 | `subject` | One nonempty typed reference naming the thing concerned; every current producer states it. |

@@ -30,7 +30,7 @@ commit. Intelligence owns all activity routing in clear prose
 ## Ubiquitous language
 
 - **Factual ledger:** read-only structured observation of a todo's artifacts, digests, stamps, claims, bindings, workspace/git state, open findings, verification dispositions, drift, prerequisites, and gate status.
-- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned `approvals.prd`/`approvals.task` gates).
+- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned PRD and task-plan approval gates).
 - **Unified orchestrator:** the single `todo-orchestrator` role routing composable primitives in prose inside one `<slug>/work` worktree (or with no worktree for tasks).
 - **Integration candidate:** an exact published commit SHA on `<slug>/work` carrying an independent reviewer's `build_review` `approve` stamp bound to that exact SHA and current `review-findings` report, and a current verification disposition for that SHA that admits handoff, handed to `integrate` via `--finalize-ready`.
 
@@ -118,6 +118,7 @@ there, never by reading through delivered work.
 - **Runner → workflow (knowledge proposals):** runner routes `runner.proposal_approved` to a company home's standing `integrator`, naming the exact approved head to compose.
 - **Publication → workflow (review coverage):** publication supplies its one operation rendering a tree's agent material, from which coverage reproduces a rendering commit.
 
+- **Runtime → workflow:** runtime defines the capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`).
 - **Workflow → runner (review coverage):** workflow supplies the active candidate's review coverage and, for a held candidate, which uncovered commits wait on which session's decision; the runner supplies the canonical head's CI result as it observed it and whether the selected runtime holds a named session.
 - **Work → workflow (review coverage):** work supplies which review evidence is current for a commit and whether a candidate's derived approval is one GitHub does not show yet; the review status a commit carries on GitHub is no input to coverage.
 
@@ -128,7 +129,7 @@ there, never by reading through delivered work.
 - `general/principle/intelligence-boundaries` — code owns facts and integrity invariants; prose owns judgment and routing.
 - `general/principle/trust-and-guardrails` — guardrails exist only where state restoration cannot repair harm (interference, contract violation).
 - `general/principle/verification-independence` — a change is verified only against a standard that originated outside the session that produced it.
-- `general/policy/human-contract` — human-owned approvals (`approvals.prd`, `approvals.task`) remain enforced where configured.
+- `general/policy/human-contract` — human-owned approvals of the PRD and the task plan are always enforced.
 
 ## Use cases
 

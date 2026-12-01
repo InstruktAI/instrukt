@@ -10,7 +10,7 @@ use std::time::Duration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::state_db::{Access, Migration, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreError, StoreLock};
 
 const NAME: &str = "the knowledge-proposal store";
 
@@ -37,14 +37,18 @@ CREATE TABLE proposals (
 );
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1)];
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: V1,
+    migrations: &[],
+};
 
 pub(super) fn store(home: &Home, company: &ProjectSlug) -> Store {
     Store {
         name: NAME,
         file: home.knowledge_proposals_db_file(company),
         lock: StoreLock::Exclusive(home.knowledge_proposals_lock_file(company), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 
@@ -85,14 +89,14 @@ pub(super) enum Recorded {
 }
 
 /// Every entry of `company`, by commit, from a snapshot of the store; empty
-/// when it holds nothing yet. An older store is refused, directing to
-/// `instrukt install`.
+/// when it holds nothing yet. An older store is brought forward in memory
+/// only.
 pub(super) fn read(
     home: &Home,
     company: &ProjectSlug,
 ) -> Result<BTreeMap<String, Recorded>, StoreError> {
     let store = store(home, company);
-    let Some(conn) = store.read(Access::Snapshot)? else {
+    let Some(Read::Current(conn)) = store.read(true)? else {
         return Ok(BTreeMap::new());
     };
     let sql = |source| StoreError::Sqlite {

@@ -14,6 +14,7 @@ macro_rules! actions {
 }
 actions! {
     DocsRead => "docs-read", DocsWrite => "docs-write",
+    WorkspaceRead => "workspace-read", WorkspaceWrite => "workspace-write",
     TodoRead => "todo-read", TodoWrite => "todo-write", BugReport => "bug-report",
     ArtifactRead => "artifact-read", ArtifactWrite => "artifact-write", Stamp => "stamp",
     TodoOrchestration => "todo-orchestration", AssignmentWrite => "assignment-write", Integration => "integration",
@@ -24,6 +25,7 @@ actions! {
     Publication => "publication", CodeCheck => "code-check", EvalRead => "eval-read", EventsRead => "events-read",
     InstallationRead => "installation-read", InstallationWrite => "installation-write", RunnerExecute => "runner-execute",
     McpAccess => "mcp-access", CompanyReply => "company-reply", AttentionRaise => "attention-raise",
+    SafetyCheck => "safety-check",
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

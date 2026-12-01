@@ -73,7 +73,7 @@ If the receiving agent does not recognize or follow the proposed protocol, it re
 
 Durable artifacts are always prose. Requirements, reports, plans, commit messages, and doc snippets must remain readable without access to the working exchange.
 
-A compressed unit is no authored artifact of its own: it is a derived rendering form of one prose source, committed beside the documentation and written in the compressed-unit notation below. Its source stays prose and stays the authority; every rendering that holds a unit names its source, whose full prose one read returns.
+A compressed unit is no authored artifact of its own: it is a derived rendering form of one prose source, committed beside the documentation and written in the compressed-unit notation below. Its source stays prose and stays the authority; every rendering that holds a unit names its source, whose full prose one read returns. Instruction-file renderings and local domain-baseline reads use this same notation; direct snippet and closure reads retain the prose authority.
 
 ### Compressed-unit notation
 

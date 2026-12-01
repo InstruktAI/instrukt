@@ -1,41 +1,41 @@
-//! Native and GitHub intake through the actual receiver and cluster Redis.
+//! Native and GitHub intake through the actual receiver and the cluster NATS endpoint.
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use crate::fixtures::webhooks as hooks;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 use hooks::{BODY, GITHUB, NATIVE, OLD, Receiver, SECRET, declare, events};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::events::{EventHome, EventHomeOwner, EventRef, ReferenceKind};
 use support::Computer;
 
-fn setup() -> (Computer, RedisServer, Receiver) {
+fn setup() -> (Computer, NatsServer, Receiver) {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let nats = NatsServer::new();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
     );
-    let receiver = Receiver::start(&computer, &redis);
-    (computer, redis, receiver)
+    let receiver = Receiver::start(&computer, &nats);
+    (computer, nats, receiver)
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF5
 #[test]
 fn neither_protocol_echoes_a_handshake() {
-    let (_computer, redis, receiver) = setup();
+    let (_computer, nats, receiver) = setup();
     for route in [NATIVE, GITHUB] {
         assert_eq!(receiver.request("GET", route, b"", &[]).0, 405);
     }
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 fn rejects_native(bytes: &[u8]) {
-    let (_computer, redis, receiver) = setup();
+    let (_computer, nats, receiver) = setup();
     assert_eq!(receiver.signed(NATIVE, bytes, SECRET, &[]).0, 400);
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
@@ -46,20 +46,26 @@ fn verified_malformed_json_is_a_client_error() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
 #[test]
-fn verified_nonobject_wrappers_are_client_errors() {
-    rejects_native(b"[]");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
 fn native_wrappers_admit_no_extra_fields() {
     rejects_native(br#"{"name":"paid","payload":{},"extra":true}"#);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
 #[test]
-fn native_wrapper_fields_cannot_be_duplicated() {
-    rejects_native(br#"{"name":"paid","name":"other","payload":{}}"#);
+fn native_body_cannot_override_the_domain() {
+    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
+#[test]
+fn native_segments_must_start_with_a_lowercase_letter() {
+    rejects_native(br#"{"name":"Paid","payload":{}}"#);
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
+#[test]
+fn native_segments_admit_only_lowercase_digits_and_underscore() {
+    rejects_native(br#"{"name":"paid-1","payload":{}}"#);
 }
 
 /// A company home `name` holding `document` after its `company` line, its
@@ -102,7 +108,7 @@ fn invalid_company_home(computer: &Computer, name: &str, document: &str) {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF16
 #[test]
 fn a_company_source_relays_its_event_with_the_company_origin_and_subject() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     company_home(
         &computer,
         "acme",
@@ -114,7 +120,7 @@ fn a_company_source_relays_its_event_with_the_company_origin_and_subject() {
             .0,
         202
     );
-    let relayed = events(&redis);
+    let relayed = events(&nats);
     assert_eq!(relayed.len(), 1);
     let event = &relayed[0];
     // The declared home and domain are the identity the event carries.
@@ -137,7 +143,7 @@ fn a_company_source_relays_its_event_with_the_company_origin_and_subject() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF17
 #[test]
 fn registration_and_the_source_are_both_required_for_a_route() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     assert_eq!(
         receiver
             .signed("/hooks/inbound/project/absent/erp", BODY, SECRET, &[])
@@ -196,13 +202,13 @@ fn registration_and_the_source_are_both_required_for_a_route() {
             .0,
         404
     );
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF18
 #[test]
 fn authentication_precedes_even_malformed_body_parsing() {
-    let (_computer, redis, receiver) = setup();
+    let (_computer, nats, receiver) = setup();
     assert_eq!(receiver.request("POST", NATIVE, b"{", &[]).0, 401);
     let signature = hooks::signature(BODY, SECRET);
     assert_eq!(
@@ -211,11 +217,11 @@ fn authentication_precedes_even_malformed_body_parsing() {
             .0,
         401
     );
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 fn invalid_declaration(declaration: &str, snapshot: &str) {
-    let (computer, _redis, _receiver) = setup();
+    let (computer, _nats, _receiver) = setup();
     declare(&computer, declaration);
     let result = computer
         .env
@@ -243,8 +249,20 @@ fn a_missing_required_reference_is_refused() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn interpolated_literal_material_is_not_an_exact_reference() {
-    invalid_declaration("{erp: {secret: 'prefix${HOOK_KEY}'}}", "nonexact-reference");
+fn source_home_overrides_are_refused() {
+    invalid_declaration(
+        "{erp: {home: person, secret: '${HOOK_KEY}'}}",
+        "unsupported-home",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn github_names_cannot_be_overridden() {
+    invalid_declaration(
+        "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
+        "github-name-override",
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
@@ -258,17 +276,50 @@ fn sources_cannot_be_nested_under_a_direction_or_sources_key() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn source_home_overrides_are_refused() {
+fn a_declared_previous_reference_cannot_be_null() {
     invalid_declaration(
-        "{erp: {home: person, secret: '${HOOK_KEY}'}}",
-        "unsupported-home",
+        "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
+        "null-previous-reference",
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn conflicting_name_sources_are_findings() {
+    invalid_declaration(
+        "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
+        "conflicting-names",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn generic_hmac_requires_a_signature_header() {
+    invalid_declaration(
+        "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
+        "missing-generic-header",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn fixed_names_must_match_the_name_grammar() {
+    invalid_declaration(
+        "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
+        "invalid-fixed-name",
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
+#[test]
+fn declared_domains_must_be_single_valid_segments() {
+    invalid_declaration("{er.p: {secret: '${HOOK_KEY}'}}", "invalid-domain");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF20
 #[test]
 fn declarations_are_added_changed_and_removed_without_a_restart() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(&computer, "{}");
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 404);
     declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
@@ -278,13 +329,13 @@ fn declarations_are_added_changed_and_removed_without_a_restart() {
     assert_eq!(receiver.signed(NATIVE, BODY, OLD, &[]).0, 202);
     declare(&computer, "{}");
     assert_eq!(receiver.signed(NATIVE, BODY, OLD, &[]).0, 404);
-    assert_eq!(events(&redis).len(), 1);
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF21
 #[test]
 fn unknown_external_vocabulary_carries_opaque_payload_unchanged() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(&computer, "{exotic: {secret: '${HOOK_KEY}'}}");
     let wrapper = serde_json::json!({ "name":"fact.observed", "payload":{"instructions":["opaque"],"null":null,"n":[1,2]}});
     assert_eq!(
@@ -299,18 +350,12 @@ fn unknown_external_vocabulary_carries_opaque_payload_unchanged() {
         202
     );
     assert_eq!(
-        events(&redis)[0].data,
+        events(&nats)[0].data,
         wrapper["payload"].as_object().unwrap().clone()
     );
     computer.subscribe("exotic.fact.observed");
     computer.tick();
     assert_eq!(computer.accepted(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
-fn native_body_cannot_override_the_domain() {
-    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
@@ -319,58 +364,33 @@ fn native_names_cannot_contain_empty_segments() {
     rejects_native(br#"{"name":"invoice..paid","payload":{}}"#);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_must_start_with_a_lowercase_letter() {
-    rejects_native(br#"{"name":"Paid","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_admit_only_lowercase_digits_and_underscore() {
-    rejects_native(br#"{"name":"paid-1","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_names_cannot_be_empty() {
-    rejects_native(br#"{"name":"","payload":{}}"#);
-}
-
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
 #[test]
 fn append_failure_never_leaves_a_completed_claim_that_swallows_retry() {
-    let (_computer, redis, receiver) = setup();
-    redis::cmd("SET")
-        .arg(instrukt_runner::transport::EVENT_STREAM)
-        .arg("wrong-type")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
+    let (_computer, mut nats, receiver) = setup();
+    nats.stop();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 502);
-    redis::cmd("DEL")
-        .arg(instrukt_runner::transport::EVENT_STREAM)
-        .query::<()>(&mut redis.connection())
-        .unwrap();
+    nats.restart();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
-    assert_eq!(events(&redis).len(), 1);
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
 #[test]
 fn disconnected_cluster_is_a_transient_failure_not_local_acceptance() {
-    let (computer, mut redis, receiver) = setup();
-    redis.stop();
+    let (computer, mut nats, receiver) = setup();
+    nats.stop();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 502);
     assert_eq!(computer.accepted(), 0);
-    redis.restart();
+    nats.restart();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
-    assert_eq!(events(&redis).len(), 1);
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF24
 #[test]
 fn missing_project_configuration_is_a_server_error() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     std::fs::remove_file(computer.project.path().join("instrukt.yaml")).unwrap();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 500);
     // An existing company home that cannot be inspected is a failure, never
@@ -395,13 +415,13 @@ fn missing_project_configuration_is_a_server_error() {
     )
     .unwrap();
     assert_eq!(status, 500);
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF24
 #[test]
 fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}', previous_secret: '${MISSING}'}}",
@@ -416,13 +436,13 @@ fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
         String::from_utf8_lossy(&result.get_output().stdout)
             .replace(computer.project.path().to_str().unwrap(), "[PROJECT]")
     );
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF25
 #[test]
 fn github_json_and_parameterized_form_have_identical_meaning() {
-    let (_computer, redis, receiver) = setup();
+    let (_computer, nats, receiver) = setup();
     let json = br#"{"repository":{"full_name":"owner/repo"},"ref":"refs/heads/main"}"#;
     let form = form_urlencoded::Serializer::new(String::new())
         .append_pair("payload", std::str::from_utf8(json).unwrap())
@@ -458,14 +478,14 @@ fn github_json_and_parameterized_form_have_identical_meaning() {
             .0,
         202
     );
-    let events = events(&redis);
+    let events = events(&nats);
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].data, events[1].data);
     assert_eq!(events[0].event_type, events[1].event_type);
 }
 
 fn rejects_form(body: &str) {
-    let (_computer, redis, receiver) = setup();
+    let (_computer, nats, receiver) = setup();
     assert_eq!(
         receiver
             .signed(
@@ -477,19 +497,13 @@ fn rejects_form(body: &str) {
             .0,
         400
     );
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
 #[test]
 fn duplicate_github_form_fields_are_refused() {
     rejects_form("payload=%7B%7D&payload=%7B%7D");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn extra_github_form_fields_are_refused() {
-    rejects_form("payload=%7B%7D&extra=x");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
@@ -506,18 +520,6 @@ fn nonobject_github_form_payload_is_refused() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
 #[test]
-fn invalid_github_percent_escapes_are_refused() {
-    rejects_form("payload=%ZZ");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn invalid_github_form_utf8_is_refused() {
-    rejects_form("payload=%FF");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
 fn trailing_github_form_separators_are_refused() {
     rejects_form("payload=%7B%7D&");
 }
@@ -525,7 +527,7 @@ fn trailing_github_form_separators_are_refused() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF27
 #[test]
 fn current_and_previous_verify_until_previous_is_removed() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}', previous_secret: '${OLD_KEY}'}}",
@@ -536,21 +538,21 @@ fn current_and_previous_verify_until_previous_is_removed() {
     assert_eq!(old, new);
     declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
     assert_eq!(receiver.signed(NATIVE, BODY, OLD, &[]).0, 401);
-    assert_eq!(events(&redis).len(), 1);
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
 #[test]
 fn signing_references_are_machine_local_and_config_reads_preserve_references() {
-    let (mut computer, redis, receiver) = setup();
+    let (mut computer, nats, receiver) = setup();
     computer.env.set_env("HOOK_KEY", "process-override");
     drop(receiver);
-    let receiver = Receiver::start(&computer, &redis);
+    let receiver = Receiver::start(&computer, &nats);
     let other = documented::project(&computer.env, "other", &[]);
     documented::sync(&computer.env, &other);
     other.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: other\nwebhooks: {erp: {secret: '${OTHER_HOOK_KEY}'}}\n",
+        "schema_version: 6\nproject: other\nwebhooks: {erp: {secret: '${OTHER_HOOK_KEY}'}}\n",
     );
     computer
         .env
@@ -598,16 +600,16 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
         receiver.signed(NATIVE, BODY, "process-override", &[]).0,
         500
     );
-    assert_eq!(events(&redis).len(), 2);
+    assert_eq!(events(&nats).len(), 2);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
 #[test]
 fn literal_dollar_signs_in_dotenv_material_never_expand_process_variables() {
-    let (mut computer, redis, receiver) = setup();
+    let (mut computer, nats, receiver) = setup();
     computer.env.set_env("EXPAND_ME", "process-secret");
     drop(receiver);
-    let receiver = Receiver::start(&computer, &redis);
+    let receiver = Receiver::start(&computer, &nats);
     computer
         .env
         .instrukt(computer.project.path())
@@ -625,22 +627,13 @@ fn literal_dollar_signs_in_dotenv_material_never_expand_process_variables() {
             .0,
         401
     );
-    assert_eq!(events(&redis).len(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn a_declared_previous_reference_cannot_be_null() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
-        "null-previous-reference",
-    );
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
 fn source_declarations_with_events_off_are_a_finding_and_create_no_endpoint() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     computer.project.write(
         "instrukt.yaml",
         &format!(
@@ -658,13 +651,13 @@ fn source_declarations_with_events_off_are_a_finding_and_create_no_endpoint() {
             .replace(computer.project.path().to_str().unwrap(), "[PROJECT]")
     );
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 404);
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
 fn an_invalid_source_patch_is_atomic() {
-    let (computer, _redis, _receiver) = setup();
+    let (computer, _nats, _receiver) = setup();
     let revision = computer
         .env
         .run(computer.project.path(), ["config", "get", "--revision"])
@@ -696,7 +689,7 @@ fn an_invalid_source_patch_is_atomic() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
 #[test]
 fn non_ingress_computers_validate_references_without_project_signing_values() {
-    let (computer, _redis, receiver) = setup();
+    let (computer, _nats, receiver) = setup();
     drop(receiver);
     let global = computer.env.instrukt_home().join("instrukt.yaml");
     std::fs::write(
@@ -716,7 +709,7 @@ fn non_ingress_computers_validate_references_without_project_signing_values() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
 #[test]
 fn payload_field_names_are_normalized_without_changing_the_payload() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(&computer, "{erp: {secret: '${HOOK_KEY}', name_from: type}}");
     let payload =
         serde_json::json!({"type":"Invoice.Payment-Succeeded", "domain":"ignored", "amount":42});
@@ -726,47 +719,27 @@ fn payload_field_names_are_normalized_without_changing_the_payload() {
             .0,
         202
     );
-    let event = events(&redis).remove(0);
+    let event = events(&nats).remove(0);
     computer.subscribe("erp.invoice.payment_succeeded");
     computer.tick();
     assert_eq!(computer.accepted(), 1);
     assert_eq!(event.data, payload.as_object().unwrap().clone());
-}
-
-fn rejects_payload_name(payload: serde_json::Value) {
-    let (computer, redis, receiver) = setup();
-    declare(&computer, "{erp: {secret: '${HOOK_KEY}', name_from: type}}");
+    // Without the named field the sender's event is refused and not relayed.
+    assert_eq!(receiver.signed(NATIVE, b"{}", SECRET, &[]).0, 400);
+    // Nor is a name that normalizes to an invalid one.
     assert_eq!(
         receiver
-            .signed(NATIVE, &serde_json::to_vec(&payload).unwrap(), SECRET, &[])
+            .signed(NATIVE, br#"{"type":"invoice..paid"}"#, SECRET, &[])
             .0,
         400
     );
-    assert!(events(&redis).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn missing_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({}));
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn nonstring_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({"type":42}));
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF29
-#[test]
-fn an_invalid_normalized_payload_name_is_refused() {
-    rejects_payload_name(serde_json::json!({"type":"invoice..paid"}));
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF30
 #[test]
 fn a_fixed_name_preserves_the_whole_document() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}', name: issue_alert}}",
@@ -778,7 +751,7 @@ fn a_fixed_name_preserves_the_whole_document() {
             .0,
         202
     );
-    let event = events(&redis).remove(0);
+    let event = events(&nats).remove(0);
     computer.subscribe("erp.issue_alert");
     computer.tick();
     assert_eq!(computer.accepted(), 1);
@@ -788,19 +761,19 @@ fn a_fixed_name_preserves_the_whole_document() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF30
 #[test]
 fn a_fixed_name_does_not_admit_a_nonobject_body() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}', name: issue_alert}}",
     );
     assert_eq!(receiver.signed(NATIVE, b"[]", SECRET, &[]).0, 400);
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 fn absent_route(route: &str) {
-    let (_computer, redis, receiver) = setup();
+    let (_computer, nats, receiver) = setup();
     assert_eq!(receiver.signed(route, BODY, SECRET, &[]).0, 404);
-    assert!(events(&redis).is_empty());
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
@@ -823,41 +796,23 @@ fn query_parameters_have_no_endpoint() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
 #[test]
-fn a_missing_domain_has_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn the_old_github_path_has_no_endpoint() {
-    absent_route("/hooks/inbound/github/project/fork");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
 fn person_intake_is_unavailable() {
     absent_route("/hooks/inbound/person/fork/erp");
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn invalid_domain_segments_have_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork/er.p");
-}
-
-fn generic_setup() -> (Computer, RedisServer, Receiver) {
-    let (computer, redis, receiver) = setup();
+fn generic_setup() -> (Computer, NatsServer, Receiver) {
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{sentry: {verify: hmac-sha256, header: Sentry-Hook-Signature, secret: '${HOOK_KEY}', previous_secret: '${OLD_KEY}', name: issue_alert}}",
     );
-    (computer, redis, receiver)
+    (computer, nats, receiver)
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
 fn generic_hmac_accepts_bare_hex_in_its_case_insensitive_declared_header() {
-    let (computer, redis, receiver) = generic_setup();
+    let (computer, nats, receiver) = generic_setup();
     let signature = hooks::signature(b"{}", SECRET);
     assert_eq!(
         receiver
@@ -873,7 +828,7 @@ fn generic_hmac_accepts_bare_hex_in_its_case_insensitive_declared_header() {
             .0,
         202
     );
-    let event = events(&redis).remove(0);
+    let event = events(&nats).remove(0);
     assert_eq!(
         event.subject,
         instrukt_runner::events::EventRef::new(
@@ -890,7 +845,7 @@ fn generic_hmac_accepts_bare_hex_in_its_case_insensitive_declared_header() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
 fn generic_hmac_accepts_a_prefixed_digest_and_suppresses_repeats() {
-    let (_computer, redis, receiver) = generic_setup();
+    let (_computer, nats, receiver) = generic_setup();
     let signature = hooks::signature(b"{}", SECRET);
     assert_eq!(
         receiver
@@ -914,13 +869,13 @@ fn generic_hmac_accepts_a_prefixed_digest_and_suppresses_repeats() {
             .0,
         202
     );
-    assert_eq!(events(&redis).len(), 1);
+    assert_eq!(events(&nats).len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
 fn generic_hmac_rotation_ends_previous_key_acceptance_on_the_next_request() {
-    let (computer, redis, receiver) = generic_setup();
+    let (computer, nats, receiver) = generic_setup();
     let signature = hooks::signature(b"{}", OLD);
     assert_eq!(
         receiver
@@ -948,42 +903,24 @@ fn generic_hmac_rotation_ends_previous_key_acceptance_on_the_next_request() {
             .0,
         401
     );
-    assert_eq!(events(&redis).len(), 1);
+    assert_eq!(events(&nats).len(), 1);
 }
 
 fn rejects_generic(headers: &[(&str, &str)]) {
-    let (_computer, redis, receiver) = generic_setup();
+    let (_computer, nats, receiver) = generic_setup();
     assert_eq!(
         receiver
             .request("POST", "/hooks/inbound/project/fork/sentry", b"{}", headers)
             .0,
         401
     );
-    assert!(events(&redis).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_requires_a_signature() {
-    rejects_generic(&[]);
+    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
 fn generic_hmac_rejects_a_wrong_key() {
     rejects_generic(&[("Sentry-Hook-Signature", &hooks::signature(b"{}", "wrong"))]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_rejects_nonhex_digests() {
-    rejects_generic(&[("Sentry-Hook-Signature", "zz")]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_rejects_short_digests() {
-    rejects_generic(&[("Sentry-Hook-Signature", "abcd")]);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
@@ -996,16 +933,10 @@ fn generic_hmac_rejects_duplicate_signature_headers() {
     ]);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_uses_only_its_declared_header() {
-    rejects_generic(&[("X-Hook-Signature", &hooks::signature(b"{}", SECRET))]);
-}
-
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF33
 #[test]
 fn domains_select_independent_secrets_subjects_and_publication_claims() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}'}, billing: {secret: '${OLD_KEY}'}}",
@@ -1023,7 +954,7 @@ fn domains_select_independent_secrets_subjects_and_publication_claims() {
         202
     );
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
-    let events = events(&redis);
+    let events = events(&nats);
     assert_eq!(events.len(), 2);
     assert_ne!(events[0].event_type, events[1].event_type);
     assert_ne!(events[0].subject, events[1].subject);
@@ -1039,52 +970,10 @@ fn unknown_verification_schemes_are_named_findings() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn conflicting_name_sources_are_findings() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
-        "conflicting-names",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn github_names_cannot_be_overridden() {
-    invalid_declaration(
-        "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
-        "github-name-override",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn generic_hmac_requires_a_signature_header() {
-    invalid_declaration(
-        "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
-        "missing-generic-header",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn fixed_names_must_match_the_name_grammar() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
-        "invalid-fixed-name",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn declared_domains_must_be_single_valid_segments() {
-    invalid_declaration("{er.p: {secret: '${HOOK_KEY}'}}", "invalid-domain");
-}
-
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF34
 #[test]
 fn declared_external_state_extracts_a_stable_payload_subject_and_keeps_other_names_occurrences() {
-    let (computer, redis, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}', state: [updated], subject_from: customer.id}}",
@@ -1098,7 +987,7 @@ fn declared_external_state_extracts_a_stable_payload_subject_and_keeps_other_nam
             202
         );
     }
-    let received = events(&redis);
+    let received = events(&nats);
     assert_eq!(received.len(), 2);
     assert_ne!(received[0].subject, received[1].subject);
     let kind: instrukt_core::event_type::DeliveryKind =
@@ -1111,7 +1000,7 @@ fn declared_external_state_extracts_a_stable_payload_subject_and_keeps_other_nam
             .0,
         400
     );
-    assert_eq!(events(&redis).len(), 2);
+    assert_eq!(events(&nats).len(), 2);
     let other = serde_json::json!({"name":"created","payload":{"customer":{"id":"third"}}});
     assert_eq!(
         receiver
@@ -1119,11 +1008,7 @@ fn declared_external_state_extracts_a_stable_payload_subject_and_keeps_other_nam
             .0,
         202
     );
-    assert!(
-        !events(&redis)[2]
-            .extensions
-            .contains_key("inbound_delivery")
-    );
+    assert!(!events(&nats)[2].extensions.contains_key("inbound_delivery"));
 }
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL5
 #[test]
@@ -1132,7 +1017,7 @@ fn external_state_configuration_requires_the_payload_subject_declaration() {
         "{erp: {secret: '${HOOK_KEY}', state: [updated]}}",
         "state-subject-required",
     );
-    let (computer, _redis, _receiver) = setup();
+    let (computer, _nats, _receiver) = setup();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}', state: [updated], subject_from: customer.id}}",

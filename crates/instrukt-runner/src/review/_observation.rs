@@ -5,7 +5,7 @@
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
-use instrukt_core::state_db::{Access, Migration, Store, StoreDb, StoreLock};
+use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreLock};
 use serde_json::Value;
 
 use crate::ci::{Cached, CiError, Fetched, conditional_get};
@@ -26,21 +26,25 @@ CREATE TABLE pages (
 );
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1)];
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: V1,
+    migrations: &[],
+};
 
-pub(crate) fn store(home: &Home) -> Store {
+fn store(home: &Home) -> Store {
     Store {
         name: "the pull-request observation store",
         file: home.review_observation_db_file(),
         lock: StoreLock::Exclusive(home.review_observation_lock_file(), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 
 /// The page this store keeps for `project`, read without a lock.
 fn kept(home: &Home, project: &ProjectSlug, page: usize) -> Result<Option<Cached>, CiError> {
     let read = || -> Result<Option<Cached>, instrukt_core::state_db::StoreError> {
-        let Some(conn) = store(home).read(Access::Live)? else {
+        let Some(Read::Current(conn)) = store(home).read(false)? else {
             return Ok(None);
         };
         conn.query_row(

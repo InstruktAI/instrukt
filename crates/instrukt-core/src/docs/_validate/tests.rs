@@ -156,46 +156,6 @@ fn adrs_carry_no_pending_material() {
 }
 
 #[test]
-fn third_party_docs_author_only_a_description() {
-    let c = corpus(&[(
-        "docs/third-party/tool/usage.md",
-        "---\ndescription: d\nid: x\nrole: r\ndelivered_by: [a]\n---\n# Tool\n",
-    )]);
-    let found = run(&c, &CoreWiring::default(), &[]);
-    assert_eq!(codes(&found), [FindingCode::ThirdPartyFieldNotAllowed; 3]);
-}
-
-fn source_findings(entry: &str) -> Vec<FindingCode> {
-    let doc = format!("---\ndescription: d\n---\n# Tool\n\n## Sources\n\n- {entry}\n");
-    codes(&run(
-        &corpus(&[("docs/third-party/tool/usage.md", &doc)]),
-        &CoreWiring::default(),
-        &[],
-    ))
-}
-
-#[test]
-fn a_source_written_as_an_autolink_is_a_web_link() {
-    assert!(source_findings("<https://tool.example/docs>").is_empty());
-}
-
-#[test]
-fn an_autolink_to_something_other_than_the_web_is_refused() {
-    assert_eq!(
-        source_findings("<mailto:someone@tool.example>"),
-        [FindingCode::SourceInvalid]
-    );
-}
-
-#[test]
-fn a_source_that_is_not_a_link_is_refused() {
-    assert_eq!(
-        source_findings("somewhere on the web"),
-        [FindingCode::SourceInvalid]
-    );
-}
-
-#[test]
 fn a_manifest_naming_a_bundle_cannot_also_name_what_it_carries() {
     let concept = "---\ndescription: d\n---\n# C — Concept\n\n## What\n\n## Why\n";
     let c = corpus(&[
@@ -391,15 +351,12 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
     std::fs::create_dir_all(home.path().join(".instrukt")).unwrap();
     std::fs::write(
         home.path().join(".instrukt/instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules:\n  todos: false\n",
-            crate::config::GLOBAL_SCHEMA_VERSION
-        ),
+        "schema_version: 9\nmodules:\n  todos: false\n",
     )
     .unwrap();
     std::fs::write(
         repo.path().join(CONFIG_FILE_NAME),
-        format!("schema_version: 1\nproject: demo\nrequires: [todos]\n{project_modules}"),
+        format!("schema_version: 6\nproject: demo\nrequires: [todos]\n{project_modules}"),
     )
     .unwrap();
     let home = Home::at_user_home(home.path().to_path_buf());

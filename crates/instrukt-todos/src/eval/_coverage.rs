@@ -16,7 +16,7 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::{self, MachineError, MachineId};
 use instrukt_core::publication::{PublicationError, PublicationStateError};
 use instrukt_runner::computer_fleet::{
-    self, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome, Reachability, Unopened,
+    self, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome, Unopened,
 };
 use jiff::Timestamp;
 
@@ -71,19 +71,17 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
     // a connection that cannot be used does.
     let fleet = Configuration::load_global(asked.home)
         .map_err(|error| tracing::warn!(event = "eval_fleet_unusable", %error))
-        .and_then(|config| {
-            match computer_fleet::open(&config, asked.home, Reachability::Unrecorded) {
-                Ok(fleet) => Ok(Some(fleet)),
-                Err(Unopened::NotConfigured) => Ok(None),
-                Err(Unopened::Unusable(error)) => {
-                    tracing::warn!(event = "eval_fleet_unusable", %error);
-                    Err(())
-                }
+        .and_then(|config| match computer_fleet::open(&config) {
+            Ok(fleet) => Ok(Some(fleet)),
+            Err(Unopened::NotConfigured) => Ok(None),
+            Err(Unopened::Unusable(error)) => {
+                tracing::warn!(event = "eval_fleet_unusable", %error);
+                Err(())
             }
         });
     let fleet = match fleet {
-        // No cluster connection configured: the report covering only this
-        // computer, never touching Redis.
+        // No cluster endpoint configured: the report covering only this
+        // computer, never touching it.
         Ok(None) if !named => return single(asked, Vec::new()),
         Ok(None) => None,
         Ok(Some(fleet)) => Some(fleet),

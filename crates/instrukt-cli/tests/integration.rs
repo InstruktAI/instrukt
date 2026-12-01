@@ -82,6 +82,8 @@ mod interpolation;
 mod known_issue_suppression;
 #[path = "cases/layered-configuration.rs"]
 mod layered_configuration;
+#[path = "cases/living-workspaces.rs"]
+mod living_workspaces;
 #[path = "cases/logging.rs"]
 mod logging;
 #[path = "cases/mcp-access.rs"]
@@ -112,6 +114,8 @@ mod release_installer;
 mod requested_review;
 #[path = "cases/roles-and-capabilities.rs"]
 mod roles_and_capabilities;
+#[path = "cases/screening.rs"]
+mod screening;
 #[path = "cases/session-continuity.rs"]
 mod session_continuity;
 #[path = "cases/single-ingress-webhook-termination.rs"]

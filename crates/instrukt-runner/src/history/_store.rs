@@ -3,8 +3,11 @@
 //! History store): a conversation's row holds its document without the
 //! texts its rows in `history_messages` hold, and `history_fts` reads its
 //! text from those rows through the `history_search` view.
-use super::{_db, HistoryError, Match, RetainedMessage};
-use crate::runtime::conversations::Role;
+#[cfg(test)]
+use super::RetainedMessage;
+use super::{_db, HistoryError, Match};
+#[cfg(test)]
+use crate::runtime::cold_text::Role;
 use instrukt_core::{
     home::Home,
     state_db::rusqlite::{self, Connection, OptionalExtension, Transaction, params},
@@ -45,16 +48,6 @@ pub(super) enum Place {
     /// `record`, the source's record of a runtime message without its text,
     /// with the text as `text`, appended to the list at this place.
     Appended { list: String, record: Value },
-}
-
-impl Place {
-    /// The bytes of the record the place carries.
-    pub(super) fn record_bytes(&self) -> usize {
-        match self {
-            Self::Appended { record, .. } => record.to_string().len(),
-            Self::Nowhere | Self::Member(_) => 0,
-        }
-    }
 }
 
 /// A retained text's time in the one form it is stored in: fixed width, so
@@ -176,6 +169,7 @@ pub(super) fn document_of(
 
 /// The messages that carry a role of conversation `thread` from `source`,
 /// in order; `None` when the conversation is not retained.
+#[cfg(test)]
 pub(super) fn messages(
     db: &Connection,
     source: &str,

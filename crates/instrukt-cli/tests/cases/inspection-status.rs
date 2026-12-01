@@ -35,25 +35,22 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original =
-        "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [codex], tier: strong}\n";
+    let original = "schema_version: 8\nrunner: {runtime: t3}\n";
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
-        .failure();
+        .success();
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(!report["findings"].as_array().unwrap().is_empty());
+    assert!(!report["notices"].as_array().unwrap().is_empty());
     let report = status(&env, env.home());
-    assert_eq!(report["machine"]["schema_version"], 1);
+    assert_eq!(report["machine"]["schema_version"], 8);
     env.run(env.home(), ["config", "get", "--global", "--json"])
-        .failure();
+        .success();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert!(!env.instrukt_home().join("locks").exists());
     assert!(!env.instrukt_home().join("agents.yaml").exists());
     env.run(env.home(), ["config", "init", "--global"])
-        .failure();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-    env.upgrade();
+        .success();
     let current: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     assert_eq!(
@@ -68,7 +65,7 @@ fn status_uses_compiled_capabilities_and_recognizes_native_caller_without_runtim
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 8\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -176,7 +173,7 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     first.write("instrukt.yaml","schema_version: 6\nproject: first\nmodules: {todos: true}\ngithub: {repository: example/project}\n");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 8\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let report = status(&env, first.path());
@@ -208,18 +205,32 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn an_older_machine_configuration_is_refused_by_init_and_migrated_by_install() {
+fn revision_from_old_inspection_is_accepted_by_the_next_atomic_writing_command() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original = "schema_version: 2\nticks: off\n";
+    let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
-    let refused = env
-        .run(env.home(), ["config", "init", "--global"])
-        .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 2, older than the current 8; migrate it with `instrukt install`");
+    let revision = env
+        .run(env.home(), ["config", "get", "--global", "--revision"])
+        .success();
+    let revision = String::from_utf8_lossy(&revision.get_output().stdout)
+        .trim()
+        .to_owned();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-    env.upgrade();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &revision,
+            "--yaml",
+            "ticks: on",
+        ],
+    )
+    .success();
     let value: serde_yaml_ng::Value =
         serde_yaml_ng::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(
@@ -227,7 +238,7 @@ fn an_older_machine_configuration_is_refused_by_init_and_migrated_by_install() {
         Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
     );
     insta::assert_json_snapshot!(value["ticks"].as_str(), @r#"
-"off"
+"on"
 "#);
 }
 
@@ -292,7 +303,7 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     drop(StateDb::open(&home).unwrap());
     std::fs::write(
         home.global_config(),
-        "schema_version: 8\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -321,7 +332,7 @@ fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     documented::sync(&env, &foreign);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 8\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let first = status(&env, env.home());
