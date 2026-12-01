@@ -17,7 +17,7 @@ use instrukt_core::machine::{self, MachineError, MachineId};
 use instrukt_core::publication::{PublicationError, PublicationStateError};
 use instrukt_runner::computer_fleet::{
     self, CompatibilityRefusal, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome,
-    OutdatedSide, Unopened,
+    OutdatedSide, QueryOptions, QueryRequirements, Unopened,
 };
 use jiff::Timestamp;
 
@@ -122,12 +122,12 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
     // With only this computer named, no other computer is asked and the
     // record has nothing to add.
     let others_named = asked.computers.iter().any(|computer| *computer != own);
+    // The record as read, which the ask checks each computer against.
+    let mut record: Option<Members> = None;
     if let Some(fleet) = fleet.as_ref().filter(|_| !named || others_named) {
         match fleet.members() {
-            Ok(Members {
-                members,
-                unidentified,
-            }) => {
+            Ok(read) => {
+                let unidentified = read.unidentified;
                 if unidentified > 0 {
                     limitations.push(format!(
                         "{unidentified} {} on the fleet membership record name{} no computer identity; nothing was asked of {}.",
@@ -136,12 +136,13 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
                         if unidentified == 1 { "it" } else { "them" },
                     ));
                 }
-                for member in members {
+                for member in &read.members {
                     if !named {
                         covered.insert(member.computer.clone());
                     }
-                    seen.insert(member.computer, member.last_seen);
+                    seen.insert(member.computer.clone(), member.last_seen);
                 }
+                record = Some(read);
             }
             Err(MembersUnread::Unreachable) if !named => {
                 return single(asked, vec![only_this(FLEET_UNREACHABLE)]);
@@ -183,7 +184,16 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
         });
         let observed: BTreeMap<MachineId, Outcome> = match fleet.as_ref().filter(|_| reachable) {
             Some(fleet) => fleet
-                .ask(computer_fleet::EVALUATION, &others, &request, MAX_DEADLINE)
+                .ask_with(
+                    computer_fleet::EVALUATION,
+                    &others,
+                    &request,
+                    MAX_DEADLINE,
+                    QueryOptions {
+                        requirements: QueryRequirements::baseline(),
+                        members: record.as_ref(),
+                    },
+                )
                 .unwrap_or_else(|error| {
                     tracing::warn!(event = "eval_fleet_unasked", %error);
                     others
