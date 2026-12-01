@@ -57,7 +57,9 @@ replay old stream messages.
 
 The reliability defaults are three handling attempts, a 30,000 ms wait before a
 message whose attempt ended without an outcome is offered again, and a
-5,000 ms recovery sweep while running. A failed attempt is offered again at the
+5,000 ms recovery sweep while running. While running, a reader with nothing to read
+waits on its stream for the next message for up to that sweep, instead of
+sleeping between reads, so a new message is handled as it arrives. A failed attempt is offered again at the
 next opportunity; later work in that consumer waits until the message is
 handled or parked. An attempt cut off by a crash or a stop counts as an attempt.
 Invocation shutdown retains pending obligations for the next drain. A malformed
