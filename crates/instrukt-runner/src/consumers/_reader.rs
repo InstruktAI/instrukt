@@ -20,6 +20,9 @@ use crate::transport::{
 pub(super) enum DrainState {
     BudgetUsed,
     Waiting,
+    /// The stream had nothing more to read: a reader with patience goes
+    /// back to waiting on it rather than sleeping.
+    Waited,
 }
 
 pub(super) struct Reader<'a> {
@@ -121,20 +124,32 @@ impl<'a> Reader<'a> {
         Ok(LockGuard::try_acquire(&path).map_err(crate::state::StateError::from)?)
     }
 
-    pub fn drain(&self, now: Timestamp, budget: usize) -> Result<DrainState, ConsumerError> {
+    /// Handles up to `budget` messages; with `patience`, the first read
+    /// waits that long for a message to arrive.
+    pub fn drain(
+        &self,
+        now: Timestamp,
+        budget: usize,
+        patience: Option<std::time::Duration>,
+    ) -> Result<DrainState, ConsumerError> {
         let Some(_lease) = self.lease()? else {
             return Ok(DrainState::Waiting);
         };
         let client = self.prepare()?;
         self.record_loss(&client, now)?;
         let mut state = DrainState::BudgetUsed;
-        for _ in 0..budget {
+        for read in 0..budget {
+            let wait = patience.filter(|_| read == 0);
             let Some(message) = client
-                .fetch(self.scope.stream(), &self.durable(), 1, None)
+                .fetch(self.scope.stream(), &self.durable(), 1, wait)
                 .map_err(crate::transport::TransportError::from)?
                 .pop()
             else {
-                state = DrainState::Waiting;
+                state = if patience.is_some() {
+                    DrainState::Waited
+                } else {
+                    DrainState::Waiting
+                };
                 break;
             };
             if !self.process(&client, &message, now)? {
