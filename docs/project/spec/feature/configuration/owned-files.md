@@ -15,7 +15,7 @@ migration rules. A valid older configuration remains usable after an upgrade.
 ### Machine-local secrets
 
 `<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
-instrukt uses, including webhook signing material, Redis credentials, GitHub
+instrukt uses, including webhook signing material, the NATS key's seed, GitHub
 App private keys and the API keys of configured capability-free model endpoints
 (`project/instrukt/spec/feature/screening/capability-free-calls`). App
 profiles carry protected references; installation tokens are issued in memory
@@ -75,7 +75,10 @@ Every write to a configuration layer, a conversion or an
 keys it changes, comments and formatting included. A conversion
 preserves supported user settings and writes atomically; a failed conversion leaves its source intact
 and reports the cause. Existing rejection of a configuration version newer
-than the binary remains the upgrade door. A revision read during inspection names
+than the binary remains the upgrade door. A document below its kind's baseline,
+the oldest schema version that kind is brought forward from (owned by each
+kind's schema declaration), is refused with an error that names the file and
+its version. A revision read during inspection names
 the bytes on disk. A revision-checked writing patch verifies those bytes and
 performs conversion under the same configuration write lock. Receiver inspection
 and signature rejection use the in-memory view; a verified valid delivery persists
@@ -169,16 +172,12 @@ But an unreadable or insufficiently protected required file refuses the dependen
 ### UC-OF2: Migrate before publication, even when main has not moved
 
 ```gherkin
-Given the machine and project configurations use an older owned schema
+Given the machine configuration uses an older owned schema
 And canonical main equals the last published commit
 When sync runs after an instrukt upgrade
 Then configuration migrates before anything is published
 And the machine configuration is written at the current schema while the project configuration stays as committed
-And ordinary reads inspect the converted configuration without writing it and report the pending migration
 And ticks persist the machine migration before schema-based refusal or skip
-And a failed conversion preserves the source and reports the failure
-When the developer next commits in that repository
-Then the commit carries the project configuration at the current schema
 ```
 
 ### UC-OF3: Keep worktree homes separate

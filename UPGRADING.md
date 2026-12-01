@@ -2,6 +2,49 @@
 
 ## 0.1.0
 
+### Messaging on NATS; Redis is gone
+
+Events, fleet queries, history's merged search and sign-in returns travel over
+NATS: a local NATS server on each computer, and the cluster server
+`nats.cluster.url` names, which computers that share them name alike. NATS
+keeps the event delivery bookkeeping, so the state database drops the six
+tables that held it. instrukt no longer uses, installs or configures Redis.
+
+On each computer, in this order:
+
+1. With the earlier build, let pending event retries and parkings settle:
+   `instrukt events status` shows no activation failure in progress. The new
+   build refuses to bring the state database to version 47 while
+   `event_attempts` or `event_parking` hold rows, naming their counts.
+2. Export the dead letters you want to keep with the earlier build
+   (`instrukt events dead-letters --json`); they stay in Redis and the new
+   build reads dead letters from NATS only.
+3. Remove `redis` from the machine layer: the new build reports a `redis` key
+   as unknown. On computers that share events, set the same
+   `nats.cluster.url` everywhere.
+4. Install this release and run `instrukt install`. Wherever history, events
+   or a sign-in server needs messaging, it writes the `nats` entry, places the
+   NATS server, writes its address and this computer's key, and prepares the
+   event streams and this computer's readers on both endpoints before any
+   producer runs. A reader new to a stream starts at its present. A computer
+   whose `nats.local.url` already names a NATS server of its own keeps that
+   server: install places none and checks that it answers this computer's key.
+5. Installation no longer knows the private Redis it placed: withdraw that unit
+   yourself (`launchctl bootout` and its plist, or `systemctl --user disable
+   --now` and its unit file). Its data under `state/redis/` stays, and home
+   backup still leaves it out.
+
+### Approvals are a human's
+
+Only a human approval satisfies the PRD gate and the task-plan gate, and
+`instrukt todo stamp --prd-approved|--task-approved` takes `--by human` only.
+The project settings `approvals.prd` and `approvals.task` are gone: a project
+layer that still declares `approvals` reports it as an unknown key, with
+what any unknown key brings, and it no longer changes who approves. Remove
+it. A peer approval recorded earlier stays in the record as history,
+satisfies neither gate and is not carried; such a todo waits for a human
+approval of its current PRD or task plan.
+
 ### Living workspaces and the plain-git clone cache
 
 After installing the release that supplies `instrukt workspace`, durable
@@ -50,20 +93,10 @@ with zero live operational reads of T3's internal `statev2.sqlite`. Only
 offline cold history extraction (`instrukt history`) and thread archival
 retention (`thread-retention`) remain on T3's internal database.
 
-- **Automatic forward migrations:**
-  - `company.yaml` migrates automatically from `schema_version: 6` to `7`,
-    retiring `connectors.<name>.reply_mode` (both `turn_output` and `explicit`
-    entries are stripped cleanly; new declarations setting `reply_mode` are
-    refused as an unknown key).
-  - `state/instrukt.db` migrates automatically from schema `v43` or `v44` to `v45`,
-    retaining execution-derived quota capacity from accepted `v44` installations,
-    dropping legacy `connected_conversations.{source_identity, position_json, reply_mode}`
-    and `conversation_messages.turn_update`, adding live turn-correlation
-    columns (`observed_run_id`, `turn_started_at`, `terminal_error_queued_at`),
-    `conversation_answers.source_message`, and marking pre-upgrade
-    `turn_output` bindings with `connected_conversations.needs_explicit_rollover = 1`.
-    The forward step also accepts the prepared frontstage `v44` layout,
-    adding its missing execution-capacity table without resetting company state.
+- **Stored formats start from their baselines:** a `company.yaml` below
+  `schema_version: 7`, or a `state/instrukt.db` below schema 45, is refused
+  with an error naming the file and its version; nothing below them is
+  brought forward.
 - **Universal explicit frontstage and curated status:**
   - Every company connector and role now replies exclusively via
     `instrukt company reply [--conversation <id>] --text <text>` (persisted in
@@ -150,9 +183,8 @@ The following legacy surfaces have been retired:
   `instrukt.yaml` machine overrides carrying `runtimes.t3.discuss` and existing
   `agents.yaml` files carrying the `conversation-link` action continue to parse
   and admit without failing startup; remove those retired keys when you next
-  edit those files. Existing `state/instrukt.db` databases open without manual
-  migration (historical schema migrations are preserved; any prior
-  `conversation_links` rows remain dormant and unread).
+  edit those files. Existing `state/instrukt.db` databases at the current schema
+  open unchanged.
 - **Global `[Instrukt Assignment]` and `[Instrukt Notification]` wrappers:**
   Runner deliveries and agent launch briefs now arrive as plain structured text
   without `[Instrukt Assignment]` / `[Instrukt Notification]` wrappers. Only
@@ -207,13 +239,8 @@ plugin, and `instrukt docs render --plugin --check` checks it.
 ### A company's settings and skill move
 
 A company home keeps its settings in `company.yaml`, beside the project
-layer its repository commits as `instrukt.yaml`. A home whose settings are
-still its root `instrukt.yaml` declaring `company` needs nothing done: it is
-read as it stands, and the next writing command (`instrukt config patch
---company`, `instrukt config init --company`) adds the `/company.yaml` ignore
-line and renames the file to `company.yaml` with every setting it holds. A
-home that holds both files is reported naming both and left as it is; keep the
-one that holds the settings and remove the other.
+layer its repository commits as `instrukt.yaml`. A root `instrukt.yaml` is
+never read as the company's settings.
 
 `instrukt docs plugin` now renders the company's skill at `skills/<key>/` and
 makes its entry in `.claude-plugin/marketplace.json` the plugin's manifest,
@@ -303,9 +330,8 @@ order:
 
 A company home is now the checkout of the company's repository, and its
 `AGENTS.md` is committed there; the runner no longer renders it before a
-start. A repository renders as a company home when its root `instrukt.yaml`
-declares `company`, or when its root holds `AGENTS.master.md` and no
-`instrukt.yaml` at all, as a clone of the company's repository does, or when
+start. A repository renders as a company home when its root holds
+`AGENTS.master.md` and no `instrukt.yaml` at all, as a clone of the company's repository does, or when
 its root project layer declares `company_repository: true`, as a company's
 repository generated by `instrukt init --company` does; any other root
 project layer renders as a project. For an existing company home that
@@ -450,27 +476,23 @@ failure replaced before observation may be missed.
 
 instrukt no longer rewrites a repository's committed `instrukt.yaml`, or the
 editor modelines of its committed files, from sync, hooks after a commit or
-checkout, installation, ticks or board reflection. It converts an older project
-layer in memory, and its new `pre-commit` hook section converts the layer and
-corrects the modelines of the files being committed, staging both into that
-commit. A board instrukt set up or found is recorded on the computer; the
-state database migrates to hold it. In each adopted repository run
+checkout, installation, ticks or board reflection. Its new `pre-commit` hook
+section corrects the modelines of the files being committed and stages them
+into that commit. A project layer below its kind's baseline is refused with an
+error naming the file and its version. A board instrukt set up or found is
+recorded on the computer. In each adopted repository run
 `instrukt hooks install` (or add the line `instrukt hooks status` prints to the
 hook manager) so the `pre-commit` section exists.
 
-A commit made without the hook, from a web editor or a bot, keeps an older
-project layer. `instrukt config validate` judges it as converted in memory and
-notes its pending conversion on stderr without failing; the next commit through
-the hook, or `instrukt config init`, converts the file. To catch a project
-layer that is invalid, names a newer schema or names none, add that command to
-the repository's own CI, run inside the checkout with a throwaway machine layer
+To catch a project layer that is invalid, names a newer schema or names none,
+add `instrukt config validate` to the repository's own CI, run inside the checkout with a throwaway machine layer
 that makes the project's configuration valid, written from outside the checkout
 (`scripts/check-committed-config.sh` is instrukt's own).
 
 ### Dependency-update CI observation
 
 Configuration schema 5 adds the project-only `ci.dependency_branch_prefixes`
-list. Existing configurations migrate without changing their settings; an absent
+list. An absent
 selection follows the configuration owner's default. Run the project's existing
 runner with events enabled and publish the updated integrator subscription so
 failed dependency check runs reach its ordinary activation path. The integrator
@@ -622,18 +644,13 @@ waits: no session starts, nothing is replied, and `instrukt events status`
 names the missing role. Once one is published the message starts without
 being sent again. Sessions started earlier keep the opening they started with.
 
-The agents file converts by itself: its `roles.conversation` entry becomes
-`roles.company-agent` with its settings kept. A file holding both entries is
-refused, and left as it is, until one of them is removed.
-
 ### The project coordinator stands and is woken by fleet attention
 
 The project's coordinator is now `sdlc-coordinator`, a standing role woken by
 `runner.attention.*` events, and agents can raise a condition about their
 project's active todos with `instrukt events raise`.
 
-The agents file converts by itself: its `roles.coordinator` entry becomes
-`roles.sdlc-coordinator` with its settings kept. A file holding both entries
+An agents file holding both `roles.coordinator` and `roles.sdlc-coordinator`
 is refused, and left as it is, until one of them is removed.
 
 The shipped `technical-coordinator` role now selects at `tier: strong`. A kept
@@ -662,16 +679,9 @@ webhook intake or authenticated Redis with this build:
    computer. Required material must be readable only by its owner in the normal
    machine home's `secrets.env`.
 
-Configuration schemas 1 and 2 migrate to schema 3 before reads, validation, patches,
-publication decisions, installation and ticks. Supported global model choices
-move to `agents.yaml`; non-bot git authors remain in `instrukt.yaml`. If a
-different `agents.yaml` already exists, conversion refuses rather than discarding
-either choice. Reconcile those selections and retry. A failed conversion keeps
-the source configuration.
-
-Schema 3 removes the retired project-layer `actions` key while preserving supported
-settings and the editor modeline. Procedures take project checks from project
-documentation. A new `actions` declaration is an unknown-key finding.
+Model choices live in `agents.yaml`; non-bot git authors remain in
+`instrukt.yaml`. Procedures take project checks from project documentation. An
+`actions` declaration is an unknown-key finding.
 
 Project documentation now lives in `~/.instrukt/docs/project/<slug>/`, copied from
 committed canonical main. Index schema 1 is upcast to schema 2 on read; its former
@@ -712,11 +722,8 @@ a refresh fail, shown in `instrukt events status`; it never refuses a start. Quo
 reported usage windows, with a recorded one-hour expiry when no reset is reported;
 launch-error text supplies no quota or no-start evidence.
 
-Agents schema 1 converts to schema 2 before selection/default replacement.
 Every harness uses the same neutral `effort` input; only the adapter emits native
-option identifiers. Existing effort settings are preserved. Conflicting retired
-fields refuse conversion with the source intact until reconciled. Runtime start
-requests migrate to the same neutral representation before current consumers load.
+option identifiers.
 
 ### Prerequisites are checked where they enter; outside failures are retried
 
@@ -743,10 +750,11 @@ In this order:
 
 Then:
 
-- Switching on event responses now needs `redis.cluster.url` in the machine
+- Switching on event responses now needs a `nats` declaration in the machine
   layer: `config patch` refuses it without, and a project whose committed layer
   switches them on is not admitted for event responses on a computer without it
-  (its todos and history run as before). Set the URL and run `instrukt install`.
+  (its todos and history run as before). Declare it and run `instrukt install`
+  (see "Events on NATS").
 - `agents.yaml` now holds only your overrides; the defaults are in the program.
   An unedited copy an earlier release wrote is removed by the first writing
   command. An edited one is kept and overrides everything it names: delete the
@@ -760,10 +768,8 @@ Then:
 - Messages written to a company's agent while it was offline are read back and
   answered when they are less than a day old; older ones are listed in
   `instrukt events status` for the operator.
-- A later release stops converting configuration and agents files written before
-  their current schemas. Run a writing command of this release once on every
-  computer, and commit each adopted project once through its hooks, so every file
-  is stored at the current schema before that release.
+- Configuration and agents files below their kinds' baselines are refused with
+  an error naming the file and its version; nothing below them is converted.
 
 Defects of the system an agent works through are reported through one front
 door, `instrukt bugs report '<description>'`: without `--approved` it files
@@ -850,14 +856,9 @@ The first history operation after upgrading, on each computer, converts
 dropped records held, holding the history lock throughout; on a large store
 each step takes a while. While the conversion runs, every history command
 fails once its wait for the lock times out. Once the conversion has
-committed, and provided this computer had already finished moving its earlier
-history out of `state/instrukt.db`, `history show` and the search's own read
-work again while the rewrite continues; `history extract` still times out,
-and `history search` returns what is retained and reports its catch-up as
-failed. If that earlier move had not finished, every history command,
-`history show` and `history search`
-included, keeps waiting for the lock and can time out until the rewrite and
-the move complete. The runner retries its extraction throughout. What the
+committed, `history show` and the search's own read work again while the
+rewrite continues; `history extract` still times out, and `history search`
+returns what is retained and reports its catch-up as failed. The runner retries its extraction throughout. What the
 store held of tool records, runs and subagents is dropped by the conversion
 and nothing restores it. To keep a copy, take one before installing the new
 build, while the store is still in its earlier shape, with SQLite's online
@@ -888,12 +889,7 @@ The runtime action `retire_thread` is gone; `finish_thread` is now the only
 action that ends a thread, for a resting conversation and for the orchestrator
 of a delivered or withdrawn todo alike.
 
-The machine layer, `~/.instrukt/instrukt.yaml`, moves to global schema 7. The
-first writing command of this release on a computer converts it: any
-`runtimes.<runtime>.retire_thread` override is dropped, a runtime entry or a
-`runtimes` map left empty by that goes with it, and every other setting is
-kept. Read-only commands convert it in memory until then. Nothing needs doing
-by hand.
+The machine layer, `~/.instrukt/instrukt.yaml`, moves to global schema 7.
 
 Project layers and company homes keep their schema version, so no
 repository, this one included, needs a commit for this change.
@@ -908,8 +904,8 @@ GitHub no longer carries a copy of the work record: the issue, its labels,
 the board, the native artifacts, the pull request and its reviews show the
 todo one way, and the state database holds the only copy. `instrukt todo
 refresh` is gone, and a computer no longer lists, picks up or reads todos
-another computer created. The state database migrates forward on its own
-(Version 40); existing record comments on issues are left where they are.
+another computer created. Existing record comments on issues are left where
+they are.
 
 A todo this computer holds can carry artifact versions whose content only
 GitHub has: versions another computer recorded, taken in by an earlier

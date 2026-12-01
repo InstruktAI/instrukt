@@ -380,7 +380,7 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
     let mut b = Evaluated::on_computer("b");
     let mut c = Evaluated::on_computer("c");
     let mut d = Evaluated::on_computer("d");
-    let redis = common::redis::RedisServer::new(&a.project.env);
+    let cluster = common::nats::NatsServer::new();
     records_work(&mut a, "a", "claude-opus 4.1", "claude-sonnet 4.5");
     records_work(&mut b, "b", "claude-opus 4.1", "claude-opus 4.1");
     records_work(&mut c, "c", "claude-sonnet 4.5", "claude-sonnet 4.5");
@@ -395,7 +395,7 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
         (&c.project.env, c_id),
         (&d.project.env, d_id),
     ] {
-        fleet::join_cluster(env, &redis.url, id);
+        fleet::join_cluster(env, &cluster, id);
     }
     let global = b.project.env.instrukt_home().join("instrukt.yaml");
     let mut layer = std::fs::read_to_string(&global).unwrap();
@@ -421,16 +421,14 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut conn = fleet::cluster_connection(&a.project.env);
+    let client = fleet::cluster_client(&a.project.env);
     common::wait_until(
         "the report's request on C's queue",
         std::time::Duration::from_secs(60),
         || {
-            redis::cmd("LLEN")
-                .arg(format!("instrukt:eval:requests:{c_id}"))
-                .query::<usize>(&mut conn)
-                .unwrap()
-                >= 1
+            client
+                .last_message("INSTRUKT_FLEET", &format!("instrukt.fleet.eval.req.{c_id}"))
+                .is_ok_and(|request| request.is_some())
         },
     );
     c.project.env.run(c.project.env.home(), ["tick"]).success();

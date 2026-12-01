@@ -38,8 +38,7 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 | Fact | Agreement and scope |
 | --- | --- |
 | `ingress.computer` | All participants use the same existing stable instrukt machine ID for the one ingress. A runtime environment ID or hostname does not substitute for it. |
-| `redis.cluster.url` | All event participants reach the same logical Redis database and stream namespace. URL spellings may differ when they resolve to that same store. |
-| `redis.cluster.username`, `redis.cluster.password` | Machine-local credential references grant the required access to that common store, the fleet query's included (`project/instrukt/spec/feature/runner/module-installation`); credentials and reference spellings need not match. |
+| `nats.cluster.url` | All event, fleet, merged-history and sign-in participants name the same cluster NATS server. URL spellings may differ when they resolve to that same server. |
 | Project identity and placement | The coordination brief records which computer holds each participating project and its local checkout. Project `project` identity and source declarations identify the same project wherever needed. This is a configuration-management fact, not a new YAML key or a replacement for todo claims. |
 | `ingress.reactions` | All participants use the same existing stable instrukt machine ID for the one computer that reacts to external facts, or all leave it out so the ingress reacts. |
 | Ingress source homes | Every project declaring inbound sources has its adopted checkout on ingress, and every company home declaring them has its `company.yaml` there; their signing references resolve in the owner-only secrets file of the declaring home on the ingress computer. |
@@ -48,8 +47,8 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 
 These are the cross-computer and edge-local agreements in
 `project/instrukt/spec/feature/configuration/layered-configuration` and
-`project/instrukt/spec/feature/runner/module-installation`. Local Redis sockets,
-local credentials, runtime selection, tick policy and project-specific module
+`project/instrukt/spec/feature/runner/module-installation`. The local NATS server,
+the key's seed, runtime selection, tick policy and project-specific module
 overrides remain local. Secret material stays at its declaring computer;
 coordination carries references and verification findings.
 
@@ -77,9 +76,10 @@ and `instrukt config validate [--global]` to record and check only the intended
 differences. Missing layers use `instrukt config init [--global]`. A stale
 revision requires a fresh read and recomputed difference.
 
-Offer history like the other modules, explaining its default-on setting and
-independent cluster Redis demand for merged search. A core-only setup explicitly
-disables history. Local history search needs no Redis.
+Offer history like the other modules, explaining its default-on setting, that
+it demands the local NATS server independently of events, and that merged
+search travels over the cluster NATS endpoint. A core-only setup explicitly
+disables history. Local history search needs no NATS.
 
 Only enabled modules authorize their infrastructure. After recording
 desired settings, the local agent uses `instrukt install` with the module scope supported by
@@ -114,7 +114,7 @@ LM Studio that need no key), and optional `timeout`. Tell the operator to bring
 a plain model with no built-in search or browsing; instrukt performs no runtime
 check on which model is configured.
 
-Write instrukt-owned signing, Redis, and `llm.*` API key secrets only through
+Write instrukt-owned signing and `llm.*` API key secrets only through
 `instrukt secrets set` or `instrukt secrets generate`, without echoing values.
 Every computer's interactive and scheduled paths read its one protected
 machine-local file (`project/instrukt/spec/feature/configuration/owned-files`).
@@ -227,7 +227,7 @@ And it offers the local skill path for that computer without claiming cluster co
 - Local command availability can lag this pending specification. Missing
   commands leave the relevant work incomplete.
 - Linking, authentication, edge TLS/provider registration and provision of
-  the cluster Redis endpoint remain operator prerequisites.
+  the cluster NATS server remain operator prerequisites.
 
 ## See Also
 

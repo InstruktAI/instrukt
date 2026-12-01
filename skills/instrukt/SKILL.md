@@ -52,7 +52,7 @@ Guide the human's request from the observed state:
   runtimes' provider creation with T3 and their model-provider keys with their
   harness. Reuse configured GitHub Apps or guide creation/installation of the
   distinct project, author and reviewer identities. Store instrukt-owned secrets
-  (including webhook signing, Redis, GitHub App keys, and `llm.*` endpoint API
+  (including webhook signing, GitHub App keys, and `llm.*` endpoint API
   keys) through `instrukt secrets set/generate` in the protected machine-local
   secrets file.
 - **Other requests:** use `instrukt -h` and `instrukt docs` to find the owning

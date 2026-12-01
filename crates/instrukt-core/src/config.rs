@@ -11,7 +11,6 @@
 mod _admitted;
 mod _agents;
 mod _agents_file;
-mod _agents_migrate;
 mod _backup;
 mod _company;
 mod _company_document;
@@ -30,7 +29,7 @@ mod _mcp;
 mod _merge;
 mod _migrate;
 mod _module;
-mod _redis;
+mod _nats;
 mod _regenerable;
 mod _render;
 mod _review;
@@ -60,14 +59,12 @@ pub use _backup::{
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _company::{Member, Members};
-pub use _company_document::{COMPANY_DOCUMENT, convert_company_document, write_company_settings};
+pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{
-    ApprovalGate, Approver, BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef,
-};
+pub use _effective::{BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{
@@ -90,12 +87,13 @@ pub use _llm::{
     MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, withholds_llm,
 };
 pub use _mcp::{
-    CompanyIssuerConfig, DEFAULT_ISSUER_SIGNING_KEY_NAME, McpClient, McpServer, McpSignIn,
-    SignInClient, SignInIdentity, SignInMode, SpeakerLogin,
+    McpClient, McpServer, McpSignIn, SignInClient, SignInIdentity, SpeakerLogin,
     admitted_address as mcp_address_admitted,
 };
 pub use _module::Module;
-pub use _redis::{REDIS_BLOCK_SECONDS, RedisEndpoint, RedisSettings};
+pub use _nats::{
+    NATS_KEY, NATS_LOOPBACK_PREFIX, NatsDeclaration, NatsSettings, nats_loopback_port,
+};
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
 pub use _review::{REVIEW_AUTOMATIC_KEY, REVIEW_NEEDED_EVENT, REVIEW_PROCEDURE, REVIEW_ROLE};

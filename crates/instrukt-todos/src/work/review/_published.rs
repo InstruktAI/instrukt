@@ -7,7 +7,7 @@
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{Migration, Read, Store, StoreDb, StoreLock};
+use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreLock};
 use jiff::Timestamp;
 
 use super::_publication::Published;
@@ -55,14 +55,18 @@ CREATE TABLE derived (
 );
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1)];
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: V1,
+    migrations: &[],
+};
 
 fn store(home: &Home) -> Store {
     Store {
         name: "the review publication store",
         file: home.review_publication_db_file(),
         lock: StoreLock::Exclusive(home.review_publication_lock_file(), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 

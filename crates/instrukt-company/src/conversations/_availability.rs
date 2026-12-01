@@ -17,10 +17,10 @@ use super::ConversationError;
 /// `None` while neither is open.
 pub fn effective_since(
     own: Option<Timestamp>,
-    admitted: Option<Timestamp>,
+    admitted: Timestamp,
     relay: Option<Timestamp>,
 ) -> Option<Timestamp> {
-    let relay = relay.map(|since| admitted.map_or(since, |admitted| since.max(admitted)));
+    let relay = relay.map(|since| since.max(admitted));
     match (own, relay) {
         (Some(own), Some(relay)) => Some(own.min(relay)),
         (own, relay) => own.or(relay),
@@ -33,7 +33,7 @@ pub struct Unfinished {
     pub conversation: String,
     pub message: String,
     /// Its sender, the provider identity.
-    pub sender: Option<String>,
+    pub sender: String,
     /// When its effective interval ([`effective_since`]) opened, while it is
     /// open.
     pub since: Option<Timestamp>,
@@ -67,9 +67,9 @@ fn read_unfinished(
     type Row = (
         String,
         String,
+        String,
         Option<String>,
-        Option<String>,
-        Option<String>,
+        String,
         String,
         Option<String>,
         Option<String>,
@@ -162,7 +162,10 @@ fn read_unfinished(
                     .map(SessionRef::parse)
                     .transpose()
                     .map_err(|error| state::invalid(path, error.to_string()))?;
-                let since = effective_since(at(own)?, at(admitted)?, relay);
+                let admitted = admitted.parse::<Timestamp>().map_err(|e| {
+                    state::invalid(path, format!("unreadable interval time `{admitted}`: {e}"))
+                })?;
+                let since = effective_since(at(own)?, admitted, relay);
                 let status = if since.is_some() {
                     instrukt_connector::Status::Unavailable
                 } else if let (Some(home), Some(input_id), Some(binding_conv), Some(session)) = (
@@ -234,10 +237,8 @@ pub fn notices(
         }
         let mut due = BTreeSet::new();
         for message in read_unfinished(None, tx, &path, company, connector)? {
-            if message.since.is_some_and(|since| since + NOTICE_AFTER <= now)
-                && let Some(sender) = message.sender
-            {
-                due.insert((message.conversation, sender));
+            if message.since.is_some_and(|since| since + NOTICE_AFTER <= now) {
+                due.insert((message.conversation, message.sender));
             }
         }
         let mut notices = Vec::new();
@@ -273,7 +274,7 @@ pub fn notice_step(
         let path = state::db_path(tx);
         let overdue = read_unfinished(None, tx, &path, company, connector)?.into_iter().any(|message| {
             message.conversation == notice.conversation
-                && message.sender.as_deref() == Some(notice.sender.as_str())
+                && message.sender == notice.sender
                 && message.since.is_some_and(|since| since + NOTICE_AFTER <= now)
         });
         if !overdue { return Ok(NoticeStep::Cancelled); }
@@ -391,7 +392,7 @@ pub(super) fn retire_notices(
     let active = read_unfinished(None, tx, &path, &company_id, connector)?
         .into_iter()
         .filter(|message| message.conversation == conversation && message.since.is_some())
-        .filter_map(|message| message.sender)
+        .map(|message| message.sender)
         .collect::<BTreeSet<_>>();
     let senders = {
         let mut query = tx.prepare("SELECT sender FROM conversation_refusals WHERE company=?1 AND connector=?2 AND conversation=?3 AND reason='unavailable'")

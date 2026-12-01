@@ -1,5 +1,5 @@
 ---
-description: "The input artifact carries authoritative intent for every todo kind; configured human-or-peer gates approve derived outcomes."
+description: "The input artifact carries authoritative intent for every todo kind; human approval gates approve derived outcomes."
 visibility: 'public'
 ---
 
@@ -23,7 +23,7 @@ fresh comparison are governed by `sdlc/policy/todo-creation-discipline`; once
 accepted, `input` bounds every derived artifact and later recipients carry its
 intent unchanged.
 
-Approval moments use the configured human-or-peer gate. Approval of derived
+A human approves at each approval moment. Approval of derived
 requirements or a task plan binds that evidence; it does not replace `input`
 as the authoritative intent record.
 
@@ -35,4 +35,4 @@ the plan.
 
 One intent artifact for every kind lets each recipient ground in the same
 record. Kind selects preparation, while entry comparison guards fidelity on
-human-lineage work and configured approval gates authorize the reviewed outcome.
+human-lineage work and human approval gates authorize the reviewed outcome.

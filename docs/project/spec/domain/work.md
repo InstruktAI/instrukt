@@ -139,7 +139,7 @@ runner owns dispatch, and the configured runtime owns conversations.
   `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
   (`--verification`) and `--prd-approved` / `--task-approved`
-  with `--by human|peer [--session <runtime:id>]`; evidence read capabilities for workflow, and
+  with `--by human [--session <runtime:id>]`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
@@ -373,9 +373,8 @@ owning design snippet or decision record is declared.
   operational tables live in work's state database, under its writer lock and
   migrations; the runner owns their meaning and is their only writer. The
   runner's history store lies outside it, with its own file, lock and
-  migrations (`project/instrukt/spec/feature/runner/history`). History reaches
-  the state database only to move earlier history out of it, through work's
-  open, its migrations and its space reclamation.
+  migrations (`project/instrukt/spec/feature/runner/history`). History does
+  not reach the state database.
 - **Publication → work (evaluation report)** — customer-supplier. The
   evaluation report reads the projects this home publishes and their checkout
   paths from publication state, on the asking computer and on each answering

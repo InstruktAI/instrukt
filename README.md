@@ -137,7 +137,7 @@ This repository publishes our own doctrine: `general` (working principles for ag
 
 When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
-T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when connected to a shared Redis.
+T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when they share a NATS server.
 
 Turn on `blueprint` and instrukt maintains a structural graph of your codebase as `main` advances:
 
@@ -270,7 +270,6 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 
 - **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy and session scope (`conversation` or shared `company`), and every role communicates over a unified explicit frontstage (`instrukt company reply`, plus optional curated active-turn progress via `instrukt company status`), so raw turn output and internal reasoning never leak into customer or team channels.
 - **Connect new tools by asking.** A workspace admin can DM the assistant *"connect our CRM"*. The agent probes the MCP endpoint live with `instrukt mcp discover <url>`, reads its OAuth/OIDC metadata, and wires it into the company's config — restricted strictly to admins, in direct messages, for that company alone.
-- **Sign-in without running Keycloak.** `instrukt mcp issuer init --company acme` gives the company a lightweight built-in OIDC issuer. Register its discovery URL once with a service supporting enterprise-managed authorization and team members sign in seamlessly without a separate identity server.
 - **Full visibility for admins.** Every company conversation and standing agent is a real T3 thread you can inspect, guide, or jump into directly.
 
 ---

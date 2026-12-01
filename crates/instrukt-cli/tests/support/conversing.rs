@@ -94,11 +94,13 @@ impl Drop for Running {
 }
 
 pub struct Company {
+    /// First, so the runner stops before the directory it writes into is
+    /// removed with `env`: fields drop in declaration order.
+    runner: Option<Running>,
     pub env: TestEnv,
     pub store: T3Store,
     pub runtime: FakeT3,
     pub slack: FakeSlack,
-    runner: Option<Running>,
     turns: u64,
 }
 

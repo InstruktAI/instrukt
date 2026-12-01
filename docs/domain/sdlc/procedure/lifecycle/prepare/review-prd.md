@@ -20,7 +20,7 @@ parameters:
 ## Goal
 
 Decide whether a drafted `prd` is a trustworthy product contract ready for
-the configured approval gate, and whether any recorded approval carries to it.
+the human's approval, and whether any recorded approval carries to it.
 Review the authority, feasibility premises, standing-principle compliance, and
 reasoning that survived into the PRD, then independently probe for supported
 outcomes the draft may have omitted. Leave architectural decomposition,
@@ -93,10 +93,10 @@ implementation mechanism, and concrete proof to downstream phases.
    `sdlc/procedure/lifecycle/overview`. Compare the two versions with
    `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>`.
    In an `## Approval carry` section, state for each change the ground it
-   carries on or why it returns to the configured approval gate, and conclude
+   carries on or why it returns to the human, and conclude
    `carries` or `returns to the approval gate`; an uncertain change returns.
-   Carry preserves the approval's attribution and evidence; a carried peer
-   approval stays a peer approval. Human-owned decisions return to the human. This judgment is not a
+   Carry preserves the approval's attribution and evidence. Human-owned
+   decisions return to the human. This judgment is not a
    finding and does not enter the verdict.
 7. Write the complete `prd-review-findings` report for this pass, including all
    review sections and the verdict even when no findings remain. Classify and
@@ -106,7 +106,7 @@ implementation mechanism, and concrete proof to downstream phases.
    `needs_work` or `approve` for `prd_review`. The stamp binds the current PRD
    digest and the current report digest. `todo-orchestrator` reads the updated
    factual ledger, routes `needs_work` back to `intaker`, and presents a current
-   approved PRD for configured `approvals.prd` approval.
+   approved PRD for the human's approval.
 
 ## Outputs
 
