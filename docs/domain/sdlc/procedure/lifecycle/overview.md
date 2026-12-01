@@ -49,8 +49,7 @@ table.
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
    finalization) and the task plan (required before `task-runner` executes a
-   `task` todo). Each approval is a person's decision, and each request
-   reaches them with a separate reader's advice in plain words.
+   `task` todo). Each approval is a person's decision.
 
 ### Composable Primitives & Prose Routing
 
@@ -128,8 +127,7 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `prd` (and pending feature-spec scenarios when applicable), then
      independent `prd-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-prd`).
-  2. Obtain the human's PRD approval. Present the reviewed PRD with the
-     reviewer's `## For the approver` section quoted in full, unclaim
+  2. Obtain the human's PRD approval. Present the reviewed PRD clearly, unclaim
      (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
      automatically when the approval arrives.
   3. Dispatch optional `architect` + `architecture-reviewer` (or skip when
@@ -145,8 +143,7 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
   `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) as a
   worktree-less child attempt (`instrukt todo attempt` / `bind` without
   `--worktree`, `--branch`, or `--base`, completed via `--role-complete`), then
-  present it with the separate reader's advice that procedure's step 6
-  describes, unclaim and wait for the human's approval. Once approved, the
+  unclaim and wait for the human's approval. Once approved, the
   runner dispatches `task-runner` (`sdlc/procedure/lifecycle/task/run-task`) on
   schedule.
 

@@ -95,21 +95,10 @@ Use `instrukt <command> -h` for individual commands.
 6. **Request the human's authorization.** Inspect `instrukt todo show {slug}`.
    When running as a dispatched `task-preparer` child, stamp
    `instrukt todo stamp {slug} --role-complete` and report the drafted `task-plan`
-   to `todo-orchestrator`, which requests the authorization. A human
-   authorizes every task plan. Before asking, `todo-orchestrator` gives the
-   `task-plan` and `input` to a separate session that took no part in
-   drafting (`sdlc/policy/peer-invocation`). That session checks the boundary,
-   result, recipient and timing against `input`, with no invented limits,
-   no repository work, the shallow duplicate check completed, and the intent
-   line, operations, result handoff and log present, and answers in plain
-   words for a person who has not followed the work: whether the plan does
-   what `input` asked, and everything it adds beyond that, naming money,
-   public statements in the human's name, granting access and legal
-   commitments wherever the plan touches them. There is no separate reviewer
-   verdict: this is advice, and the decision is the human's.
-   `todo-orchestrator` presents the `task-plan` with that advice quoted in
-   full, asks in its thread, and unclaims
+   to `todo-orchestrator`; when running directly as `todo-orchestrator`, present
+   the `task-plan`, ask in your thread, and unclaim
    (`instrukt todo update {slug} --unclaim`) while the approval is pending.
+   A human authorizes every task plan. There is no separate reviewer verdict.
    Record the human's authorization through
    `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`;
    GitHub approvals arrive by pull. Authorization binds `task_plan.digest` through
@@ -129,8 +118,7 @@ Use `instrukt <command> -h` for individual commands.
 ## Outputs
 
 - A `task-plan` artifact (durable, repeatable instruction set).
-- The request for the human's authorization, carrying the separate session's
-  advice, and an evidence-bound human stamp;
+- The request for the human's authorization and an evidence-bound human stamp;
   the intent record remains versioned separately from the task plan.
 
 ## Recovery

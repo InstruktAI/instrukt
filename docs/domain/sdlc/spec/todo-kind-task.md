@@ -14,9 +14,7 @@ architecture, implementation-plan, or reviewer verdict — and is drafted by
 
 Every task carries an `input` artifact recording the requested outcome. The
 task plan derives from that input; authorization binds the plan and retains
-who approved. Before the human is asked, a separate session checks the plan
-against the input and advises them in plain words, under
-`sdlc/procedure/lifecycle/task/prepare-task`.
+who approved.
 
 ## Canonical fields
 
