@@ -64,6 +64,37 @@ pub(super) struct Demand {
     pub runtime_projects: Vec<RuntimeProjectDemand>,
 }
 impl Demand {
+    /// Whether `request` covers a demand for the messaging endpoints:
+    /// history, events (the ingress's included, which publishes whether or
+    /// not a source is declared) or a sign-in server; and, once `nats` is
+    /// written, the minute wake-up or the runner service, whose runner keeps
+    /// this computer in the computer fleet
+    /// (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server).
+    pub fn messaging(
+        &self,
+        request: &super::Request<'_>,
+        global: &Configuration,
+    ) -> anyhow::Result<bool> {
+        let history = !self.history.is_empty();
+        let events = !self.events.is_empty()
+            || !self.sign_in.is_empty()
+            || (global.module_enabled(Module::Events)? && global.ingress_url()?.is_some());
+        let written = global.nats_declaration()?.is_some();
+        let wake_up = written && !self.projects().is_empty() && global.ticks_enabled()?;
+        let service = written && !self.conversations.is_empty();
+        Ok(if request.conversations {
+            service
+        } else {
+            match request.module {
+                None => history || events || wake_up || service,
+                Some(Module::History) => history,
+                Some(Module::Events) => events,
+                Some(Module::Todos) => wake_up,
+                Some(Module::Blueprint) => false,
+            }
+        })
+    }
+
     pub fn projects(&self) -> Vec<String> {
         let mut names = self.todos.clone();
         names.extend(self.events.clone());

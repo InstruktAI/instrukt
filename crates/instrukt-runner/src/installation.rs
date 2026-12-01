@@ -592,11 +592,10 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
         );
     }
 }
-/// Where a cluster NATS endpoint is configured and the computer has a demand
-/// this run covers that keeps a runner or a cluster reader — history,
-/// events, an MCP server with sign-in, the minute wake-up or the runner
-/// service — the endpoint must serve the computer fleet's query for this
-/// computer's key (`project/instrukt/spec/feature/runner/module-installation`).
+/// Where `nats` is written and this run covers a demand for messaging
+/// ([`Demand::messaging`]), the cluster endpoint must serve the computer
+/// fleet's query for this computer's key
+/// (`project/instrukt/spec/feature/runner/module-installation`).
 fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     // Read again: installation may have just written `nats`.
     let global = &match Configuration::load_global(request.home) {
@@ -604,26 +603,7 @@ fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report
         Err(error) => return report.finding("fleet NATS", error),
     };
     let demanded = || -> anyhow::Result<bool> {
-        if global.nats_declaration()?.is_none() {
-            return Ok(false);
-        }
-        let history = !demand.history.is_empty();
-        let events = !demand.events.is_empty()
-            || (global.module_enabled(Module::Events)? && global.ingress_url()?.is_some());
-        let sign_in = !demand.sign_in.is_empty();
-        let wake_up = !demand.projects().is_empty() && global.ticks_enabled()?;
-        let service = !demand.conversations.is_empty();
-        Ok(if request.conversations {
-            service
-        } else {
-            match request.module {
-                None => history || events || sign_in || wake_up || service,
-                Some(Module::History) => history,
-                Some(Module::Events) => events || sign_in,
-                Some(Module::Todos) => wake_up,
-                Some(Module::Blueprint) => false,
-            }
-        })
+        Ok(global.nats_declaration()?.is_some() && demand.messaging(request, global)?)
     };
     match demanded() {
         Ok(false) => {}

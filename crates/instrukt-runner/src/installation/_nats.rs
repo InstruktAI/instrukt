@@ -25,25 +25,14 @@ const MAX_MEMORY_STORE: &str = "64M";
 /// The `secrets.env` entry holding the key's seed.
 const SEED_SECRET: &str = "INSTRUKT_NATS_SEED";
 
-/// Converges the server while a module this run covers needs messaging;
-/// with events, also this computer's event streams and readers on both
-/// endpoints, before producers. Without that demand an unfiltered run with
-/// the whole demand read withdraws it.
+/// Converges the server while this run covers a demand for messaging
+/// ([`Demand::messaging`]); with events, also this computer's event streams
+/// and readers on both endpoints, before producers. Without that demand an
+/// unfiltered run with the whole demand read withdraws it.
 pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     let result = (|| -> anyhow::Result<()> {
         let global = Configuration::load_global(request.home)?;
-        // The ingress publishes to the cluster endpoint whether or not a
-        // source is declared.
-        let ingress = global.module_enabled(Module::Events)? && global.ingress_url()?.is_some();
-        let history = !demand.history.is_empty();
-        let events = !demand.events.is_empty() || ingress || !demand.sign_in.is_empty();
-        let demanded = match request.module {
-            None => history || events,
-            Some(Module::History) => history,
-            Some(Module::Events) => events,
-            Some(_) => false,
-        };
-        if !demanded {
+        if !demand.messaging(request, &global)? {
             return match request.module.is_none() && demand.complete {
                 true => withdraw(request, report),
                 false => Ok(()),

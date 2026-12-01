@@ -1630,6 +1630,15 @@ fn history_fixture() -> (TestEnv, Repo) {
     .unwrap();
     (env, repo)
 }
+/// The local NATS server as an installation report names it.
+fn nats_resource(report: &serde_json::Value) -> &serde_json::Value {
+    report["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|resource| resource["name"] == "nats")
+        .unwrap()
+}
 /// The event streams on `env`'s NATS server.
 fn event_streams(env: &TestEnv) -> Vec<Option<async_nats::jetstream::stream::Info>> {
     use instrukt_runner::transport::EventScope;
@@ -1650,6 +1659,7 @@ fn history_converges_messaging_without_event_resources() {
     );
     assert!(!env.path("runtime-bin/mutations").exists());
     assert_eq!(event_streams(&env), vec![None, None]);
+    assert_eq!(nats_resource(&report)["disposition"], "externally_supplied");
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
@@ -1669,6 +1679,7 @@ fn history_inspection_checks_messaging_without_changing_files() {
     );
     assert!(guard.changed().is_empty());
     assert_eq!(event_streams(&env), vec![None, None]);
+    assert_eq!(nats_resource(&report)["disposition"], "externally_supplied");
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
@@ -2615,7 +2626,6 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    drop(server);
     let definition = if cfg!(target_os = "macos") {
         env.home()
             .join("Library/LaunchAgents")
@@ -2626,6 +2636,18 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
             .join(env.service_name("instrukt-nats.service"))
     };
     assert!(definition.is_file());
+    // With `nats` written, the minute wake-up alone keeps the server: its
+    // runner stays in the computer fleet, which the server serves.
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
+    repo.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: true}\ngithub: {repository: fixture/project}\n",
+    );
+    env.run(env.home(), ["install"]).success();
+    env.run(env.home(), ["install", "--check"]).success();
+    assert!(definition.is_file());
+    drop(server);
     repo.write(
         "instrukt.yaml",
         "schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: false}\n",
