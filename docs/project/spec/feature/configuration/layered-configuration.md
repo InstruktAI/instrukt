@@ -480,6 +480,7 @@ selects a bot actor.
 
 ### Company home documents
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 A company home's `company.yaml` is a document of its own beside the two
 layers (`project/instrukt/spec/feature/configuration/company-homes`). It
 carries `schema_version`, `company` and the keys the layer rules permit in a
@@ -488,6 +489,16 @@ no layer: a read with `--company <name>` answers from that document alone. It
 is validated, patched, revision-checked and migrated like a layer document, and
 as a machine-owned file its conversion is persisted by writing paths
 (`project/instrukt/spec/feature/configuration/owned-files`).
+<!-- change:live-home-build-identity-and-migration-boundary -->
+A company home's `company.yaml` is a document of its own beside the two
+layers (`project/instrukt/spec/feature/configuration/company-homes`). It
+carries `schema_version`, `company` and the keys the layer rules permit in a
+company home; any other key there is a finding naming the key. It combines with
+no layer: a read with `--company <name>` answers from that document alone. It
+is validated, patched, revision-checked and migrated like a layer document, and
+as a machine-owned file it converts only at the upgrade boundary
+(`project/instrukt/spec/feature/configuration/owned-files`).
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### Effective configuration
 
@@ -556,10 +567,19 @@ as an invalid `backup` declaration withholding only home backup).
   that kind's version, so documents of the other kinds stay current as written
   (`sdlc/policy/backward-compatibility-hygiene`: a shape read across a
   multi-version fleet moves once its slowest reader has caught up).
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - Every configuration path converts older configuration before schema refusal
   or skip, preserving its settings. Which path persists a conversion, the
   machine's layer on writing paths and a committed project layer only in a
   commit, follows `project/instrukt/spec/feature/configuration/owned-files`.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- An older document converts with its settings preserved. Which path
+  converts it follows `project/instrukt/spec/feature/configuration/owned-files`:
+  the machine's documents only at the upgrade boundary, every other path but
+  the diagnostic reads refusing them with the `instrukt install` door; a
+  committed project layer in memory on every path, and persisted only in a
+  commit.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - A document already at its kind's current version is left untouched.
 
 ### Environment
@@ -621,6 +641,7 @@ Then the declaration is reported as not permitted in a project
 And reading the runtime choice inside that project still answers the machine's own
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-CL3: A developer keeps working after upgrading instrukt
 
 ```gherkin
@@ -629,6 +650,18 @@ When they upgrade instrukt and read or validate configuration or run a scheduled
 Then their configuration is brought to the current schema with every setting kept
 And the commands that read it work as before
 ```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-CL3: A developer keeps working after upgrading instrukt
+
+```gherkin
+Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
+When they upgrade instrukt and validate the configuration
+Then validation passes while noting that instrukt install converts the machine's configuration
+When they then run instrukt install
+Then their configuration is at the current schema with every setting kept
+And reading configuration and running a scheduled tick work as before
+```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one
 
@@ -715,12 +748,22 @@ Then validation reports the offending setting and configuration writes refuse it
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting
   (`project/instrukt/spec/feature/publication/editor-schemas`).
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - Every entry path migrates older configuration before refusal or skip. All
   commands refuse a newer schema version. For a project's layer they print the
   command that installs the current instrukt,
   `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`.
   A machine layer of a newer schema cannot be loaded: every command names
   `instrukt config validate --global`, which prints the same installer command.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- An older machine document is refused, directing to `instrukt install`, on
+  every path but the upgrade boundary and the diagnostic reads; a committed
+  project layer is read converted. All commands refuse a newer schema version. For a project's layer they print the
+  command that installs the current instrukt,
+  `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`.
+  A machine layer of a newer schema cannot be loaded: every command names
+  `instrukt config validate --global`, which prints the same installer command.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - Unresolved and cyclic references are validation findings.
 - `requires` naming a switched-off module is a validation finding.
 - Runtime capability metadata belongs to the shipped integration; adapter

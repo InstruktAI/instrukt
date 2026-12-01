@@ -168,6 +168,7 @@ carries no path or version. The local command and this computer's failure in a
 merged search carry the same text; the detailed error stays in this computer's
 log.
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 The history lock `state/history.lock` is the store's write-isolation unit
 (`sdlc/policy/state-storage`). Every history write runs while its process holds
 it: a catch-up section, bringing a store of an earlier schema version
@@ -176,6 +177,17 @@ the current schema version takes no lock. A reader that finds an earlier
 schema version takes the write path, and with it the lock, before it reads.
 Work's writes never wait on the history lock. No history read or write opens
 the state database or takes its writer lock.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+The history lock `state/history.lock` is the store's write-isolation unit
+(`sdlc/policy/state-storage`). Every history write runs while its process holds
+it: a catch-up section, bringing a store of an earlier schema version
+forward at the upgrade boundary, or reclaiming the space that freed. A reader of a store that is at
+the current schema version takes no lock. A reader or writer that finds an
+earlier schema version is refused, directing to `instrukt install`, before it
+waits for the lock.
+Work's writes never wait on the history lock. No history read or write opens
+the state database or takes its writer lock.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 | Table | Holds | Nature and loss cost |
 | --- | --- | --- |
@@ -215,12 +227,23 @@ whose conversation the store has not retained and whose batch does not carry
 that conversation's own record fails its batch, which commits nothing. The
 store also records whether space a migration freed is still to be reclaimed.
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 A store at an earlier schema version is brought to the current one in place
 when it is opened for writing, in one transaction under the history lock,
 before anything else is written. Every retained conversation keeps its key,
 its source and native identity, its computer, title, parent, archive aliases
 and limitations. Its document and its messages come from what the earlier
 store held of it, by the kind of its source:
+<!-- change:live-home-build-identity-and-migration-boundary -->
+A store at an earlier schema version is brought to the current one in place
+by the upgrade boundary
+(`project/instrukt/spec/feature/runner/module-installation`), in one
+transaction under the history lock,
+before anything else is written. Every retained conversation keeps its key,
+its source and native identity, its computer, title, parent, archive aliases
+and limitations. Its document and its messages come from what the earlier
+store held of it, by the kind of its source:
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 - **A conversation of a runtime source**, one whose source identity begins
   `t3:`, takes the native record of its retained conversation record as
@@ -332,6 +355,7 @@ Then that conversation is in the developer's instrukt history without a search o
   document; the runtime's own state is where they are read while the runtime
   still holds them. A store brought forward from an earlier schema version has
   dropped what it held of them, and nothing restores it.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - Bringing a store forward from an earlier schema version holds the history
   lock from start to end, and reclaiming the space it freed follows in the
   same hold once the migration has committed. The history lock bounds only how
@@ -346,6 +370,23 @@ Then that conversation is in the developer's instrukt history without a search o
   the store retains with its catch-up reported failed. The runner's
   extraction records each failure and retries. Operations started after both
   complete succeed.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- Bringing a store forward from an earlier schema version holds the history
+  lock from start to end, and reclaiming the space it freed follows in the
+  same hold once the migration has committed. The history lock bounds only how
+  long another process waits to acquire it; it bounds neither step, whose
+  migration takes as long as removing the earlier records needs and whose
+  reclamation grows with the data that remains. While the migration runs the
+  store is still at its earlier version, so every history operation is
+  refused, directing to `instrukt install`, without waiting for the lock, a
+  search included. While
+  reclamation runs the store is current, and a reader takes no lock when the
+  store is current: then a document lookup and a search's own read succeed,
+  an extraction fails visibly when its wait ends, and a search returns what
+  the store retains with its catch-up reported failed. The runner's
+  extraction records each failure and retries. Operations started after both
+  complete succeed.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - The first catch-up after a store is brought forward reads again every
   conversation the source still holds whose stored fingerprint covered more
   than its own record and its messages, one conversation per committed batch,

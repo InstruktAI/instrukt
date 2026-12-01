@@ -380,6 +380,7 @@ gives.
   `instrukt company status` while the turn runs, and the temporarily unavailable
   indication while its no-work interval is open ("The minute", below). The
   indication and the unavailable notice read the same interval.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Operator status surface:** `instrukt events status` shows each connector's
   connection state, conversations with pending messages or answers, and failures
   with their real cause, without conversation text or credentials. A connector
@@ -387,6 +388,19 @@ gives.
   an addressed turn whose retries exhausted or that finished idle without
   replying, a start that stays unresolved, a key conflict, or an archived
   session — appear there, never disclosed to the member.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Operator status surface:** `instrukt events status` shows each connector's
+  connection state, conversations with pending messages or answers, and failures
+  with their real cause, without conversation text or credentials. A connector
+  no running runner hosts is shown as stopped. While the state database cannot
+  be read, the connection state of a connector a running runner hosts, the
+  pending conversations and the failures are shown as unavailable, with the
+  state database's finding
+  (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
+  an addressed turn whose retries exhausted or that finished idle without
+  replying, a start that stays unresolved, a key conflict, or an archived
+  session — appear there, never disclosed to the member.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### What a person experiences
 
@@ -700,6 +714,17 @@ When the addressed turn exhausts retries on failure or finishes idle without pub
 Then the member receives a standard user-facing error reply in that conversation without internal causes or runtime diagnostics
 And the unresolved failure cause is recorded on the operator status surface without disclosing conversation text
 ```
+
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+### UC-CV27: The operator sees which conversation facts are unknown while the state database cannot be read
+
+```gherkin
+Given a computer with declared company connectors, one of them hosted by the running runner, and a state database an earlier release left behind
+When the operator checks events status
+Then the hosted connector's connection state, the pending conversations and the failures are shown as unavailable, with the state database's finding
+And a connector that no running runner hosts is still shown as stopped
+```
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
 
 ## Known caveats
 

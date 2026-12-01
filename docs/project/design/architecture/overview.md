@@ -229,6 +229,12 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
 
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+`backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
+before it migrates anything, kept until the operator removes them
+(`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
+
 
 
 

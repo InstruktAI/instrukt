@@ -96,11 +96,23 @@ intact download of what that release published, not who published it.
 
 ### Upgrade
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 Upgrading is running the installer again. With no version it installs the
 latest release; with `--version` it installs exactly that one, older or
 newer. When the binary in the install directory already reports the target
 version, the installer says so and changes nothing. A failed upgrade leaves
 the previous binary in place.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+Upgrading is running the installer again, then `instrukt install`, which
+backs up and migrates what the earlier release left in the home; until then
+every other command refuses it, naming `instrukt install`, except the
+diagnostic reads module-installation names
+(`project/instrukt/spec/feature/runner/module-installation`). With no version
+the installer installs the latest release; with `--version` it installs exactly that one, older or
+newer. When the binary in the install directory already reports the target
+version, the installer says so and changes nothing. A failed upgrade leaves
+the previous binary in place.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ## Use cases
 
