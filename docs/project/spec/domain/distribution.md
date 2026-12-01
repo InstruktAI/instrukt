@@ -44,6 +44,14 @@ command installs.
   at tag `edge`, refreshed on green `main` commits). There is no third `nightly`
   channel.
 
+**Green `main` commit**
+: A commit of this repository's `main` on which every check
+  `project/instrukt/policy/testing` runs for the supported targets has passed:
+  the Linux checks of its push, which `main` requires before it accepts the
+  commit, and the full macOS suite, which runs on `main`'s head every night and
+  when started by hand. The latest run of each on that commit decides. A commit
+  `main` accepted but the macOS suite never ran on is not green.
+
 **Release**
 : The published GitHub release of one channel: an immutable `stable` release
   at tag `v<version>`, or the rolling `edge` prerelease at tag `edge`. Each
@@ -113,8 +121,10 @@ command installs.
   selection, verification, install directory and upgrade; the cockpit skill.
 - **Does not own:** any command of the binary or what it embeds at compile
   time, including `instrukt --version` (the CLI composition root),
-  `instrukt status` (publication) and `instrukt -h`; per-machine channel
-  configuration (configuration); scheduled self-update and the wake-up
+  `instrukt status` (publication) and `instrukt -h`; the configuration the
+  cockpit writes and per-machine channel configuration (configuration); the
+  checks that make a commit green and when they run (`ci` and `macos`, under
+  `project/instrukt/policy/testing`); scheduled self-update and the wake-up
   registration `instrukt install` (runner); adoption (repository); the global
   agent files sync renders (publication); where each agent CLI reads skills and
   when it loads them (the agent CLIs and the `skills` command).
@@ -135,12 +145,16 @@ command installs.
   installer compares with the identity the release names; publication's
   `instrukt status` report and the CLI's `-h`, which the cockpit names;
   configuration's, repository's and runner's commands, which the cockpit runs;
-  GitHub Releases; the Agent Skills format and the `skills` command.
+  the `ci` and `macos` workflows, which a release calls on its tagged revision
+  and whose completed runs on a `main` commit decide whether `edge` is
+  refreshed from it; GitHub Releases; GitHub Actions' workflow runs; the Agent
+  Skills format and the `skills` command.
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/check-release-version.sh`, `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
-  `scripts/publish-edge-release.sh`, `scripts/install.sh`, `skills/instrukt/`.
+  `scripts/publish-edge-release.sh`, `scripts/release-targets.sh`,
+  `scripts/workspace-version.sh`, `scripts/install.sh`, `skills/instrukt/`.
 <!-- /planned-change:edge-release-channel -->
 
 ## Canonical fields
@@ -166,8 +180,12 @@ command installs.
   holding `instrukt` and `README.md` in one folder named for the archive;
   `SHA256SUMS`; `install.sh`.
 - **Invariants:**
-  - Every build comes from a revision whose full CI checks passed, through the
-    shared build workflow; while any supported target's archive is missing,
+  - Every build comes from a revision on which every check
+    `project/instrukt/policy/testing` runs for every supported target passed,
+    through the shared build workflow: for a `stable` release the Linux checks
+    and the macOS suite on the tagged revision, for `edge` a green `main`
+    commit. No archive of any target comes from a revision whose checks for
+    that target did not pass. While any supported target's archive is missing,
     nothing is published. `SHA256SUMS` has exactly one line for each archive of
     the release's current build. Only the publication step after the build
     writes to the repository.
@@ -176,9 +194,13 @@ command installs.
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
   - The `edge` release is a prerelease and never GitHub's latest release. Only a
-    successful CI run of a push to `main` of this repository refreshes it.
-    Refreshes run one at a time in the order they arrive and never displace one
-    another; a CI run that cannot refresh `edge` never waits among them.
+    green `main` commit refreshes it. The refresh starts when the second of the
+    commit's two checks, the Linux checks of its push and the macOS suite,
+    completes successfully, and confirms that the latest run of each on that
+    commit succeeded. Distribution adds no schedule and runs no check of its
+    own: `edge` is refreshed as often as `main` gets a green commit. Refreshes
+    run one at a time in the order they arrive and never displace one another;
+    a completed run that cannot refresh `edge` never waits among them.
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a
     refresh that stopped before `SHA256SUMS` named it. The tag moves by a
@@ -193,8 +215,8 @@ command installs.
 - **Identifier:** the release tag.
 - **Lifecycle:** a `stable` release is built and published on the push of its
   tag and superseded by the next one. The `edge` release is created by the
-  first green `main` publication, visible only once complete, and refreshed in
-  place by each newer green `main` revision.
+  first green `main` commit, visible only once complete, and refreshed in place
+  by each newer green `main` commit.
 <!-- /planned-change:edge-release-channel -->
 
 The release binary carries publication's company-base source as compiled
@@ -277,6 +299,9 @@ This context emits no events.
 - **GitHub Releases → distribution — Conformist:** both channels' releases and
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
+- **GitHub Actions → distribution — Conformist:** the `edge` refresh starts from
+  GitHub's completed-run event of the `ci` and `macos` workflows and reads their
+  runs' conclusions on a commit as GitHub reports them.
 <!-- /planned-change:edge-release-channel -->
 
 ## Known caveats
