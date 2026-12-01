@@ -512,6 +512,10 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     // is owed after it, and it waits on no writer.
     let writes = command.can_change_the_record();
     let result = session.dispatch(command, ctx);
+    if writes {
+        // What the command recorded is announced at once, not at the round.
+        instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
+    }
     if writes
         && let Err(error) = instrukt_runner::deliver_approval_attention(
             &ctx.home,

@@ -590,6 +590,7 @@ pub fn run(
         // an activation wake-up, or a supervised worker's end.
         enum WaitEvent {
             Wake,
+            Deliver,
             Supervise,
             RetryRelay,
             ClockCheck,
@@ -622,7 +623,7 @@ pub fn run(
                             None => std::future::pending().await,
                         }
                     }, if wakeups_open => match woken {
-                        Some(()) => WaitEvent::Wake,
+                        Some(()) => WaitEvent::Deliver,
                         None => {
                             wakeups_open = false;
                             WaitEvent::ClockCheck
@@ -638,6 +639,19 @@ pub fn run(
             });
             match event {
                 WaitEvent::Wake => break,
+                // An accepted activation is handed over at once; the round
+                // waits for its minute.
+                // A held dispatch lock leaves it to the round: the loop never
+                // waits on it here.
+                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home) {
+                    Ok(Some(invocation)) => {
+                        if let Err(error) = deliver(cx, &state, clock(), &invocation) {
+                            tracing::error!(event = "runner_delivery_failed", %error);
+                        }
+                    }
+                    Ok(None) => tracing::debug!(event = "runner_delivery_deferred"),
+                    Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
+                },
                 WaitEvent::Supervise => {
                     supervise_relay(&mut relay);
                     if let Some(connections) = &mut connections {
@@ -859,27 +873,38 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
+    deliver(cx, state, now, invocation)?;
+    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    Ok(())
+}
+
+/// The delivery part of a wake: hands what is pending to its sessions and
+/// settles what they took. The run loop also runs it alone when an
+/// activation is accepted (`procedure-event-delivery`).
+fn deliver(
+    cx: &RunnerContext<'_>,
+    state: &RunnerState,
+    now: Timestamp,
+    invocation: &crate::keyed::RuntimeInvocation,
+) -> Result<(), RunnerError> {
     if let Err(error) = standing::deliver_pending(invocation, cx.env, &cx.wiring.runtimes, now) {
         tracing::warn!(event="standing_delivery_failed",error=%error);
     }
-    {
-        let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
-        let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
-        if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
-            tracing::warn!(event="approval_attention_failed",error=%error);
-        }
-        let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
-        if let Err(error) = crate::inputs::pump_all(invocation, adapter.as_ref(), work, now) {
-            tracing::warn!(event="pending_input_failed",error=%error);
-        }
-        if let Err(error) = crate::_attention::settle_approvals(state) {
-            tracing::warn!(event="approval_settlement_failed",error=%error);
-        }
-        if let Err(error) = standing::settle(state, now) {
-            tracing::warn!(event="standing_settlement_failed",error=%error);
-        }
+    let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
+    let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
+    if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
+        tracing::warn!(event="approval_attention_failed",error=%error);
     }
-    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
+    if let Err(error) = crate::inputs::pump_all(invocation, adapter.as_ref(), work, now) {
+        tracing::warn!(event="pending_input_failed",error=%error);
+    }
+    if let Err(error) = crate::_attention::settle_approvals(state) {
+        tracing::warn!(event="approval_settlement_failed",error=%error);
+    }
+    if let Err(error) = standing::settle(state, now) {
+        tracing::warn!(event="standing_settlement_failed",error=%error);
+    }
     Ok(())
 }
 
