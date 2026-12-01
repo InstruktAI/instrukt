@@ -1,8 +1,8 @@
 //! Agents reach declared MCP servers through `instrukt mcp`: the real
 //! binary, MCP server stand-ins on loopback addresses that name the principal
 //! each login belongs to, a fake T3 host, and either the Slack stand-in with
-//! the long-lived runner for a person's conversation or cluster Redis with a
-//! tick for a company's unattended work.
+//! the long-lived runner for a person's conversation or the cluster NATS
+//! endpoint with a tick for a company's unattended work.
 #![allow(clippy::unwrap_used, reason = "isolated CLI setup")]
 use std::path::Path;
 
@@ -16,7 +16,6 @@ use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks::Receiver;
 use common::TestEnv;
 use common::nats::NatsServer;
-use common::redis::RedisServer;
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
 use instrukt_runner::transport::EventScope;
 
@@ -64,7 +63,7 @@ fn stderr(assert: &assert_cmd::assert::Assert) -> String {
 /// fake T3 host and one published procedure answering every company home.
 struct Unattended {
     computer: Computer,
-    redis: common::nats::NatsServer,
+    nats: common::nats::NatsServer,
     runtime: FakeT3,
 }
 
@@ -72,8 +71,8 @@ impl Unattended {
     fn new(companies: &[&str]) -> Self {
         let computer = Computer::new();
         let runtime = FakeT3::create(&computer.env);
-        let redis = common::nats::NatsServer::new();
-        computer.config(&redis, None);
+        let nats = common::nats::NatsServer::new();
+        computer.config(&nats, None);
         computer.project.write(
             "docs/domain/reactions/procedure/company.md",
             &documented::snippet(
@@ -110,7 +109,7 @@ impl Unattended {
         std::fs::write(&global, settings).unwrap();
         Self {
             computer,
-            redis,
+            nats,
             runtime,
         }
     }
@@ -136,7 +135,7 @@ impl Unattended {
             "time": "2026-11-05T00:00:00Z",
             "data": {},
         });
-        self.redis.publish(
+        self.nats.publish(
             EventScope::Local.subject(),
             event["id"].as_str().unwrap(),
             event.to_string().as_bytes(),
@@ -555,15 +554,9 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
     const HOST_CLIENT_SECRET: &str = "host-google-secret-never-disclose-9941";
 
     let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n{declared}", redis.url),
-        "",
-    );
+    let mut c = Company::on(env, ", events: true", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1239,7 +1232,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     let check_json: serde_json::Value = serde_json::from_str(&checked).unwrap();
     assert_eq!(check_json["ok"], true);
     assert_eq!(check_json["ingress_url"], receiver.url());
-    assert_eq!(check_json["redis_reachable"], true);
+    assert_eq!(check_json["cluster_reachable"], true);
     assert_eq!(check_json["callback_verified"], true);
 
     let remaining = common::nats::client(&cluster.url)
@@ -1634,15 +1627,9 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     const DECL_SECRET: &str = "acme-decl-client-secret-3344";
 
     let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n{declared}", redis.url),
-        "",
-    );
+    let mut c = Company::on(env, ", events: true", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1897,15 +1884,9 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     const CLIENT_SECRET: &str = "acme-norefresh-secret-7788";
 
     let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n{declared}", redis.url),
-        "",
-    );
+    let mut c = Company::on(env, ", events: true", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 

@@ -130,8 +130,9 @@ the runner works from its admitted configuration).
 History extraction remains independently keyed by source identity and keeps its
 retained archives; company conversations do not consume `ColdTextSource`.
 
-Local extraction, lookup and search require no Redis or NATS. Installation
-counts enabled history independently as demand for cluster Redis
+Local extraction, lookup and search require no NATS. Installation counts
+enabled history independently as demand for the local NATS server, whose
+cluster endpoint merged search uses
 (`project/instrukt/spec/feature/runner/module-installation`), without local
 event consumers, minute wake-up or receiver demand. History never requires
 `modules.events`.

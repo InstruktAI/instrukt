@@ -187,10 +187,8 @@ and stamps; workflow owns authorization and derived workflow state.
   (`project/instrukt/spec/feature/runner/home-backup`,
   `project/instrukt/spec/feature/runner/module-installation`); the runner's
   per-worker failure files (`state/runner-workers/` and
-  `state/computer-fleet.json`), its wake-loop state files
-  (`state/runner-skipped-wake.json` and `state/runner-admission.json`), and its
-  per-Redis reachability store (`state/redis-reachability.db` and
-  `state/redis-reachability.lock`).
+  `state/computer-fleet.json`) and its wake-loop state files
+  (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
 
 - **Does not own:** The vendor-neutral runtime adapter boundary, concrete
   runtime adapters, runtime capability declarations, and T3 wire/compatibility
@@ -642,11 +640,8 @@ state database older than this build's schema, which first brings it to the
 current schema once under the writer lock, as every read of an older database
 does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
 never wait on, or hold, the writer lock that work commands wait on
-(`sdlc/policy/state-storage`, Write isolation). No background use reaches a
-Redis: events, the fleet query, history and sign-in returns reach NATS. The
-reachability record in `state/redis-reachability.db`, outside the state
-database and its writer lock, holds the rows earlier writers left, and each
-runner wake retires the rows of endpoints no longer configured.
+(`sdlc/policy/state-storage`, Write isolation). Events, the fleet query,
+history and sign-in returns reach NATS.
 Whether the cluster endpoint serves the fleet query for this computer's key
 is checked where the connection enters, at installation
 (`project/instrukt/spec/feature/runner/module-installation`).
@@ -767,10 +762,9 @@ destination swaps (`project/instrukt/spec/domain/workspace`).
 ### Runner background state
 
 
-Background worker failure files, the run loop's wake-loop state files, and the
-per-Redis reachability store live outside the state database so no interactive
-command ever waits behind background writers on `state/writer.lock` or
-`state/redis-reachability.lock` (`sdlc/policy/state-storage`).
+Background worker failure files and the run loop's wake-loop state files live
+outside the state database so no interactive command ever waits behind
+background writers on `state/writer.lock` (`sdlc/policy/state-storage`).
 
 
 Each failing worker outside `computer-fleet` (`history-extraction`,
@@ -799,26 +793,6 @@ later wake replaces them.
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
-
-`state/redis-reachability.db` (SQLite, WAL mode), keyed by the endpoint
-identity digest, with `state/redis-reachability.lock` as its exclusive
-write-isolation unit, holds each logical Redis source's last observed
-reachability as earlier writers recorded it; no background use records a
-transition. On each runner wake or
-tick, entries for endpoints no longer in the admitted Redis configuration are
-retired while preserving every configured endpoint's transition state.
-
-| Aspect | Declaration |
-| --- | --- |
-| Nature | External bookkeeping: last observed reachability of a logical Redis endpoint for once-per-transition logging. |
-| Owner | The runner, which retires its rows on each wake or tick. |
-| Loss cost | At most one repeated `redis_reachable` or `redis_unreachable` log entry on the next background Redis command; no work, event, cursor or external effect is lost. |
-| Medium | Dedicated SQLite store (`state/redis-reachability.db`, WAL mode) with exclusive advisory lock (`state/redis-reachability.lock`), matching its multi-process background writers (`instrukt run` and `instrukt tick`). |
-| Write isolation | Background writers only serialize on `state/redis-reachability.lock` on transitions and retirement; steady-state reads take no lock and perform no write; interactive commands never write or lock it; `state/writer.lock` is never acquired. |
-| Scope | One home (`~/.instrukt`). |
-| Durability | Persisted across restarts and invocations (`instrukt run`, `instrukt tick`) so repeated passes do not repeat transition logs. |
-| Bound and retirement | Bounded by the currently configured logical Redis endpoints (typically 1–2 rows; 0 when unconfigured), transiently plus any superseded endpoint until the next runner wake or tick retires unconfigured rows while keeping current endpoints' transition state. |
-
 
 The run loop keeps its last skipped wake in `state/runner-skipped-wake.json`
 (`{at, cause}`) and its last configuration admission outcome in

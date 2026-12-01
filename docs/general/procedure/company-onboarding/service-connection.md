@@ -105,7 +105,7 @@ repository.
        service because it requires an operator-trusted identity endpoint.
 4. **Verify local callback reachability.** For any server using
    `speaker_login: sign-in`, run `instrukt mcp check-ingress --json`. This
-   validates local `ingress.url` and cluster Redis and proves end-to-end
+   validates local `ingress.url` and the cluster NATS endpoint and proves end-to-end
    external callback reachability through the real sign-in return path without
    inspecting any other computer's configuration. If it fails, report the
    local-boundary failure (operator resolves it on the host; in a company-admin

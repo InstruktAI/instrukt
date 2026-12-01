@@ -153,11 +153,8 @@ impl Rule {
 
 #[derive(Debug, Clone, Copy)]
 enum Shape {
-    /// A positive integer.
-    Version,
-    /// `schema_version`: a [`Shape::Version`] with that key's contract.
+    /// `schema_version`: a positive integer with that key's contract.
     SchemaVersion,
-    RedisTimeout,
     /// `nats.local.url`: a local NATS client address.
     NatsUrl,
     /// `nats.cluster.url`: a NATS address with a host and a port.
@@ -172,7 +169,6 @@ enum Shape {
     MachineId,
     Port,
     Credential,
-    LocalRedisUrl,
     Slug,
     /// `company`: a [`Shape::Slug`] naming the company home's folder.
     CompanyName,
@@ -273,13 +269,6 @@ fn schema() -> Node {
             map(vec![("watch", Leaf(ProjectOnly, Shape::WatchList))]),
         ),
         (
-            "redis",
-            map(vec![
-                ("cluster", redis_scope(false)),
-                ("local", redis_scope(true)),
-            ]),
-        ),
-        (
             super::_nats::NATS_KEY,
             map(vec![
                 (
@@ -359,28 +348,6 @@ fn schema() -> Node {
                 )]))),
             },
         ),
-    ])
-}
-
-fn redis_scope(local: bool) -> Node {
-    use Node::Leaf;
-    use Rule::GlobalOnly;
-    map(vec![
-        (
-            "url",
-            Leaf(
-                GlobalOnly,
-                if local {
-                    Shape::LocalRedisUrl
-                } else {
-                    Shape::Str
-                },
-            ),
-        ),
-        ("username", Leaf(GlobalOnly, Shape::Credential)),
-        ("password", Leaf(GlobalOnly, Shape::Credential)),
-        ("max_connections", Leaf(GlobalOnly, Shape::Version)),
-        ("socket_timeout", Leaf(GlobalOnly, Shape::RedisTimeout)),
     ])
 }
 
@@ -579,14 +546,6 @@ fn check_shape(
                 out.push(invalid("credentials must be references"));
             }
         }
-        Shape::LocalRedisUrl => {
-            if !value
-                .as_str()
-                .is_some_and(|s| s.starts_with("unix://") || mask_references(s, "reference").1)
-            {
-                out.push(invalid("local Redis requires a unix:// socket URL"));
-            }
-        }
         Shape::NatsUrl => {
             if value
                 .as_str()
@@ -601,15 +560,7 @@ fn check_shape(
                 out.push(invalid("expected nats://<host>:<port>"));
             }
         }
-        Shape::RedisTimeout => {
-            if value
-                .as_u64()
-                .is_none_or(|v| v <= super::_redis::REDIS_BLOCK_SECONDS)
-            {
-                out.push(invalid("must outlast the 10 second blocking read"));
-            }
-        }
-        Shape::Version | Shape::SchemaVersion => {
+        Shape::SchemaVersion => {
             if value.as_u64().is_none_or(|v| v < 1) {
                 out.push(invalid("expected a positive integer"));
             }

@@ -67,7 +67,6 @@ httpdate = "=1.0.3"
 form_urlencoded = "=1.2.3"
 dotenvy = "=0.15.7"
 jiff = { version = "0.2", features = ["serde"] }
-redis = { version = "=1.8.1", default-features = false, features = ["streams", "script", "tls-rustls", "tls-rustls-webpki-roots"] }
 notify = { version = "=8.2.2", default-features = false, features = ["macos_kqueue"] }
 rustix = { version = "1", features = ["fs", "process"] }
 nix = { version = "0.31", default-features = false, features = ["fs", "poll"] }

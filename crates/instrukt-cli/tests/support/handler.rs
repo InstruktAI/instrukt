@@ -13,15 +13,15 @@ use instrukt_runner::transport::EventScope;
 pub struct Handler {
     pub computer: Computer,
     pub runtime: FakeT3,
-    pub redis: NatsServer,
+    pub nats: NatsServer,
     pub agents_before: Vec<u8>,
 }
 impl Handler {
     pub fn activate(role: Option<&str>, configure: impl FnOnce(&mut serde_yaml_ng::Value)) -> Self {
         let computer = Computer::new();
         let runtime = FakeT3::create(&computer.env);
-        let redis = NatsServer::new();
-        computer.config(&redis, None);
+        let nats = NatsServer::new();
+        computer.config(&nats, None);
         let mut agents: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(instrukt_core::config::SHIPPED_AGENTS).unwrap();
         configure(&mut agents);
@@ -51,7 +51,7 @@ impl Handler {
         documented::sync(&computer.env, &computer.project);
         computer.tick();
         let event = serde_json::json!({"id":"handler-activation","type":"example.changed","source":computer.computer(),"subject":"todo:sample","home":"project:fork","home_owner":"unresolved","time":"2026-11-05T00:00:00Z","data":{}});
-        redis.publish(
+        nats.publish(
             EventScope::Local.subject(),
             "handler-activation",
             event.to_string().as_bytes(),
@@ -61,7 +61,7 @@ impl Handler {
         Self {
             computer,
             runtime,
-            redis,
+            nats,
             agents_before,
         }
     }

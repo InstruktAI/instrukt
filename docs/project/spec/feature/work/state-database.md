@@ -52,12 +52,11 @@ meaning and the writes of the conversation tables.
 
 
 
-- **Runner background worker failures, wake-loop state, and Redis reachability stay outside it:**
+- **Runner background worker failures and wake-loop state stay outside it:**
   per-worker failure files live under `state/runner-workers/` (beside
-  `state/computer-fleet.json`), wake-loop state files live in
-  `state/runner-skipped-wake.json` and `state/runner-admission.json`, and
-  per-Redis reachability lives in `state/redis-reachability.db` under
-  `state/redis-reachability.lock`, each isolated from `state/writer.lock`
+  `state/computer-fleet.json`) and wake-loop state files live in
+  `state/runner-skipped-wake.json` and `state/runner-admission.json`, each
+  isolated from `state/writer.lock`
   (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
@@ -560,8 +559,7 @@ this computer to a todo's status, hold or attempts
 
 **History** — retained history is not stored in this database. It lives in the
 history store owned by `project/instrukt/spec/feature/runner/history`, which
-survives source removal and is never reflected to GitHub or stored centrally in
-Redis.
+survives source removal and is never reflected to GitHub or stored centrally.
 
 **`events`** — the local event log, oldest first, and the one local record of
 an event. `seq` is a monotone local position, never a transport or occurrence
@@ -589,9 +587,9 @@ while `event_attempts` or `event_parking` hold rows, naming each count: those ar
 retries and parkings still in progress, drained by the build that wrote them
 before the switch.
 
-**Worker failures and Redis reachability** — retired from this database in
-version 41 once moved to `state/runner-workers/` and
-`state/redis-reachability.db` outside `state/writer.lock`
+**Worker failures and the reachability record** — retired from this database in
+version 41: worker failures moved to `state/runner-workers/` outside
+`state/writer.lock`, and no reachability record is kept
 (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
