@@ -7,8 +7,10 @@
 # .pre-commit-config.yaml pins by commit, with every hook's environment, comes
 # back keyed on that file as well; only when the cache does not hold it does
 # the framework clone and install them all.
-# Part of the declared local variant of InstruktAI/workflows, with its reason
-# and its way back in .github/workflows/ci.yml.
+# It runs after .github/actions/pinned-uv, which the job calls itself: nested
+# in this action, pinned-uv saved its cache under another cache version than
+# the one it restores, so the next job missed it. Part of the declared local variant of InstruktAI/workflows,
+# with its reason and its way back in .github/workflows/ci.yml.
 name: Pinned commit-check framework
 description: Installs the pinned pre-commit and restores its hook store, fetching each at most once per pin.
 inputs:
@@ -18,14 +20,12 @@ inputs:
   pre-commit-version:
     description: The pinned pre-commit version, from scripts/test-tools.env.
     required: true
+  python-version:
+    description: The Python uv finds, from the python-version output of .github/actions/pinned-uv.
+    required: true
 runs:
   using: composite
   steps:
-    - name: Set up the pinned uv
-      id: uv
-      uses: ./.github/actions/pinned-uv
-      with:
-        version: ${{ inputs.uv-version }}
     - name: Restore the pinned commit-check framework
       id: cache
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -33,7 +33,7 @@ runs:
         path: |
           ~/.local/share/uv/tools/pre-commit
           ~/.local/bin/pre-commit
-        key: pre-commit-${{ inputs.pre-commit-version }}-uv-${{ inputs.uv-version }}-python-${{ steps.uv.outputs.python-version }}-${{ runner.os }}-${{ runner.arch }}
+        key: pre-commit-${{ inputs.pre-commit-version }}-uv-${{ inputs.uv-version }}-python-${{ inputs.python-version }}-${{ runner.os }}-${{ runner.arch }}
     - name: Install the commit-check framework
       if: ${{ steps.cache.outputs.cache-hit != 'true' }}
       shell: sh
@@ -45,7 +45,7 @@ runs:
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: ~/.cache/pre-commit
-        key: pre-commit-hooks-${{ hashFiles('.pre-commit-config.yaml') }}-${{ inputs.pre-commit-version }}-python-${{ steps.uv.outputs.python-version }}-${{ runner.os }}-${{ runner.arch }}
+        key: pre-commit-hooks-${{ hashFiles('.pre-commit-config.yaml') }}-${{ inputs.pre-commit-version }}-python-${{ inputs.python-version }}-${{ runner.os }}-${{ runner.arch }}
     - name: Install the pinned hooks
       if: ${{ steps.hooks.outputs.cache-hit != 'true' }}
       shell: sh

@@ -121,11 +121,17 @@ jobs:
           version: ${{ steps.test-tools.outputs.DENY_VERSION }}
       - uses: ./.github/actions/pinned-nats-server
         continue-on-error: true
+      - id: uv
+        uses: ./.github/actions/pinned-uv
+        continue-on-error: true
+        with:
+          version: ${{ steps.test-tools.outputs.UV_VERSION }}
       - uses: ./.github/actions/pinned-pre-commit
         continue-on-error: true
         with:
           uv-version: ${{ steps.test-tools.outputs.UV_VERSION }}
           pre-commit-version: ${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}
+          python-version: ${{ steps.uv.outputs.python-version }}
 
   shell:
     name: shellcheck
@@ -139,12 +145,18 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - id: uv
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
+        uses: ./.github/actions/pinned-uv
+        with:
+          version: ${{ steps.test-tools.outputs.UV_VERSION }}
       - name: Install the commit-check framework
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         uses: ./.github/actions/pinned-pre-commit
         with:
           uv-version: ${{ steps.test-tools.outputs.UV_VERSION }}
           pre-commit-version: ${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}
+          python-version: ${{ steps.uv.outputs.python-version }}
       - name: shellcheck
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         run: pre-commit run shellcheck --all-files
@@ -173,11 +185,16 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - id: uv
+        uses: ./.github/actions/pinned-uv
+        with:
+          version: ${{ steps.test-tools.outputs.UV_VERSION }}
       - name: Install the commit-check framework
         uses: ./.github/actions/pinned-pre-commit
         with:
           uv-version: ${{ steps.test-tools.outputs.UV_VERSION }}
           pre-commit-version: ${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}
+          python-version: ${{ steps.uv.outputs.python-version }}
       # Every check of .pre-commit-config.yaml over every file, document
       # validation with an instrukt built from this revision among them.
       # SKIP always leaves out three hook IDs, whatever the classifier
