@@ -25,7 +25,10 @@ On a computer with event responses on, in this order:
 4. Install this release and run `instrukt install`. It places the NATS server,
    writes its address and this computer's key, and prepares the event streams
    and this computer's readers on both endpoints before any producer runs.
-   A reader new to a stream starts at its present.
+   A reader new to a stream starts at its present. A computer whose
+   declaration already names a NATS server of its own as `nats.local.url`
+   keeps that server: install places none and checks that it answers this
+   computer's key.
 
 ### Living workspaces and the plain-git clone cache
 
