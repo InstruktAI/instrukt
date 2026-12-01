@@ -283,6 +283,47 @@ fn a_cluster_endpoint_left_out_resumes_from_its_own_position_when_named_again() 
         "#);
 }
 
+// spec: project/instrukt/spec/feature/runner/event-transport UC-ET8
+#[test]
+fn a_commands_fact_is_on_its_stream_when_the_command_finishes() {
+    let crew = workflow::Crew::new();
+    let project = &crew.project;
+    let mut server = NatsServer::new();
+    let global_path = project.env.instrukt_home().join("instrukt.yaml");
+    let mut global = std::fs::read_to_string(&global_path).unwrap();
+    global.push_str(&format!(
+        "modules: {{events: true}}\n{}",
+        server.declaration(&project.env, None)
+    ));
+    std::fs::write(global_path, global).unwrap();
+    project.env.run(crew.root(), ["sync"]).success();
+    project.create("held", "change", "Wait for a person's word.");
+    project.env.run(crew.root(), ["tick"]).success();
+    let publication = |name: &str| -> String {
+        state_db(project)
+            .query_row(
+                "SELECT publication_state FROM events WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    project.ok(["update", "held", "--hold", "--reason", "waiting"]);
+    assert_eq!(publication("runner.attention.hold_placed"), "confirmed");
+    server.stop();
+    project.ok(["update", "held", "--release"]);
+    assert_eq!(publication("runner.attention.hold_released"), "pending");
+}
+
+fn state_db(
+    project: &crate::fixtures::work::Project,
+) -> instrukt_core::state_db::rusqlite::Connection {
+    instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap()
+}
+
 // spec: project/instrukt/spec/feature/runner/event-transport UC-ET5
 #[test]
 fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure() {
