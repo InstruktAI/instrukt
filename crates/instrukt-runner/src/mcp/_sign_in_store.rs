@@ -93,8 +93,16 @@ impl SignInStore {
             Ok(_) => Ok(StoreOutcome::Stored),
             Err(error) => match error.refusal() {
                 Some(ErrorCode::STREAM_WRONG_LAST_SEQUENCE) => Ok(StoreOutcome::Duplicate),
-                // The stream's limits, its entry cap among them.
-                Some(ErrorCode::STREAM_STORE_FAILED) => Ok(StoreOutcome::Full),
+                // The stream refuses a store for any of its limits; only
+                // the entry cap reached is capacity.
+                Some(ErrorCode::STREAM_STORE_FAILED)
+                    if self
+                        .cluster
+                        .stream_info(STREAM)?
+                        .is_some_and(|info| info.state.messages >= MAX_ENTRIES.unsigned_abs()) =>
+                {
+                    Ok(StoreOutcome::Full)
+                }
                 _ => Err(error.into()),
             },
         }

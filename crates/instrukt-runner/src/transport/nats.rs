@@ -237,6 +237,11 @@ impl NatsClient {
         })
     }
 
+    /// The name the server gave itself when the connection was made.
+    pub fn server_name(&self) -> String {
+        self.jetstream.client().server_info().server_name
+    }
+
     /// Creates the stream `config` names, or brings an existing one to
     /// `config`; repeating it changes nothing.
     pub fn ensure_stream(&self, config: stream::Config) -> Result<stream::Info, NatsError> {

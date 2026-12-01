@@ -55,11 +55,10 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     // The machine's and the company's secrets files hold values that are
     // also ordinary words of the answer, as a secret value can be an
-    // everyday word: the machine's local Redis username, owned by the Redis
-    // installation step, is one.
+    // everyday word: a machine login named `instrukt` is one.
     let here = c.env.path("");
     for (name, value, company) in [
-        ("INSTRUKT_REDIS_USERNAME", "instrukt", None),
+        ("MACHINE_LOGIN", "instrukt", None),
         ("SUPPORT_LOGIN", "helpdesk-team", Some(COMPANY)),
     ] {
         let mut set = c.env.instrukt(&here);
@@ -360,8 +359,8 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
 #[test]
 fn a_conversation_message_activates_no_subscribed_procedure() {
     let env = common::TestEnv::new();
-    let redis = common::nats::NatsServer::new();
-    let declaration = redis.declaration(&env, None);
+    let nats = common::nats::NatsServer::new();
+    let declaration = nats.declaration(&env, None);
     let project = documented::project(
         &env,
         "fork",
@@ -399,7 +398,7 @@ fn a_conversation_message_activates_no_subscribed_procedure() {
     let computer = std::fs::read_to_string(c.env.instrukt_home().join("state/machine-id")).unwrap();
     let barrier = "barrier-event";
     let event = serde_json::json!({"id": barrier, "type": "example.changed", "source": computer.trim(), "subject": "todo:demo", "home": "project:fork", "home_owner": "unresolved", "time": "2026-11-05T00:00:00Z", "data": {}});
-    redis.publish(
+    nats.publish(
         EventScope::Local.subject(),
         barrier,
         event.to_string().as_bytes(),
@@ -3368,7 +3367,7 @@ fn events_status_names_the_missing_slack_scope() {
 #[test]
 fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     // History is off, so the conversation relay is the stand-in's only
-    // source reader while the runner runs. The machine has no Redis settings.
+    // source reader while the runner runs. The machine has no NATS settings.
     let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     let profile = instrukt_core::ids::ProfileName::parse("antigravity").unwrap();
     patch_company(&c.env, COMPANY, &format!("profiles: [{profile}]"));
@@ -5081,14 +5080,10 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
         .unwrap();
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
-    let redis = format!(
-        "redis:\n  cluster:\n    url: '{}'\n{}",
-        env.redis_url(),
-        env.nats_declaration()
-    );
+    let nats = env.nats_declaration();
     let github = crate::common::github::FakeGitHub::start();
     github.add_repo(KNOWLEDGE_REPOSITORY);
-    let mut c = Company::on(env, ", events: true, history: false", &redis, "");
+    let mut c = Company::on(env, ", events: true, history: false", &nats, "");
     github.configure(&c.env);
     c.env.set_env("GITHUB_TOKEN", "test-token");
     github.set_installation_permissions(

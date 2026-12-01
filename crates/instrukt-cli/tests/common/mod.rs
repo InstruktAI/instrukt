@@ -44,8 +44,6 @@ pub use polling::{wait_until, wait_until_with_interval};
 pub mod github;
 pub mod nats;
 pub mod nats_proxy;
-pub mod redis;
-pub mod redis_proxy;
 pub mod t3_readiness;
 
 /// `text` with every published commit a source line names
@@ -104,7 +102,6 @@ pub struct TestEnv {
     _snapshot_settings: insta::internals::SettingsBindDropGuard,
     home: PathBuf,
     vars: BTreeMap<String, String>,
-    redis: std::sync::Mutex<Option<redis::RedisServer>>,
     nats: std::sync::Mutex<Option<nats::NatsServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
     /// Last, so the readiness server above is stopped before the directory it
@@ -194,38 +191,9 @@ impl TestEnv {
         let tools = base.join("system-tools");
         std::fs::create_dir_all(&tools).unwrap();
         for tool in [
-            "git",
-            "sh",
-            "bash",
-            "env",
-            "python3",
-            "cat",
-            "rm",
-            "mkdir",
-            "mktemp",
-            "dirname",
-            "ps",
-            "tr",
-            "touch",
-            "kill",
-            "chmod",
-            "cp",
-            "mv",
-            "ln",
-            "uname",
-            "head",
-            "wc",
-            "readlink",
-            "sed",
-            "tar",
-            "gzip",
-            "find",
-            "sort",
-            "grep",
-            "id",
-            "redis-server",
-            "awk",
-            "shasum",
+            "git", "sh", "bash", "env", "python3", "cat", "rm", "mkdir", "mktemp", "dirname", "ps",
+            "tr", "touch", "kill", "chmod", "cp", "mv", "ln", "uname", "head", "wc", "readlink",
+            "sed", "tar", "gzip", "find", "sort", "grep", "id", "awk", "shasum",
         ] {
             std::os::unix::fs::symlink(tool_executable(tool), tools.join(tool)).unwrap();
         }
@@ -309,7 +277,6 @@ impl TestEnv {
             _snapshot_settings: snapshot_settings,
             home,
             vars,
-            redis: std::sync::Mutex::new(None),
             nats: std::sync::Mutex::new(None),
             readiness: std::sync::Mutex::new(None),
         }
@@ -360,15 +327,6 @@ impl TestEnv {
             .expect("this environment's NATS server is declared")
             .messages("INSTRUKT_EVENTS")
             .len()
-    }
-
-    /// Lazily start this temporary computer's Redis; it dies with the test.
-    pub fn redis_url(&self) -> String {
-        let mut server = self.redis.lock().unwrap();
-        server
-            .get_or_insert_with(|| redis::RedisServer::new(self))
-            .url
-            .clone()
     }
 
     /// The temporary fixture directory; subprocess HOME stays inherited.
@@ -1072,10 +1030,7 @@ pub fn tool_executable(program: &str) -> PathBuf {
     let ambient = std::env::var_os("PATH").unwrap();
     let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
     // Package-installed prerequisites may live outside the base system.
-    let directories = if matches!(
-        program,
-        "git" | "python3" | "redis-server" | "nats-server" | "uv"
-    ) {
+    let directories = if matches!(program, "git" | "python3" | "nats-server" | "uv") {
         std::env::split_paths(&ambient).collect::<Vec<_>>()
     } else {
         system.into_iter().map(PathBuf::from).collect::<Vec<_>>()

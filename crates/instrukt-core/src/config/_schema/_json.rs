@@ -349,15 +349,13 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Connectors => super::super::_company::connectors_schema(),
         Shape::MachineId => json!({"type": "string", "pattern": "^[0-9a-f]{16,64}$"}),
         Shape::Port => json!({"type": "integer", "minimum": 1, "maximum": 65535}),
-        Shape::Credential | Shape::LocalRedisUrl => json!({ "type": "string" }),
-        Shape::RedisTimeout => json!({ "type": "integer", "minimum": 11 }),
+        Shape::Credential => json!({ "type": "string" }),
         Shape::NatsUrl => {
             json!({ "type": "string", "pattern": "^nats://127\\.0\\.0\\.1:[1-9][0-9]*$" })
         }
         Shape::NatsClusterUrl => {
             json!({ "type": "string", "pattern": "^nats://[^/@:]+:[1-9][0-9]*$" })
         }
-        Shape::Version => json!({ "type": "integer", "minimum": 1 }),
         Shape::SchemaVersion => described(
             json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
             "The schema version this document is written in; `instrukt config init` writes \

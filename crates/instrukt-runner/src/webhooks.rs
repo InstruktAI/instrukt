@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    Configuration, Env, Module, SecretSource, WebhookProtocol, company_homes, webhook_domain,
+    Configuration, Module, SecretSource, WebhookProtocol, company_homes, webhook_domain,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -43,46 +43,19 @@ pub enum WebhookError {
     Listen(std::io::Error),
 }
 
-/// Internal service entry for a direct, placement-checked loopback listener.
-pub fn serve(
-    home: &Home,
-    env: &Env,
-    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
-) -> Result<(), WebhookError> {
-    serve_with_socket(home, env, clock, false)
-}
-
-pub fn serve_with_socket(
-    home: &Home,
-    env: &Env,
-    clock: std::sync::Arc<dyn Fn() -> Timestamp + Send + Sync>,
-    socket_activation: bool,
-) -> Result<(), WebhookError> {
-    serve_prepared(ServeRequest {
-        home,
-        env,
-        clock,
-        socket_activation,
-        prepared: None,
-    })
-}
 pub struct PreparedReceiver {
     listener: TcpListener,
     installed_port: Option<u16>,
 }
 pub struct ServeRequest<'a> {
     pub home: &'a Home,
-    pub env: &'a Env,
     pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     pub socket_activation: bool,
     pub prepared: Option<PreparedReceiver>,
 }
 pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
-    // The receiver reads its transport from the declaring home's
-    // configuration; the environment carries nothing it needs.
     let ServeRequest {
         home,
-        env: _,
         clock,
         socket_activation,
         prepared,

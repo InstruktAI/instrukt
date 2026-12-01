@@ -172,8 +172,8 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     use instrukt_core::config::SHIPPED_AGENTS;
     let computer = Computer::new();
     let runtime = FakeT3::create(&computer.env);
-    let redis = NatsServer::new();
-    computer.config(&redis, None);
+    let nats = NatsServer::new();
+    computer.config(&nats, None);
     std::fs::write(
         computer.env.instrukt_home().join("agents.yaml"),
         "schema_version: 4\nroles:\n  planner: {order: [antigravity]}\n",
@@ -212,7 +212,7 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     // that fact, recognised by arriving after the threads already running.
     let answer = |fact: &str, running: &[String]| {
         let event = serde_json::json!({"id":fact,"type":fact,"source":computer.computer(),"subject":"todo:sample","home":"project:fork","home_owner":"unresolved","time":"2026-11-05T00:00:00Z","data":{}});
-        redis.publish(
+        nats.publish(
             instrukt_runner::transport::EventScope::Local.subject(),
             fact,
             event.to_string().as_bytes(),
