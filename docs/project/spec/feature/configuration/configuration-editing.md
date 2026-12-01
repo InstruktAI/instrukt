@@ -138,7 +138,7 @@ without needing their signing values. Every path reads a home's required
 secrets through that same protected file. Secret
 resolution errors name the home and reference, never value. `get`, `get --json`,
 revision reports and patch diagnostics retain or mask secret references;
-expanded signing/Redis credentials never enter their output. Reference text is
+expanded signing credentials and the NATS key's seed never enter their output. Reference text is
 stored unexpanded. No config read or patch installs services. The next received
 request observes a valid source change without receiver restart. Patches address
 `webhooks.<domain>`; that domain selects the declaring home's

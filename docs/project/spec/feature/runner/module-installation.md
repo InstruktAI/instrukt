@@ -1,5 +1,5 @@
 ---
-description: Enabled adopted projects and company homes determine the shared wake-up, private local Redis, ingress receiver and runner service infrastructure installed, checked and repaired on each computer.
+description: Enabled adopted projects and company homes determine the shared wake-up, local NATS server, ingress receiver and runner service infrastructure installed, checked and repaired on each computer.
 visibility: public
 ---
 # Module Installation — Spec
@@ -41,22 +41,22 @@ unused; withdrawal waits for a complete demand read.
 
 | Effective demand | Infrastructure and prerequisites |
 | --- | --- |
-| Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, Redis or receiver installation. Documentation/configuration remain usable without a runtime. |
-| Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, Redis, receiver, or runtime solely for backup. |
-| Global `nats` declared | One owned local NATS server with its executable, configuration and key (Local NATS server below). No minute wake-up, Redis, receiver, or runtime solely for it. |
-| Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, Redis or receiver solely for blueprint. |
-| History enabled (default) | Cluster Redis checked for history's request/reply permissions, independently of events; merged search itself travels over the cluster NATS endpoint (Local NATS server below). Local history commands require no Redis or NATS. No minute wake-up, local event Redis, event consumers or receiver solely for history. |
-| A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No Redis or receiver solely for conversations. |
-| Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No Redis or receiver solely for todos. |
-| Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; where `redis.cluster.url` is configured, private local Redis setup or verified operator local Redis. No receiver. |
+| Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, NATS server or receiver installation. Documentation/configuration remain usable without a runtime. |
+| Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, NATS server, receiver, or runtime solely for backup. |
+| History, events, or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for it. |
+| Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, NATS server or receiver solely for blueprint. |
+| History enabled (default) | The local NATS server, independently of events; merged search travels over the cluster NATS endpoint (Local NATS server below). Local history commands require no NATS. No minute wake-up, event streams, event consumers or receiver solely for history. |
+| A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No NATS server or receiver solely for conversations. |
+| Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No NATS server or receiver solely for todos. |
+| Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints. No receiver. |
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 
 The local database is created/migrated on commands that need it under its own
 contract. Todos may record finalize-ready events locally while events are off;
-this creates no Redis dependency or event activation. Blueprint's hook behavior
-adds no wake-up/Redis/receiver demand.
+this creates no NATS dependency or event activation. Blueprint's hook behavior
+adds no wake-up/NATS/receiver demand.
 
 `modules.events` is authoritative. Sources with events off are a configuration
 finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
@@ -263,70 +263,32 @@ Removing the last declared connector ends the demand; the next `instrukt install
 withdrawal and ownership rules below. A run started by hand is never the
 service and is never stopped by withdrawal.
 
-### Local and cluster Redis
-
-Each module contributes its own Redis demand. History checks cluster-only
-request/reply permissions (lists, transactions, expiry and readiness keys).
-When history uses an existing instrukt-owned Redis as its cluster endpoint,
-installation retains and maintains that service and its shared ACL even with
-events off; it prepares no event consumers solely for history. The private
-Redis's configuration and ACL are written from the stored secret on every
-install and the service is restarted when they change; an existing secret is
-reused and a missing one is generated, and the data Redis keeps stays reachable
-with it, rewriting instrukt's own Redis files whole without checking proof of
-earlier writes. Installation checks a Redis it started or restarted only
-once it answers and has finished loading its data, waiting a bounded time for
-both; past the bound the check reports what Redis answers. Read-only inspection reports a pending repair without changing
-files or services. An unused local
-event Redis is withdrawn when history points at an external cluster.
-
-For events, reuse an explicitly configured working local Unix-socket Redis
-without rewriting its config, credentials or service. Otherwise install the
-Redis executable when absent using a supported platform provisioner, and
-configure one instrukt-owned local instance. It has private configuration/data
-under instrukt state, an owner-only Unix socket, no TCP listener, persistence,
-default ACL user off and one instrukt ACL user with credentials in the one
-machine-local owner-only `~/.instrukt/secrets.env`, written through the secrets
-commands under `project/instrukt/spec/feature/configuration/owned-files`.
-Only secret references enter configuration or output. Its owned launchd or
-systemd service survives runner exit. Package provisioning must preserve foreign
-service state; inability to do that is a prerequisite finding, never permission
-to stop or reconfigure another Redis.
-
-Redis 7.0 or later is required; older servers are an unmet prerequisite, with
-the Redis upgrade door. Authenticate and check socket permissions before
-recording the new local endpoint. Check cluster endpoint/database, reachability
-and permissions separately. The logical key namespace is the code-owned
-`instrukt:*`; there is no user namespace setting. A lone computer may explicitly
-use the same instance for both scopes. No cluster host is selected or
-provisioned on another computer. If local setup fails, report the cause and
-door; with no local endpoint configured, a cluster store that answers at a
-supported version is reported as the verified fallback, never as installed
-local Redis. Event transport does not use Redis
-(`project/instrukt/spec/feature/runner/event-transport`).
-
 ### Local NATS server
 
-While the global layer declares `nats`
-(`project/instrukt/spec/feature/configuration/layered-configuration`), which
-event responses require, installation demands one local NATS server on this
-computer; an unfiltered `install` or `install --check`, or one filtered to
-events, converges or checks it. Event transport uses it, on both
+While a module needs messaging — history, events, or a company home's MCP
+server declared with sign-in — installation demands one local NATS server on
+this computer and writes the global layer's `nats` entry for it itself
+(`project/instrukt/spec/feature/configuration/layered-configuration`); no one
+declares it by hand. An unfiltered `install` or `install --check`, or one
+filtered to a module with that demand, converges or checks it. Until
+installation has written the entry, a command that needs the messaging
+endpoints names `instrukt install` as the fix. Event transport uses it, on both
 messaging endpoints (`project/instrukt/spec/feature/runner/event-transport`):
 while events are enabled, each install provisions the event streams, the
 dead-letter streams, the advisory stream and this computer's readers on each
 endpoint before producers, and `install --check` reports a missing one as
 unmet. The fleet query (history's merged search and the evaluation report's
 answers), the fleet membership record and the MCP sign-in return use its
-cluster endpoint. A home without the declaration is left exactly as it was.
+cluster endpoint. Without that demand installation writes no entry and places
+no server.
 
 - **Ownership.** The server is installation's own when installation chose its
-  address: a declaration without `nats.local.url` has installation write that
+  address: an entry without `nats.local.url`, or none at all, has installation write that
   address together with `nats.local.owned: true`, and that mark, kept in the
   global layer, makes the server its own on every later install, a home
   restored from backup included. When `nats.local.url` names a server without
-  that mark, the server is operator-supplied and reused unchanged, as an
-  operator-owned local Redis is: installation looks up no executable, writes
+  that mark, the server is operator-supplied and reused unchanged:
+  installation looks up no executable, writes
   no server configuration, places no unit, and only checks that the server
   answers this computer's key with JetStream on, reporting it as
   operator-owned; one that does not answer is an unmet prerequisite with its
@@ -350,8 +312,8 @@ cluster endpoint. A home without the declaration is left exactly as it was.
   and the server admits only its public key. The server's configuration is
   written whole under `state/nats/` on every install from those settings, and
   the service is restarted when it changes.
-- **Endpoints.** A home reaches two messaging endpoints, as it reaches a local
-  and a cluster Redis: the local endpoint is this server, at `nats.local.url`;
+- **Endpoints.** A home reaches two messaging endpoints: the local endpoint is
+  this server, at `nats.local.url`;
   the cluster endpoint is the server named by `nats.cluster.url`, which several
   computers share by naming the same server. With only the local endpoint
   configured, the cluster endpoint is the local server, and a client reports
@@ -361,15 +323,20 @@ cluster endpoint. A home without the declaration is left exactly as it was.
   carries no other credentials and no TLS for a cluster server on another
   machine.
 - **Supervision.** The server runs as an owned native unit under instrukt's own
-  name for this home — the same kind of unit as the private Redis — and
+  name for this home — the same kind of unit as the runner service — and
   survives runner exit. Cron cannot keep it running: a computer with only cron
   is an unmet prerequisite.
 - **Health.** Installation checks the server it started or restarted only once
-  it accepts a connection authenticated with the key and reports JetStream on
-  for that account, waiting a bounded time; `install --check` asks once.
-- **Withdrawal.** Without the declaration the next unfiltered `install`
-  withdraws the owned unit; the store, the executable, the configuration and
-  the seed stay.
+  it accepts a connection authenticated with the key, reports JetStream on for
+  that account and answers under the server name its configuration gives it,
+  one name per home, waiting a bounded time; `install --check` asks once. A
+  server answering at `nats.local.url` under another name is not the owned one:
+  that is an unmet finding with its door, stop the server holding that port or
+  remove `nats.local.url` to have installation choose another, then
+  `instrukt install`.
+- **Withdrawal.** Without that demand, read completely, the next unfiltered
+  `install` withdraws the owned unit; the `nats` entry, the store, the
+  executable, the configuration and the seed stay.
 
 Where `nats` is declared and the computer has any demand — history, events, an
 MCP server with sign-in, the minute wake-up or the runner service —
@@ -398,9 +365,9 @@ declaring homes or signing values fail with the home/reference named. Signing
 material resolves only on the ingress computer, from its owner-only
 `~/.instrukt/secrets.env` for a project source and from the company home's own
 secrets file for a company source; other computers need no signing values. Ticks and interactive paths use that same
-file for their required signing, Redis and other instrukt secrets.
-All participants agree on ingress ID, reacting computer ID and cluster Redis
-endpoint plus database; local sockets, runtime and tick policy remain local.
+file for their required signing, NATS key and other instrukt secrets.
+All participants agree on ingress ID, reacting computer ID and the cluster NATS
+server; the local server, runtime and tick policy remain local.
 Configuration management distributes those facts; instrukt has no shared
 configuration layer. The reacting computer, when it is not the ingress,
 installs no receiver and needs no signing values; procedures for external facts
@@ -443,14 +410,14 @@ business event or claim end-to-end activation from a socket check.
 
 The operator owns TLS, edge filtering/abuse protection and provider registration.
 Socket custody is bounded by the provider timeout; it is not a durable HTTP queue.
-While cluster Redis cannot publish, requests fail rather than being accepted
+While the cluster NATS endpoint cannot publish, requests fail rather than being accepted
 into a new local store-and-forward service.
 
 ### Owned units without a login
 
 On Linux every owned unit is a systemd user unit that has to run without a
-login: the runner service, the receiver's socket and service, the private local
-Redis service, the local NATS server, the minute timer and the daily home
+login: the runner service, the receiver's socket and service, the local NATS
+server, the minute timer and the daily home
 backup timer and service pair. They need the user's service manager to start at boot. Where it does not,
 installation and `install --check` report one unmet prerequisite naming
 `loginctl enable-linger` and the owned units that need it, and installation does
@@ -463,13 +430,11 @@ Disabling a module stops admission of its work on the next effective-config
 evaluation; config edits themselves remove no units. A subsequent explicit
 `instrukt install` withdraws only instrukt-owned resources with no remaining
 enabled project demand. Shared dependency users are counted across modules and
-projects, including explicitly configured references to an owned Redis instance.
-Physical server identity protects Unix socket references regardless of URL database
-qualification (`?db=0` or any other database).
+projects.
 Removing the last source withdraws the receiver while retaining event transport
 for still-enabled events. Disabling events retains the wake-up if todos need it.
 
-A unit, definition file, crontab line or private Redis file under instrukt's own
+A unit, definition file, crontab line or owned NATS server file under instrukt's own
 name for this home is instrukt's: it is written, reloaded or withdrawn by that
 name, under whichever service manager present on the computer holds it. A home
 other than `~/.instrukt` carries a suffix in those names, from its canonical path;
@@ -480,9 +445,9 @@ is never read or touched; an incomplete demand still withdraws nothing
 (instrukt writes and withdraws only its own named places without consulting
 earlier write records). Cron withdrawal replaces or removes only the line marked with this home's name.
 Withdrawal stops/unregisters owned units only; it never
-deletes the database, Redis data, the NATS store, streams, pending delivery
-records, credentials or foreign services, and never uninstalls a shared Redis
-or NATS executable. Re-enable
+deletes the database, the NATS store, streams, pending delivery
+records, credentials or foreign services, and never uninstalls a shared NATS
+executable. Re-enable
 reuses retained resources and progress within transport retention. Pending
 delivery is suspended while disabled, not silently settled.
 
@@ -537,7 +502,7 @@ Then both messaging endpoints are checked, the cluster one or its visible fallba
 And the shared wake-up follows tick policy
 And no receiver is installed
 But when only history is enabled
-Then installation checks cluster Redis without requiring events or preparing event consumers
+Then installation converges the local NATS server without requiring events or preparing event streams or consumers
 And no wake-up or receiver is installed solely for history
 ```
 
@@ -554,21 +519,20 @@ And sources with events off are reported without enabling events or installing t
 ### UC-MI5: Reuse a working setup and repair only drift
 
 ```gherkin
-Given a developer has working instrukt infrastructure and a configured operator-owned local Redis
+Given a developer has working instrukt infrastructure and an operator-supplied local NATS server
 When the configuration agent repeats installation
 Then working units, credentials, data and consumer positions are reused
-And the operator-owned Redis is unchanged
+And the operator-supplied server is unchanged
 But when an instrukt-owned definition is missing or stale
 Then installation repairs that difference and a subsequent check passes
 ```
 
-### UC-MI6: Understand an unavailable local Redis prerequisite
+### UC-MI6: Understand an unavailable local NATS server
 
 ```gherkin
-Given local Redis setup fails before any local transport endpoint is established
+Given the local NATS server cannot be placed, or another server answers at its address
 When installation checks event dependencies
 Then it names the cause and repair door
-And it reports fallback only if the unconfigured-local cluster path actually works
 But when an established local messaging endpoint fails
 Then its pending progress is retained and never silently rerouted
 ```
@@ -692,14 +656,15 @@ Then the owned backup timer is withdrawn while local state, credentials and remo
   scheduled-only readers react on their next wake within stream retention. It
   supplies no runtime scheduling, remote installer, configuration-sharing
   service or configuration skill.
-- Native Redis provisioning, ACLs and socket activation, and the NATS server's
-  supervision under launchd and systemd, need disposable macOS and Linux proof. A tick registrar or rendered template alone is not evidence
+- Native socket activation and the NATS server's supervision under launchd
+  and systemd need disposable macOS and Linux proof. A tick registrar or rendered template alone is not evidence
   that required infrastructure is installed and working.
 - Runtime feasibility remains the procedure-event-delivery gate. Infrastructure
   health never proves agent hook delivery, revival or business completion.
 - Package/privilege and unsupported service-manager prerequisites can block
   convergence; successful parts are reported separately and reruns reuse them.
-- There is no release-pointer, fleet update or legacy Redis config migration,
+- There is no release-pointer, fleet update or legacy Redis config migration
+  (a global layer still declaring `redis` is refused at that key),
   and no daemon lifecycle beyond the owned units this contract installs and
   withdraws.
 - Installation and `install --check` judge this computer's own settings

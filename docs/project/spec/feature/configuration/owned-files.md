@@ -15,7 +15,7 @@ migration rules. A valid older configuration remains usable after an upgrade.
 ### Machine-local secrets
 
 `<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
-instrukt uses, including webhook signing material, Redis credentials, GitHub
+instrukt uses, including webhook signing material, the NATS key's seed, GitHub
 App private keys and the API keys of configured capability-free model endpoints
 (`project/instrukt/spec/feature/screening/capability-free-calls`). App
 profiles carry protected references; installation tokens are issued in memory
