@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2e lane) and how projects share CI: a shared workflows repository consumed by composition, deliberate divergence, and references that cannot move across organisations.'
+description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2e lane) and how projects share CI: a shared workflows repository consumed by composition, deliberate divergence, references that cannot move across organisations, and pinned outside artifacts downloaded once.'
 ---
 
 # CI Pipeline Conventions — Policy
@@ -73,6 +73,13 @@ description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2
 - **Hand over only what is needed.** A shared workflow receives the secrets and
   permissions its job requires, never all of them by default.
 
+### Outside artifacts
+
+- **An outside service is shared.** A pipeline downloads a pinned tool, server
+  or package from an outside service once. It keeps it with the pipeline
+  system's own cache step, keyed on the pin, and downloads only when that
+  cache is empty. That one step is all it takes.
+
 ## Rationale
 
 `make test` must stay fast or agents stop running it; heavy suites must gate
@@ -116,6 +123,8 @@ scripts may omit it.
   existing-path check (`sdlc/policy/definition-of-done-lanes`).
 - References, secrets and permissions handed across organisations are judged
   by the security lane.
+- A pipeline that downloads the same pinned artifact on every run fails
+  review. So does anything built for this beyond that one cache step.
 
 ## Exceptions
 

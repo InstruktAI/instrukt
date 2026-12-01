@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-assertion_line: 1182
 expression: "project.github.issue(REPOSITORY, 1).unwrap()[\"labels\"]"
 ---
 [
@@ -23,7 +22,7 @@ expression: "project.github.issue(REPOSITORY, 1).unwrap()[\"labels\"]"
     "description": null
   },
   {
-    "id": 102203,
+    "id": 102103,
     "name": "team-owned",
     "color": "ededed",
     "description": null

@@ -47,13 +47,12 @@ pub(super) struct Demand {
     pub blueprint: Vec<String>,
     pub events: Vec<String>,
     pub history: Vec<String>,
-    pub history_owned_redis: Vec<String>,
     pub sources: Vec<SourceDemand>,
     /// Company homes declaring a connector while conversations are on, as
     /// `company:<name>`: they demand the runner service.
     pub conversations: Vec<String>,
     /// Company homes declaring an MCP server with sign-in, as
-    /// `company:<name>`: they demand cluster Redis.
+    /// `company:<name>`: they demand messaging.
     pub sign_in: Vec<String>,
     /// Why declared conversation demand cannot be served: a connector's
     /// company whose runtime cannot carry conversations.
@@ -62,10 +61,40 @@ pub(super) struct Demand {
     /// the demand unresolved, since each may declare a connector.
     pub unreadable_homes: Vec<String>,
     pub complete: bool,
-    pub redis_references: Vec<String>,
     pub runtime_projects: Vec<RuntimeProjectDemand>,
 }
 impl Demand {
+    /// Whether `request` covers a demand for the messaging endpoints:
+    /// history, events (the ingress's included, which publishes whether or
+    /// not a source is declared) or a sign-in server; and, once `nats` is
+    /// written, the minute wake-up or the runner service, whose runner keeps
+    /// this computer in the computer fleet
+    /// (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server).
+    pub fn messaging(
+        &self,
+        request: &super::Request<'_>,
+        global: &Configuration,
+    ) -> anyhow::Result<bool> {
+        let history = !self.history.is_empty();
+        let events = !self.events.is_empty()
+            || !self.sign_in.is_empty()
+            || (global.module_enabled(Module::Events)? && global.ingress_url()?.is_some());
+        let written = global.nats_declaration()?.is_some();
+        let wake_up = written && !self.projects().is_empty() && global.ticks_enabled()?;
+        let service = written && !self.conversations.is_empty();
+        Ok(if request.conversations {
+            service
+        } else {
+            match request.module {
+                None => history || events || wake_up || service,
+                Some(Module::History) => history,
+                Some(Module::Events) => events,
+                Some(Module::Todos) => wake_up,
+                Some(Module::Blueprint) => false,
+            }
+        })
+    }
+
     pub fn projects(&self) -> Vec<String> {
         let mut names = self.todos.clone();
         names.extend(self.events.clone());
@@ -85,14 +114,12 @@ pub(super) fn read(
         blueprint: vec![],
         events: vec![],
         history: vec![],
-        history_owned_redis: vec![],
         sources: vec![],
         conversations: vec![],
         sign_in: vec![],
         conversation_blockers: vec![],
         unreadable_homes: vec![],
         complete: true,
-        redis_references: Vec::new(),
         runtime_projects: Vec::new(),
     };
     let current = instrukt_core::git::worktree_root(cwd)?;
@@ -122,15 +149,6 @@ pub(super) fn read(
                 config.project()?.as_ref() == Some(&record.project),
                 "registered project identity differs from checkout"
             );
-            if config
-                .project_local_redis()?
-                .as_deref()
-                .map(|url| owned_server(url, &home.redis_socket()))
-                .transpose()?
-                .unwrap_or(false)
-            {
-                demand.redis_references.push(record.project.to_string());
-            }
             if config.module_enabled(Module::Blueprint)? {
                 demand.blueprint.push(record.project.to_string());
             }
@@ -138,16 +156,6 @@ pub(super) fn read(
             let events = config.module_enabled(Module::Events)?;
             if config.module_enabled(Module::History)? {
                 demand.history.push(record.project.to_string());
-                if config
-                    .cluster_redis_url()?
-                    .as_deref()
-                    .map(|url| owned_server(url, &home.redis_socket()))
-                    .transpose()?
-                    .unwrap_or(false)
-                {
-                    demand.history_owned_redis.push(record.project.to_string());
-                    demand.redis_references.push(record.project.to_string());
-                }
             }
             let repository = if todos {
                 demand.todos.push(record.project.to_string());
@@ -325,22 +333,4 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
         }
     }
     Ok(())
-}
-
-pub(super) fn owned_server(url: &str, owned: &std::path::Path) -> anyhow::Result<bool> {
-    use redis::IntoConnectionInfo;
-    let info = url.into_connection_info().map_err(|_| {
-        anyhow::anyhow!("invalid local Redis reference; repair it before withdrawal")
-    })?;
-    let redis::ConnectionAddr::Unix(socket) = info.addr() else {
-        return Ok(false);
-    };
-    let canonical = |path: &std::path::Path| {
-        path.parent()
-            .and_then(|p| p.canonicalize().ok())
-            .zip(path.file_name())
-            .map(|(parent, name)| parent.join(name))
-            .unwrap_or_else(|| path.into())
-    };
-    Ok(canonical(socket) == canonical(owned))
 }

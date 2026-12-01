@@ -12,7 +12,7 @@ fn focused_reviewer() -> TestEnv {
         .success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
@@ -87,6 +87,42 @@ fn focused_help_and_execution_use_the_recorded_binding() {
         String::from_utf8_lossy(&company.get_output().stderr)
     );
     assert!(!env.instrukt_home().join("companies/acme").exists());
+    let before = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let read = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["workspace", "list", "--global"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        "focused-workspace-read",
+        String::from_utf8_lossy(&read.get_output().stdout)
+    );
+    let refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args([
+            "workspace",
+            "init",
+            "design",
+            "--project",
+            "demo",
+            "--title",
+            "Design",
+            "--summary",
+            "Prepare the design",
+        ])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "focused-workspace-write-refused",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    assert!(
+        before.changed().is_empty(),
+        "workspace admission changed {:?}",
+        before.changed()
+    );
 }
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
@@ -219,82 +255,6 @@ fn a_bound_reviewer_can_write_its_own_evidence_but_cannot_choose_another_assignm
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
 #[test]
-fn a_retained_baseline_worker_keeps_command_access_with_explicitly_unknown_dispatcher() {
-    let crew = workflow::Crew::new();
-    crew.project
-        .create("legacy", "change", "Retain the existing worker.");
-    let worker = crew.worker(
-        "legacy",
-        "plan-reviewer",
-        Some("crew/procedure/review-plan"),
-    );
-    let native = include_str!("../fixtures/assignments/c11-native-assignment.json")
-        .replace("[KEY]", worker["semantic_key"].as_str().unwrap())
-        .replace("[WORKTREE]", worker["worktree"].as_str().unwrap())
-        .replace("[BRANCH]", worker["branch"].as_str().unwrap())
-        .replace("[BASE]", worker["base"].as_str().unwrap());
-    let native: serde_json::Value = serde_json::from_str(&native).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(crew.project.env.home().to_path_buf());
-    let db = instrukt_core::state_db::rusqlite::Connection::open(home.state_db_file()).unwrap();
-    db.execute("UPDATE session_bindings SET evidence=json_set(evidence,'$.native_assignment',json(?1)) WHERE session=?2",instrukt_core::state_db::rusqlite::params![native.to_string(),worker["session"].as_str().unwrap()]).unwrap();
-    db.execute_batch("ALTER TABLE poll_deferrals DROP COLUMN cause;")
-        .unwrap();
-    db.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-    crate::common::recreate_pre_v40_listing_copies(&db);
-    db.pragma_update(None, "user_version", 12).unwrap();
-    drop(db);
-    let caller = worker["session"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("t3:")
-        .unwrap();
-    let workspace = std::path::Path::new(worker["worktree"].as_str().unwrap());
-    crew.project
-        .env
-        .instrukt(workspace)
-        .env("T3CODE_THREAD_ID", caller)
-        .args(["docs", "index"])
-        .assert()
-        .success();
-    crew.project
-        .env
-        .instrukt(workspace)
-        .env("T3CODE_THREAD_ID", caller)
-        .args([
-            "todo",
-            "artifacts",
-            "write",
-            "legacy",
-            "plan-review-findings",
-            "Baseline worker can still report.",
-        ])
-        .assert()
-        .success();
-    let denied = crew
-        .project
-        .env
-        .instrukt(workspace)
-        .env("T3CODE_THREAD_ID", caller)
-        .args(["config", "init", "--global"])
-        .assert()
-        .failure();
-    insta::assert_snapshot!(
-        "legacy-worker-still-focused",
-        String::from_utf8_lossy(&denied.get_output().stderr)
-    );
-    let db = instrukt_core::state_db::rusqlite::Connection::open(home.state_db_file()).unwrap();
-    let current:String=db.query_row("SELECT json_extract(evidence,'$.native_assignment') FROM session_bindings WHERE session=?1",[worker["session"].as_str().unwrap()],|row|row.get(0)).unwrap();
-    let mut current: serde_json::Value = serde_json::from_str(&current).unwrap();
-    current["worktree"] = "[WORKTREE]".into();
-    current["branch"] = "[BRANCH]".into();
-    current["base"] = "[BASE]".into();
-    current["semantic_key"] = "[KEY]".into();
-    current["title"] = "[KEY]".into();
-    insta::assert_json_snapshot!("baseline-assignment-current-evidence", current);
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
-#[test]
 fn directly_addressed_denied_help_uses_the_reporting_path_without_exposing_forms() {
     let env = focused_reviewer();
     let output = env
@@ -345,7 +305,7 @@ fn standing_bind_own_never_reserves_another_project_home() {
         "other",
         &[(
             "instrukt.yaml",
-            "schema_version: 4
+            "schema_version: 6
 project: other
 modules: {events: true}
 "
@@ -396,7 +356,7 @@ fn foreign_reservation(h: &handler::Handler) -> (common::Repo, serde_json::Value
         "other",
         &[(
             "instrukt.yaml",
-            "schema_version: 4\nproject: other\nmodules: {events: true}\n".into(),
+            "schema_version: 6\nproject: other\nmodules: {events: true}\n".into(),
         )],
     );
     documented::sync(env, &other);
@@ -616,17 +576,6 @@ fn an_explicit_bundle_override_controls_the_inherited_handler_write_scope() {
     );
 }
 
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn a_legacy_edited_file_yields_a_focused_handler_and_its_preserved_native_model_choice() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        inherited_builder(agents);
-        agents["schema_version"] = 1.into();
-    });
-    read_but_not_configure(&h, "legacy-inherited-handler-scope");
-    native_selection(&h, "legacy-inherited-handler-selection");
-}
-
 /// A company's agent: a standing session of the `company-agent` role.
 fn company_agent() -> TestEnv {
     let env = TestEnv::new();
@@ -698,6 +647,63 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     "
     );
 
+    let before_workspace =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["workspace", "list", "--global"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "company-workspace-refusal",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    assert!(
+        before_workspace.changed().is_empty(),
+        "company refusal changed {:?}",
+        before_workspace.changed()
+    );
+
+    // `instrukt company status` is admitted under `company-reply:own` for
+    // `company-agent` (passing capability admission and reaching the
+    // conversation-session check) and refused by capability admission for a
+    // role lacking `company-reply` (such as `builder`).
+    let status_admitted = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company")
+        .args(["company", "status", "--text", "Checking records..."])
+        .assert()
+        .failure();
+    let status_admitted_err = String::from_utf8_lossy(&status_admitted.get_output().stderr);
+    {
+        let db = state_db(&env);
+        db.execute(
+            "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+             VALUES ('builder-resp','sdlc/procedure/lifecycle/work/build','platform',1,'builder-key',?1,?2,'{}','t3:builder-sess')",
+            instrukt_core::state_db::rusqlite::params![
+                env.home().to_string_lossy(),
+                r#"{"role":"builder"}"#,
+            ],
+        )
+        .unwrap();
+    }
+    let status_denied = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "builder-sess")
+        .args(["company", "status", "--text", "Unauthorized update"])
+        .assert()
+        .failure();
+    let status_denied_err = String::from_utf8_lossy(&status_denied.get_output().stderr);
+    insta::assert_snapshot!(
+        "company-status-admission",
+        format!(
+            "{}\n{}",
+            status_admitted_err.trim(),
+            status_denied_err.trim()
+        )
+    );
+
     // An agents.yaml edited before `report` existed keeps working: its
     // company agent holds what that file gives it, and no `bug-report`.
     let file = env.instrukt_home().join("agents.yaml");
@@ -710,12 +716,13 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     let without = help(&["--help"]);
     insta::assert_snapshot!(
         without.lines().skip_while(|line| !line.starts_with("Role:")).collect::<Vec<_>>().join("\n"),
-        @r"
+        @"
     Role: company-agent · class: standing. Scope comes from assignment assistance. Object claims, phase
     and writer constraints apply.
-    Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, todo-read:any,
-    artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any,
-    eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own
+    Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any,
+    todo-read:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any,
+    code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own,
+    company-reply:own, safety-check:any
     "
     );
 }

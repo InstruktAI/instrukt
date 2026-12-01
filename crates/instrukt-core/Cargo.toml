@@ -9,12 +9,12 @@ repository.workspace = true
 
 [dependencies]
 age.workspace = true
+backon.workspace = true
 dotenvy.workspace = true
 hex.workspace = true
+include_dir.workspace = true
 instrukt-connector.workspace = true
-indexmap.workspace = true
 jiff.workspace = true
-regex.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true

@@ -12,6 +12,9 @@ use crate::ids::{DomainName, ProjectSlug};
 /// The directory name of the home below the user's home directory.
 pub const HOME_DIR_NAME: &str = ".instrukt";
 
+pub const WORKSPACES_DIR_NAME: &str = "workspaces";
+pub const WORKSPACE_LOCK_FILE_NAME: &str = "workspace.lock";
+
 /// The home could not be located.
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
@@ -181,7 +184,7 @@ impl Home {
     }
 
     /// `~/.instrukt/docs/` — the published tree: `general/` and one
-    /// directory per published domain, beside `project/<slug>/` and third-party docs.
+    /// directory per published domain, beside `project/<slug>/`.
     pub fn docs_dir(&self) -> PathBuf {
         self.root.join("docs")
     }
@@ -195,12 +198,6 @@ impl Home {
     /// The committed project position in the published store.
     pub fn project_docs_dir(&self, project: &ProjectSlug) -> PathBuf {
         self.docs_dir().join("project").join(project.as_str())
-    }
-
-    /// `~/.instrukt/docs/third-party/` — published third-party docs, at
-    /// their path below a project's `docs/third-party/`.
-    pub fn third_party_dir(&self) -> PathBuf {
-        self.docs_dir().join("third-party")
     }
 
     /// `~/.instrukt/state/index.yaml` — the global index.
@@ -249,12 +246,6 @@ impl Home {
     /// work record and the runner's state (`state-database`).
     pub fn state_db_file(&self) -> PathBuf {
         self.state_dir().join("instrukt.db")
-    }
-
-    /// The Redis socket address keeps the home spelling. A short home
-    /// alias can fit the Unix socket address limit when the resolved path does not.
-    pub fn redis_socket(&self) -> PathBuf {
-        self.root.join("state/redis/redis.sock")
     }
 
     /// `~/.instrukt/state/writer.lock` — the per-computer writer lock every
@@ -337,20 +328,6 @@ impl Home {
         self.state_dir().join("runner-admission.json")
     }
 
-    /// Dedicated SQLite database storing per-Redis last observed reachability
-    /// for background writers, isolated from the state database's writer lock
-    /// (`project/instrukt/spec/domain/runner`, Runner background state).
-    pub fn redis_reachability_db_file(&self) -> PathBuf {
-        self.state_dir().join("redis-reachability.db")
-    }
-
-    /// Write-isolation lock for [`Home::redis_reachability_db_file`], taken
-    /// only by background reachability transitions and retirement
-    /// (`project/instrukt/spec/domain/runner`, Runner background state).
-    pub fn redis_reachability_lock_file(&self) -> PathBuf {
-        self.state_dir().join("redis-reachability.lock")
-    }
-
     /// `~/.instrukt/state/history.lock` — the history store's
     /// write-isolation unit: every history write runs under it, and once the
     /// one-time move of earlier history out of the state database is
@@ -424,6 +401,24 @@ impl Home {
         self.state_dir().join("requested-review.db")
     }
 
+    /// `~/.instrukt/state/company-replies.db` — write-isolated explicit reply
+    /// outbox written by `instrukt company reply` and ingested by the runner.
+    pub fn company_replies_db_file(&self) -> PathBuf {
+        self.state_dir().join("company-replies.db")
+    }
+
+    /// `~/.instrukt/state/company-replies.lock` — write-isolation lock for
+    /// [`Home::company_replies_db_file`].
+    pub fn company_replies_lock_file(&self) -> PathBuf {
+        self.state_dir().join("company-replies.lock")
+    }
+
+    /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
+    /// status files written atomically by `instrukt company status`.
+    pub fn company_turn_status_dir(&self) -> PathBuf {
+        self.state_dir().join("company-turn-status")
+    }
+
     /// `~/.instrukt/state/eval-fingerprint/` — per published commit.
     pub fn eval_fingerprint_dir(&self) -> PathBuf {
         self.root.join("state").join("eval-fingerprint")
@@ -458,9 +453,14 @@ impl Home {
         self.state_dir().join("backup-staleness-notified.json")
     }
 
-    /// `~/.instrukt/git/` — ingested external repositories.
-    pub fn git_dir(&self) -> PathBuf {
-        self.root.join("git")
+    /// Durable living work, including its retained removals.
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join(WORKSPACES_DIR_NAME)
+    }
+
+    /// Serializes workspace mutations and excludes live-home restore.
+    pub fn workspace_lock_file(&self) -> PathBuf {
+        self.state_dir().join(WORKSPACE_LOCK_FILE_NAME)
     }
 
     /// `~/.instrukt/locks/` — home-wide lock files (the docs lock, the
@@ -492,7 +492,6 @@ mod tests {
             home.company_secrets_file(&project),
             home.domain_dir(&domain),
             home.index_file(),
-            home.third_party_dir(),
             home.publication_state_dir(),
             home.publication_outputs_dir(),
             home.claims_dir(),
@@ -508,17 +507,17 @@ mod tests {
             home.computer_fleet_file(),
             home.runner_skipped_wake_file(),
             home.runner_admission_file(),
-            home.redis_reachability_db_file(),
-            home.redis_reachability_lock_file(),
             home.requested_review_db_file(),
             home.requested_review_lock_file(),
+            home.company_replies_db_file(),
+            home.company_replies_lock_file(),
+            home.company_turn_status_dir(),
             home.eval_fingerprint_dir(),
             home.blueprint_dir(&project),
             home.machine_id_file(),
             home.backup_state_file(),
             home.backup_lock_file(),
             home.backup_staleness_notified_file(),
-            home.git_dir(),
             home.locks_dir(),
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());

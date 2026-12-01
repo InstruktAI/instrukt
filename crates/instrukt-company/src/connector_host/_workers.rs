@@ -583,13 +583,7 @@ async fn admit_messages(
         if *stop.borrow() {
             return Ok(progress);
         }
-        let Some(sender) = unread.sender.as_deref() else {
-            progress.failures.add(None);
-            block_in_place(|| {
-                conversations::waiting(home, company, key, &unread, "the message has no sender")
-            })?;
-            continue;
-        };
+        let sender = unread.sender.as_str();
         let call = IntakeCall::Admit(unread.conversation.clone(), unread.message.clone());
         if let Some(wait) = owed.pending(&call, now) {
             progress.failures.add(Some(&wait));
@@ -1051,7 +1045,7 @@ mod tests {
                 |(conversation, message, status)| conversations::Unfinished {
                     conversation: (*conversation).to_owned(),
                     message: (*message).to_owned(),
-                    sender: Some("USTEVEN".to_owned()),
+                    sender: "USTEVEN".to_owned(),
                     since: None,
                     status: status.clone(),
                 },

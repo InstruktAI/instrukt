@@ -1,8 +1,6 @@
 //! instrukt core: the always-on module — docs, configuration, publication,
-//! repository and specs — plus the shared identifiers, home layout, effects
-//! and the interfaces core declares for optional modules.
-//!
-//! Dependencies point one way: core depends on nothing of instrukt.
+//! repository, specs and living workspaces — plus the shared identifiers,
+//! home layout, effects and the interfaces core declares for optional modules.
 #![cfg_attr(
     test,
     allow(
@@ -12,6 +10,7 @@
 )]
 
 pub mod config;
+pub mod digest;
 pub mod docs;
 pub mod event_type;
 pub mod fsx;
@@ -27,6 +26,7 @@ pub mod publication;
 pub mod repository;
 pub mod specs;
 pub mod state_db;
+pub mod workspace;
 
 pub mod subscription;
 

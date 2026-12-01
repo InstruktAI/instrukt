@@ -446,7 +446,7 @@ corrected PRD, the claimant records `prd_approved` and advances normally.
 When the PRD (and any size-based `architecture_skipped` stamp) is written,
 stamp `instrukt todo stamp {slug} --role-complete` and return to
 `todo-orchestrator`. `todo-orchestrator` reads `instrukt todo show {slug} --json`,
-routes `prd-reviewer`, presents the reviewed PRD for configured `approvals.prd`
+routes `prd-reviewer`, presents the reviewed PRD for the human's approval
 (unclaiming while waiting on human approval so the runner wakes it when the
 approval arrives), and advances to architecture, planning, or build once
 approved.

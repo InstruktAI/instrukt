@@ -5,8 +5,8 @@ description: Instrukt's bounded contexts, their module placement and directed re
 
 ## What it is
 
-The semantic map of instrukt: eleven bounded contexts with separate ownership,
-ten assembled into modules with downward dependencies and one, distribution,
+The semantic map of instrukt: fourteen bounded contexts with separate ownership,
+thirteen assembled into modules with downward dependencies and one, distribution,
 outside the binary. Contexts own behavior;
 modules determine which capabilities are enabled. The map indexes their domain
 contracts and the designs governing their relationships.
@@ -28,11 +28,14 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
 | repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
 | specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
+| runtime | Vendor-neutral runtime adapter boundary, universal live spine, structured turn correlation, progressive optional capabilities, runtime declarations, and concrete runtime adapters (starting with T3) | `project/instrukt/spec/domain/runtime` |
+| workspace | Living-workspace envelopes, scoped discovery and recoverable lifecycle | `project/instrukt/spec/domain/workspace` |
 | blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
 | work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
-| runner | Runtime dispatch, standing agents, event sources, scheduled ticks, agents' MCP access, per-computer searchable history, the container each company runs in on a host, and encrypted home backup with guarded restore | `project/instrukt/spec/domain/runner` |
-| company | Connectors, the conversations they carry bound to agent sessions, who is answered, the answers posted back and the speaker of each turn | `project/instrukt/spec/domain/company` |
+| runner | Runtime dispatch, standing agents, event sources, scheduled ticks, agents' MCP access, per-computer searchable history, and encrypted home backup with guarded restore | `project/instrukt/spec/domain/runner` |
+| company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, knowledge proposals, and isolated company hosting on a host | `project/instrukt/spec/domain/company` |
+| screening | Internal capability-free calls to the configured OpenAI-compatible model endpoint (`llm.screening`) and stateless untrusted-text safety screening (`instrukt is-safe`) | `project/instrukt/spec/domain/screening` |
 | distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
 
 
@@ -40,22 +43,24 @@ domain spec owns its behavior. The map is not an additional bounded context.
 
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
-| core | docs, configuration, publication, repository, specs | Always on; independent of optional modules |
+| core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
 | blueprint | blueprint | Switchable; uses core repository information and a graph engine |
-| todos | work, workflow, runner | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
-| history | runner's extraction, retained conversations and merged search | On by default; local operations need no Redis; merged search independently demands cluster Redis, with no events dependency |
-| events | runner's event sources and standing-agent dispatch | Independently switchable; runtime adapter required; shares the single runner process |
-| conversations | company | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+| todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, with no events dependency |
+| events | runner's event sources and standing-agent dispatch; runtime | Independently switchable; runtime adapter required; shares the single runner process |
+| conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+| screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
 
 Distribution is in no module: it is release tooling and the skill beside
 the binary, reaching it only through its command surface.
 
-Events are a module switch within the runner's semantic boundary, not a tenth
-bounded context. The runner's work follows the enabled modules; events do not
-require todo autostart. A flavor declares its module requirements through
-`requires`. Eval has no module or switch: stamps carry model, version and eval
-fingerprint; reporting uses `instrukt eval report` and the flavor's report
-procedure. There is reportable work only where work passes through the record.
+Events are a module switch within the runner's semantic boundary, not a
+separate bounded context. The runner's work follows the enabled modules; events
+do not require todo autostart. A flavor declares its module requirements
+through `requires`. Eval has no module or switch: stamps carry model, version
+and eval fingerprint; reporting uses `instrukt eval report` and the flavor's
+report procedure. There is reportable work only where work passes through the
+record.
 
 A report covering other computers reaches them through the runner's fleet query
 over the cluster connection each computer already has, whether or not history
@@ -77,7 +82,13 @@ not permission for an upstream module to depend on its consumer.
 | configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
 | configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
-| runner → company | Customer / Supplier | Runtime adapter, native conversation source and turn relay, keyed start, identity envelopes and the state database handle |
+| runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
+| runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
+| runtime → runner | Customer / Supplier | Universal live adapter spine (`start`/`start_or_wake` primitives, `send`, `read_state`, `caller_identity`, `execution_root`, `list`), structured active/recent turn observations with zero live runtime-database reads, and declared optional progressive capabilities (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
+| runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, plus idempotent start and send primitives |
+| runtime → work | Customer / Supplier | Runtime session references stored on todos and review evidence without translating native runtime mechanics |
+| runtime → workflow | Customer / Supplier | Runtime capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/feature/runtime/adapter`) |
+| runner → company | Customer / Supplier | Keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner, implemented by company and wired by the CLI; a connector's direct message to one person, which MCP sign-in sends its links through |
 | work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the conversation tables |
 | work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
@@ -86,7 +97,6 @@ not permission for an upstream module to depend on its consumer.
 | publication → docs | Customer / Supplier | Home corpus and owner-patched global index consumed by retrieval; whether a repository's `docs/index.yaml` is its company index, consumed by validation |
 | publication → work | Customer / Supplier | Eval fingerprint recorded per published commit, copied into stamps |
 | publication → repository | Customer / Supplier | Sync and committed-entrypoint rendering invoked by repository hook sections |
-| runner → publication | Customer / Supplier | Configured agent runtimes and their homes from the selected runtime's adapter, for the global agent files; core-declared interface wired by the CLI |
 | blueprint → repository | Customer / Supplier | Graph generation invoked by hooks for a push or pull advancing main; CLI wires the core-declared interface |
 | docs → specs | Customer / Supplier | Feature-spec use-case inventory and pending markers |
 | specs → blueprint | Customer / Supplier | Use-case inventory and test bindings joined to the graph for traces (trace is blueprint's) |
@@ -115,10 +125,10 @@ Automatic review adds these crossings; their composition is the review gate in
 | configuration → runner, work, workflow | Customer / Supplier | The per-project automatic-review opt-in |
 | work → configuration, runner | Customer / Supplier | The readiness of the project identity to observe and of the reviewer identity to publish, consulted where the opt-in is admitted and by installation inspection |
 | work → runner | Customer / Supplier | Whether a pull request is a todo's, whether a commit carries a verdict and which review evidence is current for it; recording or withdrawing a derived approval and publishing outstanding verdicts through work's command contract |
-| runner → work | Customer / Supplier | A commit's review requests, each with its number, its standing (queued, selected, handed over to a named session, or ended with its disposition), the session it reached and its pinned base; which input opened the turn a named session has in progress when it offers a revision; and a named session's conversation. All three are consulted when a head verdict is admitted |
+| runner → work | Customer / Supplier | A commit's review requests, each with its number, its standing (queued, selected, handed over to a named session, or ended with its disposition), the session it reached and its pinned base, consulted when a head verdict is admitted |
 | work → workflow | Customer / Supplier | Which review evidence is current for a commit and whether a candidate's derived approval is one GitHub does not show yet: the only source of a non-todo head's approval and of exemptions in coverage, and with the review status the source of a candidate's result |
 | workflow → runner | Customer / Supplier | An active candidate's review coverage, derived from the repository, work's answer, the runner's red observation of the canonical head and the runner's answer on each uncovered commit's named session; for a held candidate, which uncovered commits wait on which session's decision, and whether the candidate owes its own review |
-| runner → workflow | Customer / Supplier | Whether the selected runtime holds a named session, consulted for each uncovered commit's authoring session when coverage is derived |
+| runner → workflow | Customer / Supplier | Whether the selected runtime holds a named session (composed by runner over runtime's `read_state` and project-verification checks with runner's delivery-eligibility rules), consulted for each uncovered commit's authoring session when coverage is derived |
 | runner → workflow | Published language | `runner.candidate_held` tells the integrator which candidate is held and for whose decisions |
 
 The commit-time review-routing choice adds one crossing, whether or not the
@@ -209,9 +219,38 @@ Home backup adds these crossings; its contract is
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
+| configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) (`project/instrukt/spec/feature/configuration/layered-configuration`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
+Living workspaces add these crossings; their contract is
+`project/instrukt/spec/feature/workspace/living-workspaces`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+| workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
+
+Per-position compression scope, domain-baseline unit rendering, and the offline
+runtime entrypoint budget check add these crossings; their contracts are
+`project/instrukt/spec/feature/publication/compressed-units` and
+`project/instrukt/spec/feature/docs/position-index`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| publication → docs | Published language | Ordered compression-scope vocabulary and default owned by publication, hosted as the optional `compression` key on each documentation position's `index.yaml` and validated by docs (`project/instrukt/spec/domain/publication`, `project/instrukt/spec/domain/docs`) |
+| publication → docs | Customer / Supplier | Home-side domain-read compressed-unit resolution (owning-position in-scope enforcement, symlink-confined unit read, digest and content checks, unit framing, legend, and structured non-fatal home unit findings) consumed by `instrukt docs get --domain <x>` (`project/instrukt/spec/domain/publication`) |
+| docs → publication | Customer / Supplier | Compressed-unit body rendering and offline evaluation consumed by publication (`project/instrukt/spec/domain/docs`) |
+| configuration → publication | Customer / Supplier | Offline project-layer configuration view consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
+
+Screening adds one crossing; its contract is
+`project/instrukt/spec/domain/screening`. Its anti-corruption layer translates
+the configured OpenAI-compatible chat-completions endpoint (`llm.screening`)
+and brings every try through the host-supplied outside gate
+(`project/instrukt/design/architecture/outside-gate`).
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → screening | Customer / Supplier | Admitted global `llm.screening` settings (withheld alone when invalid so other capabilities run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator
@@ -224,12 +263,15 @@ External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into
 issues, artifacts, the work branch, its pull request and reviews, and people's
 controls back into attributed record changes; blueprint's engine adapter translates the engine graph into its
-node-link contract; runner's runtime adapter and event-source boundary translate
-session operations, native thread streams and external notifications; runner's
+node-link contract; runtime's concrete adapter crates translate session
+operations, authenticated live state and turn observations, non-live cold text
+extraction, and thread archiving into `instrukt-runtime`'s neutral types;
+runner's event-source boundary translates external notifications; runner's
 S3-compatible object-storage adapter translates home backup publication, listing,
 retention, and restore operations into provider-neutral S3 API calls; the
 company context's connectors translate a channel provider's messages into
-conversation turns and answers, at the connector interface company defines.
+conversation turns and explicit answers, at the connector interface company
+defines.
 
 Distribution is **Conformist** to the Agent Skills format,
 the `skills` command and GitHub's release assets.
@@ -238,11 +280,29 @@ Publication is **Conformist** to Claude's plugin, skill and plugin catalog
 formats, for the company plugin it renders into a company's repository
 (`project/instrukt/spec/domain/publication`).
 
+### Company-base release source
+
+The docs-to-publication source contract also carries the ordinary source
+values used by the company-base release interface for CI company-skill
+publication. Publication supplies its
+authored base inventory to distribution's release build, which compiles it
+into the binary. This is a build-data relationship, not a runtime service or
+module dependency (`project/instrukt/spec/domain/publication`,
+`project/instrukt/spec/domain/distribution`). Runtime composition remains a
+publication-consumer responsibility under
+`project/instrukt/design/architecture/overview`.
+Publication owns the company-only source admission boundary; the docs source
+model and validation do not add the base to ordinary publication or baselines.
+Configuration supplies the prepared new-home overview through this same
+release-data boundary (`project/instrukt/spec/domain/configuration`);
+repository consumes it only through the generation activation contract.
+
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
+- `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
 
 ## Ubiquitous language
 

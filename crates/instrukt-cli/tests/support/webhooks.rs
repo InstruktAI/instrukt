@@ -1,4 +1,5 @@
-//! Real HTTP receiver, isolated project declarations and disposable Redis.
+//! Real HTTP receiver, isolated project declarations and a disposable NATS
+//! server.
 #![allow(
     dead_code,
     clippy::unwrap_used,
@@ -12,10 +13,10 @@ use std::time::Duration;
 
 use hmac::{Hmac, Mac};
 use instrukt_runner::events::EventEnvelope;
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 use sha2::Sha256;
 
-use crate::common::redis::RedisServer;
+use crate::common::nats::NatsServer;
 use crate::fixtures::event_transport::Computer;
 
 pub const SECRET: &str = "declaring-project-key";
@@ -27,7 +28,7 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    pub fn start(computer: &Computer, cluster: &RedisServer) -> Self {
+    pub fn start(computer: &Computer, cluster: &NatsServer) -> Self {
         computer.config(cluster, None);
         computer.tick();
         let machine = computer.computer();
@@ -53,7 +54,7 @@ impl Receiver {
         panic!("could not reserve a loopback port after ten bind collisions");
     }
 
-    pub fn start_with_url(computer: &Computer, cluster: &RedisServer) -> Self {
+    pub fn start_with_url(computer: &Computer, cluster: &NatsServer) -> Self {
         computer.config(cluster, None);
         computer.tick();
         let machine = computer.computer();
@@ -130,7 +131,7 @@ impl Receiver {
                         let mut startup = String::new();
                         file.read_to_string(&mut startup).unwrap();
                         // Only this spawn's new records synchronize readiness.
-                        // The tests assert real HTTP/Redis outcomes, never logs.
+                        // The tests assert real HTTP/NATS outcomes, never logs.
                         if startup.contains("event=webhooks_listening") {
                             outcome = Some(Ok(()));
                             return true;
@@ -232,17 +233,12 @@ pub fn declare(computer: &Computer, declaration: &str) {
     }
 }
 
-pub fn events(redis: &RedisServer) -> Vec<EventEnvelope> {
-    let reply: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
-        .arg(EVENT_STREAM)
-        .arg("-")
-        .arg("+")
-        .query(&mut redis.connection())
-        .unwrap();
-    reply
-        .ids
+/// The events the cluster stream on `server` holds, oldest first.
+pub fn events(server: &NatsServer) -> Vec<EventEnvelope> {
+    server
+        .messages(EventScope::Cluster.stream())
         .iter()
-        .map(|entry| EventEnvelope::decode(&entry.get::<String>("event").unwrap()).unwrap())
+        .map(|message| EventEnvelope::decode(std::str::from_utf8(message).unwrap()).unwrap())
         .collect()
 }
 

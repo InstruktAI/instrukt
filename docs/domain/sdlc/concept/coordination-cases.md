@@ -509,11 +509,11 @@ stated condition outside its todos under `NC-51` before the coordinator rests.
 
 ##### NC-27 — Human PRD approval gate
 
-- **Evidence available:** reviewed PRD, `approvals.prd` gate state in the factual
+- **Evidence available:** reviewed PRD, the PRD approval gate's state in the factual
   ledger, approval absence, current delivery record, and `todo-orchestrator`
   session (`sdlc/procedure/lifecycle/overview`).
 - **Ownership:** Human judges approval; `todo-orchestrator` executes the recorded
-  decision; the todo work record owns approval state and enforces `approvals.prd`.
+  decision; the todo work record owns approval state and enforces the human approval.
 - **Coordinator:** none. An approval gate produces no attention event; it waits
   with its orchestrator. Never approve or refine it.
 - **Stop and settlement:** nothing to settle for the Coordinator; the gate settles

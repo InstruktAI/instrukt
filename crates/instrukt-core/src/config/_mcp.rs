@@ -1,5 +1,5 @@
-//! MCP server declarations, reusable host-level OAuth clients (`mcp_clients`),
-//! and built-in per-company OIDC issuer settings (`mcp-access`, "Declaration").
+//! MCP server declarations and reusable host-level OAuth clients
+//! (`mcp_clients`) (`mcp-access`, "Declaration").
 
 use std::collections::BTreeMap;
 
@@ -17,26 +17,6 @@ pub enum SpeakerLogin {
     #[default]
     Stored,
     SignIn,
-}
-
-/// How a `speaker_login: sign-in` server obtains a speaker's Bearer token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SignInMode {
-    /// Interactive per-speaker browser OAuth authorization code flow.
-    #[default]
-    AuthorizationCode,
-    /// Zero-click Enterprise-Managed Authorization / ID-JAG `jwt-bearer`
-    /// signed by the company's built-in per-company OIDC issuer.
-    Issuer,
-}
-
-impl SignInMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AuthorizationCode => "authorization-code",
-            Self::Issuer => "issuer",
-        }
-    }
 }
 
 /// A pre-registered OAuth client declared directly in a company home under
@@ -61,7 +41,6 @@ pub struct SignInIdentity {
 /// Sign-in settings under `mcp.<name>.sign_in`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpSignIn {
-    pub mode: SignInMode,
     pub scopes: Vec<String>,
     /// Key name of a reusable host-level OAuth client declared under global
     /// `mcp_clients.<name>`. Mutually exclusive with `client`.
@@ -116,17 +95,6 @@ pub struct McpClient {
     /// Optional one-line description.
     pub description: Option<String>,
 }
-
-/// A company home's built-in per-company OIDC issuer settings (`issuer:`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompanyIssuerConfig {
-    pub enabled: bool,
-    /// Optional `${NAME}` reference into the company home's `secrets.env`.
-    pub signing_key: Option<String>,
-}
-
-/// Default secret reference name for a company's built-in issuer signing key.
-pub const DEFAULT_ISSUER_SIGNING_KEY_NAME: &str = "INSTRUKT_ISSUER_SIGNING_KEY";
 
 /// Whether a login may be sent to `url`: an `https` address, or an `http`
 /// address on this computer's loopback, so a login never crosses the network
@@ -270,54 +238,6 @@ pub(super) fn check_clients(value: &Value, path: &str, out: &mut Vec<KeyFinding>
                     ),
                 )),
             }
-        }
-    }
-}
-
-/// The findings of a company home's `issuer` block.
-pub(super) fn check_issuer(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
-    let Some(fields) = value.as_mapping() else {
-        out.push(finding(
-            path,
-            FindingKind::InvalidValue,
-            "expected a mapping with `enabled` (boolean) and optional `signing_key` (${NAME})",
-        ));
-        return;
-    };
-    if !fields.contains_key("enabled") {
-        out.push(finding(
-            &join(path, "enabled"),
-            FindingKind::Missing,
-            "missing `enabled` (true or false)",
-        ));
-    }
-    for (field, value) in fields {
-        let field = key_text(field);
-        let field_at = join(path, &field);
-        match field.as_str() {
-            "enabled" => {
-                if !value.is_bool() {
-                    out.push(finding(
-                        &field_at,
-                        FindingKind::InvalidValue,
-                        "expected true or false",
-                    ));
-                }
-            }
-            "signing_key" => {
-                if !value.as_str().is_some_and(super::is_secret_reference) {
-                    out.push(finding(
-                        &field_at,
-                        FindingKind::InvalidValue,
-                        "expected an exact ${NAME} reference into the company home's secrets.env; a literal key is not stored",
-                    ));
-                }
-            }
-            _ => out.push(finding(
-                &field_at,
-                FindingKind::UnknownKey,
-                "unknown field; `issuer` takes enabled and signing_key",
-            )),
         }
     }
 }
@@ -514,13 +434,11 @@ fn check_sign_in(server: &str, value: &Value, path: &str, out: &mut Vec<KeyFindi
         let field_at = join(path, &field);
         match field.as_str() {
             "mode" => {
-                if !matches!(value.as_str(), Some("authorization-code" | "issuer")) {
+                if value.as_str() != Some("authorization-code") {
                     out.push(finding(
                         &field_at,
                         FindingKind::InvalidValue,
-                        format!(
-                            "server `{server}`: `sign_in.mode` expects `authorization-code` or `issuer`"
-                        ),
+                        format!("server `{server}`: `sign_in.mode` expects `authorization-code`"),
                     ));
                 }
             }
@@ -679,7 +597,6 @@ fn check_sign_in_identity(server: &str, value: &Value, path: &str, out: &mut Vec
 
 /// Cross-document checks for a company home's `mcp` declarations:
 /// - `sign_in.client_ref` must name a declared global `mcp_clients.<name>` key.
-/// - `sign_in.mode: issuer` requires `issuer.enabled: true` in the company home.
 pub(super) fn check_company_cross_refs(
     company_doc: &Value,
     global_doc: Option<&Value>,
@@ -691,11 +608,6 @@ pub(super) fn check_company_cross_refs(
     let global_clients = global_doc
         .and_then(|doc| doc.get("mcp_clients"))
         .and_then(Value::as_mapping);
-    let issuer_enabled = company_doc
-        .get("issuer")
-        .and_then(|issuer| issuer.get("enabled"))
-        .and_then(Value::as_bool)
-        == Some(true);
 
     for (name, declaration) in servers {
         let name = key_text(name);
@@ -719,15 +631,6 @@ pub(super) fn check_company_cross_refs(
                     ),
                 ));
             }
-        }
-        if sign_in.get("mode").and_then(Value::as_str) == Some("issuer") && !issuer_enabled {
-            out.push(finding(
-                &format!("mcp.{name}.sign_in.mode"),
-                FindingKind::InvalidValue,
-                format!(
-                    "server `{name}`: `sign_in.mode: issuer` requires `issuer.enabled: true` in this company home; initialize it with `instrukt mcp issuer init --company <name>`"
-                ),
-            ));
         }
     }
 }
@@ -785,10 +688,6 @@ pub(super) fn servers(
 }
 
 fn parse_sign_in(raw: &Value) -> McpSignIn {
-    let mode = match raw.get("mode").and_then(Value::as_str) {
-        Some("issuer") => SignInMode::Issuer,
-        _ => SignInMode::AuthorizationCode,
-    };
     let scopes = raw
         .get("scopes")
         .and_then(Value::as_sequence)
@@ -833,7 +732,6 @@ fn parse_sign_in(raw: &Value) -> McpSignIn {
             .to_owned(),
     });
     McpSignIn {
-        mode,
         scopes,
         client_ref,
         client,
@@ -883,32 +781,6 @@ pub(super) fn clients(
     Ok(clients)
 }
 
-/// A company home's `issuer` block, when declared.
-pub(super) fn company_issuer(
-    raw: Option<&Value>,
-) -> Result<Option<CompanyIssuerConfig>, ConfigError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let mut found = Vec::new();
-    check_issuer(raw, "issuer", &mut found);
-    if let Some(first) = found.first() {
-        return Err(ConfigError::InvalidValue {
-            key: first.key.clone(),
-            message: first.message.clone(),
-        });
-    }
-    let enabled = raw.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-    let signing_key = raw
-        .get("signing_key")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_owned());
-    Ok(Some(CompanyIssuerConfig {
-        enabled,
-        signing_key,
-    }))
-}
-
 /// JSON Schema for `mcp` in `layer`.
 pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
     use super::_schema::secret_reference;
@@ -941,7 +813,7 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
             json!({
                 "enum": ["stored", "sign-in"],
                 "default": "stored",
-                "description": "How a speaker's login is obtained: `stored` (per-member credential) or `sign-in` (OAuth or built-in OIDC issuer)."
+                "description": "How a speaker's login is obtained: `stored` (per-member credential) or `sign-in` (OAuth)."
             }),
         );
         properties.insert(
@@ -959,9 +831,9 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
                 "description": "Sign-in options when `speaker_login: sign-in`.",
                 "properties": {
                     "mode": {
-                        "enum": ["authorization-code", "issuer"],
+                        "enum": ["authorization-code"],
                         "default": "authorization-code",
-                        "description": "`authorization-code` (interactive browser sign-in) or `issuer` (zero-click built-in per-company OIDC issuer `jwt-bearer`)."
+                        "description": "`authorization-code` (interactive browser sign-in)."
                     },
                     "scopes": {
                         "type": "array",
@@ -1057,27 +929,6 @@ pub(super) fn mcp_clients_json_schema() -> serde_json::Value {
                     "type": "string",
                     "description": "Optional one-line description of this shared host OAuth client."
                 }
-            }
-        }
-    })
-}
-
-/// JSON Schema for company `issuer`.
-pub(super) fn issuer_json_schema() -> serde_json::Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["enabled"],
-        "description": "Built-in lightweight per-company OIDC issuer for `sign_in.mode: issuer`.",
-        "properties": {
-            "enabled": {
-                "type": "boolean",
-                "description": "Whether this company's built-in OIDC issuer is enabled."
-            },
-            "signing_key": {
-                "type": "string",
-                "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-                "description": "Optional ${NAME} reference into the company home's secrets.env holding the ES256 private signing key (set with `instrukt mcp issuer init --company <name>`)."
             }
         }
     })
@@ -1181,8 +1032,8 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_client_ref_and_issuer_mode_validate_cleanly() {
-        let company_yaml = "drive:\n  url: 'https://drive.example/mcp'\n  description: Drive\n  speaker_login: sign-in\n  sign_in:\n    client_ref: google\n    scopes: ['drive.readonly']\nema:\n  url: 'https://ema.example/mcp'\n  description: EMA\n  speaker_login: sign-in\n  sign_in:\n    mode: issuer\n";
+    fn sign_in_client_ref_validates_cleanly() {
+        let company_yaml = "drive:\n  url: 'https://drive.example/mcp'\n  description: Drive\n  speaker_login: sign-in\n  sign_in:\n    client_ref: google\n    scopes: ['drive.readonly']\n";
         assert_eq!(judged(company_yaml, LayerKind::Company), []);
 
         let conflict = "drive:\n  url: 'https://drive.example/mcp'\n  description: Drive\n  speaker_login: sign-in\n  sign_in:\n    client_ref: google\n    client: {id: '${ID}'}\n";
@@ -1196,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_clients_and_cross_refs_reject_missing_global_client_and_disabled_issuer() {
+    fn mcp_clients_and_cross_refs_reject_missing_global_client() {
         let mut out = Vec::new();
         let clients_val: Value = serde_yaml_ng::from_str(
             "google: {issuer: 'https://accounts.google.com', id: '${GOOGLE_ID}', secret: '${GOOGLE_SECRET}', description: Google}\n",
@@ -1218,7 +1069,7 @@ mod tests {
         );
 
         let company_doc: Value = serde_yaml_ng::from_str(
-            "mcp:\n  drive: {url: 'https://d.example/mcp', description: D, speaker_login: sign-in, sign_in: {client_ref: missing}}\n  ema: {url: 'https://e.example/mcp', description: E, speaker_login: sign-in, sign_in: {mode: issuer}}\n",
+            "mcp:\n  drive: {url: 'https://d.example/mcp', description: D, speaker_login: sign-in, sign_in: {client_ref: missing}}\n",
         )
         .unwrap();
         let global_doc: Value = serde_yaml_ng::from_str(
@@ -1229,13 +1080,10 @@ mod tests {
         let pairs: Vec<_> = out.into_iter().map(|f| (f.key, f.kind)).collect();
         assert_eq!(
             pairs,
-            [
-                (
-                    "mcp.drive.sign_in.client_ref".to_owned(),
-                    FindingKind::UnresolvedReference
-                ),
-                ("mcp.ema.sign_in.mode".to_owned(), FindingKind::InvalidValue),
-            ]
+            [(
+                "mcp.drive.sign_in.client_ref".to_owned(),
+                FindingKind::UnresolvedReference
+            )]
         );
     }
 }

@@ -15,11 +15,13 @@ migration rules. A valid older configuration remains usable after an upgrade.
 ### Machine-local secrets
 
 `<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
-instrukt uses, including webhook signing material, Redis credentials and GitHub
-App private keys. App profiles carry protected references; installation tokens
-are issued in memory under `project/instrukt/spec/feature/work/github-apps`, not
-saved as long-lived secrets.
-Model-provider keys remain with T3. Configuration holds `${NAME}` references,
+instrukt uses, including webhook signing material, the NATS key's seed, GitHub
+App private keys and the API keys of configured capability-free model endpoints
+(`project/instrukt/spec/feature/screening/capability-free-calls`). App
+profiles carry protected references; installation tokens are issued in memory
+under `project/instrukt/spec/feature/work/github-apps`, not saved as
+long-lived secrets.
+The model-provider keys of agent runtimes remain with T3. Configuration holds `${NAME}` references,
 never secret values. Every instrukt path resolves such secrets from this file,
 including noninteractive ticks; a process environment or project `.env` cannot
 supply or override them. Names are shared within the selected home, so projects requiring distinct
@@ -73,7 +75,10 @@ Every write to a configuration layer, a conversion or an
 keys it changes, comments and formatting included. A conversion
 preserves supported user settings and writes atomically; a failed conversion leaves its source intact
 and reports the cause. Existing rejection of a configuration version newer
-than the binary remains the upgrade door. A revision read during inspection names
+than the binary remains the upgrade door. A document below its kind's baseline,
+the oldest schema version that kind is brought forward from (owned by each
+kind's schema declaration), is refused with an error that names the file and
+its version. A revision read during inspection names
 the bytes on disk. A revision-checked writing patch verifies those bytes and
 performs conversion under the same configuration write lock. Receiver inspection
 and signature rejection use the in-memory view; a verified valid delivery persists
@@ -99,12 +104,11 @@ next recorded hook run persists the versioned shape
 (derived hook-run records rebuild on the next run, `sdlc/policy/state-storage`). Inspection never rewrites these records. A record belongs to
 the repository, keyed by a digest of its git common directory and naming the
 repository's path, so it is found without reading the repository's
-configuration (`sdlc/principle/design-fundamentals`: an outcome is never lost
-to a file that cannot be read). Records kept under the project-keyed folder
+configuration. Records kept under the project-keyed folder
 `state/hooks/` are not converted: the first hook run that finds that folder
 removes it, and the next run of each hook writes its outcome under the
-repository's key (`sdlc/policy/state-storage`: an entry retires with its
-scope).
+repository's key (`sdlc/policy/state-storage`: a growing store defines its
+retirement).
 
 Publication keeps no record of the files a sync wrote outside the home. The
 record an earlier release kept under `state/publication/outputs/` is not
@@ -168,16 +172,12 @@ But an unreadable or insufficiently protected required file refuses the dependen
 ### UC-OF2: Migrate before publication, even when main has not moved
 
 ```gherkin
-Given the machine and project configurations use an older owned schema
+Given the machine configuration uses an older owned schema
 And canonical main equals the last published commit
 When sync runs after an instrukt upgrade
 Then configuration migrates before anything is published
 And the machine configuration is written at the current schema while the project configuration stays as committed
-And ordinary reads inspect the converted configuration without writing it and report the pending migration
 And ticks persist the machine migration before schema-based refusal or skip
-And a failed conversion preserves the source and reports the failure
-When the developer next commits in that repository
-Then the commit carries the project configuration at the current schema
 ```
 
 ### UC-OF3: Keep worktree homes separate

@@ -23,7 +23,7 @@
 //!   and its [`PositionSchema`] (`schema.yaml`), parsed with the keys
 //!   each position allows; the root rules and a position's schema
 //!   resolve to the [`EffectiveSchema`] each snippet is held to;
-//! - [`BaselineManifest`]s, [`ThirdPartyDoc`]s and whether a reference resolves
+//! - [`BaselineManifest`]s and whether a reference resolves
 //!   ([`Corpus::resolves`]).
 //!
 //! Rendering — the read pipeline's text steps, shared by `docs get` and by
@@ -83,6 +83,7 @@ mod _fold;
 mod _frontmatter;
 mod _identity;
 mod _index_check;
+pub(crate) use _index_check::position_index_findings;
 mod _markers;
 mod _position;
 mod _refs;
@@ -102,8 +103,7 @@ pub(crate) use _company::{
     company_document, company_paths, company_references,
 };
 pub use _corpus::{
-    BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, ThirdPartyDoc,
-    Version, View,
+    BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, Version, View,
 };
 pub(crate) use _directives::unsupported_directives;
 pub use _finding::{Finding, FindingCode, Notice, NoticeCode};
@@ -227,6 +227,8 @@ use crate::publication::PublicationStateError;
 /// these are.
 #[derive(Debug, thiserror::Error)]
 pub enum DocsError {
+    #[error(transparent)]
+    UnitResolution(Box<crate::publication::PublicationError>),
     #[error(transparent)]
     StateDb(#[from] crate::state_db::StateDbError),
     #[error(transparent)]

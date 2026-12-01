@@ -9,7 +9,6 @@ roles:
   diagnoser: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
   knowledge-author: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
   project-analyst: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  third-party-researcher: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
   config-assessor: {github_app: author, class: focused, can: [read, configure, worker, record], order: [claude, codex, antigravity], tier: strong}
   todo-orchestrator: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
   intaker: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
@@ -34,6 +33,7 @@ roles:
 bundles:
   read:
     - {action: docs-read, scope: any}
+    - {action: workspace-read, scope: any}
     - {action: todo-read, scope: any}
     - {action: artifact-read, scope: any}
     - {action: config-read, scope: any}
@@ -43,7 +43,9 @@ bundles:
     - {action: eval-read, scope: any}
     - {action: repository-read, scope: any}
     - {action: installation-read, scope: any}
+    - {action: safety-check, scope: any}
   worker:
+    - {action: workspace-write, scope: own}
     - {action: artifact-write, scope: own}
     - {action: stamp, scope: own}
     - {action: code-commit, scope: own}
@@ -80,6 +82,8 @@ bundles:
   all:
     - {action: docs-read, scope: any}
     - {action: docs-write, scope: any}
+    - {action: workspace-read, scope: any}
+    - {action: workspace-write, scope: any}
     - {action: todo-read, scope: any}
     - {action: todo-write, scope: any}
     - {action: bug-report, scope: any}
@@ -110,6 +114,7 @@ bundles:
     - {action: mcp-access, scope: any}
     - {action: company-reply, scope: any}
     - {action: attention-raise, scope: any}
+    - {action: safety-check, scope: any}
 profiles:
   codex:
     instance: codex
