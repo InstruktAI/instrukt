@@ -205,10 +205,17 @@ impl<'w> ReflectionSession<'w> {
             Err(error) => return Err(error),
         };
         self.ensure_remote()?;
+        // The todos whose card this pass owes: only they carry a setup failure.
+        let mut owing: Vec<_> = Vec::new();
         let (board, board_error) = if self.down_reason().is_some() {
             (None, None)
         } else {
             let wanted = self.wanted_cards()?;
+            // Until the board is known, every card counts as owed.
+            owing = wanted
+                .iter()
+                .map(|(item, _)| item.record.id.clone())
+                .collect();
             let board_result = (|| {
                 // A board the developer names in the project layer leads; otherwise
                 // the one this computer recorded. Setup reconciles either with
@@ -227,12 +234,16 @@ impl<'w> ReflectionSession<'w> {
                     || configured.as_ref().is_some_and(|named| {
                         recorded.as_deref() != Some(named.to_string().as_str())
                     });
-                if let Some(known) = &known
-                    && !unrecorded
-                    && !wanted
-                        .iter()
-                        .any(|(item, needs_you)| _reflect::card_owed(item, known, *needs_you))
-                {
+                owing = wanted
+                    .iter()
+                    .filter(|(item, needs_you)| {
+                        known
+                            .as_ref()
+                            .is_none_or(|known| _reflect::card_owed(item, known, *needs_you))
+                    })
+                    .map(|(item, _)| item.record.id.clone())
+                    .collect();
+                if known.is_some() && !unrecorded && owing.is_empty() {
                     return Ok(None);
                 }
                 let account = gh.for_role(None, github::Operation::Board);
@@ -275,7 +286,9 @@ impl<'w> ReflectionSession<'w> {
             if !reflected.reflection.pending {
                 reflected.reflection.failure = None;
             }
-            if let Some(error) = &board_error {
+            if let Some(error) = &board_error
+                && owing.contains(&id)
+            {
                 reflected.reflection.board_failure = Some(error.clone());
             }
             if let Some(issue) = reflected.reflection.issue {
@@ -327,7 +340,9 @@ impl<'w> ReflectionSession<'w> {
                             reflected.reflection.failure = Some(err.to_string());
                         }
                     }
-                    if let Some(error) = &board_error {
+                    if let Some(error) = &board_error
+                        && owing.contains(&id)
+                    {
                         reflected.reflection.board_failure = Some(error.clone());
                     }
                 }

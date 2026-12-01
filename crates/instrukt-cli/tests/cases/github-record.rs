@@ -2018,10 +2018,21 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
     let project = Project::new();
     project.create("reflected-cockpit", "bug", "Keep cockpit failures visible.");
     project.tick();
+    project.create("settled-cockpit", "bug", "Owe the board nothing.");
+    project.tick();
+    let settled = issue_node(&project, 2);
+    project
+        .github
+        .move_card("acme", 1, &settled, "Record status", "iceboxed");
     project.github.remove_project_view("acme", 1, "Board");
-    // Another todo's first card owes the board a write, so this pass runs
-    // setup, which fails while the reflected todo owes nothing.
-    project.create("new-cockpit", "bug", "Owe the board a card.");
+    // The reflected todo's card is owed, so this pass runs setup, which fails.
+    project.ok([
+        "update",
+        "reflected-cockpit",
+        "--hold",
+        "--reason",
+        "waiting",
+    ]);
     project.github.respond_once(
         "POST",
         "/orgs/acme/projectsV2/1/views",
@@ -2036,15 +2047,26 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
         "reflected-item-cockpit-pending",
         redact(&project.ok(["show", "reflected-cockpit"]))
     );
+    // A todo that owed no card carries no setup failure.
+    assert!(
+        project
+            .ok(["show", "settled-cockpit"])
+            .contains("reflection: reflected to GitHub")
+    );
     let snapshot = project.github.comments(REPOSITORY, 1);
     project.tick();
     assert_eq!(project.github.comments(REPOSITORY, 1), snapshot);
     assert_eq!(project.github.project_views("acme", 1).len(), 2);
-    // The kept failure was retried once the board answered, and cleared.
+    // The kept failure was retried once the board answered, and cleared;
+    // the card that owed nothing was left as it was moved by hand.
     assert!(
         project
             .ok(["show", "reflected-cockpit"])
             .contains("reflection: reflected to GitHub")
+    );
+    assert_eq!(
+        record_status_on_board(&project.github, "acme", 1, &settled),
+        "iceboxed"
     );
 }
 
