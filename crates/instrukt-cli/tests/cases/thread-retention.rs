@@ -23,13 +23,13 @@ const RECENTLY: &str = "2026-11-28T00:00:00Z";
 /// retention window set; and the event transport it uses.
 fn retaining() -> (Crew, NatsServer) {
     let crew = Crew::new();
-    let redis = NatsServer::new();
+    let nats = NatsServer::new();
     std::fs::write(
         crew.project.env.instrukt_home().join("instrukt.yaml"),
         format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', archive_finished_after: 7d}}\nmodules: {{events: true}}\n{}",
             crew.project.github.url(),
-            redis.declaration(&crew.project.env, None)
+            nats.declaration(&crew.project.env, None)
         ),
     )
     .unwrap();
@@ -47,15 +47,15 @@ fn retaining() -> (Crew, NatsServer) {
     crew.project.repo.commit("docs: publish a reaction");
     crew.project.repo.git(["push", "--quiet", "origin", "main"]);
     documented::sync(&crew.project.env, &crew.project.repo);
-    (crew, redis)
+    (crew, nats)
 }
 
 /// A fact about the project, which starts its standing responsibility.
-fn fact(crew: &Crew, redis: &NatsServer) {
+fn fact(crew: &Crew, nats: &NatsServer) {
     let computer =
         std::fs::read_to_string(crew.project.env.instrukt_home().join("state/machine-id")).unwrap();
     let event = serde_json::json!({"id":"changed","type":"example.changed","source":computer.trim(),"subject":"todo:demo","home":"project:demo","home_owner":"unresolved","time":"2026-11-05T00:00:00Z","data":{}});
-    redis.publish(
+    nats.publish(
         EventScope::Local.subject(),
         "changed",
         event.to_string().as_bytes(),
@@ -75,12 +75,12 @@ fn claimed(crew: &mut Crew, slug: &str, thread: &str) {
 // spec: project/instrukt/spec/feature/runner/thread-retention UC-TR1
 #[test]
 fn long_quiet_finished_threads_leave_the_thread_list_on_their_own() {
-    let (mut crew, redis) = retaining();
+    let (mut crew, nats) = retaining();
     let t3 = FakeT3::create(&crew.project.env);
     t3.migrate_projection();
     let root = crew.root().to_path_buf();
     crew.project.env.run(&root, ["tick"]).success();
-    fact(&crew, &redis);
+    fact(&crew, &nats);
     crew.project.env.run(&root, ["tick"]).success();
     let standing = t3.native_id("s1");
 

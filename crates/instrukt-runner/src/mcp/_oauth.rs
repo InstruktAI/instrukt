@@ -44,7 +44,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct IngressCheckReport {
     pub ok: bool,
     pub ingress_url: String,
-    pub redis_reachable: bool,
+    pub cluster_reachable: bool,
     pub callback_verified: bool,
 }
 
@@ -168,7 +168,7 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
             Ok(IngressCheckReport {
                 ok: true,
                 ingress_url,
-                redis_reachable: true,
+                cluster_reachable: true,
                 callback_verified: true,
             })
         }

@@ -30,7 +30,6 @@ mod _merge;
 mod _migrate;
 mod _module;
 mod _nats;
-mod _redis;
 mod _regenerable;
 mod _render;
 mod _review;
@@ -97,7 +96,6 @@ pub use _module::Module;
 pub use _nats::{
     NATS_KEY, NATS_LOOPBACK_PREFIX, NatsDeclaration, NatsSettings, nats_loopback_port,
 };
-pub use _redis::{REDIS_BLOCK_SECONDS, RedisEndpoint, RedisSettings};
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
 pub use _review::{REVIEW_AUTOMATIC_KEY, REVIEW_NEEDED_EVENT, REVIEW_PROCEDURE, REVIEW_ROLE};

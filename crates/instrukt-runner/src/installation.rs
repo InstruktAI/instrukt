@@ -9,7 +9,6 @@ pub(crate) mod _launch;
 mod _nats;
 mod _package;
 mod _proposals;
-mod _redis;
 mod _services;
 mod _wakeup;
 use crate::install::{Scheduler, WakeUp};
@@ -56,12 +55,8 @@ pub enum ResourceKind {
     WakeUp,
     #[serde(rename = "backup timer")]
     BackupTimer,
-    #[serde(rename = "redis")]
-    Redis,
     #[serde(rename = "receiver")]
     Receiver,
-    #[serde(rename = "local Redis")]
-    LocalRedis,
     #[serde(rename = "nats")]
     Nats,
     #[serde(rename = "graphify")]
@@ -76,9 +71,7 @@ impl ResourceKind {
         match self {
             Self::WakeUp => "wake-up",
             Self::BackupTimer => "backup timer",
-            Self::Redis => "redis",
             Self::Receiver => "receiver",
-            Self::LocalRedis => "local Redis",
             Self::Nats => "nats",
             Self::Graphify => "graphify",
             Self::Runner => "runner service",
@@ -303,21 +296,21 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     {
         report.finding("earlier registrations", error);
     }
+    // Before admission is judged: installation may write the `nats` entry
+    // that event responses need.
+    if !request.conversations {
+        _nats::converge(request, &demand, &mut report);
+    }
     if request.module.is_none() && !request.conversations {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
-    }
-    if (request.module.is_none() || request.module == Some(Module::Events))
-        && !request.conversations
-    {
-        _nats::converge(request, !demand.events.is_empty(), &mut report);
     }
     if request.module.is_none() {
         runner_service(request, &demand, &mut report);
     }
     runtime_projects(request, &demand, &mut report);
     if request.conversations {
-        fleet_permissions(request, &demand, &global, &mut report);
+        fleet_permissions(request, &demand, &mut report);
         boot_prerequisite(request, &demand, &mut report);
         return Ok(report);
     }
@@ -347,41 +340,12 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             );
         }
     }
-    if request.module != Some(Module::Todos) {
-        // Events travel over NATS: a home that names no cluster Redis asks
-        // nothing of Redis for them.
-        let events_redis =
-            !demand.events.is_empty() && global.cluster_redis_url().ok().flatten().is_some();
-        if (request.module != Some(Module::History) && events_redis)
-            || (request.module != Some(Module::Events) && !demand.history_owned_redis.is_empty())
-        {
-            if let Err(error) = _redis::ensure(request, &demand, &mut report) {
-                report.finding("Redis", error);
-            }
-        } else if demand.redis_references.is_empty()
-            && demand.events.is_empty()
-            && let Err(error) = _services::withdraw_named(
-                request,
-                ResourceKind::Redis,
-                demand.complete,
-                &mut report,
-            )
-        {
-            report.finding("Redis", error);
-        }
-        if request.module != Some(Module::Events)
-            && !demand.history.is_empty()
-            && let Err(error) = _redis::history(request, &demand.history, &mut report)
-        {
-            report.finding("history Redis", error);
-        }
-        if request.module != Some(Module::History)
-            && let Err(error) = receiver(request, &demand, &mut report)
-        {
-            report.finding("receiver", error);
-        }
+    if !matches!(request.module, Some(Module::Todos | Module::History))
+        && let Err(error) = receiver(request, &demand, &mut report)
+    {
+        report.finding("receiver", error);
     }
-    fleet_permissions(request, &demand, &global, &mut report);
+    fleet_permissions(request, &demand, &mut report);
     if request.module.is_none()
         && let Err(error) = _services::report_unknown(request, &mut report)
     {
@@ -607,7 +571,6 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
     let units: Vec<&str> = [
         (ResourceKind::Runner, "the runner service"),
         (ResourceKind::Receiver, "the receiver's socket and service"),
-        (ResourceKind::Redis, "the private local Redis service"),
         (ResourceKind::Nats, "the local NATS server"),
         (ResourceKind::WakeUp, "the minute timer"),
         (ResourceKind::BackupTimer, "the daily home backup timer"),
@@ -634,12 +597,12 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
 /// events, an MCP server with sign-in, the minute wake-up or the runner
 /// service — the endpoint must serve the computer fleet's query for this
 /// computer's key (`project/instrukt/spec/feature/runner/module-installation`).
-fn fleet_permissions(
-    request: &Request<'_>,
-    demand: &Demand,
-    global: &Configuration,
-    report: &mut Report,
-) {
+fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report) {
+    // Read again: installation may have just written `nats`.
+    let global = &match Configuration::load_global(request.home) {
+        Ok(global) => global,
+        Err(error) => return report.finding("fleet NATS", error),
+    };
     let demanded = || -> anyhow::Result<bool> {
         if global.nats_declaration()?.is_none() {
             return Ok(false);
@@ -887,11 +850,6 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         anyhow::ensure!(
             request.scheduler != Scheduler::Crontab,
             "receiver requires launchd or systemd user socket custody; cron supplies ticks only"
-        );
-        // Readers and publication must be verified before opening intake.
-        anyhow::ensure!(
-            !report.findings.iter().any(|f| f.starts_with("Redis")),
-            "event transport/reader prerequisites are unmet; resolve Redis findings and rerun instrukt install"
         );
         let route = health_route
             .clone()

@@ -120,7 +120,7 @@ impl Configuration {
     pub fn nats(&self) -> Result<NatsSettings, ConfigError> {
         let declared = self
             .nats_declaration()?
-            .ok_or_else(|| invalid("", "not declared; declare `nats` in the global layer"))?;
+            .ok_or_else(|| invalid("", "not written yet; run `instrukt install`"))?;
         let unwritten = |key: &str| invalid(key, "not written yet; run `instrukt install`");
         let local = declared.local_url.ok_or_else(|| unwritten("local.url"))?;
         if nats_loopback_port(&local).is_none() {
