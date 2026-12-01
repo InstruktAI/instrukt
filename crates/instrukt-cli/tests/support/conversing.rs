@@ -5,8 +5,9 @@
 #![allow(dead_code, clippy::unwrap_used, reason = "shared test setup")]
 use std::time::Duration;
 
-use instrukt_company::conversations::Status;
 use instrukt_company::conversations::envelopes::{self, Span};
+use instrukt_company::conversations::read_back::{ChannelGap, Failure, Missed};
+use instrukt_company::conversations::{ConnectorStatus, ConversationStatus};
 use instrukt_core::ids::ProjectSlug;
 
 use crate::common::{self, TestEnv};
@@ -682,7 +683,9 @@ impl Company {
 
     /// The conversations `instrukt events status` reports with pending work
     /// or failures.
-    pub fn conversations(&self) -> Status {
+    /// The conversations section of `instrukt events status`, read while the
+    /// state database reads.
+    pub fn conversations(&self) -> Conversations {
         serde_json::from_value(self.status()["conversations"].clone()).unwrap()
     }
 
@@ -703,4 +706,19 @@ impl Company {
     pub fn kill_runner(&mut self) {
         drop(self.runner.take());
     }
+}
+
+/// The conversations section of `instrukt events status` while the state
+/// database reads, its conversations known.
+#[derive(Debug, serde::Deserialize)]
+pub struct Conversations {
+    pub relay_failure: Option<String>,
+    pub connectors: Vec<ConnectorStatus>,
+    pub conversations: Vec<ConversationStatus>,
+    #[serde(default)]
+    pub missed_messages: Vec<Missed>,
+    #[serde(default)]
+    pub read_back_failures: Vec<Failure>,
+    #[serde(default)]
+    pub read_back_channel_gaps: Vec<ChannelGap>,
 }

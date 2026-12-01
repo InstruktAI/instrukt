@@ -74,10 +74,26 @@ enum SwapStep {
 }
 
 /// Executes a guarded restore according to `options`.
-pub fn restore(home: &Home, options: &RestoreOptions) -> Result<RestoreReport, BackupError> {
+/// The SQLite stores of contexts outside the runner, declared for the home
+/// a restore brought back, which may not have existed before it.
+pub type ModuleStores<'a> =
+    &'a dyn Fn(&Home) -> Result<Vec<instrukt_core::state_db::Store>, BackupError>;
+
+pub fn restore(
+    home: &Home,
+    options: &RestoreOptions,
+    module_stores: ModuleStores<'_>,
+) -> Result<RestoreReport, BackupError> {
     let cfg = super::admitted_backup_config(home)?;
     let storage = S3Storage::new(&cfg);
-    restore_with_storage(home, &cfg, &storage, options, HEADROOM_FLOOR_BYTES)
+    restore_with_storage(
+        home,
+        &cfg,
+        &storage,
+        options,
+        HEADROOM_FLOOR_BYTES,
+        module_stores,
+    )
 }
 
 fn restore_with_storage(
@@ -86,6 +102,7 @@ fn restore_with_storage(
     storage: &S3Storage,
     options: &RestoreOptions,
     headroom_floor_bytes: u64,
+    module_stores: ModuleStores<'_>,
 ) -> Result<RestoreReport, BackupError> {
     let started = Instant::now();
 
@@ -214,7 +231,7 @@ fn restore_with_storage(
     }
 
     // 11. Live-home lock guard (held across the entire destination swap).
-    let _live_locks = if live_home {
+    let mut live_locks = if live_home {
         Some(acquire_live_home_locks(
             home,
             &canonical_dest,
@@ -268,6 +285,20 @@ fn restore_with_storage(
         separate_state_volume,
         &planned_swaps,
     )?;
+
+    // 14. The upgrade boundary on what the restore brought back into the
+    //     live home, under the runner, installation and backup locks; an
+    //     alternate target keeps the archived schemas as they were.
+    if let Some(locks) = live_locks.as_mut() {
+        locks.enter_upgrade(&final_dest, &final_state);
+        let stores = module_stores(home)?;
+        let upgraded =
+            crate::installation::_upgrade::migrate_restored(home, &stores, jiff::Timestamp::now())
+                .map_err(|error| BackupError::Upgrade(Box::new(error)))?;
+        for notice in &upgraded.notices {
+            tracing::info!(event = "restore_upgraded", %notice);
+        }
+    }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     tracing::info!(
@@ -1111,7 +1142,7 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &bad_ext, 0),
+            restore_with_storage(&home, &cfg, &storage, &bad_ext, 0, &|_| Ok(Vec::new())),
             Err(BackupError::UnsupportedArchiveFormat { .. })
         ));
 
@@ -1124,7 +1155,8 @@ mod tests {
             identity: IdentityInput::Path(PathBuf::from(raw_key)),
             yes: true,
         };
-        let err = restore_with_storage(&home, &cfg, &storage, &raw_opts, 0).unwrap_err();
+        let err = restore_with_storage(&home, &cfg, &storage, &raw_opts, 0, &|_| Ok(Vec::new()))
+            .unwrap_err();
         assert!(!err.to_string().contains(raw_key));
         assert!(matches!(err, BackupError::InvalidIdentity(_)));
     }
@@ -1177,7 +1209,7 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &opts, 0),
+            restore_with_storage(&home, &cfg, &storage, &opts, 0, &|_| Ok(Vec::new())),
             Err(BackupError::UnsafeArchiveEntry { .. })
         ));
         // Aborted restore must not leave an empty destination directory behind.
@@ -1210,7 +1242,7 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &opts_db, 0),
+            restore_with_storage(&home, &cfg, &storage, &opts_db, 0, &|_| Ok(Vec::new())),
             Err(BackupError::Database { .. })
         ));
         assert!(!dest.exists());
@@ -1275,7 +1307,7 @@ mod tests {
                 yes: true,
             };
             assert!(matches!(
-                restore_with_storage(&home, &cfg, &storage, &opts_alias, 0),
+                restore_with_storage(&home, &cfg, &storage, &opts_alias, 0, &|_| Ok(Vec::new())),
                 Err(BackupError::LiveHomeBusy { .. })
             ));
         }
@@ -1288,7 +1320,9 @@ mod tests {
             identity: IdentityInput::Path(id_file.clone()),
             yes: true,
         };
-        let report = restore_with_storage(&home, &cfg, &storage, &opts_live, 0).unwrap();
+        let report =
+            restore_with_storage(&home, &cfg, &storage, &opts_live, 0, &|_| Ok(Vec::new()))
+                .unwrap();
         assert!(report.live_home);
         assert_eq!(report.verified_databases, 1);
         assert_eq!(
@@ -1317,7 +1351,8 @@ mod tests {
             identity: IdentityInput::Path(id_file),
             yes: true,
         };
-        let alt_report = restore_with_storage(&home, &cfg, &storage, &opts_alt, 0).unwrap();
+        let alt_report =
+            restore_with_storage(&home, &cfg, &storage, &opts_alt, 0, &|_| Ok(Vec::new())).unwrap();
         assert!(!alt_report.live_home);
         assert_eq!(
             std::fs::read_to_string(alt.join("secrets.env")).unwrap(),

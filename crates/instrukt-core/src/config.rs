@@ -25,6 +25,7 @@ mod _identity;
 mod _interpolate;
 mod _layer;
 mod _llm;
+mod _machine;
 mod _mcp;
 mod _merge;
 mod _migrate;
@@ -86,6 +87,7 @@ pub use _llm::{
     DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
     MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, withholds_llm,
 };
+pub use _machine::{MachineMigration, PendingDocument, Uninspected, machine_migration};
 pub use _mcp::{
     McpClient, McpServer, McpSignIn, SignInClient, SignInIdentity, SpeakerLogin,
     admitted_address as mcp_address_admitted,
@@ -132,7 +134,7 @@ pub use _secrets::{
 /// signature.
 pub fn project_slug(repo_root: &Path) -> Result<Option<ProjectSlug>, ConfigError> {
     let layer = Layer::Project(repo_root.to_path_buf());
-    let home = Home::at_user_home(repo_root.into()).for_inspection();
+    let home = Home::at_user_home(repo_root.into());
     let path = repo_root.join(CONFIG_FILE_NAME);
     let Some(value) = _layer::inspect_layer(&home, &layer)?.value else {
         return Ok(None);

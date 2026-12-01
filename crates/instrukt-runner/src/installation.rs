@@ -10,10 +10,12 @@ mod _nats;
 mod _package;
 mod _proposals;
 mod _services;
+pub(crate) mod _upgrade;
 mod _wakeup;
 use crate::install::{Scheduler, WakeUp};
 use _demand::Demand;
 pub use _event_status::events_status;
+pub use _upgrade::{BackupStep, MigrationError, UnsafePath, Upgraded};
 pub use _wakeup::{RunnerWakeup, WakeupRefusal, runner_wakeup};
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
@@ -39,6 +41,13 @@ pub enum InstallationError {
     Filesystem(#[from] instrukt_core::fsx::FsError),
     #[error(transparent)]
     State(#[from] crate::state::StateError),
+    #[error("live-home upgrade failed: {0}")]
+    Migration(#[source] Box<_upgrade::MigrationError>),
+}
+impl From<_upgrade::MigrationError> for InstallationError {
+    fn from(error: _upgrade::MigrationError) -> Self {
+        Self::Migration(Box::new(error))
+    }
 }
 fn inspection_error(resource: &'static str, error: impl std::fmt::Display) -> InstallationError {
     InstallationError::Inspection {
@@ -218,6 +227,25 @@ pub struct Request<'a> {
     /// The company hosted here, whose conversations section the report
     /// shows; none shows none.
     pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
+    /// The SQLite stores of contexts outside the runner, which the upgrade
+    /// boundary backs up and migrates with the runner's own.
+    pub module_stores: Vec<instrukt_core::state_db::Store>,
+    /// Whether the upgrade boundary migrated this home before convergence:
+    /// a registered runner service then restarts onto it, whichever module
+    /// the install names.
+    pub migrated: bool,
+}
+
+/// The upgrade boundary of an existing home: backs up, then migrates,
+/// everything an earlier release left behind
+/// (`project/instrukt/spec/feature/runner/module-installation`). Runs before
+/// convergence; a registered runner service restarts only afterwards.
+pub fn upgrade(request: &Request<'_>) -> Result<Upgraded, InstallationError> {
+    let _lock = LockGuard::acquire(
+        &request.home.locks_dir().join("installation.lock"),
+        std::time::Duration::from_secs(30),
+    )?;
+    _upgrade::upgrade(request)
 }
 /// A failed resource leaves completed resources recorded, so a rerun repairs
 /// observed drift rather than trusting the previous overall outcome.
@@ -266,11 +294,8 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         }
     }
     let global = Configuration::load_global(request.home)?;
-    if let Some(notice) =
-        instrukt_core::config::inspect_layer(request.home, &instrukt_core::config::Layer::Global)?
-            .migration
-    {
-        report.notices.push(notice);
+    if request.check {
+        _upgrade::findings(request, &mut report)?;
     }
     if (request.module.is_none() && !request.conversations)
         || request.module == Some(Module::Blueprint)
@@ -278,6 +303,9 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         graphify(request, &demand.blueprint, &mut report);
     }
     if request.module == Some(Module::Blueprint) {
+        if request.migrated && _services::registered(request, ResourceKind::Runner) {
+            runner_service(request, &demand, &mut report);
+        }
         return Ok(report);
     }
     if !request.check {
@@ -305,7 +333,9 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
     }
-    if request.module.is_none() {
+    if request.module.is_none()
+        || (request.migrated && _services::registered(request, ResourceKind::Runner))
+    {
         runner_service(request, &demand, &mut report);
     }
     runtime_projects(request, &demand, &mut report);
@@ -911,7 +941,7 @@ fn ticks_status_with_demand(
 }
 /// Inspect retained failure identities and coordinates without exposing payloads.
 pub fn dead_letters(request: &Request<'_>) -> Result<Vec<serde_json::Value>, InstallationError> {
-    Configuration::load_global(&request.home.for_inspection())
+    Configuration::load_global(request.home)
         .map_err(anyhow::Error::from)
         .and_then(|config| crate::consumers::dead_letters(&config))
         .map_err(|e| inspection_error("dead letters", e))

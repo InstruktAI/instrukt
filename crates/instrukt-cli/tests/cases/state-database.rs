@@ -188,15 +188,28 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD4
 #[test]
-fn status_reports_newer_state_without_writing_it() {
+fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let project = support::Project::new();
     let env = &project.env;
     let state = env.instrukt_home().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let file = state.join("instrukt.db");
+    for name in ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"] {
+        let path = state.join(name);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    // A database an earlier release left behind at the baseline, holding a
+    // retained record.
     let db = Connection::open(&file).unwrap();
+    db.execute_batch(include_str!(
+        "../../../instrukt-core/src/state_db/schema-v45.sql"
+    ))
+    .unwrap();
     db.execute_batch(
-        "PRAGMA journal_mode=WAL;
+        "PRAGMA user_version=45;
+         PRAGMA journal_mode=WAL;
          PRAGMA wal_autocheckpoint=0;
          CREATE TABLE retained(row INTEGER);
          INSERT INTO retained VALUES(1);",
@@ -204,18 +217,75 @@ fn status_reports_newer_state_without_writing_it() {
     .unwrap();
     let bytes = || {
         ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"]
-            .map(|name| std::fs::read(state.join(name)).unwrap())
+            .map(|name| std::fs::read(state.join(name)).ok())
     };
     let status = |args: &[&str]| {
         let out = env.run(project.repo.path(), args).success();
         serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()
     };
     let current = instrukt_core::state_db::schema_version();
+    let shown = |text: &str| {
+        text.replace(file.to_str().unwrap(), "[DB]")
+            .replace(&current.to_string(), "[CURRENT]")
+    };
+
+    // Status reports it with the door; the other sections are still shown;
+    // nothing on disk changes.
+    let older = bytes();
+    let machine = status(&["status", "--json"])["machine"].clone();
+    insta::assert_snapshot!(shown(machine["state_database"]["reason"].as_str().unwrap()), @"the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    let events = status(&["events", "status", "--json"]);
+    assert_eq!(events["state_database"], machine["state_database"]);
+    assert!(events["admission"].is_object());
+    assert_eq!(bytes(), older);
+
+    // An ordinary read and write are refused with the door, without waiting
+    // for the writer lock or changing the database.
+    project.todo(["list"]).failure();
+    let lock =
+        instrukt_core::fsx::LockGuard::acquire(&state.join("writer.lock"), Duration::from_secs(2))
+            .unwrap();
+    let mut create = project.env.command(
+        std::path::Path::new(env!("CARGO_BIN_EXE_instrukt")),
+        project.repo.path(),
+    );
+    create.args([
+        "todo",
+        "create",
+        "older-state",
+        "Write work.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    let refused = finished_within(create, UNBLOCKED).expect("the write waited for the writer lock");
+    drop(lock);
+    assert!(!refused.status.success());
+    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    assert_eq!(bytes(), older);
+
+    // The upgrade boundary brings it current with every retained record.
+    env.upgrade().success();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        current
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM retained", [], |row| row
+            .get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
+
+    // A database from a newer release is reported with the installer
+    // command, configuration still shown, and a write against it refused.
+    drop(db);
+    let db = Connection::open(&file).unwrap();
     db.pragma_update(None, "user_version", current + 1).unwrap();
     let newer = bytes();
     let machine = status(&["status", "--json"])["machine"].clone();
     let reason = machine["state_database"]["reason"].as_str().unwrap();
-    assert!(reason.contains(instrukt_core::INSTALLER_COMMAND));
     insta::assert_snapshot!(format!("configured: {}\nstate: {}", machine["configured"], reason.replace(file.to_str().unwrap(), "[DB]").replace(&(current + 1).to_string(), "[NEWER]").replace(&current.to_string(), "[CURRENT]")), @r"
     configured: true
     state: the state database at [DB] is at schema version [NEWER], newer than the [CURRENT] this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
@@ -234,10 +304,7 @@ fn status_reports_newer_state_without_writing_it() {
             "--approved",
         ])
         .failure();
-    assert!(
-        String::from_utf8_lossy(&refused.get_output().stderr)
-            .contains(instrukt_core::INSTALLER_COMMAND)
-    );
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[DB]").replace(&(current + 1).to_string(), "[NEWER]").replace(&current.to_string(), "[CURRENT]"), @"instrukt: the state database at [DB] is at schema version [NEWER], newer than the [CURRENT] this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`");
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
@@ -478,7 +545,9 @@ fn a_process_holding_the_database_keeps_its_lock_while_it_inspects_it() {
     assert_eq!(todos(held.conn()), 1);
 
     // It reads the database for inspection, as the runner's workers do.
-    let inspected = StateRead::open(&home.for_inspection()).unwrap().unwrap();
+    let inspected = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))
+        .unwrap()
+        .unwrap();
     assert_eq!(todos(inspected.conn()), 1);
     drop(inspected);
 

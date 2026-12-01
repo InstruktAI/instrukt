@@ -8,6 +8,7 @@ mod _asks;
 mod _eligibility;
 mod _held;
 mod _observation;
+pub(crate) use _observation::store as observation_store;
 mod _presence;
 mod _proposals;
 mod _requests;

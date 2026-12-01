@@ -47,6 +47,7 @@ pub use _intake::{
 };
 pub use _ports::Ports;
 pub use _relay::{ANSWER_OPERATOR_BOUND, Accepted, relay_state, split};
+pub use _replies_db::store as replies_store;
 pub use _replies_db::{
     QueuedReply, has_uningested_replies, ingest_explicit_replies, queue_explicit_reply,
 };

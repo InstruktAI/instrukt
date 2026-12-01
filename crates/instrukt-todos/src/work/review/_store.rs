@@ -6,7 +6,7 @@
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreLock};
+use instrukt_core::state_db::{Schema, Store, StoreDb, StoreLock};
 use jiff::Timestamp;
 
 use super::{Moment, ReviewError, Standing, Verdict, Version};
@@ -76,7 +76,7 @@ const SCHEMA: Schema = Schema {
     migrations: &[],
 };
 
-fn store(home: &Home) -> Store {
+pub(super) fn store(home: &Home) -> Store {
     Store {
         name: "the review evidence store",
         file: home.review_db_file(),
@@ -91,28 +91,11 @@ pub(super) fn open(home: &Home) -> Result<StoreDb, ReviewError> {
     Ok(StoreDb::open(&store(home))?)
 }
 
-/// Opens the store for reading without its lock; `None` when it holds
-/// nothing yet. A store at an older schema is brought forward first,
-/// except from an inspection home, which reads only a current store.
+/// Opens the store for reading without its lock, with `home`'s store
+/// access; `None` when it holds nothing yet. An older store is refused,
+/// directing to `instrukt install`.
 pub(super) fn reader(home: &Home) -> Result<Option<Connection>, ReviewError> {
-    let store = store(home);
-    if home.is_state_read_only() {
-        return Ok(match store.read(true)? {
-            Some(Read::Current(conn)) => Some(conn),
-            Some(Read::Behind) | None => None,
-        });
-    }
-    match store.read(false)? {
-        Some(Read::Current(conn)) => Ok(Some(conn)),
-        None => Ok(None),
-        Some(Read::Behind) => {
-            drop(open(home)?);
-            match store.read(false)? {
-                Some(Read::Current(conn)) => Ok(Some(conn)),
-                _ => Ok(None),
-            }
-        }
-    }
+    Ok(store(home).read(home.opening().store_access())?)
 }
 
 /// What this computer holds of a commit's head verdict.

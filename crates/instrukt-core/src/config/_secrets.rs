@@ -211,7 +211,7 @@ pub fn set_secret_in(
     }
     if let SecretSource::Company(company) = source {
         // Only an existing company home has a secrets file of its own.
-        super::Configuration::load_company(&home.for_inspection(), company)?;
+        super::Configuration::load_company(home, company)?;
     }
     let _lock = LockGuard::acquire(
         &home.locks_dir().join(source.lock()),

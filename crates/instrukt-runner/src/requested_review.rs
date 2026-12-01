@@ -27,6 +27,7 @@ mod _notices;
 mod _rendering;
 mod _route;
 mod _store;
+pub(crate) use _store::store;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

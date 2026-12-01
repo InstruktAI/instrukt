@@ -11,7 +11,7 @@ use std::time::Duration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Row, params};
-use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Schema, Store, StoreDb, StoreError, StoreLock};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +57,7 @@ const SCHEMA: Schema = Schema {
     migrations: &[],
 };
 
-fn store(home: &Home) -> Store {
+pub(crate) fn store(home: &Home) -> Store {
     Store {
         name: NAME,
         file: home.requested_review_db_file(),
@@ -429,17 +429,7 @@ pub(super) fn close_unaccepted(
 /// migrate older stores in memory without writing to disk; only writing
 /// commands bring the on-disk file to its current version.
 fn reader(home: &Home) -> Result<Option<Connection>, StoreError> {
-    let store = store(home);
-    match store.read(true)? {
-        Some(Read::Current(conn)) => Ok(Some(conn)),
-        None => Ok(None),
-        Some(Read::Behind) => Err(StoreError::Invalid {
-            store: NAME,
-            path: home.requested_review_db_file(),
-            message: "store schema is behind and could not be migrated in memory for reading"
-                .into(),
-        }),
-    }
+    store(home).read(instrukt_core::home::StoreAccess::Snapshot)
 }
 
 /// Every recorded ask of `head`, oldest first.
@@ -465,8 +455,10 @@ pub(super) fn asks(
 
 /// The latest unclosed ask recorded under `start_key`, accepted or not: the
 /// requested reviewer's assignment resolves from it.
+/// Read as caller resolution reads: as found, with the store access of
+/// `home`'s opening ([`Store::read_as_found`]).
 pub(super) fn latest_for_key(home: &Home, start_key: &str) -> Result<Option<Ask>, StoreError> {
-    let Some(conn) = reader(home)? else {
+    let Some(conn) = store(home).read_as_found(home.opening().store_access())? else {
         return Ok(None);
     };
     conn.query_row(

@@ -2160,6 +2160,14 @@ impl ServiceManager {
     fn pid(&self) -> Option<u64> {
         self.request(&["inspect", self.unit.as_str()])["pid"].as_u64()
     }
+    /// What the home held each time the manager started the service's
+    /// process: its state database's and global layer's schema versions.
+    fn launches(&self) -> Vec<serde_json::Value> {
+        self.request(&["inspect", self.unit.as_str()])["launches"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
     /// How many times the manager has started the service's process.
     fn starts(&self) -> u64 {
         self.request(&["inspect", self.unit.as_str()])["starts"]
@@ -2220,6 +2228,133 @@ impl Drop for ServiceManager {
         }
         let _ = self.child.wait();
     }
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI17
+#[test]
+fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runner() {
+    use crate::fixtures::conversing::{Company, wait};
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::state_db::rusqlite::Connection;
+    let mut c = Company::new("");
+    let manager = ServiceManager::new(&mut c.env);
+    if cfg!(target_os = "linux") {
+        manager.linger(true);
+    }
+    let home = c.env.home().to_path_buf();
+    c.env.run(&home, ["install"]).success();
+    wait("the service's connector connection", || {
+        c.slack.connections() == 1
+    });
+
+    // An earlier release left the home behind: its registered service is
+    // stopped, and its state and machine configuration are that release's.
+    manager.hold();
+    let state = c.env.instrukt_home().join("state");
+    for name in ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"] {
+        let path = state.join(name);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let db_file = state.join("instrukt.db");
+    {
+        let db = Connection::open(&db_file).unwrap();
+        db.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v45.sql"
+        ))
+        .unwrap();
+        db.pragma_update(None, "user_version", 45).unwrap();
+    }
+    let global = c.env.instrukt_home().join("instrukt.yaml");
+    let current_global = std::fs::read_to_string(&global).unwrap();
+    let older_global = current_global.replacen(
+        &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+        &format!("schema_version: {}\n", GLOBAL_SCHEMA_VERSION - 1),
+        1,
+    );
+    assert_ne!(older_global, current_global);
+    std::fs::write(&global, &older_global).unwrap();
+    let state_version = |path: &std::path::Path| -> u32 {
+        Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
+    let backups = c.env.instrukt_home().join("backups");
+    let shown = |text: &[u8]| {
+        String::from_utf8_lossy(text)
+            .replace(global.to_str().unwrap(), "[GLOBAL]")
+            .replace(db_file.to_str().unwrap(), "[DB]")
+            .replace(backups.to_str().unwrap(), "[BACKUPS]")
+            .replace(c.env.instrukt_home().to_str().unwrap(), "[HOME]")
+    };
+
+    // Checking reports each pending migration and changes nothing.
+    let check = c.env.run(&home, ["install", "--check", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
+    insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
+[
+  "configuration [GLOBAL]: schema_version 8 is older than this build's 9; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 47; run `instrukt install` to back it up and migrate it",
+  "runner service: no live service process; run instrukt install"
+]
+"#);
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
+    assert_eq!(state_version(&db_file), 45);
+    assert!(!backups.exists());
+
+    // A backup that cannot be written migrates nothing.
+    std::fs::write(&backups, b"occupied").unwrap();
+    let refused = c
+        .env
+        .run(&home, ["install", "--module", "blueprint"])
+        .failure();
+    insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: live-home upgrade failed: refusing pre-migration backup at [BACKUPS]: path exists and is not a directory");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
+    assert_eq!(state_version(&db_file), 45);
+    std::fs::remove_file(&backups).unwrap();
+
+    // Installing one module backs the home up as found, migrates it, and
+    // only then starts the runner service onto it.
+    let before = manager.launches().len();
+    c.env
+        .run(&home, ["install", "--module", "blueprint"])
+        .success();
+    let taken = std::fs::read_dir(&backups)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(taken.len(), 1);
+    let backup = &taken[0];
+    assert_eq!(
+        std::fs::read_to_string(backup.join("instrukt.yaml")).unwrap(),
+        older_global
+    );
+    let saved = backup.join("state/instrukt.db");
+    instrukt_core::state_db::quick_check(&saved).unwrap();
+    assert_eq!(state_version(&saved), 45);
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        [
+            mode(backup),
+            mode(&backup.join("instrukt.yaml")),
+            mode(&saved)
+        ],
+        [0o700, 0o600, 0o600]
+    );
+    let current = instrukt_core::state_db::schema_version();
+    assert_eq!(state_version(&db_file), current);
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), current_global);
+    wait("the restarted service's connection", || {
+        c.slack.connections() == 2
+    });
+    // Every start since the install began found the home migrated.
+    let launched = manager.launches()[before..].to_vec();
+    let migrated = serde_json::json!({"state": current, "global_layer": GLOBAL_SCHEMA_VERSION});
+    assert!(!launched.is_empty());
+    assert_eq!(launched, vec![migrated; launched.len()]);
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI13

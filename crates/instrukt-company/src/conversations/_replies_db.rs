@@ -6,7 +6,7 @@ use instrukt_core::config::{Configuration, SessionScope, connector_declaration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, SessionRef};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
-use instrukt_core::state_db::{Read, Schema, StateRead, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Schema, StateRead, Store, StoreDb, StoreError, StoreLock};
 use instrukt_runner::keyed;
 use instrukt_runner::runtime::RuntimeAdapter;
 use instrukt_runner::state::{self, RunnerState, StateError};
@@ -54,7 +54,9 @@ const SCHEMA: Schema = Schema {
 
 const STORE_NAME: &str = "the company explicit replies store";
 
-fn store(home: &Home) -> Store {
+/// The company replies outbox, as this context declares it to the upgrade
+/// boundary.
+pub fn store(home: &Home) -> Store {
     Store {
         name: STORE_NAME,
         file: home.company_replies_db_file(),
@@ -128,7 +130,7 @@ pub fn queue_explicit_reply(
         ));
     }
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
-    let cfg = Configuration::load_company(&home.for_inspection(), &binding.company)?;
+    let cfg = Configuration::load_company(home, &binding.company)?;
     let declared = cfg
         .connectors()?
         .into_iter()
@@ -404,12 +406,13 @@ fn read_all_outbox_rows(conn: &Connection) -> Result<Vec<OutboxRow>, Conversatio
 /// yet been ingested into `conversation_answers`. Surfaces read errors instead
 /// of swallowing them so the relay records outages visibly.
 pub fn has_uningested_replies(home: &Home) -> Result<bool, ConversationError> {
-    let conn = match store(home).read(false).map_err(|err| {
-        ConversationError::Refused(format!("cannot inspect company replies outbox: {err}"))
-    })? {
-        None => return Ok(false),
-        Some(Read::Behind) => return Ok(true),
-        Some(Read::Current(conn)) => conn,
+    let Some(conn) = store(home)
+        .read(instrukt_core::home::StoreAccess::Live)
+        .map_err(|err| {
+            ConversationError::Refused(format!("cannot inspect company replies outbox: {err}"))
+        })?
+    else {
+        return Ok(false);
     };
     let mut stmt = conn
         .prepare("SELECT company,connector,conversation,reply_id,piece FROM explicit_replies")
@@ -466,17 +469,13 @@ pub fn ingest_explicit_replies(
     home: &Home,
     state: &RunnerState,
 ) -> Result<usize, ConversationError> {
-    let rows = match store(home).read(false).map_err(|err| {
-        ConversationError::Refused(format!("cannot read company replies outbox: {err}"))
-    })? {
+    let rows = match store(home)
+        .read(instrukt_core::home::StoreAccess::Live)
+        .map_err(|err| {
+            ConversationError::Refused(format!("cannot read company replies outbox: {err}"))
+        })? {
         None => return Ok(0),
-        Some(Read::Current(conn)) => read_all_outbox_rows(&conn)?,
-        Some(Read::Behind) => {
-            let db = StoreDb::open(&store(home)).map_err(|err| {
-                ConversationError::Refused(format!("cannot migrate company replies outbox: {err}"))
-            })?;
-            read_all_outbox_rows(db.conn())?
-        }
+        Some(conn) => read_all_outbox_rows(&conn)?,
     };
     if rows.is_empty() {
         return Ok(0);
@@ -575,7 +574,7 @@ mod tests {
 
     fn test_home() -> (tempfile::TempDir, Home) {
         let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         (dir, home)
     }
 

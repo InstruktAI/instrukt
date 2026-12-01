@@ -29,8 +29,66 @@ pub enum HomeError {
     DevelopmentLiveHome { live: PathBuf },
 }
 
-/// Paths into one home. Holds no open resources; creating one touches
-/// nothing on disk.
+/// How one command opens the home, decided once per command by its catalog
+/// owner. Owners never read the command: they read the opening's
+/// properties ([`Opening::older_documents`], [`Opening::store_access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// A command that writes: older machine-owned documents and owned stores
+    /// behind this build are refused; stores are read live; the entry writes.
+    Write,
+    /// A command that only reads, live: refuses what is behind, writes nothing.
+    Read,
+    /// A read that leaves stores and their side files as found: refuses what
+    /// is behind and reads stores from a sidecar-free image. A command that
+    /// learns after admission that it writes turns writing then.
+    Quiet,
+    /// The diagnostic reads: older machine-owned documents read converted in
+    /// memory, stores from a sidecar-free image; nothing is ever migrated.
+    Diagnostic,
+    /// The upgrade boundary (`instrukt install`, `instrukt backup restore`):
+    /// reads older documents converted in memory until it has migrated them,
+    /// and reads stores live.
+    Boundary,
+}
+
+/// What a read does with a machine-owned document older than this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderDocuments {
+    /// Refuse it, naming the `instrukt install` door.
+    Refuse,
+    /// Read it converted in memory; nothing is written.
+    ConvertInMemory,
+}
+
+/// How a lock-free read reaches an owned store's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreAccess {
+    /// Through SQLite on disk, seeing later commits.
+    Live,
+    /// Through an in-memory image that leaves the file and its side files as
+    /// found.
+    Snapshot,
+}
+
+impl Opening {
+    pub fn older_documents(self) -> OlderDocuments {
+        match self {
+            Self::Diagnostic | Self::Boundary => OlderDocuments::ConvertInMemory,
+            Self::Write | Self::Read | Self::Quiet => OlderDocuments::Refuse,
+        }
+    }
+
+    pub fn store_access(self) -> StoreAccess {
+        match self {
+            Self::Quiet | Self::Diagnostic => StoreAccess::Snapshot,
+            Self::Write | Self::Read | Self::Boundary => StoreAccess::Live,
+        }
+    }
+}
+
+/// Paths into one home, with the [`Opening`] its command opened it with.
+/// Holds no open resources; creating one touches nothing on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
     user_home: PathBuf,
@@ -38,8 +96,7 @@ pub struct Home {
     state_dir: PathBuf,
     machine_user_home: PathBuf,
     development: bool,
-    inspection: bool,
-    state_read_only: bool,
+    opening: Opening,
 }
 
 // Resolve an existing ancestor even when first use has not created the
@@ -106,35 +163,19 @@ impl Home {
             state_dir: canonical_location(&root.join("state")),
             root,
             development: false,
-            inspection: false,
-            state_read_only: false,
+            opening: Opening::Write,
         }
     }
 
-    /// Select nonmutating owned-configuration reads for this invocation.
-    pub fn for_inspection(&self) -> Self {
+    /// This home as a command opened with `opening` reaches it.
+    pub fn opened(&self, opening: Opening) -> Self {
         let mut home = self.clone();
-        home.inspection = true;
-        home.state_read_only = true;
+        home.opening = opening;
         home
     }
-    pub fn for_writing(&self) -> Self {
-        let mut home = self.clone();
-        home.inspection = false;
-        home.state_read_only = false;
-        home
-    }
-    pub fn for_configuration_read(&self) -> Self {
-        let mut home = self.clone();
-        home.inspection = true;
-        home.state_read_only = false;
-        home
-    }
-    pub fn is_state_read_only(&self) -> bool {
-        self.state_read_only
-    }
-    pub fn is_inspection(&self) -> bool {
-        self.inspection
+
+    pub fn opening(&self) -> Opening {
+        self.opening
     }
 
     pub fn machine_user_home(&self) -> &Path {

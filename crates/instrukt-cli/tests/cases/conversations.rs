@@ -3536,7 +3536,7 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     assert_eq!(
         c.runtime.provider(&second),
-        instrukt_core::config::Agents::load(&home.for_inspection())
+        instrukt_core::config::Agents::load(&home.opened(instrukt_core::home::Opening::Diagnostic))
             .unwrap()
             .profiles[&profile]
             .instance
@@ -4008,9 +4008,18 @@ fn a_slow_stop_revocation_is_bounded_and_leaves_no_child() {
 // Poll the same durable status the operator's CLI formats without launching
 // a fresh command on each observation. The runner under test is still a
 // separate process, and assertions about the operator surface use the CLI.
-fn retained_conversations(c: &Company) -> instrukt_company::conversations::Status {
+fn retained_conversations(c: &Company) -> crate::fixtures::conversing::Conversations {
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
-    conversations::status(&home).unwrap()
+    let status = conversations::status(&home).unwrap();
+    crate::fixtures::conversing::Conversations {
+        relay_failure: status.relay_failure,
+        connectors: status.connectors,
+        // The state database reads in these tests.
+        conversations: status.conversations.unwrap(),
+        missed_messages: status.missed_messages,
+        read_back_failures: status.read_back_failures,
+        read_back_channel_gaps: status.read_back_channel_gaps,
+    }
 }
 
 fn answers_recorded(c: &Company) -> bool {
@@ -4189,7 +4198,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
 
     let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     // Add a custom standing role `specialist` under `roles:` in agents.yaml.
-    let home = instrukt_core::home::Home::at_user_home(c.env.home().into()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     let agents_path = home.root().join("agents.yaml");
     let agents_text = instrukt_core::config::SHIPPED_AGENTS.replace(
         "roles:\n",
@@ -4274,6 +4283,9 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
     assert_eq!(role_recorded, "specialist");
     let assignment = conversations::conversation_assignment(
         &home,
+        &instrukt_core::state_db::StateRead::open_as_found(&home)
+            .unwrap()
+            .unwrap(),
         &instrukt_core::ids::SessionRef::parse(&format!("t3:{native_session}")).unwrap(),
     )
     .unwrap()
