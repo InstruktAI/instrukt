@@ -225,15 +225,20 @@ preferences; configuration edits do not rewrite an assignment's recorded role,
 todo, home or placement.
 
 <!-- planned:live-home-build-identity-and-migration-boundary -->
-A home an earlier release left behind changes none of this. Every command
-resolves its caller's assignment from the older state as found
+On a home an earlier release left behind, every command resolves its
+caller's assignment from the older state as found
 (`project/instrukt/spec/feature/work/state-database`) and reads the machine's
-configuration for it converted in memory, migrating nothing; admission and
-role-aware help then apply that assignment's grants as on a current home.
-What the admitted command does with the older home is its own contract. The
-upgrade boundary (`instrukt install` and `instrukt backup restore`,
+configuration for it converted in memory, migrating nothing, so a known
+assignment stays known. The upgrade boundary (`instrukt install` and
+`instrukt backup restore`,
 `project/instrukt/spec/feature/runner/module-installation`) admits or refuses
-its caller this way before it backs anything up or migrates anything.
+its caller by that assignment's grants and the company-session rule, as on a
+current home, before it backs anything up or migrates anything. Role-aware
+help lists what the assignment permits, and the diagnostic reads are admitted
+by its grants and report the older home
+(`project/instrukt/spec/feature/configuration/owned-files`). Any other command
+whose admission or work reads the older state or an older machine document
+refuses with the `instrukt install` door, whatever its grants.
 <!-- /planned:live-home-build-identity-and-migration-boundary -->
 
 ### Shipped bundles and role entries
