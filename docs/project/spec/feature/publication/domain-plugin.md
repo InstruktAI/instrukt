@@ -341,42 +341,6 @@ When the operator has the repository's skills rendered
 Then no plugin catalog is created, no skill folder is created for that domain, and the hand-written skill is untouched
 ```
 
-### UC-DP5: An operator is told which committed identity a new plugin catalog lacks
-
-```gherkin
-Scenario Outline: Refuse to start a plugin catalog without committed identity
-  Given an operator keeps a skill-enabled domain position in a non-company repository that holds no plugin catalog
-  And the repository's folder name and git remote both name an owner
-  And the repository's committed <metadata> is <state>
-  When the operator has the repository's skills rendered
-  Then the rendering reports a finding naming that committed metadata
-  And no file is changed
-
-  Examples:
-    | metadata         | state     |
-    | project slug     | missing   |
-    | repository owner | malformed |
-```
-
-### UC-DP6: An operator's skill rendering refuses to work through a symbolic link
-
-```gherkin
-Scenario Outline: Refuse a symbolic link at a publication boundary
-  Given an operator keeps a repository with a hand-written skill, a rendered domain skill with its catalog entry, and the rendered skill of another domain whose index now turns skill publication off
-  And a symbolic link stands at <boundary>
-  When the operator has the repository's skills rendered
-  Then the rendering reports a finding naming the link's path
-  And no file is changed
-
-  Examples:
-    | boundary                                       |
-    | a document in the rendered domain's sources    |
-    | the repository's committed configuration       |
-    | the rendered domain's skill folder             |
-    | the opted-out domain's skill folder            |
-    | the plugin catalog                             |
-```
-
 ## Known caveats
 
 - A domain position deleted from the repository leaves any former skill folder
