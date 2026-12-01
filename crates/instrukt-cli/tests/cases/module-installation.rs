@@ -3116,8 +3116,9 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
 
 // Smoke/wiring: a global `nats` declaration registers one owned local NATS
 // server, installation succeeds once the server its configuration starts
-// answers this computer's key, and removing the declaration withdraws the
-// unit while its store stays.
+// answers this computer's key, removing the declaration withdraws the unit
+// while its store stays, and a home restored from backup, which keeps the
+// global layer but not `state/nats/`, gets its owned server back.
 #[test]
 fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let mut env = TestEnv::new();
@@ -3133,6 +3134,7 @@ fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
         settings["nats"]["local"]["url"].as_str().unwrap(),
     )
     .unwrap();
+    let written = std::fs::read_to_string(&global).unwrap();
     let dir = env.instrukt_home().join("state/nats");
     let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
     env.run(env.home(), ["install"]).success();
@@ -3152,6 +3154,13 @@ fn declared_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     env.run(env.home(), ["install"]).success();
     assert!(!definition.exists());
     assert!(dir.join("js").is_dir());
+    // A restore returns the global layer as installation wrote it, without
+    // `state/nats/` or the unit.
+    std::fs::write(&global, &written).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    env.run(env.home(), ["install"]).failure();
+    assert!(definition.is_file());
+    assert!(dir.join("nats.conf").is_file());
 }
 
 // Smoke/wiring: a declaration naming a local NATS server installation did

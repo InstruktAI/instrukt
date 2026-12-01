@@ -321,15 +321,17 @@ answers), the fleet membership record and the MCP sign-in return use its
 cluster endpoint. A home without the declaration is left exactly as it was.
 
 - **Ownership.** The server is installation's own when installation chose its
-  address: a declaration without `nats.local.url` has installation create
-  `state/nats/` and then write that address, and that directory marks the
-  server as its own on every later install. When `nats.local.url` names a
-  server and `state/nats/` does not exist, the server is operator-supplied and
-  reused unchanged, as an operator-owned local Redis is: installation looks up
-  no executable and writes no server configuration, places no unit, and only
-  checks that the server answers this computer's key with JetStream on,
-  reporting it as operator-owned. The executable, configuration, supervision
-  and health clauses below are the owned server's.
+  address: a declaration without `nats.local.url` has installation write that
+  address together with `nats.local.owned: true`, and that mark, kept in the
+  global layer, makes the server its own on every later install, a home
+  restored from backup included. When `nats.local.url` names a server without
+  that mark, the server is operator-supplied and reused unchanged, as an
+  operator-owned local Redis is: installation looks up no executable, writes
+  no server configuration, places no unit, and only checks that the server
+  answers this computer's key with JetStream on, reporting it as
+  operator-owned; one that does not answer is an unmet prerequisite with its
+  door. The executable, configuration, supervision and health clauses below
+  are the owned server's.
 - **Executable.** A `nats-server` on `PATH` that reports a version at or above
   the release pin installation owns is used as it is. Otherwise installation
   downloads that pinned release for this platform (macOS or Linux, arm64 or

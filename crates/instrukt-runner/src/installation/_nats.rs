@@ -58,15 +58,19 @@ fn ensure(
     declared: NatsDeclaration,
     report: &mut Report,
 ) -> anyhow::Result<()> {
-    let dir = request.home.state_dir().join("nats");
-    // Installation creates its directory before it writes the address it
-    // chose: an address with no such directory names an operator's server.
-    if declared.local_url.is_some() && !dir.exists() {
+    if declared.local_url.is_some() && !declared.local_owned {
         if !request.check {
             write_settings(request, &declared)?;
         }
         let settings = Configuration::load_global(request.home)?.nats()?;
-        NatsClient::connect_local(&settings).and_then(|client| client.health())?;
+        NatsClient::connect_local(&settings)
+            .and_then(|client| client.health())
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "the operator-supplied local NATS server at {} does not answer this computer's key with JetStream on: {error}; start it, or remove `nats.local.url` to have installation place its own",
+                    settings.local
+                )
+            })?;
         report.resource(
             ResourceKind::Nats,
             Disposition::ExternallySupplied,
@@ -81,10 +85,11 @@ fn ensure(
         "the local NATS server needs launchd or systemd user services; cron cannot keep a process running"
     );
     let server = super::_package::nats_server(request)?;
+    let dir = request.home.state_dir().join("nats");
     if !request.check {
+        write_settings(request, &declared)?;
         instrukt_core::fsx::create_dir_all(&dir)?;
         instrukt_core::fsx::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        write_settings(request, &declared)?;
     }
     let settings = Configuration::load_global(request.home)?.nats()?;
     let port = config::nats_loopback_port(&settings.local)
@@ -123,7 +128,8 @@ fn readers(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
 }
 
 /// Writes the settings installation has not written yet, once: the local
-/// server's address on a free loopback port and the key's seed reference. A
+/// server's address on a free loopback port, marked as its own, and the
+/// key's seed reference. A
 /// missing seed behind the default reference is generated; an existing one
 /// is reused.
 fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::Result<()> {
@@ -148,6 +154,7 @@ fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::
         let url = format!("{}{port}", config::NATS_LOOPBACK_PREFIX);
         let mut local = Mapping::new();
         local.insert("url".into(), url.into());
+        local.insert("owned".into(), true.into());
         missing.insert("local".into(), Value::Mapping(local));
     }
     if declared.seed.is_none() {
