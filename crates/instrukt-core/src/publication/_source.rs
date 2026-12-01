@@ -171,7 +171,7 @@ impl Committed {
         let mut tree = Self::working_tree_places(
             root,
             Places {
-                folder: "skills",
+                folder: super::_plugin::SKILLS,
                 files: &[super::_plugin::CATALOG],
                 earlier_manifests: true,
             },

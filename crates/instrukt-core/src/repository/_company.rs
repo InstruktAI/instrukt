@@ -402,9 +402,6 @@ fn create(
     }
 }
 
-/// Where a new company's prepared overview stands: ordinary project knowledge.
-const OVERVIEW: &str = "docs/project/concept/company.md";
-
 /// The root commit of the company skeleton in `skeleton`: the one already
 /// there, or one composed from the skeleton configuration and publication
 /// supply and committed attributed.
@@ -434,7 +431,7 @@ fn compose_root(
         findings: error.to_string(),
     })?;
     atomic_write(
-        &skeleton.join(OVERVIEW),
+        &skeleton.join("docs/project/concept/company.md"),
         config::company_overview_source().as_bytes(),
     )?;
     atomic_write(

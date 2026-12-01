@@ -476,7 +476,7 @@ fn skills(args: &SkillsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     } else if !args.validate && !failed {
         for skill in &plan.skills {
             ctx.out
-                .line(&format!("skills/{}: version {}", skill.name, skill.version))?;
+                .line(&format!("{}: version {}", skill.folder(), skill.version))?;
         }
         let (effects, failure) = match publication::write_skills(&root, &plan) {
             Ok(effects) => (effects, None),

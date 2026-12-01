@@ -148,6 +148,13 @@ pub struct SkillDrift {
     pub removals: Vec<PathBuf>,
 }
 
+impl SkillDrift {
+    /// The skill's folder, from the repository's root.
+    pub fn folder(&self) -> String {
+        skill_folder(&self.name)
+    }
+}
+
 /// The folder of a present domain whose index turns skill publication off:
 /// every file the view holds under it, removed with the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,10 +209,7 @@ pub(in crate::publication) fn plan(tree: &Committed) -> Result<SkillPlan, Public
         .collect();
     let reading =
         _reading::reading().map_err(|reason| findings.push(SkillFinding::Release { reason }));
-    let values = SkillValues::shipped().map_err(|error| PublicationError::Rendering {
-        file: "config/shipped/skills.yaml".to_owned(),
-        reason: error.to_string(),
-    })?;
+    let values = SkillValues::shipped()?;
     let mut rendered = Vec::new();
     for body in &inputs.bodies {
         let owner = match owner(tree, body) {
@@ -338,7 +342,7 @@ fn owner(tree: &Committed, body: &StandaloneBody) -> Result<Owner, SkillFinding>
             let identity =
                 company_identity(tree.file(CONFIG_FILE_NAME)).map_err(SkillFinding::Identity)?;
             let base = company_base_source().map_err(|error| SkillFinding::Release {
-                reason: format!("company-base: {error}"),
+                reason: format!("{}: {error}", super::super::_company_base::ROOT),
             })?;
             let usage = base.usage();
             Ok(Owner::Company {
@@ -594,8 +598,8 @@ fn rows(selection: &StandaloneSelection, locations: &Locations) -> String {
 }
 
 /// The Agent Skills format's findings on a skill's name and description:
-/// names are 1–64 lowercase letters, digits and single inner hyphens;
-/// descriptions are 1–1024 characters.
+/// names are 1 to [`NAME_LIMIT`] lowercase letters, digits and single inner
+/// hyphens; descriptions are 1 to [`DESCRIPTION_LIMIT`] characters.
 fn format_findings(name: &str, description: &str) -> Vec<SkillFinding> {
     let mut findings = Vec::new();
     let mut reason = |reason: &str| {
@@ -613,15 +617,15 @@ fn format_findings(name: &str, description: &str) -> Vec<SkillFinding> {
         && !name.ends_with('-')
         && !name.contains("--");
     if !valid_name {
-        reason(
-            "the skill's name is not 1–64 lowercase letters, digits and single inner hyphens, as the Agent Skills format requires",
-        );
+        reason(&format!(
+            "the skill's name is not 1–{NAME_LIMIT} lowercase letters, digits and single inner hyphens, as the Agent Skills format requires"
+        ));
     }
     let length = description.trim().chars().count();
     if length == 0 || length > DESCRIPTION_LIMIT {
-        reason(
-            "the skill's description is not 1–1024 characters, as the Agent Skills format requires; set the description its source declares",
-        );
+        reason(&format!(
+            "the skill's description is not 1–{DESCRIPTION_LIMIT} characters, as the Agent Skills format requires; set the description its source declares"
+        ));
     }
     findings
 }
@@ -650,7 +654,7 @@ fn units(
         })
         .map_err(|error| {
             vec![SkillFinding::Release {
-                reason: format!("company-base: {error}"),
+                reason: format!("{}: {error}", super::super::_company_base::ROOT),
             }]
         })?;
     let repository = RepositoryUnits::of(tree);
