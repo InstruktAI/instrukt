@@ -178,7 +178,14 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: test archive
@@ -222,7 +229,14 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Refresh the package index
@@ -300,8 +314,15 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - name: Keep the pinned cargo-deny between runs
+        id: deny-cache
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.DENY_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.deps != 'false') && steps.deny-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-deny@${{ steps.test-tools.outputs.DENY_VERSION }}
       - name: dependency audit
@@ -330,8 +351,15 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         with:
           version: ${{ steps.test-tools.outputs.UV_VERSION }}
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false') && steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install disposable-test Redis
@@ -359,8 +387,15 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false') && steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install shared CLI harness prerequisites
