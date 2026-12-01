@@ -78,8 +78,9 @@ The GitHub project board and its views are the developer's cockpit. With todos
 enabled, instrukt sets them up and repairs them automatically, without an opt-in.
 The developer may name the board in the project layer (`board: <owner>/<number>`)
 through `instrukt config`. Otherwise instrukt sets up or finds the project's board
-and records its reference in the machine's work record; reflection never writes
-the committed project layer
+and records its reference in the machine's work record; a named board's
+reference is recorded there too once its setup has succeeded. Reflection never
+writes the committed project layer
 (`project/instrukt/spec/feature/configuration/owned-files`). An absent
 reference calls for setup, never silently disables the cockpit. Repeated setup,
 on any computer, reconciles existing resources instead of creating duplicate
@@ -119,6 +120,19 @@ another person wait remains. Peer-only approval gates
 do not set it. Satisfying the gate, releasing the hold, or changing the gate to
 peer approval clears the marker when no other human wait remains. The marker
 is output, never an inbound command or a workflow fact.
+
+The board is a display of the records: instrukt does not read back or write
+again what it wrote there. A todo's card is owed when its issue is not yet on
+the current board, when the `Record status` or `Needs you` the record gives
+differs from what instrukt last wrote to that card, while a failure of its
+last board update is kept for retry, or when setup in the same pass creates or
+re-creates an owned field or option, which owes every card.
+Reflection touches the board only in a pass that owes a card, or when no board
+is recorded or the board named in the project layer differs from the recorded
+one. Such a pass runs setup first and then writes the owed cards; a pass that
+owes none makes no board request. A setup failure is kept only on the cards
+that pass owed. A card moved, removed or archived by hand stays as it is until
+the record next changes that card.
 
 Setup creates missing fields and views and repairs owned layout, filter,
 column-field and option drift. Repeated setup reuses matching resources.
@@ -486,6 +500,8 @@ And the developer is told why the todo's commits are not on GitHub
   `project/instrukt/spec/feature/work/state-database`'s.
 - Native artifact availability and accepted content size bound reflection;
   failure leaves the local evidence and pending reflection visible.
+- Drift of an owned field, option or view is repaired at the next pass that
+  writes a card, not within a tick of the drift.
 
 ## See Also
 - [project/instrukt/spec/domain/work](../../domain/work.md)
