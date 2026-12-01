@@ -47,8 +47,8 @@ one todo is the scope-and-size gate's decision
    `change` has no PRD by design; `input` is its intent. Every kind retains
    `input`, including a change with a seeded `implementation-plan`; the seed
    is a technical hypothesis rather than an alternate intent authority.
-   A feature PRD has current independent review and the configured human or
-   peer approval before this phase. Preparation-entry comparison against a
+   A feature PRD has current independent review and the human's approval
+   before this phase. Preparation-entry comparison against a
    human originating conversation applies to `input`, not to a derived
    requirements or plan artifact (`sdlc/policy/todo-creation-discipline`).
 

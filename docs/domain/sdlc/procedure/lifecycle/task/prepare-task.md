@@ -1,7 +1,7 @@
 ---
 eval: true
 description: "Convert a task todo's raw input into a durable, repeatable task-plan
-  and request configured authorization. Non-SDLC: task routing within prepare,
+  and request the human's authorization. Non-SDLC: task routing within prepare,
   with no PRD, architecture, implementation plan or reviewer verdict."
 role: task-preparer
 parameters:
@@ -20,7 +20,7 @@ parameters:
 
 Turn a `kind=task` todo's raw `input` into a `task-plan` — the durable,
 authorized instruction set the task executes on every run — and then request
-the configured authorization. This procedure does not execute the task or
+the human's authorization. This procedure does not execute the task or
 create other todos. It is the task route of `instrukt todo work {slug}`.
 A task is non-SDLC: no PRD, architecture, implementation-plan, or reviewer
 verdict applies.
@@ -92,21 +92,26 @@ Use `instrukt <command> -h` for individual commands.
 
 5. **Write the `task-plan`.** `instrukt todo artifacts write {slug} task-plan "…"`.
 
-6. **Request configured authorization.** Inspect `instrukt todo show {slug}`.
+6. **Request the human's authorization.** Inspect `instrukt todo show {slug}`.
    When running as a dispatched `task-preparer` child, stamp
    `instrukt todo stamp {slug} --role-complete` and report the drafted `task-plan`
-   to `todo-orchestrator`; when running directly as `todo-orchestrator`, present
-   the `task-plan` and unclaim (`instrukt todo update {slug} --unclaim`) if human
-   approval is pending. Human approval is
-   the default: the responsible session presents the `task-plan` and asks in
-   its thread. A peer gate uses a separate peer session to check the boundary,
+   to `todo-orchestrator`, which requests the authorization. A human
+   authorizes every task plan. Before asking, `todo-orchestrator` gives the
+   `task-plan` and `input` to a separate session that took no part in
+   drafting (`sdlc/policy/peer-invocation`). That session checks the boundary,
    result, recipient and timing against `input`, with no invented limits,
    no repository work, the shallow duplicate check completed, and the intent
-   line, operations, result handoff and log present. There is no separate
-   reviewer verdict. A peer escalates money, public statements in the human's
-   name, granting access and legal commitments to the human in the thread.
-   Record authorization and its human or peer attribution through
-   `instrukt todo stamp {slug} --task-approved --by human|peer [--session <runtime:id>]`;
+   line, operations, result handoff and log present, and answers in plain
+   words for a person who has not followed the work: whether the plan does
+   what `input` asked, and everything it adds beyond that, naming money,
+   public statements in the human's name, granting access and legal
+   commitments wherever the plan touches them. There is no separate reviewer
+   verdict: this is advice, and the decision is the human's.
+   `todo-orchestrator` presents the `task-plan` with that advice quoted in
+   full, asks in its thread, and unclaims
+   (`instrukt todo update {slug} --unclaim`) while the approval is pending.
+   Record the human's authorization through
+   `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`;
    GitHub approvals arrive by pull. Authorization binds `task_plan.digest` through
    `task_approved.target_digest` and retains `task_approved.by`; writing the plan never authorizes it.
 
@@ -124,7 +129,8 @@ Use `instrukt <command> -h` for individual commands.
 ## Outputs
 
 - A `task-plan` artifact (durable, repeatable instruction set).
-- A configured authorization request and evidence-bound human or peer stamp;
+- The request for the human's authorization, carrying the separate session's
+  advice, and an evidence-bound human stamp;
   the intent record remains versioned separately from the task plan.
 
 ## Recovery
@@ -139,7 +145,7 @@ Use `instrukt <command> -h` for individual commands.
 - **Plausible duplicate found.** Refuse per Step 3; surface it to the human
   rather than guessing whether it is truly redundant.
 - **Refinement.** When the human revises the intent, rewrite the `task-plan` and
-  request configured authorization again. A changed plan invalidates its prior
+  request the human's authorization again. A changed plan invalidates its prior
   approval binding; a materially revised human-lineage `input` receives one
   fresh entry comparison (`sdlc/policy/todo-creation-discipline`).
 

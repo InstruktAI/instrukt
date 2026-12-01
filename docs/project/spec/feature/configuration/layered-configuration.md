@@ -246,7 +246,6 @@ other capability the global layer admits runs unchanged.
 | `github.approvers` (GitHub logins) | project only | work |
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
-| `approvals.prd`, `approvals.task` (`human` or `peer`, each default `human`) | project only | workflow |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
@@ -290,6 +289,8 @@ Installation writes the declaration wherever a module needs messaging
 server); a command that needs the endpoints before it has names
 `instrukt install` as the fix. instrukt uses no Redis: a global layer that
 still declares `redis` has an unknown-key finding at `redis`.
+Approvers are not configured: a project layer that still declares
+`approvals` has an unknown-key finding at `approvals`.
 Credentials remain references and expanded values are masked in reads and
 findings.
 

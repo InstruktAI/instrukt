@@ -1,5 +1,5 @@
 ---
-description: Evidence-bound human or peer approval and intent checks bound to a version and observed conversation.
+description: Evidence-bound human approval and intent checks bound to a version and observed conversation.
 visibility: public
 ---
 # Approvals — Spec
@@ -13,15 +13,15 @@ attribution and target digests.
 
 ### Approval records
 
-Work records approval stamps and their evidence. Configured approval checks
-are specified in
+Work records approval stamps and their evidence. The gates they satisfy are
+specified in
 `project/instrukt/spec/feature/workflow/preparation`.
 
 | Approval source | Attribution retained |
 | --- | --- |
 | Human action on GitHub | The identity GitHub reports for that action and the approved evidence. |
 | Human statement in a session | The session (runtime and id), recorded by that session’s agent, and the approved evidence; no guessed GitHub identity. |
-| Peer approval | The peer session, reasoning and approved evidence, explicitly marked as peer approval. |
+| Peer approval recorded earlier | The peer session, reasoning and approved evidence, marked as peer approval. It stays as history and satisfies no gate. |
 
 Approval binds the current artifact; changing it leaves the old approval stale.
 The evidence and provenance envelope belongs to
@@ -52,14 +52,13 @@ Approvals and intent checks are recorded through `instrukt todo stamp` and
 are visible through `instrukt todo show`. They are stamps of the work record:
 rows of the state database's `stamps` table with `fact` `approval` or
 `intent_checked`
-(`project/instrukt/spec/feature/work/state-database`). Approval stamps distinguish human decisions from peer judgments and retain
+(`project/instrukt/spec/feature/work/state-database`). An approval stamp records a human's decision and retains
 the source attribution above even when an agent records the decision.
 
-Approval commands are `instrukt todo stamp <slug> --prd-approved --by human|peer
+Approval commands are `instrukt todo stamp <slug> --prd-approved --by human
 [--session <runtime:id>]` and `instrukt todo stamp <slug> --task-approved
---by human|peer [--session <runtime:id>]`. A peer approval states its reason
-with `--reason <text>`, the CLI's one justification flag; it requires the peer
-session and is refused without either. Session statements retain the
+--by human [--session <runtime:id>]`. No command records a peer approval, and
+an approval states no reason. Session statements retain the
 observed source session; GitHub approvals arrive through the runner's
 reflection pass with GitHub attribution.
 Carry retains the earlier attribution and evidence under the current independent
@@ -96,17 +95,7 @@ Then the record identifies the checked digest, the checking actor and the suppli
   Then the carry is refused and names the missing review
 ```
 
-### UC-AP4: A peer approves where the project allows it, with its reason on record
-
-```gherkin
-  Given a developer's project lets a peer approve a gate
-  When an agent in a peer session approves that gate and states its reason
-  Then the approval is recorded as the peer's, with that session and reason
-  But when the approval comes from no peer session or states no reason
-  Then it is refused
-  And when the project requires the developer for that gate
-  Then a peer's approval does not satisfy it
-```
+### UC-AP4
 
 ## Known caveats
 
