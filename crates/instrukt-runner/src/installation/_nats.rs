@@ -43,7 +43,7 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
             global.nats_declaration()?.unwrap_or_default(),
             report,
         )?;
-        match !demand.events.is_empty() && request.module != Some(Module::History) {
+        match !demand.events.is_empty() && matches!(request.module, None | Some(Module::Events)) {
             false => Ok(()),
             true if request.check => readers(request, report),
             true => crate::consumers::prepare_installation(request.home),

@@ -232,6 +232,10 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
     manager(&mut env);
     let _repo = project(&env, "events", "{events: true}");
     event_config(&env, None);
+    // A filter to another module prepares no event readers.
+    env.run(env.home(), ["install", "--module", "todos"])
+        .success();
+    assert_eq!(env.nats_readers(), (None, None));
     env.run(env.home(), ["install"]).success();
     let before = env.nats_readers();
     assert!(before.0.is_some() && before.1.is_some(), "readers prepared");
