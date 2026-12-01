@@ -14,6 +14,51 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - MUST compose from it at a released version and route improvements and divergences through it -- it is the project's own code, not a stranger's.
 - MUST apply that policy's enforcement in review with `InstruktAI/workflows` as the existing path for generic pipeline logic -- reviewers judge by it.
 
+## Deployment Authority — Policy
+
+### Rules
+
+- Release binaries come from CI release automation.
+- Local runs and verification use builds of the checkout through
+  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`, never the live home or
+  the installed binary.
+- A machine's installed binary changes by running the installer, then
+  `instrukt install`
+  (`project/instrukt/spec/feature/runner/module-installation`). Work in this
+  repository leaves the installed binary, the live home and the host services
+  to that path, and reports a broken host to the human operator, whose
+  direction for that incident is the recovery.
+
+### Rationale
+
+A build that reaches the live home outside that path skips review and CI
+verification. One unreviewed local build run against a live home can move
+`~/.instrukt/state/instrukt.db` or owned configuration to an unreleased
+schema, leaving the installed binary unable to read the machine's own work
+record and its services unable to run. Keeping release builds in CI and local
+builds on isolated homes keeps live operational state with the releases that
+can read it.
+
+### Scope
+
+Every agent session, developer workflow and script operating in this
+repository or on a machine running `instrukt`.
+
+### Enforcement
+
+- Review holds agent instructions, procedures and tooling to these Rules.
+
+### Exceptions
+
+- Recovery the human operator directs on a broken host, for that incident.
+
+### See Also
+
+- general/policy/commits
+- project/instrukt/spec/feature/runner/module-installation
+- project/instrukt/spec/feature/configuration/owned-files
+- project/instrukt/spec/feature/work/state-database
+
 ## project/instrukt/principle/one-home-per-concern
 
 - home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.

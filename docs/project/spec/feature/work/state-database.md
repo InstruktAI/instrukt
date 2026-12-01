@@ -272,7 +272,8 @@ adapter; an actor as JSON text, one of
   naming the store and the retry door. Everything beyond the version is read
   by SQLite itself, from the image in memory.
 - A process that has opened the database through SQLite, such as the runner,
-  reads it through SQLite from then on, so that its locks on the file hold.
+  reads it through SQLite from then on, also where another reader takes an
+  image of the store.
 <!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### Work tables
