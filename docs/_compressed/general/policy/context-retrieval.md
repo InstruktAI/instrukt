@@ -1,5 +1,5 @@
 ---
-source_sha256: 7345d42afff6572b5e02a947cb7bcffc99884fd61a74f9d42b10fbca96f16ab2
+source_sha256: 42a6660d529fa2b99533352d9a771b9db5c9be8e358f14df149105c74a09f54b
 model: claude-fable-5-2
 ---
 - MUST run `instrukt --help`, read own commands first; return unoffered actions to dispatcher -- it reassigns.
