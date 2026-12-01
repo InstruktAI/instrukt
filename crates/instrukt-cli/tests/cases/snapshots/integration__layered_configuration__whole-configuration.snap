@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
-assertion_line: 96
 expression: "read(&[\"config\", \"get\"])"
 ---
 modules:
@@ -36,9 +35,6 @@ runtimes:
 schema_version: 6
 agents: {}
 board: false
-approvals:
-  prd: human
-  task: human
 workflow:
   domain: sdlc
 ci:

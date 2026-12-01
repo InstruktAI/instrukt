@@ -29,12 +29,10 @@ pub enum StampRequest {
     },
     /// `--verdict approve|changes_requested --phase build_review`.
     BuildVerdict { verdict: BuildVerdict },
-    /// `--prd-approved|--task-approved --by human|peer [--session
-    /// <runtime:id>] [--reason <text>]`; a peer approval names its
-    /// session and reason.
+    /// `--prd-approved|--task-approved --by human [--session
+    /// <runtime:id>]`: a human's approval, which states no reason.
     Approval {
         gate: ApprovalGate,
-        by: ApprovedBy,
         session: Option<SessionRef>,
         reasoning: Option<String>,
     },
@@ -158,42 +156,23 @@ pub(crate) fn resolve(
         }),
         StampRequest::Approval {
             gate,
-            by,
             session,
             reasoning,
         } => {
             let target = approval_target(record, *gate)?;
-            let reasoning = reasoning
-                .as_deref()
-                .map(str::trim)
-                .filter(|r| !r.is_empty())
-                .map(str::to_owned);
             let session = session.clone().or_else(|| inputs.session.cloned());
-            if *by == ApprovedBy::Peer {
-                // A peer approval is the peer session's judgment, with its
-                // reasoning, of the evidence it approved.
-                if session.is_none() {
-                    return Err(WorkError::refused(
-                        "a peer approval names the peer session that judged it: run it in that session, or pass `--session <runtime:id>`",
-                    ));
-                }
-                if reasoning.is_none() {
-                    return Err(WorkError::refused(
-                        "a peer approval states the peer's reason with `--reason <text>`",
-                    ));
-                }
-            } else if reasoning.is_some() {
+            if reasoning.as_deref().is_some_and(|r| !r.trim().is_empty()) {
                 return Err(WorkError::refused(
-                    "a human approval states no reason; `--reason` records a peer's judgment",
+                    "an approval is a human's decision and states no reason",
                 ));
             }
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
-                    by: *by,
+                    by: ApprovedBy::Human,
                     target,
                     carried_from: None,
-                    reasoning,
+                    reasoning: None,
                 },
                 branch: None,
                 actor: session.map(Actor::Session),
