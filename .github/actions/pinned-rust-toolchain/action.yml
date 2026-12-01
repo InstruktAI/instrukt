@@ -6,6 +6,8 @@
 # installs it only when the cache does not hold it. Run it after
 # dtolnay/rust-toolchain and before Swatinem/rust-cache, whose first rustc call
 # would otherwise install the toolchain itself.
+# Part of the declared local variant of InstruktAI/workflows, with its reason
+# and its way back in .github/workflows/ci.yml.
 name: Pinned Rust toolchain
 description: Installs the toolchain rust-toolchain.toml pins, fetching it at most once per pin.
 runs:
@@ -14,10 +16,7 @@ runs:
     - name: Read the pinned Rust toolchain
       id: pin
       shell: sh
-      run: |
-        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-        [ -n "$channel" ] || { echo "rust-toolchain.toml names no channel" >&2; exit 1; }
-        printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+      run: scripts/ci-rust-toolchain-channel.sh >> "$GITHUB_OUTPUT"
     - name: Restore the pinned Rust toolchain
       id: cache
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5

@@ -7,6 +7,8 @@
 # .pre-commit-config.yaml pins by commit, with every hook's environment, comes
 # back keyed on that file as well; only when the cache does not hold it does
 # the framework clone and install them all.
+# Part of the declared local variant of InstruktAI/workflows, with its reason
+# and its way back in .github/workflows/ci.yml.
 name: Pinned commit-check framework
 description: Installs the pinned pre-commit and restores its hook store, fetching each at most once per pin.
 inputs:

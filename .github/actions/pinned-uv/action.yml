@@ -5,6 +5,8 @@
 # runner's tool cache is empty. Here the tool-cache entry an earlier run made
 # comes back from the Actions cache, keyed on that commit, the version, the
 # operating system and the architecture.
+# Part of the declared local variant of InstruktAI/workflows, with its reason
+# and its way back in .github/workflows/ci.yml.
 name: Pinned uv
 description: Sets up uv at its pinned version, fetching it at most once per pin.
 inputs:

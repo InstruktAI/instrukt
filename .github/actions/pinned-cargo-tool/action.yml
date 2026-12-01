@@ -7,6 +7,8 @@
 # system and the architecture, so it names the checksum the copy was verified
 # against. taiki-e/install-action downloads on every call, so the cache sits
 # in front of it.
+# Part of the declared local variant of InstruktAI/workflows, with its reason
+# and its way back in .github/workflows/ci.yml.
 name: Pinned cargo tool
 description: Puts a cargo tool at its pinned version on the path, fetching it at most once per pin.
 inputs:
@@ -30,22 +32,8 @@ runs:
       uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
       with:
         tool: ${{ inputs.tool }}@${{ inputs.version }}
-    # install-action puts the program in ~/.cargo/bin, or in its own
-    # directory where cargo lives elsewhere (macOS); the cached copy has one
-    # place on every runner.
-    - name: Keep the pinned ${{ inputs.tool }} for later runs
-      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+    - name: Keep the pinned ${{ inputs.tool }} and put it on the path
       shell: sh
       env:
         TOOL: ${{ inputs.tool }}
-      run: |
-        program=$(command -v "$TOOL")
-        mkdir -p "$HOME/.cache/instrukt-ci/$TOOL"
-        cp "$program" "$HOME/.cache/instrukt-ci/$TOOL/"
-    - name: Put the pinned ${{ inputs.tool }} on the path
-      shell: sh
-      env:
-        TOOL: ${{ inputs.tool }}
-      run: |
-        test -x "$HOME/.cache/instrukt-ci/$TOOL/$TOOL"
-        printf '%s\n' "$HOME/.cache/instrukt-ci/$TOOL" >> "$GITHUB_PATH"
+      run: scripts/ci-keep-cargo-tool.sh "$TOOL" "$HOME/.cache/instrukt-ci/$TOOL"

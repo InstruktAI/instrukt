@@ -44,6 +44,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.target }}
+      - uses: ./.github/actions/pinned-rust-toolchain
       - name: build
         run: cargo build --release --locked --bin instrukt --target ${{ matrix.target }}
       - name: package

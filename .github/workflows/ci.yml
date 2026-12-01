@@ -7,6 +7,14 @@
 # `dependency audit`. The way back: move sharded nextest CI into
 # InstruktAI/workflows when a second Rust repository needs it, and compose it
 # from there.
+# The variant also holds .github/actions/pinned-*, which install each pinned
+# tool from the Actions cache and fetch it from its publisher at most once per
+# pin; the `pinned tools` job below fetches them once per run.
+# InstruktAI/workflows installs the same tools uncached on every call (its
+# ci-rust.yml and ci-python.yml) and holds no action of this kind. The way back: offer the
+# generic ones (pinned-cargo-tool, pinned-uv, pinned-rust-toolchain,
+# pinned-pre-commit) to InstruktAI/workflows, where its own workflows would
+# gain them, and consume them from a release there.
 name: ci
 
 on:
