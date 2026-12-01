@@ -630,6 +630,7 @@ readers take no lock. It is current state the runner owns for this home, and
 losing it costs nothing: the next attempt records the failure again.
 
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
 responder, `instrukt tick`'s fleet step, membership writes and the evaluation
 report's asking — write nothing into the state database: the transport they
@@ -645,6 +646,22 @@ history and sign-in returns reach NATS.
 Whether the cluster endpoint serves the fleet query for this computer's key
 is checked where the connection enters, at installation
 (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- change:live-home-build-identity-and-migration-boundary -->
+The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
+responder, `instrukt tick`'s fleet step, membership writes and the evaluation
+report's asking — write nothing into the state database: the transport they
+use keeps no reachability record, and whether the store can be reached
+shows in their failure files instead: `state/computer-fleet.json`, and the
+history responder's under the runner's workers. A state database older than this build's
+schema is refused, directing to `instrukt install`, as every read of an older
+database is (`project/instrukt/spec/feature/work/state-database`). They never
+wait on, or hold, the writer lock that work commands wait on
+(`sdlc/policy/state-storage`, Write isolation). Events, the fleet query,
+history and sign-in returns reach NATS.
+Whether the cluster endpoint serves the fleet query for this computer's key
+is checked where the connection enters, at installation
+(`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 
 The fleet membership record is durable state (`sdlc/policy/state-storage`):

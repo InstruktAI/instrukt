@@ -19,6 +19,7 @@ default, the global layer with `--global` and a company home's document with
 
 ### Verbs
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 | Verb | Does |
 | --- | --- |
 | `init` | creates the layer document with the current `schema_version` and defaults when it is absent; `--company <name>` creates that company's home folder and its document (`project/instrukt/spec/feature/configuration/company-homes`); the project layer's `project` is the primary worktree's folder name normalized to a slug, including when invoked in a linked worktree. An empty normalized slug is refused, directing the caller to `instrukt init --slug <slug>`. An existing document is not overwritten; it is migrated when older (`project/instrukt/spec/feature/configuration/layered-configuration`). |
@@ -26,10 +27,26 @@ default, the global layer with `--global` and a company home's document with
 | `patch --revision <rev>` | applies a merge patch to the addressed layer (below). |
 | `schema [<path>]` | shows what the addressed document can declare, from the types validation reads (Schema, below). |
 | `validate` | reports the addressed layer's findings (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+<!-- change:live-home-build-identity-and-migration-boundary -->
+| Verb | Does |
+| --- | --- |
+| `init` | creates the layer document with the current `schema_version` and defaults when it is absent; `--company <name>` creates that company's home folder and its document (`project/instrukt/spec/feature/configuration/company-homes`); the project layer's `project` is the primary worktree's folder name normalized to a slug, including when invoked in a linked worktree. An empty normalized slug is refused, directing the caller to `instrukt init --slug <slug>`. An existing document is not overwritten. An older project layer is migrated (`project/instrukt/spec/feature/configuration/layered-configuration`); an older machine-owned document is refused with the `instrukt install` door and left as found (`project/instrukt/spec/feature/configuration/owned-files`). |
+| `get [<path>]` | answers the value at a dotted path, or the whole document without a path, from the effective configuration (the global layer with `--global`, a company home's document with `--company <name>`), interpolated (`project/instrukt/spec/feature/configuration/interpolation`). A scalar value prints bare. A path that does not exist fails non-zero, naming the missing segment. |
+| `patch --revision <rev>` | applies a merge patch to the addressed layer (below). |
+| `schema [<path>]` | shows what the addressed document can declare, from the types validation reads (Schema, below). |
+| `validate` | reports the addressed layer's findings (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 Configuration migration precedes refusal or skip on every verb, not only init.
 Owned-file evolution and protected secret commands are
 `project/instrukt/spec/feature/configuration/owned-files`.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+Every verb refuses an older machine-owned document with the `instrukt install`
+door, and `validate` reads it converted in memory.
+Owned-file evolution and protected secret commands are
+`project/instrukt/spec/feature/configuration/owned-files`.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### Patch
 
@@ -230,6 +247,7 @@ But when the change would leave the configuration invalid
 Then the change is refused, nothing is written, and the agent is told what is wrong
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-CE2: A developer sets up configuration for a machine or a project
 
 ```gherkin
@@ -247,6 +265,27 @@ Then it is migrated to the current schema with every setting preserved
 But when existing configuration has a newer schema
 Then initialization is refused and prints the command that installs the current instrukt
 ```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-CE2: A developer sets up configuration for a machine or a project
+
+```gherkin
+Given a developer starts using instrukt on a machine or in a project without configuration
+When they initialize the configuration
+Then a valid configuration at the current schema with the current defaults exists
+And machine configuration needs no project identity
+And project configuration names the project by the primary worktree's folder normalized to a slug
+But when that normalization yields an empty project identity
+Then initialization is refused and the developer is directed to `instrukt init --slug <slug>`
+But when configuration already exists at the current schema
+Then it is kept as it was
+But when an existing project configuration has an older schema
+Then it is migrated to the current schema with every setting preserved
+But when an existing machine configuration has an older schema
+Then initialization is refused naming `instrukt install` and the machine configuration is left as found
+But when existing configuration has a newer schema
+Then initialization is refused and prints the command that installs the current instrukt
+```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-CE4: An operator's agent learns from the program what a company home can declare
 

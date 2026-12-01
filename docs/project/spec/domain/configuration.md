@@ -137,6 +137,7 @@ be absent outside that runtime and does not change runtime selection.
   keys and module switches governing their capabilities; the flavor's
   procedures run the checks the project documents. Configuration migration
   precedes refusal or skip on every path; configuration owns its ordering and conversion.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
@@ -154,6 +155,27 @@ be absent outside that runtime and does not change runtime selection.
   refused), consumed by publication's offline runtime entrypoint budget check;
   the runtime selection and adapter caller-identity lookup used by commit
   composition.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Published contracts** — `instrukt config get [<path>] [--global]`,
+  `instrukt config patch --revision <rev> [--global]`,
+  `instrukt config init [--global]`, `instrukt config validate [--global]`,
+  each also addressing a company home with `--company <name>`, and `get` and
+  `patch` addressing the agents file with `--agents`;
+  the machine-configuration migration the upgrade boundary (`instrukt
+  install`, `instrukt backup restore`) invokes, and the check by which every
+  other entry path refuses an older machine-owned document; the
+  configuration schema type the editor schema of `instrukt.yaml` is generated
+  from (`project/instrukt/spec/feature/publication/editor-schemas`); a
+  read-only offline defaults-only project-layer configuration view constructed
+  from checkout project-layer bytes (global layer absent, in-memory forward
+  schema upcycle only, no machine-local layer, home handle, secrets, or
+  admitted runner state; an absent project layer yields shipped defaults alone,
+  while an unreadable document, non-mapping, company settings document,
+  unknown or newer `schema_version`, or project-layer schema finding is
+  refused), consumed by publication's offline runtime entrypoint budget check;
+  the runtime selection and adapter caller-identity lookup used by commit
+  composition.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - **Allowed dependencies** — the company context's connector declarations and
   the runtime context's `RuntimeDeclaration` catalog (`project/instrukt/spec/domain/runtime`),
   each installed once at CLI startup as published data; configuration depends
@@ -353,6 +375,7 @@ This context emits no events.
 
 - **Docs** — customer / supplier: configuration supplies read-time
   interpolation through the CLI.
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - **Publication** — customer / supplier: configuration supplies the project
   slug, runtime choice, the configuration schema type the editor schema of
   `instrukt.yaml` is generated from, and a read-only offline defaults-only
@@ -365,6 +388,21 @@ This context emits no events.
   a callable contract, not a configuration key. What a project publishes
   follows from its `docs/general/` and `docs/domain/<x>/` positions, never from
   a configuration key.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+- **Publication** — customer / supplier: configuration supplies the project
+  slug, runtime choice, the configuration schema type the editor schema of
+  `instrukt.yaml` is generated from, and a read-only offline defaults-only
+  project-layer configuration view constructed from checkout project-layer
+  bytes (global layer absent, in-memory forward schema upcycle only, no
+  machine-local layer, home handle, or admitted runner state, failing closed on
+  unreadable, company-settings, or invalid/newer-schema documents) for
+  publication's offline runtime entrypoint budget check (`instrukt docs
+  budget`). Publication is refused by configuration, with the `instrukt install` door,
+  while the machine's documents are older; that check is a callable contract,
+  not a configuration key. What a project publishes
+  follows from its `docs/general/` and `docs/domain/<x>/` positions, never from
+  a configuration key.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug

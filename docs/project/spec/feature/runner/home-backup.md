@@ -206,6 +206,15 @@ symlink entries (`sdlc/policy/security-awareness`).
   and directs the operator to re-run `instrukt backup restore --from <key>` (or
   `--into <dir>`). Rollback staging and moved sidecars are deleted only once
   the entire swap commits.
+
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+- **Restored schemas:** After a live-home swap, what restore brought back is
+  upgraded at the upgrade boundary
+  (`project/instrukt/spec/feature/runner/module-installation`): a store or
+  machine-owned document older than this build is backed up and migrated
+  before restore finishes. An alternate target keeps the archived schemas as
+  they were.
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
 - **Alternate target (`--into <dir>`):** When `<dir>` resolves outside the
   active instrukt home, extracts the verified backup contents into `<dir>`
   without acquiring or modifying the live instrukt home.

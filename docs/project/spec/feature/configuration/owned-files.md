@@ -48,6 +48,7 @@ resolves current and previous signing references at each request for rotation.
 
 ### Owned-shape migration
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 Owned file shapes are versioned and migrated when they change. Configuration
 migration runs before refusal or skip on every path. Read-only inspection commands
 convert older configuration in memory, leave files and locks untouched, and report
@@ -55,7 +56,22 @@ that the file migrates on the next writing command. For the files instrukt owns 
 the machine, the global layer and company home documents among them, writing commands, publication,
 installation convergence and ticks persist the conversion before proceeding; a sync
 compares its outputs only after migration, whether or not main has moved.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+Owned file shapes are versioned and migrated when they change. The files
+instrukt owns on the machine, the global layer and company home documents
+among them, convert only at the upgrade boundary: `instrukt install`, and
+`instrukt backup restore` into the live home
+(`project/instrukt/spec/feature/runner/module-installation`, which owns the
+backup taken before anything converts). Every other command, reading or
+writing, publication and ticks among them, refuses an older machine-owned
+document, naming the file, its version and the `instrukt install` door, and
+leaves it as found. The diagnostic reads — `instrukt status`,
+`instrukt events status`, `instrukt ticks status`, `instrukt config validate`
+and `instrukt install --check` — instead read it converted in memory, leave
+files and locks untouched, and report that `instrukt install` converts it.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 A project layer is committed to its repository, so it changes only in a commit,
 as do the editor modelines and the repository's generated root `AGENTS.md`
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
@@ -83,12 +99,52 @@ the bytes on disk. A revision-checked writing patch verifies those bytes and
 performs conversion under the same configuration write lock. Receiver inspection
 and signature rejection use the in-memory view; a verified valid delivery persists
 conversion before event publication.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+A project layer is committed to its repository, so it changes only in a commit,
+as do the editor modelines and the repository's generated root `AGENTS.md`
+(`project/instrukt/spec/feature/publication/agent-entrypoints`).
+instrukt's pre-commit hook section converts an older project layer and stages it
+into the commit being made, and the `instrukt config` writing verbs a developer
+runs convert it in their checkout. Every other path, checkout rendering, the hooks
+that run after a commit, publication, installation convergence and ticks among
+them, converts it in memory and leaves the file as committed.
+`instrukt config validate` judges a committed project layer older than the
+binary's project schema as converted in memory and reports its pending
+conversion as a notice, never a finding, so a release that knows a newer
+project schema validates a repository that has not converted yet
+(`sdlc/policy/backward-compatibility-hygiene`: a shape read across a
+multi-version fleet moves once its slowest reader has caught up).
+Every write to a configuration layer, a conversion or an
+`instrukt config` writing verb, keeps the document's text outside the top-level
+keys it changes, comments and formatting included. A conversion
+preserves supported user settings and writes atomically; a failed conversion leaves its source intact
+and reports the cause. Existing rejection of a configuration version newer
+than the binary remains the upgrade door. A document below its kind's baseline,
+the oldest schema version that kind is brought forward from (owned by each
+kind's schema declaration), is refused with an error that names the file and
+its version. A revision read during inspection names
+the bytes on disk. A revision-checked writing patch verifies those bytes under
+the configuration write lock, converting a project layer in the checkout and
+refusing an older machine-owned document with the `instrukt install` door.
+Receiver inspection and signature rejection use the in-memory view; a verified
+valid delivery refuses an older machine-owned document rather than converting
+it.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 Migration preserves explicit module settings and configuration inheritance.
 An absent history setting follows the configuration owner
 (`project/instrukt/spec/feature/configuration/layered-configuration`); migration
 inserts no project override that would mask a global choice. Inspection remains
 in-memory, and writing paths persist the converted document atomically.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+Migration preserves explicit module settings and configuration inheritance.
+An absent history setting follows the configuration owner
+(`project/instrukt/spec/feature/configuration/layered-configuration`); migration
+inserts no project override that would mask a global choice. Diagnostic reads
+convert in memory, and the upgrade boundary writes the converted document
+atomically.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 Other owned files gain a version when their shape first changes. Their readers
 use the owned migration path rather than treating prior data as malformed or
@@ -140,11 +196,24 @@ scheduler files follow their separate native/location-specific inputs, not
 the development root. The wrapper selects its app log directory through
 `INSTRUKT_LOG_DIR` without moving HOME or XDG bases.
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 An installed instrukt in ordinary project worktrees retains the machine home;
 claims and todos remain shared there. Merely entering a linked worktree redirects
 nothing. The repository's worktree cleanup integration removes the development
 home where such a hook exists; otherwise its cleanup is documented. The home
 contents are indexed in `project/instrukt/design/architecture/overview`.
+<!-- change:live-home-build-identity-and-migration-boundary -->
+An installed release instrukt in ordinary project worktrees retains the machine
+home; claims and todos remain shared there. Merely entering a linked worktree
+redirects nothing. A development build, any build compiled without release
+build identity (`project/instrukt/policy/deployment-authority`), refuses to
+target `$HOME/.instrukt`, directly or through a link, before it reads anything
+but its version, with no runtime opt-out, and names `scripts/dev-instrukt` and
+an isolated `INSTRUKT_HOME` as its doors. Whatever home it targets, it cannot
+write into `$HOME/.instrukt` or `$HOME/.local/bin/instrukt`. The repository's worktree cleanup integration removes the development
+home where such a hook exists; otherwise its cleanup is documented. The home
+contents are indexed in `project/instrukt/design/architecture/overview`.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### Explicit roots and external locations
 
@@ -169,6 +238,7 @@ And no output discloses its value
 But an unreadable or insufficiently protected required file refuses the dependent operation
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-OF2: Migrate before publication, even when main has not moved
 
 ```gherkin
@@ -179,6 +249,21 @@ Then configuration migrates before anything is published
 And the machine configuration is written at the current schema while the project configuration stays as committed
 And ticks persist the machine migration before schema-based refusal or skip
 ```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-OF2: Machine configuration converts at the upgrade boundary
+
+```gherkin
+Given the machine configuration uses an older owned schema
+And canonical main equals the last published commit
+When sync or a scheduled tick runs after an instrukt upgrade
+Then it is refused naming instrukt install and the machine configuration is left as found
+And validating the configuration reads it converted in memory and reports that instrukt install converts it
+When the operator runs instrukt install
+Then the machine configuration is at the current schema with every setting kept while the project configuration stays as committed
+But when a machine configuration cannot be converted
+Then instrukt install leaves its source as found and reports why
+```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-OF3: Keep worktree homes separate
 
