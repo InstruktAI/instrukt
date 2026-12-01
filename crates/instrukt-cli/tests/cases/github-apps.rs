@@ -178,7 +178,11 @@ fn one_multi_item_reflection_reuses_authenticated_actor_facts_and_operation_cred
     );
     project.tick();
     project.github.clear_requests();
-    project.ok(["update", "record-0"]);
+    // Every card changes, so the pass writes the record and the board.
+    for item in 0..8 {
+        let slug = format!("record-{item}");
+        project.ok(["update", &slug, "--hold", "--reason", "waiting"]);
+    }
     assert!(
         project.github.requests().is_empty(),
         "todo update must not contact GitHub"

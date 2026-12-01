@@ -243,6 +243,28 @@ fn board_key(board: &BoardRef) -> String {
     format!("{}/{}", board.owner, board.number)
 }
 
+/// The values instrukt writes to a todo's card, as kept in
+/// `board_status`: its `Record status`, and whether `Needs you` is set.
+/// Compared for equality only.
+fn card(record: &TodoRecord, needs_you: bool) -> String {
+    let status = _envelope::record_status(record).as_str();
+    if needs_you {
+        format!("{status}, needs you")
+    } else {
+        status.to_owned()
+    }
+}
+
+/// Whether `item`'s card on `board` is owed a write: it is not on that
+/// board yet, or what the record gives differs from what was last written
+/// (`github-record`, the board is a display).
+pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> bool {
+    let reflection = &item.reflection;
+    reflection.board_item.is_none()
+        || reflection.board.as_deref() != Some(board_key(board).as_str())
+        || reflection.board_status.as_deref() != Some(card(&item.record, needs_you).as_str())
+}
+
 /// Puts the issue on the board with the record's status. A failure is kept
 /// for the next attempt and never blocks the issue or the record; only a
 /// GitHub that stopped answering ends the command's reflection.
@@ -269,7 +291,7 @@ fn reflect_board(
         Ok(board_item) => {
             item.reflection.board_item = Some(board_item);
             item.reflection.board = Some(board_key(board));
-            item.reflection.board_status = Some(status.to_owned());
+            item.reflection.board_status = Some(card(&item.record, needs_you));
             item.reflection.board_failure = None;
             Ok(())
         }
