@@ -256,11 +256,12 @@ fn card(record: &TodoRecord, needs_you: bool) -> String {
 }
 
 /// Whether `item`'s card on `board` is owed a write: it is not on that
-/// board yet, or what the record gives differs from what was last written
-/// (`github-record`, the board is a display).
+/// board yet, its last board update failed, or what the record gives differs
+/// from what was last written (`github-record`, the board is a display).
 pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> bool {
     let reflection = &item.reflection;
     reflection.board_item.is_none()
+        || reflection.board_failure.is_some()
         || reflection.board.as_deref() != Some(board_key(board).as_str())
         || reflection.board_status.as_deref() != Some(card(&item.record, needs_you).as_str())
 }

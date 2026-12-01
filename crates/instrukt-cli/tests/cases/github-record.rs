@@ -15,7 +15,7 @@ use crate::fixtures::runtime;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow;
 use common::TestEnv;
-use common::github::CannedResponse;
+use common::github::{CannedResponse, FakeGitHub};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -1114,6 +1114,39 @@ fn reflected_todos_appear_on_the_chosen_board_and_follow_a_change_of_board() {
             board_state(&project, "acme", 8, &issues)
         )
     );
+
+    // The board is a display: a tick in which no record changed makes no
+    // board call, and drift waits for the next pass that writes a card.
+    assert_eq!(board_calls_of_a_tick(&project), Vec::<String>::new());
+    github.remove_project_field("acme", 8, "Record status");
+    project.tick();
+    assert!(!valued_fields(&project, "acme", 8).contains("Record status"));
+    // That pass repairs the field and owes every card; a card whose write
+    // failed is written by a later pass.
+    let failing = (1..=3)
+        .find(|n| github.issue(REPOSITORY, *n).unwrap()["title"] != slugs[2])
+        .unwrap();
+    for _ in 0..2 {
+        github.respond_once(
+            "GET",
+            &format!("/issues/{failing}"),
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Validation Failed"}),
+            },
+        );
+    }
+    project.ok(["update", slugs[2], "--hold", "--reason", "waiting"]);
+    project.tick();
+    project.tick();
+    for node in &nodes {
+        assert_ne!(
+            record_status_on_board(github, "acme", 8, node),
+            "",
+            "{node}"
+        );
+    }
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR9
@@ -1223,6 +1256,26 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
     insta::assert_json_snapshot!(
         "github-restored-output-labels",
         project.github.issue(REPOSITORY, 1).unwrap()["labels"]
+    );
+
+    // A card moved by hand stays until the record next changes that card.
+    let node = project.github.issue(REPOSITORY, 1).unwrap()["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    project
+        .github
+        .move_card("acme", 1, &node, "Record status", "iceboxed");
+    project.tick();
+    assert_eq!(
+        record_status_on_board(&project.github, "acme", 1, &node),
+        "iceboxed"
+    );
+    project.todo(["update", "held-work", "--hold", "--reason", "waiting"]);
+    project.tick();
+    assert_eq!(
+        record_status_on_board(&project.github, "acme", 1, &node),
+        "held"
     );
 }
 // spec: project/instrukt/spec/feature/work/github-record UC-GR8
@@ -1578,28 +1631,6 @@ fn cockpit_views(project: &Project) -> Vec<Value> {
     views
 }
 
-const SETTLED: [&str; 3] = ["nested-lists", "parser-depth", "renderer"];
-
-/// The todos of [`SETTLED`] reflected and settled on board `acme/1`, with
-/// the node id of each one's issue, in that order.
-fn settled_on_board() -> (Project, Vec<String>) {
-    let project = Project::new();
-    for slug in SETTLED {
-        project.create(slug, "change", INTENT);
-    }
-    project.tick();
-    let nodes = SETTLED
-        .iter()
-        .map(|slug| {
-            let number = (1..=3)
-                .find(|n| project.github.issue(REPOSITORY, *n).unwrap()["title"] == *slug)
-                .unwrap();
-            issue_node(&project, number)
-        })
-        .collect();
-    (project, nodes)
-}
-
 /// The requests of one `instrukt tick` that touch the project board: its
 /// credential, and every board query or mutation.
 fn board_calls_of_a_tick(project: &Project) -> Vec<String> {
@@ -1615,59 +1646,11 @@ fn board_calls_of_a_tick(project: &Project) -> Vec<String> {
         .collect()
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
-#[test]
-fn a_tick_in_which_no_record_changed_makes_no_board_call() {
-    let (project, _) = settled_on_board();
-    assert_eq!(board_calls_of_a_tick(&project), Vec::<String>::new());
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR9
-#[test]
-fn a_card_moved_by_hand_stays_until_the_record_changes_it() {
-    let (project, nodes) = settled_on_board();
-    project
-        .github
-        .move_card("acme", 1, &nodes[0], "Record status", "iceboxed");
-    project.tick();
-    assert_eq!(record_status_on_board(&project, &nodes[0]), "iceboxed");
-
-    project.ok(["update", SETTLED[0], "--hold", "--reason", "waiting"]);
-    project.tick();
-    assert_eq!(
-        record_status_on_board(&project, &nodes[0]),
-        "held",
-        "the record's next change writes the card again"
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
-#[test]
-fn a_pass_that_owes_a_card_repairs_a_removed_owned_field_and_writes_every_card() {
-    let (project, nodes) = settled_on_board();
-    project
-        .github
-        .remove_project_field("acme", 1, "Record status");
-    project.tick();
-    assert!(
-        !valued_fields(&project, "acme", 1).contains("Record status"),
-        "a pass that owes no card leaves the drift for the next one that does"
-    );
-
-    project.ok(["update", SETTLED[2], "--hold", "--reason", "waiting"]);
-    project.tick();
-    let shown: Vec<String> = nodes
-        .iter()
-        .map(|node| record_status_on_board(&project, node))
-        .collect();
-    assert_eq!(shown, ["active", "active", "held"]);
-}
-
-/// The `Record status` board `acme/1` shows on the card of issue node `node`.
-fn record_status_on_board(project: &Project, node: &str) -> String {
-    project
-        .github
-        .project_items("acme", 1)
+/// The `Record status` board `<owner>/<number>` shows on the card of issue
+/// node `node`; empty when it shows none.
+fn record_status_on_board(github: &FakeGitHub, owner: &str, number: u64, node: &str) -> String {
+    github
+        .project_items(owner, number)
         .into_iter()
         .find(|(content, _)| content == node)
         .and_then(|(_, values)| {
@@ -2036,14 +2019,9 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
     project.create("reflected-cockpit", "bug", "Keep cockpit failures visible.");
     project.tick();
     project.github.remove_project_view("acme", 1, "Board");
-    // Drift is repaired by the next pass that writes a card.
-    project.ok([
-        "update",
-        "reflected-cockpit",
-        "--hold",
-        "--reason",
-        "waiting",
-    ]);
+    // Another todo's first card owes the board a write, so this pass runs
+    // setup, which fails while the reflected todo owes nothing.
+    project.create("new-cockpit", "bug", "Owe the board a card.");
     project.github.respond_once(
         "POST",
         "/orgs/acme/projectsV2/1/views",
@@ -2062,6 +2040,12 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
     project.tick();
     assert_eq!(project.github.comments(REPOSITORY, 1), snapshot);
     assert_eq!(project.github.project_views("acme", 1).len(), 2);
+    // The kept failure was retried once the board answered, and cleared.
+    assert!(
+        project
+            .ok(["show", "reflected-cockpit"])
+            .contains("reflection: reflected to GitHub")
+    );
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5
