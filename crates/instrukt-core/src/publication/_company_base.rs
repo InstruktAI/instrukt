@@ -37,6 +37,7 @@ impl CompanyUsage {
 #[derive(Debug)]
 pub struct CompanyBaseSource {
     files: BTreeMap<String, &'static [u8]>,
+    position: Position,
     sources: Vec<SourceFile>,
     corpus: Corpus,
     index_text: &'static str,
@@ -50,6 +51,11 @@ impl CompanyBaseSource {
     /// Every supplied asset, keyed by its canonical repository-relative path.
     pub fn files(&self) -> &BTreeMap<String, &'static [u8]> {
         &self.files
+    }
+
+    /// The domain position the base's canonical identities belong to.
+    pub fn position(&self) -> &Position {
+        &self.position
     }
 
     pub fn sources(&self) -> &[SourceFile] {
@@ -173,6 +179,7 @@ pub fn company_base_source() -> Result<CompanyBaseSource, CompanyBaseError> {
     let digest = inventory_digest(&files);
     Ok(CompanyBaseSource {
         files,
+        position,
         sources,
         corpus,
         index_text,

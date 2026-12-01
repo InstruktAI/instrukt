@@ -16,7 +16,7 @@ pub use _skills::{SkillCleanup, SkillDrift, SkillFinding, SkillPlan};
 pub(super) use _skills::{plan as plan_skills, skill_folder};
 
 /// The folder below a repository's root that holds its skills.
-const SKILLS: &str = "skills";
+pub(super) const SKILLS: &str = "skills";
 
 /// The repository's plugin catalog, from its root.
 pub(super) const CATALOG: &str = ".claude-plugin/marketplace.json";

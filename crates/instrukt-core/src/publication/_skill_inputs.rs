@@ -39,12 +39,7 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
         let position = Position::of_domain(&domain);
         if !matches!(position, Position::Domain(_))
             || tree
-                .file(&format!(
-                    "{}/{}/{}",
-                    "docs/domain",
-                    domain,
-                    crate::docs::INDEX_FILE
-                ))
+                .file(&format!("{}/{}", position.dir(), crate::docs::INDEX_FILE))
                 .is_none()
         {
             continue;
@@ -64,18 +59,11 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
             slug: Some(slug),
         } => {
             let base = company_base_source().map_err(|error| PublicationError::Rendering {
-                file: "company-base".into(),
+                file: super::_company_base::ROOT.into(),
                 reason: error.to_string(),
             })?;
-            let position =
-                Position::Domain(DomainName::parse("company-base").map_err(|error| {
-                    PublicationError::Rendering {
-                        file: "company-base".into(),
-                        reason: error.to_string(),
-                    }
-                })?);
             let base = StandalonePosition::parse(
-                position,
+                base.position().clone(),
                 None,
                 Some(base.index_text()),
                 None,
