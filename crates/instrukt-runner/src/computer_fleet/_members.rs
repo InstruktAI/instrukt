@@ -32,7 +32,7 @@ struct Entry<'a> {
 }
 
 /// The membership record as read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Members {
     /// Every entry that names a computer identity, by identity.
     pub members: Vec<Member>,
@@ -41,7 +41,7 @@ pub struct Members {
 }
 
 /// One member on the record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub computer: MachineId,
     pub last_seen: LastSeen,
