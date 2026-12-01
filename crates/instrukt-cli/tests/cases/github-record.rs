@@ -1147,6 +1147,30 @@ fn reflected_todos_appear_on_the_chosen_board_and_follow_a_change_of_board() {
             "{node}"
         );
     }
+    // A setup that re-creates the field and then fails still owes every
+    // card, so later passes write them all.
+    github.remove_project_field("acme", 8, "Record status");
+    github.remove_project_view("acme", 8, "Board");
+    github.respond_once(
+        "POST",
+        "/orgs/acme/projectsV2/8/views",
+        CannedResponse {
+            status: 503,
+            headers: Vec::new(),
+            body: serde_json::json!({"message": "Service unavailable"}),
+        },
+    );
+    project.ok(["update", slugs[2], "--release"]);
+    project.tick();
+    project.tick();
+    project.tick();
+    for node in &nodes {
+        assert_ne!(
+            record_status_on_board(github, "acme", 8, node),
+            "",
+            "{node}"
+        );
+    }
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR9

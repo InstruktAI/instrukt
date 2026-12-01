@@ -207,13 +207,24 @@ impl<'w> ReflectionSession<'w> {
         self.ensure_remote()?;
         // The todos whose card this pass owes: only they carry a setup failure.
         let mut owing: Vec<_> = Vec::new();
+        // Whether setup created or repaired an owned field, which owes every
+        // card, also when a later setup step failed.
+        let mut repaired = false;
         let (board, board_error) = if self.down_reason().is_some() {
             (None, None)
         } else {
             let wanted = self.wanted_cards()?;
-            // Until the board is known, every card counts as owed.
+            let every: Vec<_> = wanted
+                .iter()
+                .map(|(item, _)| item.record.id.clone())
+                .collect();
+            // Until the board is known, a card is owed when it is owed on any
+            // board: it is not on one yet, or its last update failed.
             owing = wanted
                 .iter()
+                .filter(|(item, _)| {
+                    item.reflection.board_item.is_none() || item.reflection.board_failure.is_some()
+                })
                 .map(|(item, _)| item.record.id.clone())
                 .collect();
             let board_result = (|| {
@@ -255,7 +266,8 @@ impl<'w> ReflectionSession<'w> {
                 {
                     self.session.store.record_board(&board.to_string())?;
                 }
-                let repaired = super::_board::configure(&account, &board)?;
+                repaired = super::_board::repair_fields(&account, &board)?;
+                super::_board::configure(&account, &board)?;
                 // A named board is recorded once its setup succeeded.
                 if configured.as_ref() == Some(&board)
                     && recorded.as_deref() != Some(&board.to_string())
@@ -267,6 +279,9 @@ impl<'w> ReflectionSession<'w> {
             match board_result {
                 Ok(board) => (board, None),
                 Err(error) => {
+                    if repaired {
+                        owing = every;
+                    }
                     if let WorkError::GitHub(
                         gh_error @ (GitHubError::RateLimited { .. }
                         | GitHubError::App(github::AppError::RateLimited { .. })),
