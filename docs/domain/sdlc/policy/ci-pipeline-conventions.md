@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2e lane) and how projects share CI: a shared workflows repository consumed by composition, deliberate divergence, and references that cannot move across organisations.'
+description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2e lane) and how projects share CI: a shared workflows repository consumed by composition, deliberate divergence, references that cannot move across organisations, and pinned outside artifacts downloaded once.'
 ---
 
 # CI Pipeline Conventions — Policy
