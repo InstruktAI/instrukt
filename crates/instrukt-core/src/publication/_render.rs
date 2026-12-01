@@ -1046,8 +1046,8 @@ pub(super) fn project_without_index() -> Notice {
 /// removed only where the project index is absent, and left as it is where
 /// the index reports a finding or is linked. A company's root rendering is
 /// never removed for an absent project index: an unready company source is
-/// not absence, and neither is a company settings document at the root, nor
-/// a root-less company home whose entry index is still `docs/index.yaml`.
+/// not absence, and neither is a root-less company home whose entry index is
+/// still `docs/index.yaml`.
 pub(super) fn render_tree(
     tree: &Committed,
     override_beside_root: bool,
@@ -1084,7 +1084,6 @@ pub(super) fn render_tree(
             }
             *company_repository || tree.entry_index(&project_index) != EntryIndex::Absent
         }
-        RootDocument::CompanySettings(_) => true,
         // A company home in the prior release's form, with no root document
         // beside its flat entry index, keeps the rendering it committed until
         // its ordinary project sources are adopted.
@@ -1103,16 +1102,14 @@ pub(super) fn render_tree(
 
 /// Whether a tree whose root document is `root` is a company's repository
 /// (`project/instrukt/spec/feature/publication/agent-entrypoints`, Company
-/// home entrypoint): a project layer declaring `company_repository`, or a
-/// company's settings document. Any other root is no company's, whatever
-/// `docs/` holds. The one rule rendering and
-/// [`super::is_company_repository`] decide by.
+/// home entrypoint): a project layer declaring `company_repository`. Any
+/// other root is no company's, whatever `docs/` holds. The one rule
+/// [`super::is_company_repository`] decides by.
 pub(super) fn company_home(root: &RootDocument) -> bool {
     match root {
         RootDocument::ProjectLayer {
             company_repository, ..
         } => *company_repository,
-        RootDocument::CompanySettings(_) => true,
         RootDocument::Absent | RootDocument::Unreadable(_) => false,
     }
 }

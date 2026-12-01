@@ -8,15 +8,15 @@ use super::_runtime::{Env, resolve_runtime};
 pub(crate) enum Mode<'a> {
     /// Expand against the caller's environment.
     Expand(&'a Env),
-    Secrets(&'a crate::home::Home),
     /// Check references without an environment; variables and the derived
     /// caller session expand to empty values.
     Check,
 }
 
 /// Whether the value at `path` keeps its stored `${NAME}` references: webhook
-/// signing material, App keys, home backup credentials, and a company home's
-/// member logins and connector tokens resolve only through their typed accessors.
+/// signing material, App keys, home backup credentials, LLM endpoint API keys,
+/// and a company home's member logins and connector tokens resolve only through
+/// their typed accessors.
 pub(super) fn stored_reference(path: &str) -> bool {
     [
         "webhooks",
@@ -25,8 +25,8 @@ pub(super) fn stored_reference(path: &str) -> bool {
         "connectors",
         "mcp",
         "mcp_clients",
-        "issuer",
         "backup",
+        "llm",
     ]
     .iter()
     .any(|root| {
@@ -116,7 +116,6 @@ impl<'a> Interpolator<'a> {
     fn variable(&self, name: &str) -> Result<String, ConfigError> {
         match self.mode {
             Mode::Check => Ok(String::new()),
-            Mode::Secrets(home) => super::resolve_secret(home, &format!("${{{name}}}")),
             Mode::Expand(env) => {
                 env.get(name)
                     .map(str::to_owned)

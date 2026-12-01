@@ -1,6 +1,5 @@
 //! Internal ingress process; no installation side effects.
 use crate::context::Ctx;
-use instrukt_core::config::Env;
 use std::process::ExitCode;
 
 #[derive(Debug, clap::Args)]
@@ -35,7 +34,6 @@ pub fn run(args: WebhooksArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         WebhooksCommand::Serve { socket_activation } => {
             instrukt_runner::webhooks::serve_prepared(instrukt_runner::webhooks::ServeRequest {
                 home: &ctx.home,
-                env: &Env::from_process(),
                 clock: ctx.clock.shared(),
                 socket_activation,
                 prepared: ctx.receiver.take(),

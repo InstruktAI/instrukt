@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use instrukt_core::config::Approver;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_runner::interfaces::{AssignmentKind, Lane, TodoKind};
 use serde::Serialize;
@@ -27,13 +26,6 @@ pub(crate) const DRIFT_ARTIFACTS: [&str; 3] = [
     artifact_names::ARCHITECTURE,
     artifact_names::IMPLEMENTATION_PLAN,
 ];
-
-/// Who may approve each gate (`approvals.prd`, `approvals.task`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Approvers {
-    pub prd: Approver,
-    pub task: Approver,
-}
 
 /// Where one prerequisite stands, read from its own evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -162,7 +154,7 @@ impl VerificationBinding {
     }
 }
 
-/// Status of a configured approval gate (`approvals.prd`, `approvals.task`).
+/// Status of a human approval gate (the PRD's, the task plan's).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ApprovalStatus {
@@ -717,17 +709,12 @@ fn invalidates_phase(artifact: &str, phase: PreparationReview) -> bool {
     }
 }
 
-fn eligible(approver: Approver, by: ApprovedBy) -> bool {
-    match approver {
-        Approver::Human => by == ApprovedBy::Human,
-        Approver::Peer => true,
-    }
-}
-
+/// The latest human approval of `gate` bound to the current `artifact`,
+/// unless a later invalidation at `revoked` cleared it. A peer approval
+/// recorded earlier satisfies no gate.
 fn current_approval<'e>(
     ledger: &Ledger<'e>,
     gate: ApprovalGate,
-    approver: Approver,
     artifact: &str,
     revoked: Option<usize>,
 ) -> Option<(ApprovedBy, &'e ContentDigest)> {
@@ -737,7 +724,7 @@ fn current_approval<'e>(
             by,
             target,
             ..
-        } if *stamped == gate && eligible(approver, *by) => Some((*by, target)),
+        } if *stamped == gate && *by == ApprovedBy::Human => Some((*by, target)),
         _ => None,
     })?;
     if revoked.is_some_and(|revoked| revoked > position) {
@@ -751,10 +738,10 @@ fn current_approval<'e>(
     approved_current.then_some((by, target))
 }
 
-/// Whether the todo's PRD approval invariant is satisfied under `approver`.
-/// Features and any todo carrying a `prd` artifact require an eligible
-/// approval bound to the current `prd` version.
-pub fn prd_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> bool {
+/// Whether the todo's PRD approval invariant is satisfied. Features and any
+/// todo carrying a `prd` artifact require a human approval bound to the
+/// current `prd` version.
+pub fn prd_approval_satisfied(evidence: &TodoEvidence) -> bool {
     let ledger = Ledger::new(evidence);
     let requires_prd =
         evidence.kind == TodoKind::Feature || ledger.current(artifact_names::PRD).is_some();
@@ -765,19 +752,14 @@ pub fn prd_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> bo
         return false;
     };
     let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
-    current_approval(
-        &ledger,
-        ApprovalGate::Prd,
-        approver,
-        artifact_names::PRD,
-        revoked,
-    )
-    .map(|(_, target)| target)
+    current_approval(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked)
+        .map(|(_, target)| target)
         == Some(digest)
 }
 
-/// Whether a task todo's task-plan approval invariant is satisfied under `approver`.
-pub fn task_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> bool {
+/// Whether a task todo's task-plan approval invariant is satisfied: a human
+/// approval bound to the current `task-plan` version.
+pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
     if evidence.kind != TodoKind::Task {
         return true;
     }
@@ -785,31 +767,23 @@ pub fn task_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> b
     let Some(digest) = ledger.current(artifact_names::TASK_PLAN) else {
         return false;
     };
-    current_approval(
-        &ledger,
-        ApprovalGate::Task,
-        approver,
-        artifact_names::TASK_PLAN,
-        None,
-    )
-    .map(|(_, target)| target)
+    current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)
+        .map(|(_, target)| target)
         == Some(digest)
 }
 
 /// Whether current evidence still needs a human's approval (for board
 /// `Needs you` reflection and suppressing premature runner re-dispatch).
-pub fn waiting_for_human_approval(evidence: &TodoEvidence, prd: Approver, task: Approver) -> bool {
+pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
     if evidence.status != TodoStatus::Active {
         return false;
     }
     let ledger = Ledger::new(evidence);
-    let needs = |gate, approver, artifact, revoked| {
-        approver == Approver::Human
-            && ledger.current(artifact).is_some_and(|digest| {
-                current_approval(&ledger, gate, approver, artifact, revoked)
-                    .map(|(_, target)| target)
-                    != Some(digest)
-            })
+    let needs = |gate, artifact, revoked| {
+        ledger.current(artifact).is_some_and(|digest| {
+            current_approval(&ledger, gate, artifact, revoked).map(|(_, target)| target)
+                != Some(digest)
+        })
     };
     let prd_review = ledger.latest_after(
         ledger.latest_invalidation(PreparationReview::PrdReview),
@@ -831,12 +805,11 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence, prd: Approver, task: 
     eligible_prd
         && needs(
             ApprovalGate::Prd,
-            prd,
             artifact_names::PRD,
             ledger.latest_invalidation(PreparationReview::PrdReview),
         )
         || (evidence.kind == TodoKind::Task
-            && needs(ApprovalGate::Task, task, artifact_names::TASK_PLAN, None))
+            && needs(ApprovalGate::Task, artifact_names::TASK_PLAN, None))
 }
 
 /// The current build verdict if any (ignoring superseded verdicts).
@@ -977,21 +950,16 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
     let active_attempts = evidence
         .bindings
         .iter()
-        .filter(|b| {
-            matches!(
-                b.attempt.assignment,
-                AssignmentKind::Workspace | AssignmentKind::Child
-            ) && b.attempt.released_at.is_none()
-        })
+        .filter(|b| open_role_attempt(b))
         .map(|b| {
             format!(
                 "{}:{}:{}",
                 b.role,
                 b.attempt.number,
-                if b.attempt.no_start_reason.is_some() {
-                    "nostart"
-                } else {
+                if live_role_attempt(b) {
                     "live"
+                } else {
+                    "nostart"
                 }
             )
         })
@@ -1003,6 +971,20 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
         evidence.bindings.len(),
         u8::from(pushed)
     )
+}
+
+/// A role attempt open on the todo: an unreleased workspace or child
+/// attempt. A driver or task binding is not one.
+fn open_role_attempt(binding: &RoleBinding) -> bool {
+    matches!(
+        binding.attempt.assignment,
+        AssignmentKind::Workspace | AssignmentKind::Child
+    ) && binding.attempt.released_at.is_none()
+}
+
+/// An open role attempt that was not declared not started.
+pub(crate) fn live_role_attempt(binding: &RoleBinding) -> bool {
+    open_role_attempt(binding) && binding.attempt.no_start_reason.is_none()
 }
 
 /// Drift classification of one tracked artifact from current grounding and
@@ -1067,7 +1049,6 @@ fn drift_status(
 pub(crate) fn derive_ledger(
     evidence: &TodoEvidence,
     observed: &Observations,
-    approvers: Approvers,
     prerequisites: Vec<(TodoSlug, PrerequisiteStanding)>,
 ) -> TodoLedger {
     let ledger = Ledger::new(evidence);
@@ -1273,13 +1254,7 @@ pub(crate) fn derive_ledger(
             let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
             match (
                 ledger.current(artifact_names::PRD),
-                current_approval(
-                    &ledger,
-                    ApprovalGate::Prd,
-                    approvers.prd,
-                    artifact_names::PRD,
-                    revoked,
-                ),
+                current_approval(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked),
             ) {
                 (Some(digest), Some((by, target))) if target == digest => {
                     ApprovalStatus::Approved {
@@ -1288,7 +1263,7 @@ pub(crate) fn derive_ledger(
                     }
                 }
                 (digest, _) => ApprovalStatus::Pending {
-                    approver: approver_word(approvers.prd).to_owned(),
+                    approver: "human".to_owned(),
                     target_digest: digest.cloned(),
                 },
             }
@@ -1300,20 +1275,14 @@ pub(crate) fn derive_ledger(
     } else {
         match (
             ledger.current(artifact_names::TASK_PLAN),
-            current_approval(
-                &ledger,
-                ApprovalGate::Task,
-                approvers.task,
-                artifact_names::TASK_PLAN,
-                None,
-            ),
+            current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None),
         ) {
             (Some(digest), Some((by, target))) if target == digest => ApprovalStatus::Approved {
                 by,
                 target_digest: target.clone(),
             },
             (digest, _) => ApprovalStatus::Pending {
-                approver: approver_word(approvers.task).to_owned(),
+                approver: "human".to_owned(),
                 target_digest: digest.cloned(),
             },
         }
@@ -1422,13 +1391,6 @@ fn actor_word(actor: &Actor) -> String {
         Actor::Session(id) => id.to_string(),
         Actor::GitHub { login } => format!("@{login}"),
         Actor::Person { name } => name.clone(),
-    }
-}
-
-fn approver_word(approver: Approver) -> &'static str {
-    match approver {
-        Approver::Human => "human",
-        Approver::Peer => "peer",
     }
 }
 
@@ -1660,11 +1622,7 @@ mod tests {
             remote_head: Some(head.clone()),
             ..Default::default()
         };
-        let approvers = Approvers {
-            prd: Approver::Human,
-            task: Approver::Human,
-        };
-        let ledger = derive_ledger(&evidence, &observed, approvers, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert_eq!(ledger.gates.prd_approval, ApprovalStatus::NotRequired);
         // The handoff gate's second half: no disposition is current yet,
         // and that is the gate's one reason.
@@ -1690,7 +1648,7 @@ mod tests {
             &head,
             "tier 0",
         );
-        let ledger = derive_ledger(&evidence, &observed, approvers, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert_eq!(
             ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Ready {
@@ -1739,15 +1697,7 @@ mod tests {
             remote_head: Some(head),
             ..Default::default()
         };
-        let ledger = derive_ledger(
-            &evidence,
-            &observed,
-            Approvers {
-                prd: Approver::Human,
-                task: Approver::Human,
-            },
-            Vec::new(),
-        );
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert!(matches!(
             ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Blocked { .. }
@@ -1789,15 +1739,7 @@ mod tests {
             remote_head: Some(head),
             ..Default::default()
         };
-        let ledger = derive_ledger(
-            &evidence,
-            &observed,
-            Approvers {
-                prd: Approver::Human,
-                task: Approver::Human,
-            },
-            Vec::new(),
-        );
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert!(matches!(
             ledger.gates.prd_approval,
             ApprovalStatus::Pending { .. }

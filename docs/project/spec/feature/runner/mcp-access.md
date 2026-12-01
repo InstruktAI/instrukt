@@ -45,7 +45,7 @@ mcp:
 | `speaker_login` | Company home only: how a speaker's login is obtained. `stored`, the default: the value stored for the speaker's member entry under `credential`. `sign-in`: the speaker signs in to the server once, and instrukt keeps that login (see Sign-in). |
 | `credential` | Company home only, with `speaker_login: stored`: the name under `members.<member>.credentials` whose value a speaker's call carries (`project/instrukt/spec/feature/configuration/company-homes`). |
 | `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own login, references that home's secrets file, requires `credential` or `speaker_login: sign-in`, and is carried only by a call with no speaker; it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own login and references the machine's secrets file. |
-| `sign_in.mode` | With `speaker_login: sign-in`, optional: `authorization-code` (the default, interactive per-speaker browser sign-in) or `issuer` (zero-click Enterprise-Managed Authorization / ID-JAG `urn:ietf:params:oauth:grant-type:jwt-bearer` signed by the company's built-in per-company OIDC issuer). |
+| `sign_in.mode` | With `speaker_login: sign-in`, optional: `authorization-code`, the default and only mode: interactive per-speaker browser sign-in. |
 | `sign_in.scopes` | With `speaker_login: sign-in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
 | `sign_in.client_ref` | With `speaker_login: sign-in`, optional: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across every company that references it, without exposing the host's secrets to any company home. |
 | `sign_in.client.id`, `sign_in.client.secret` | With `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
@@ -60,10 +60,7 @@ pin the shared client to one authorization server. Before sending the host
 client's secret to any authorization server endpoint, sign-in verifies that the
 server's discovered authorization server issuer matches `mcp_clients.<name>.issuer`;
 any mismatch is refused so a company declaration can never redirect a host client
-secret to another server. A
-company home's `issuer` block (`enabled: true`, `signing_key: ${NAME}`
-referencing the company home's `secrets.env`) enables that company's built-in
-lightweight OIDC issuer for `sign_in.mode: issuer`.
+secret to another server.
 
 `instrukt config schema --company <name> mcp` shows these fields with their
 contracts for a company home, and `instrukt config schema --global mcp` (and
@@ -76,19 +73,16 @@ declaration takes the place of a machine-wide declaration of the same name for
 that company's work.
 
 A shared company API key impersonating arbitrary users is not supported;
-`speaker_login` takes only `stored` or `sign-in` (including `sign_in.mode:
-issuer`, where the target server issues a scoped OAuth access token strictly
-for the speaker's verified identity assertion).
+`speaker_login` takes only `stored` or `sign-in`.
 
 These are validation findings naming the server and the field: an unknown
 field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
 `credential` or `sign_in` in the global layer; `mcp_clients` outside the global
-layer; `issuer` outside a company home; `speaker_login: stored` without
+layer; `speaker_login: stored` without
 `credential`; `speaker_login: sign-in` together with `credential`; `sign_in`
 without `speaker_login: sign-in`; both `sign_in.client` and `sign_in.client_ref`
 set together; `sign_in.client_ref` naming no declared global `mcp_clients.<name>`
-key; `sign_in.mode` other than `authorization-code` or `issuer`; `sign_in.mode:
-issuer` when the company home does not enable `issuer`; `sign_in.client` without
+key; `sign_in.mode` other than `authorization-code`; `sign_in.client` without
 `id`; an `accept_return_without_issuer` that is not `true` or `false`; one of
 the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; a `login`
@@ -256,41 +250,6 @@ OpenID Connect discovery document names a UserInfo endpoint and a key set.
 When it is not, the call is refused naming the server and the missing
 `sign_in.identity`.
 
-#### Built-in per-company OIDC issuer (`sign_in.mode: issuer`)
-
-For MCP servers supporting Enterprise-Managed Authorization
-(`io.modelcontextprotocol/enterprise-managed-authorization` / IETF Identity
-Assertion JWT Authorization Grant, `urn:ietf:params:oauth:grant-type:jwt-bearer`),
-a company home may enable instrukt's built-in lightweight OIDC issuer without
-running an external IdP (such as Keycloak or Okta):
-
-- `instrukt mcp issuer init --company <name>` verifies cluster Redis and
-  `ingress.url` first, generates an ES256 signing keypair, publishes the public
-  discovery and JWKS documents to cluster Redis before storing the private key
-  in the company home's `secrets.env` under a `${NAME}` reference (never in the
-  repository, state database, or cluster Redis), records a stable 128-bit
-  `issuer_id` and public JWK Set in `company_issuers`, and enables `issuer:` in
-  the company home's `company.yaml`.
-- Cluster Redis holds derived public issuer metadata rebuilt idempotently from
-  authoritative `company_issuers` + `ingress.url` without rotating keys on
-  ingress receiver startup, when `ingress.url` changes, or via
-  `instrukt mcp issuer publish [--company <name>]`.
-- The ingress receiver serves those public documents read-only at
-  `<ingress.url>/hooks/inbound/issuers/<issuer_id>/.well-known/openid-configuration`
-  and `<ingress.url>/hooks/inbound/issuers/<issuer_id>/jwks.json`.
-- `instrukt mcp issuer show --company <name>` prints the issuer URL so the
-  company administrator can register it once as a trusted issuer at any
-  EMA-capable target service.
-- When a speaker calls a server declared with `sign_in.mode: issuer` and holds
-  no valid access token, instrukt skips interactive browser sign-in: it signs a
-  short-lived (at most 5 minutes) ES256 ID-JAG JWT asserting the speaker's
-  verified connector email (`iss`, `sub`, `email`, `aud`, `resource`, `iat`,
-  `exp`, `jti`), exchanges it at the authorization server's token endpoint with
-  `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<jwt>`,
-  and `resource=<server_url>`, and caches the returned Bearer access token in
-  `mcp_logins` under that speaker's address. When the access token expires,
-  instrukt renews it by issuing a fresh assertion automatically.
-
 #### Live OAuth discovery and ingress reachability check
 
 - **`instrukt mcp discover <url> [--json]`** probes a remote MCP server's HTTPS
@@ -304,11 +263,11 @@ running an external IdP (such as Keycloak or Okta):
   is advertised). It writes no configuration or state.
 - **`instrukt mcp check-ingress [--json]`** verifies local-boundary callback
   reachability without inspecting any other computer's configuration: it checks
-  that `ingress.url` is configured locally and cluster Redis is reachable
-  locally, sends one external HTTPS `GET` to
+  that `ingress.url` is configured locally and the cluster NATS endpoint is
+  reachable locally, sends one external HTTPS `GET` to
   `<ingress.url>/hooks/inbound/sign-in/<probe_return_id>?state=<probe_state>&code=probe`
   using a fresh random 256-bit `probe_state`, confirms that the matching
-  `SHA-256(probe_state)` entry arrives in cluster Redis through the real edge
+  `SHA-256(probe_state)` entry arrives on the cluster endpoint through the real edge
   and ingress receiver, and claims and deletes the entry immediately.
 
 #### When a sign-in starts
@@ -391,7 +350,7 @@ checks only the request:
   parameters are ignored. A repeated, missing or undecodable parameter, or a
   request larger than the receiver takes, is answered `400`.
 
-It then writes one entry to cluster Redis, keyed by the SHA-256 digest of the
+It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256 digest of the
 state and carrying the return id, the code or the error code, and `iss` when
 present. The entry is written only when no entry holds that key, and expires
 after ten minutes unclaimed. At most 1,000 sign-in entries exist at once;
@@ -482,20 +441,15 @@ request closes it as `failed`.
 
 A login is kept in the state database for the company, the person's address
 and the server, with the resource it was issued for (the server's `url` at
-sign-in), its registration (or `issuer:<issuer_id>` for `sign_in.mode: issuer`,
-which holds no `mcp_registrations` row and no refresh token), the access token
-and when it runs out, the refresh token and the scopes. It is never written to
+sign-in), its registration, the access token and when it runs out, the refresh token and the scopes. It is never written to
 the company home. No value of it is shown to the agent: the output rule below
 removes it from everything a server returns.
 
 A login is used only for the resource it was issued for, and renewed only at
-its own authorization server with its own client (or, for `sign_in.mode:
-issuer`, renewed automatically by issuing a fresh ES256 ID-JAG assertion
-against the company's active `issuer_id` rather than a refresh-token grant).
+its own authorization server with its own client.
 When the server's declared `url` differs from that resource, the login is
 unusable: it is removed, revoked at its own authorization server where it
-offers revocation (not applicable to `issuer:<issuer_id>` logins, which have no
-client registration or refresh token), and the call starts a sign-in.
+offers revocation, and the call starts a sign-in.
 
 Before a call, instrukt renews a login whose access token runs out within a
 minute; it also renews once when the server answers a call's access token with
@@ -559,11 +513,10 @@ send the login and fails saying that it was removed. Network requests run
 outside the database's writer section; the generation is compared in the
 transaction that records each outcome. Removing a login revokes its refresh
 token, or its access token when it has none, at its own authorization server
-where it offers revocation (skipped for `issuer:<issuer_id>` logins, which have
-no client registration or refresh token), and removes it from the state
+where it offers revocation, and removes it from the state
 database whether or not revocation succeeds. A call already carried out at the
 server is not undone. The next call of that person to that server starts a new
-sign-in (or, for `sign_in.mode: issuer`, exchanges a fresh assertion).
+sign-in.
 
 #### Direct messages
 
@@ -604,10 +557,7 @@ the local operator's.
 | `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
 | `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
 | `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider). Writes nothing. |
-| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster Redis reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
-| `instrukt mcp issuer init --company <name>` | Local operator only: initializes or rotates a company's built-in ES256 OIDC issuer key in the company home's `secrets.env` and publishes its public discovery/JWKS metadata to cluster Redis. |
-| `instrukt mcp issuer publish [--company <name>]` | Local operator only: idempotently republishes derived public discovery and JWKS metadata from `company_issuers` into cluster Redis without rotating keys (e.g. after a Redis restart or `ingress.url` change). |
-| `instrukt mcp issuer show [--company <name>]` | Shows the company's built-in OIDC issuer URL and JWKS URL (allowed for the local operator and for an authenticated company admin in a DM). |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
 | `instrukt mcp list-tools <name>` | Returns that server's tool catalog: each tool's name, description and input shape. |
 | `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
 | `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
@@ -777,7 +727,7 @@ Given an operator or admin is connecting a remote MCP server URL
 When they run `instrukt mcp discover <url>`
 Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata and EMA `jwt-bearer`
 When they run `instrukt mcp check-ingress`
-Then instrukt verifies local `ingress.url` and cluster Redis end-to-end through the real external sign-in return path without reading any other computer's configuration
+Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
 ```
 
 ### UC-MA14: Company administrator connects or updates an MCP service in a direct message
@@ -790,15 +740,7 @@ But when a non-administrator asks, or when an administrator asks in a shared cha
 Then instrukt refuses the command naming the direct-message administrator requirement
 ```
 
-### UC-MA15: Zero-click employee sign-in through the built-in per-company OIDC issuer
-
-```gherkin
-Given a company has enabled its built-in OIDC issuer and registered its public issuer URL at an EMA-capable MCP server
-And the server is declared with `speaker_login: sign-in` and `sign_in.mode: issuer`
-When a company member asks the company's agent to use that server
-Then instrukt signs a short-lived ID-JAG assertion for that member's verified email, exchanges it via `urn:ietf:params:oauth:grant-type:jwt-bearer` and completes the tool call with no interactive browser sign-in
-And the ingress serves only public discovery and JWKS metadata while the private signing key stays in the company home's `secrets.env`
-```
+### UC-MA15
 
 ## Known caveats
 
@@ -808,16 +750,16 @@ And the ingress serves only public discovery and JWKS metadata while the private
   recognised and is not removed.
 - Refusing a session in a company home until it is bound holds for a session
   that stays where the runner started it; it is not confinement.
-- A speaker's login is a stored value or a sign-in (interactive OAuth or
-  zero-click built-in per-company OIDC issuer `jwt-bearer`). A shared company
-  API key impersonating arbitrary users is not supported.
+- A speaker's login is a stored value or a sign-in (interactive OAuth). A
+  shared company API key impersonating arbitrary users is not supported.
 - A sign-in needs the person to open the link in a browser that reaches the
   authorization server. A server may ask the person to approve every sign-in.
 - A call that waits on a sign-in holds the agent's turn for up to 90 seconds.
-- A sign-in's return reaches the issuing computer only through cluster Redis:
-  a computer that cannot reach it completes no sign-in, and a return arriving
-  while it cannot be reached is lost; the person signs in again. A writer to
-  cluster Redis can disturb returns; cluster Redis is trusted for that.
+- A sign-in's return reaches the issuing computer only through the cluster
+  NATS endpoint: a computer that cannot reach it completes no sign-in, and a
+  return arriving while it cannot be reached is lost; the person signs in
+  again. A writer to the cluster endpoint can disturb returns; the cluster
+  endpoint is trusted for that.
 - Clients are registered beforehand or dynamically. A client identified by a
   metadata document of its own is not supported, nor is an authorization
   server without `S256`, a public client the authorization server registers

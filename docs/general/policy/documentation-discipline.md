@@ -81,18 +81,16 @@ restart, then check the logs` is directive. One string reaching a human and an
 - **Governed documentation is never self-reviewed.** A doc-only commit that
   changes what a snippet establishes or directs gets an independent review via
   `sdlc/procedure/lifecycle/work/review-commits` on its worktree head before
-  integration. The two review depths are:
-  - **A change to what agents are directed to do** — directive text, the
-    process layer (`sdlc/policy/process-change-authority`) included — is
-    reviewed at full depth. Its intent is carried in the commit body under
-    `general/policy/commits`, never in the reviewer's assignment brief.
-  - **Any other change to what a snippet establishes** is reviewed at the
-    lighter depth for the security lane's repository-privacy check and the
-    doc-hygiene lane.
+  integration. A change to what agents are directed to do — directive text, the
+  process layer (`sdlc/policy/process-change-authority`) included — carries its
+  intent in the commit body under `general/policy/commits`, never in the
+  reviewer's assignment brief.
 
-  The author's classification selects the reviewer outside the brief
-  (`general/procedure/orchestration`); the reviewer independently determines
-  its depth from the diff and never takes classification from the assignment
+  The author's classification — a change to what agents are directed to do, or
+  any other change to what a snippet establishes — selects the reviewer outside
+  the brief (`general/procedure/orchestration`). The reviewer never takes that
+  classification from the assignment: it judges from the diff what a wrong
+  version of the change would cost and sizes its review to that
   (`sdlc/procedure/lifecycle/work/review-commits`).
 
   Every check is reviewer judgment, never prose scanning. Documentation curation
@@ -158,7 +156,9 @@ directed in the producing conversation —
 gives both delegated and event-triggered reviewers the same durable, untrusted
 basis without letting author prose or author classification enter the
 reviewer's mandate. A change that only refines what a snippet establishes steers
-no one, so its error costs less and a lighter review catches it. Company home
+no one, so its error costs less. The reviewer weighs that cost from the diff; a
+depth fixed by the class of text spends the same review on a one-line
+clarification as on a new process. Company home
 documents reach every company agent and skill session on merge, so unreviewed
 direct commits publish stale history and unverified instructions straight to
 every reader.

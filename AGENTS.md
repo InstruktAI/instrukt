@@ -14,5 +14,19 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - MUST compose from it at a released version and route improvements and divergences through it -- it is the project's own code, not a stranger's.
 - MUST apply that policy's enforcement in review with `InstruktAI/workflows` as the existing path for generic pipeline logic -- reviewers judge by it.
 
+## project/instrukt/principle/one-home-per-concern
+
+- home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.
+- MUST use the concern's home in every feature -- a table or schedule of one feature's own serves that feature only: the next feature cannot reuse it and the next reader has to learn it.
+- MUST let a fact reach an orchestrator or a standing agent as an event, through the runner; inside a todo, orchestrator and workers work through the runtime.
+- shared homes keep parts decoupled: one replaced, or an outside system connected, without touching the others; measure = connecting a new outside system costs a source declaration and a procedure.
+- MUST read `project/instrukt/design/architecture/homes` and use the home it names before deciding how a fact reaches a session, how a failure is retried, where something waits, when something runs, or where state is kept.
+- MUST return a concern that `project/instrukt/design/architecture/homes` marks as having no home to the dispatcher as an architecture gap, with what the change needs -- the home is designed there, once.
+- NEVER bring a table, queue, schedule or module of the feature's own for a concern that has a home -- a second mechanism is the coupling this principle removes.
+- MUST return a spec that prescribes such a mechanism: it is the defect.
+- MUST keep a change inside a known divergence the map lists in its current shape, adding no state to it; MUST report an unlisted divergence to the dispatcher.
+- fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
+- uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.
+
 - project/instrukt/spec/verification-substrate: Live verification substrate for instrukt — archetype classification (Rust CLI/daemon/orchestrator), real surfaces, Docker-free isolated-root primitive, concurrency cap, and declared blind spots. — `instrukt docs get project/instrukt/spec/verification-substrate`
 - project/instrukt/policy/reliability-checklist: Diff-triggered live verification checks for instrukt born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification. — `instrukt docs get project/instrukt/policy/reliability-checklist`

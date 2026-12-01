@@ -9,8 +9,9 @@
 # leaves it, is validated as converted in memory, its pending conversion a
 # notice on stderr; one missing its schema version or at a newer one fails
 # (project/instrukt/spec/feature/configuration/owned-files). The throwaway
-# machine layer selects the runtime the project's modules need, and names an
-# event transport for its event responses (validation only reads the setting).
+# machine layer selects the runtime the project's modules need, and declares
+# the event transport, `nats`, for its event responses (validation only reads
+# that it is declared).
 set -eu
 instrukt="${INSTRUKT_CHECK_BIN:-}"
 if [ -z "$instrukt" ]; then
@@ -31,7 +32,7 @@ exec python3 scripts/with-runtime-homes.py sh -eu -c '
     "$binary" config init --global >/dev/null
     revision=$("$binary" config get --global --revision)
     "$binary" config patch --global --revision "$revision" --yaml "runner: {runtime: t3}
-redis: {cluster: {url: redis://127.0.0.1:6379}}"
+nats: {}"
     cd "$repository"
     "$binary" config validate
 ' check-config "$instrukt"

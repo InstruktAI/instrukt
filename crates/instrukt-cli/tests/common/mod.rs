@@ -42,8 +42,8 @@ mod polling;
 pub use polling::{wait_until, wait_until_with_interval};
 
 pub mod github;
-pub mod redis;
-pub mod redis_proxy;
+pub mod nats;
+pub mod nats_proxy;
 pub mod t3_readiness;
 
 /// `text` with every published commit a source line names
@@ -99,12 +99,14 @@ const DEVELOPER_EMAIL: &str = "developer@example.test";
 /// A temporary machine: a user home, a place for repositories, and the
 /// environment every subprocess of the test runs with.
 pub struct TestEnv {
-    root: TempDir,
     _snapshot_settings: insta::internals::SettingsBindDropGuard,
     home: PathBuf,
     vars: BTreeMap<String, String>,
-    redis: std::sync::Mutex<Option<redis::RedisServer>>,
+    nats: std::sync::Mutex<Option<nats::NatsServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
+    /// Last, so the readiness server above is stopped before the directory it
+    /// writes into is removed: fields drop in declaration order.
+    root: TempDir,
 }
 
 /// What a test inherits from the session that runs it: the live home its
@@ -189,38 +191,9 @@ impl TestEnv {
         let tools = base.join("system-tools");
         std::fs::create_dir_all(&tools).unwrap();
         for tool in [
-            "git",
-            "sh",
-            "bash",
-            "env",
-            "python3",
-            "cat",
-            "rm",
-            "mkdir",
-            "mktemp",
-            "dirname",
-            "ps",
-            "tr",
-            "touch",
-            "kill",
-            "chmod",
-            "cp",
-            "mv",
-            "ln",
-            "uname",
-            "head",
-            "wc",
-            "readlink",
-            "sed",
-            "tar",
-            "gzip",
-            "find",
-            "sort",
-            "grep",
-            "id",
-            "redis-server",
-            "awk",
-            "shasum",
+            "git", "sh", "bash", "env", "python3", "cat", "rm", "mkdir", "mktemp", "dirname", "ps",
+            "tr", "touch", "kill", "chmod", "cp", "mv", "ln", "uname", "head", "wc", "readlink",
+            "sed", "tar", "gzip", "find", "sort", "grep", "id", "awk", "shasum",
         ] {
             std::os::unix::fs::symlink(tool_executable(tool), tools.join(tool)).unwrap();
         }
@@ -304,7 +277,7 @@ impl TestEnv {
             _snapshot_settings: snapshot_settings,
             home,
             vars,
-            redis: std::sync::Mutex::new(None),
+            nats: std::sync::Mutex::new(None),
             readiness: std::sync::Mutex::new(None),
         }
     }
@@ -320,13 +293,40 @@ impl TestEnv {
         drop(self.readiness.lock().unwrap().take());
     }
 
-    /// Lazily start this temporary computer's Redis; it dies with the test.
-    pub fn redis_url(&self) -> String {
-        let mut server = self.redis.lock().unwrap();
+    /// The global layer's `nats` declaration of this environment's own NATS
+    /// server, started on first use, as the messaging endpoint of both scopes.
+    pub fn nats_declaration(&self) -> String {
+        let mut server = self.nats.lock().unwrap();
         server
-            .get_or_insert_with(|| redis::RedisServer::new(self))
-            .url
-            .clone()
+            .get_or_insert_with(nats::NatsServer::new)
+            .declaration(self, None)
+    }
+
+    /// The readers of the activation consumer on this environment's NATS
+    /// server: its local and cluster stream readers, when prepared.
+    pub fn nats_readers(&self) -> (Option<nats::Reader>, Option<nats::Reader>) {
+        let machine = std::fs::read_to_string(self.instrukt_home().join("state/machine-id"))
+            .unwrap_or_default();
+        let name = format!("procedure-activation-{}", machine.trim());
+        let server = self.nats.lock().unwrap();
+        let server = server
+            .as_ref()
+            .expect("this environment's NATS server is declared");
+        (
+            server.reader("INSTRUKT_LOCAL", &name),
+            server.reader("INSTRUKT_EVENTS", &name),
+        )
+    }
+
+    /// The messages the cluster event stream on this environment's NATS
+    /// server holds.
+    pub fn nats_cluster_events(&self) -> usize {
+        let server = self.nats.lock().unwrap();
+        server
+            .as_ref()
+            .expect("this environment's NATS server is declared")
+            .messages("INSTRUKT_EVENTS")
+            .len()
     }
 
     /// The temporary fixture directory; subprocess HOME stays inherited.
@@ -631,8 +631,38 @@ impl Default for TestEnv {
     }
 }
 
+impl TestEnv {
+    /// Waits, within a bound, for what this fixture started and left behind
+    /// running: a process holding the fixture's path, or a detached hook
+    /// worker, would write into the directory while it is removed.
+    fn settle_children(&self) {
+        let name = self.root.path().file_name().unwrap().to_string_lossy();
+        let hooks = self.instrukt_home().join("state/hook-runs");
+        let running = || {
+            let table = StdCommand::new(tool_executable("ps"))
+                .args(["-axo", "command"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&table.stdout).contains(&*name)
+                || StdCommand::new(tool_executable("grep"))
+                    .args(["-rqsE", "state: running"])
+                    .arg(&hooks)
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if running() {
+            eprintln!("{name}: still written to after 30 s; the fixture may be left behind");
+        }
+    }
+}
+
 impl Drop for TestEnv {
     fn drop(&mut self) {
+        self.settle_children();
         if std::thread::panicking() {
             return;
         }
@@ -1000,7 +1030,7 @@ pub fn tool_executable(program: &str) -> PathBuf {
     let ambient = std::env::var_os("PATH").unwrap();
     let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
     // Package-installed prerequisites may live outside the base system.
-    let directories = if matches!(program, "git" | "python3" | "redis-server" | "uv") {
+    let directories = if matches!(program, "git" | "python3" | "nats-server" | "uv") {
         std::env::split_paths(&ambient).collect::<Vec<_>>()
     } else {
         system.into_iter().map(PathBuf::from).collect::<Vec<_>>()
@@ -1010,58 +1040,4 @@ pub fn tool_executable(program: &str) -> PathBuf {
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| panic!("required test tool {program} is not installed"))
-}
-
-/// Brings back the empty `listing_copies` table Version 40 dropped, on a
-/// current state database a test rewinds below Version 15: the shipped
-/// Version 15, replayed on the next open, reads it.
-pub fn recreate_pre_v40_listing_copies(db: &instrukt_core::state_db::rusqlite::Connection) {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS listing_copies (
-            project         TEXT NOT NULL,
-            issue_number    INTEGER NOT NULL,
-            slug            TEXT NOT NULL,
-            kind            TEXT NOT NULL,
-            status          TEXT NOT NULL,
-            remote_revision INTEGER NOT NULL,
-            claim_machine   TEXT,
-            record          TEXT NOT NULL,
-            copied_at       TEXT NOT NULL,
-            PRIMARY KEY (project, issue_number)
-        );",
-    )
-    .unwrap();
-    for (table, column, ddl) in [
-        (
-            "connected_conversations",
-            "source_identity",
-            "ALTER TABLE connected_conversations ADD COLUMN source_identity TEXT;",
-        ),
-        (
-            "connected_conversations",
-            "position_json",
-            "ALTER TABLE connected_conversations ADD COLUMN position_json TEXT;",
-        ),
-        (
-            "connected_conversations",
-            "reply_mode",
-            "ALTER TABLE connected_conversations ADD COLUMN reply_mode TEXT NOT NULL DEFAULT 'turn_output';",
-        ),
-        (
-            "conversation_messages",
-            "turn_update",
-            "ALTER TABLE conversation_messages ADD COLUMN turn_update TEXT;",
-        ),
-    ] {
-        let present: bool = db
-            .query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),
-                [column],
-                |row| row.get(0),
-            )
-            .unwrap();
-        if !present {
-            db.execute_batch(ddl).unwrap();
-        }
-    }
 }

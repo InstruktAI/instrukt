@@ -131,8 +131,11 @@ The configuration skill discovers ACP instances the user already has in T3,
 shows the current order, asks where to place them, and writes the corresponding
 profiles and order changes. For a supported harness that is not ready, it guides
 login or key setup and waits for readiness. instrukt creates no provider
-instances and carries no ACP implementation. Model-provider keys remain with
-T3, outside instrukt's secrets file.
+instances and carries no ACP implementation. Agent runtimes' model-provider
+keys remain with T3, outside instrukt's secrets file; API keys for instrukt's
+direct capability-free model endpoints under global `llm.*` live in
+`~/.instrukt/secrets.env`
+(`project/instrukt/spec/feature/configuration/owned-files`).
 
 ## Use cases
 
@@ -181,9 +184,6 @@ Retired: readiness and quota are parts of the prose contract above.
   which both carry the resolved effort/options; instrukt builds no workaround
   for the host CLI. The upstream request is
   [pingdotgg/t3code#29863](https://github.com/pingdotgg/t3code/issues/29863).
-- Mandatory conversion of a version-one agents file preserves user choices and
-  refuses conflicting retired effort fields with the source intact until they
-  are reconciled.
 - Editor model suggestions are manually maintained and neither tested nor
   used to reject unknown names. Readiness reporting and actual provider
   acceptance remain separate from configuration shape validation.

@@ -81,13 +81,13 @@ holder accepts completion or replay of its own bound attempt through
 | `--drift-reviewed <artifact> cosmetic\|substantive <reason>` | Artifact, classification, reason, digest and current grounding. |
 | `--intent-checked [--conversation <runtime:id>]` | Current `input` digest, checking actor and supplied conversation when present. |
 | `--kickback --reason <text>` | Current input, invalidated plan and affected review evidence. |
-| `--build-started` | Original base commit and current plan digest. Requires configured PRD approval where applicable. |
+| `--build-started` | Original base commit and current plan digest. Requires human PRD approval where applicable. |
 | `--build-complete` | Current commit. A later build-completion stamp clears recorded finalize readiness. |
 | `--role-complete` | Completion, with role and attempt number when bound and Git coordinates when the bound attempt has a workspace. |
 | `--deferrals-processed` | Current deferrals digest. |
 | `--finalize-ready` | Exact integration candidate. Appends `workflow.finalized` in the same transaction. |
 | `--verification pass\|fail\|blocked\|tier_0_skip\|hotfix_deferred [--follow-up <slug>]` | Exact commit and current `verification-findings` digest. A pass requires an independent session. |
-| `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires configured task-plan approval. |
+| `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
 
 Approval and intent-check attribution are specified in

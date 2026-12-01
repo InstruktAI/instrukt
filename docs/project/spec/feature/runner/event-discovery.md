@@ -7,7 +7,7 @@ description: "List and inspect producer-generated event declarations, optionally
 
 Developers and their agents discover the types instrukt declares before writing
 consumers. Discovery describes producer facts, without requiring a receiver,
-Redis connection or running consumer.
+messaging connection or running consumer.
 
 ## Canonical fields
 

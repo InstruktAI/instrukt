@@ -64,7 +64,8 @@ pub(crate) struct ReflectionState {
     /// id means nothing on another board. A membership recorded without
     /// it is owed again.
     pub board: Option<String>,
-    /// The `Record status` the board item was last set to.
+    /// The values the board item was last set to: its `Record status`, and
+    /// whether `Needs you` was set. Compared for equality only.
     pub board_status: Option<String>,
     /// Why board reflection is still owed; retried on its own.
     pub board_failure: Option<String>,
@@ -2028,7 +2029,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             _ => record.hold = Some(hold),
         }
     }
-    record.number_unsequenced();
     let mut reflection = load_reflection(conn, path, &id)?;
     let refreshed: Option<String> = conn
         .query_row("SELECT refreshed_at FROM todos WHERE id=?1", [&id], |r| {

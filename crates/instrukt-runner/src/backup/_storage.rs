@@ -27,12 +27,14 @@ use instrukt_core::config::BackupConfig;
 use instrukt_core::fsx;
 use instrukt_core::machine::MachineId;
 use jiff::{SignedDuration, Timestamp};
+use percent_encoding::{AsciiSet, utf8_percent_encode};
 use tokio::io::AsyncReadExt as _;
 use zeroize::Zeroizing;
 
 use super::_archive::ARCHIVE_EXTENSION;
 use super::_state::redact_secrets;
 use super::BackupError;
+use crate::keyed::{ENCODED, encode};
 
 /// Age after which orphaned `_staging/` objects and incomplete multipart uploads
 /// for this machine are cleaned up during post-validation maintenance.
@@ -386,7 +388,7 @@ impl S3Storage {
         let bucket = self.bucket.clone();
         let copy_source = format!(
             "{}/{}",
-            percent_encode_segment(&self.bucket),
+            encode(&self.bucket),
             percent_encode_key(staging_key)
         );
         let live_key_owned = live_key.to_owned();
@@ -872,23 +874,11 @@ pub(super) fn parse_filename_timestamp(filename: &str) -> Option<Timestamp> {
     iso.parse().ok()
 }
 
-fn percent_encode_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+/// The bytes a key escapes: those of `ENCODED`, except the `/` between segments.
+const KEY_ENCODED: &AsciiSet = &ENCODED.remove(b'/');
 
 fn percent_encode_key(key: &str) -> String {
-    key.split('/')
-        .map(percent_encode_segment)
-        .collect::<Vec<_>>()
-        .join("/")
+    utf8_percent_encode(key, KEY_ENCODED).to_string()
 }
 
 #[cfg(test)]
@@ -899,6 +889,15 @@ mod tests {
 
     use super::*;
     use instrukt_core::config::{BackupTime, SecretValue};
+
+    #[test]
+    fn a_key_is_encoded_per_segment_with_its_slashes_kept() {
+        let ascii: String = (0u8..=127).map(char::from).collect();
+        for key in [ascii.as_str(), "", "a/b c/é✓/~-_./%", "/lead/", "x//y"] {
+            let per_segment = key.split('/').map(encode).collect::<Vec<_>>().join("/");
+            assert_eq!(percent_encode_key(key), per_segment, "{key:?}");
+        }
+    }
 
     struct MockUpload {
         key: String,
