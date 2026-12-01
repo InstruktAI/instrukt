@@ -1231,7 +1231,6 @@ fn timing(record: &TodoRecord) -> Option<TaskTiming> {
 mod tests {
     use std::convert::Infallible;
 
-    use instrukt_core::config::Approver;
     use instrukt_runner::interfaces::TodoKind;
 
     use super::{ShownStatus, waits_on_person};
@@ -1241,10 +1240,10 @@ mod tests {
     use crate::workflow::_testing::{digest, todo};
     use crate::workflow::waiting_for_human_approval;
 
-    fn waits(evidence: &TodoEvidence, approver: Approver) -> bool {
+    fn waits(evidence: &TodoEvidence) -> bool {
         let shown = ShownStatus::of(evidence.status, evidence.hold.is_some());
         let Ok(waits) = waits_on_person(shown, || {
-            Ok::<_, Infallible>(waiting_for_human_approval(evidence, approver, approver))
+            Ok::<_, Infallible>(waiting_for_human_approval(evidence))
         });
         waits
     }
@@ -1252,15 +1251,13 @@ mod tests {
     #[test]
     fn a_hold_waits_on_a_person_while_the_todo_shows_as_held() {
         let held = todo(TodoKind::Change).held().build();
-        assert!(waits(&held, Approver::Human));
-        assert!(waits(&held, Approver::Peer));
+        assert!(waits(&held));
 
         let delivered = todo(TodoKind::Change)
             .held()
             .status(TodoStatus::Delivered)
             .build();
-        assert!(!waits(&delivered, Approver::Human));
-        assert!(!waits(&delivered, Approver::Peer));
+        assert!(!waits(&delivered));
     }
 
     #[test]
@@ -1270,7 +1267,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unapproved_reviewed_prd_waits_on_a_person_only_under_a_human_approver() {
+    fn an_unapproved_reviewed_prd_waits_on_a_person() {
         let reviewed = todo(TodoKind::Feature)
             .artifact(artifact_names::PRD, "prd-v1")
             .artifact(artifact_names::PRD_REVIEW_FINDINGS, "ok")
@@ -1281,8 +1278,7 @@ mod tests {
                 report: digest("ok"),
             })
             .build();
-        assert!(waits(&reviewed, Approver::Human));
-        assert!(!waits(&reviewed, Approver::Peer));
-        assert!(!waits(&todo(TodoKind::Feature).build(), Approver::Human));
+        assert!(waits(&reviewed));
+        assert!(!waits(&todo(TodoKind::Feature).build()));
     }
 }

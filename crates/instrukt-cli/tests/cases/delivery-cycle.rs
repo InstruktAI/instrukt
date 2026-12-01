@@ -708,7 +708,7 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
     let builder_assignment = crew.worker(slug, "builder", Some("crew/procedure/build"));
     assert_eq!(builder_assignment["role"], "builder");
 
-    // Non-feature todo carrying a prd artifact is also gated by approvals.prd at handoff.
+    // Non-feature todo carrying a prd artifact is also gated by a human PRD approval at handoff.
     let crew2 = Crew::new();
     let change_slug = "change-with-prd";
     crew2
@@ -816,7 +816,7 @@ fn task_preparer_child_attempt_completes_without_worktree_and_task_firing_requir
         .assert()
         .success();
 
-    // Invariant 3: --task-firing-started is refused before approvals.task is satisfied.
+    // Invariant 3: --task-firing-started is refused before a human approved the task plan.
     let unapproved_firing = crew
         .project
         .env

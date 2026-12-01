@@ -64,9 +64,7 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{
-    ApprovalGate, Approver, BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef,
-};
+pub use _effective::{BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{

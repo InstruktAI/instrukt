@@ -34,6 +34,17 @@ On each computer, in this order:
    --now` and its unit file). Its data under `state/redis/` stays, and home
    backup still leaves it out.
 
+### Approvals are a human's
+
+Only a human approval satisfies the PRD gate and the task-plan gate, and
+`instrukt todo stamp --prd-approved|--task-approved` takes `--by human` only.
+The project settings `approvals.prd` and `approvals.task` are gone: a project
+layer that still declares `approvals` reports it as an unknown key, with
+what any unknown key brings, and it no longer changes who approves. Remove
+it. A peer approval recorded earlier stays in the record as history,
+satisfies neither gate and is not carried; such a todo waits for a human
+approval of its current PRD or task plan.
+
 ### Living workspaces and the plain-git clone cache
 
 After installing the release that supplies `instrukt workspace`, durable

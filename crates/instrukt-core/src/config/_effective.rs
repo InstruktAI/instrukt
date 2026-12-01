@@ -46,20 +46,6 @@ impl Tier {
     }
 }
 
-/// A gate whose approver the project configures (`approvals.<gate>`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalGate {
-    Prd,
-    Task,
-}
-
-/// Who approves a gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approver {
-    Human,
-    Peer,
-}
-
 /// A ref the runner watches (`events.watch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedRef {
@@ -594,22 +580,6 @@ impl Configuration {
         DomainName::parse(raw).map_err(|err| invalid("workflow.domain", &err.to_string()))
     }
 
-    /// `approvals.<gate>` (default human).
-    pub fn approver(&self, gate: ApprovalGate) -> Result<Approver, ConfigError> {
-        let key = match gate {
-            ApprovalGate::Prd => "prd",
-            ApprovalGate::Task => "task",
-        };
-        match self.str_at(&["approvals", key])? {
-            None | Some("human") => Ok(Approver::Human),
-            Some("peer") => Ok(Approver::Peer),
-            Some(_) => Err(invalid(
-                &format!("approvals.{key}"),
-                "is not `human` or `peer`",
-            )),
-        }
-    }
-
     /// `events.watch` (empty by default).
     pub fn events_watch(&self) -> Result<Vec<WatchedRef>, ConfigError> {
         let Some(list) = self.at(&["events", "watch"]) else {
@@ -899,7 +869,7 @@ mod tests {
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
         let project = "schema_version: 1\nproject: demo\nmodules: {todos: false}\n\
             runner: {autostart: {build: true}, runtime: a}\nruntimes: []\nticks: 'off'\n\
-            approvals: {task: peer}\nagents: {order: [other]}\n";
+            agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
         assert!(cfg.module_enabled(Module::Blueprint).unwrap());
@@ -914,7 +884,6 @@ mod tests {
             cfg.ticks_enabled().unwrap(),
             global.ticks_enabled().unwrap()
         );
-        assert_eq!(cfg.approver(ApprovalGate::Task).unwrap(), Approver::Peer);
     }
 
     #[test]

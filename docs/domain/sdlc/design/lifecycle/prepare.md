@@ -54,7 +54,7 @@ by the human, who is the sole authority on intent.
   (PRD, architecture, plan) is reviewed by a separate reviewer session
   (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`). `todo-orchestrator`
   reads the findings and verdict from the factual ledger before routing the next step.
-- The PRD is the human approval gate (`approvals.prd`), enforced in code before
+- The PRD is the human approval gate, enforced in code before
   implementation or finalization for features and any todo carrying a `prd`.
   Architecture and plan advance under reviewer judgment and prose orchestration.
 - The architecture step is optional and runs only when structural boundaries or
@@ -82,7 +82,7 @@ than a fixed state machine:
 
 | Primitive    | Procedure                                       | Role      | Authority gate                          |
 | ------------ | ----------------------------------------------- | --------- | --------------------------------------- |
-| Intake       | `sdlc/procedure/lifecycle/prepare/intake`       | `intaker` | `prd_approved` (`approvals.prd` gate)   |
+| Intake       | `sdlc/procedure/lifecycle/prepare/intake`       | `intaker` | `prd_approved` (human approval gate)    |
 | Architecture | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` | `architecture_review` verdict `approve` |
 | Plan         | `sdlc/procedure/lifecycle/prepare/plan-draft`   | `planner` | `plan_review` verdict `approve`         |
 

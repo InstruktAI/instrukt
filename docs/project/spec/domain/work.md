@@ -139,7 +139,7 @@ runner owns dispatch, and the configured runtime owns conversations.
   `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
   (`--verification`) and `--prd-approved` / `--task-approved`
-  with `--by human|peer [--session <runtime:id>]`; evidence read capabilities for workflow, and
+  with `--by human [--session <runtime:id>]`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
