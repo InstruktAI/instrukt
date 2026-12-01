@@ -20,6 +20,13 @@ line=$(grep -- "-$os-$arch\.tar\.gz\$" "$sums")
 asset=${line##* }
 version=${asset#nats-server-v}
 version=${version%%-*}
+if [ -x "$dir/nats-server" ] && "$dir/nats-server" --version | grep -q "v$version\$"; then
+    # The pinned release is already here, kept from an earlier run.
+    if [ -n "${GITHUB_PATH:-}" ]; then
+        (cd "$dir" && pwd) >> "$GITHUB_PATH"
+    fi
+    exit 0
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The release host fails a single request now and then; a download that
