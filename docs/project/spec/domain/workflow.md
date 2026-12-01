@@ -72,7 +72,9 @@ that wait, by the rule it owns for its `Needs you` marker
 (`project/instrukt/spec/feature/work/github-record`); workflow answers only
 whether an approval gate currently waits for a human, as it does for that
 marker, and relays work's decision and the claim's session from the evidence of
-the same derivation. The runner consumes both for execution observation
+the same derivation. From that evidence it also states whether a role attempt
+of the todo is live: a workspace or child attempt neither released nor
+declared not started. The runner consumes these for execution observation
 (`project/instrukt/spec/feature/runner/session-continuity`).
 
 Workflow also derives the standing of each todo worktree git lists for a
