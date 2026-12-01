@@ -149,9 +149,14 @@ pub enum AskError {
 }
 
 impl Fleet {
+    /// The cluster endpoint as it is, nothing made sure of.
+    pub(super) fn endpoint(&self) -> Result<NatsClient, NatsError> {
+        self.endpoints.endpoint(EventScope::Cluster)
+    }
+
     /// The cluster endpoint, the fleet's stream made sure of.
     pub(crate) fn cluster(&self) -> Result<NatsClient, NatsError> {
-        let cluster = self.endpoints.endpoint(EventScope::Cluster)?;
+        let cluster = self.endpoint()?;
         cluster.ensure_stream(stream::Config {
             name: STREAM.into(),
             subjects: vec!["instrukt.fleet.*.req.*".into()],
@@ -167,7 +172,7 @@ impl Fleet {
     /// provisioned, one probe each; with `inspect`, JetStream answering it.
     pub(crate) fn prepare(&self, inspect: bool) -> Result<(), NatsError> {
         if inspect {
-            return self.endpoints.endpoint(EventScope::Cluster)?.health();
+            return self.endpoint()?.health();
         }
         super::_members::provision(&self.cluster()?)
     }
