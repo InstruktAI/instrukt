@@ -46,7 +46,9 @@ env:
 # cargo-fmt or the Python hooks, is left out. Three kinds of job rest on the
 # deselection rule:
 # - `shellcheck`, `dependency audit`, `pinned Graphify contract` and
-#   `pinned T3 contract` carry required names. Each depends on `changes`,
+#   `pinned T3 contract` carry required names. Each depends on `changes`
+#   (and on `pinned tools`, which only orders the fetch of pinned tools and
+#   never decides whether a job runs),
 #   runs unless cancelled and gates its steps, never its job: a check whose steps are skipped still reports success
 #   under its own name.
 # - `fmt, clippy, test (ubuntu-latest)` is the aggregate. It always runs, also
@@ -79,9 +81,47 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
 
+  # Fetches each pinned tool the jobs below install at most once per run:
+  # the Rust toolchain, cargo-nextest, cargo-deny, the NATS server, uv,
+  # pre-commit and its hooks, through the same .github/actions/pinned-* steps
+  # those jobs run. It runs beside the classifier, and every job that installs
+  # a pinned tool waits for it (the shards through the archive job), so on a
+  # cold cache this job alone downloads each tool and saves it to the Actions
+  # cache, and the others restore it. On a warm cache it only restores. It
+  # carries no required name and never fails the run: each step continues on
+  # error, and a job that then misses the cache installs the tool itself and
+  # fails there, as it does without this job.
+  pinned-tools:
+    name: pinned tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Read pinned test tools
+        id: test-tools
+        run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/pinned-rust-toolchain
+        continue-on-error: true
+      - uses: ./.github/actions/pinned-cargo-tool
+        continue-on-error: true
+        with:
+          tool: cargo-nextest
+          version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - uses: ./.github/actions/pinned-cargo-tool
+        continue-on-error: true
+        with:
+          tool: cargo-deny
+          version: ${{ steps.test-tools.outputs.DENY_VERSION }}
+      - uses: ./.github/actions/pinned-nats-server
+        continue-on-error: true
+      - uses: ./.github/actions/pinned-pre-commit
+        continue-on-error: true
+        with:
+          uv-version: ${{ steps.test-tools.outputs.UV_VERSION }}
+          pre-commit-version: ${{ steps.test-tools.outputs.PRE_COMMIT_VERSION }}
+
   shell:
     name: shellcheck
-    needs: changes
+    needs: [changes, pinned-tools]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -110,7 +150,7 @@ jobs:
   # requires.
   ubuntu-build:
     name: build ubuntu
-    needs: changes
+    needs: [changes, pinned-tools]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.validate != 'false') }}
     runs-on: ubuntu-latest
     outputs:
@@ -168,7 +208,7 @@ jobs:
   # job does not start and no partition record exists.
   ubuntu-archive:
     name: archive ubuntu
-    needs: changes
+    needs: [changes, pinned-tools]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     runs-on: ubuntu-latest
     steps:
@@ -183,10 +223,6 @@ jobs:
         with:
           tool: cargo-nextest
           version: ${{ steps.test-tools.outputs.NEXTEST_VERSION }}
-      # Fetched here, once per run at most, so every shard that runs from this
-      # archive finds it in the Actions cache rather than fetching it itself.
-      - name: Fetch the pinned disposable-test NATS server for the shards
-        uses: ./.github/actions/pinned-nats-server
       - name: test archive
         run: cargo nextest archive --workspace --locked --archive-file nextest-archive.tar.zst
       - name: Upload the test archive
@@ -290,7 +326,7 @@ jobs:
 
   dependencies:
     name: dependency audit
-    needs: changes
+    needs: [changes, pinned-tools]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -315,7 +351,7 @@ jobs:
 
   graphify-contract:
     name: pinned Graphify contract
-    needs: changes
+    needs: [changes, pinned-tools]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -351,7 +387,7 @@ jobs:
 
   t3-contract:
     name: pinned T3 contract
-    needs: changes
+    needs: [changes, pinned-tools]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

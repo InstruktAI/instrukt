@@ -1,8 +1,10 @@
 # The pinned disposable-test NATS server, fetched once per pin: the release
-# scripts/install-nats-server.sh installed in an earlier run comes back from
-# the Actions cache, keyed on the pinned checksum file, the operating system
-# and the architecture, and the script downloads, verifies and installs only
-# when the cache does not hold it. Either way the script puts it on the path.
+# archive scripts/install-nats-server.sh downloaded in an earlier run comes
+# back from the Actions cache, keyed on the pinned checksum file, the
+# operating system and the architecture. The script checks the archive
+# against the pinned checksum whether it was restored or downloaded,
+# downloads only when the cache does not hold a matching one, and puts the
+# extracted binary on the path.
 name: Pinned NATS server
 description: Puts the pinned nats-server release on the path, fetching it at most once per pin.
 runs:

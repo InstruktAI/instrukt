@@ -1,10 +1,12 @@
 # A cargo tool at the version scripts/test-tools.env pins, fetched once per
-# pin: the copy an earlier run installed comes back from the Actions cache,
-# keyed on the tool, its version, the operating system and the architecture.
+# pin: the copy an earlier run installed comes back from the Actions cache.
 # Only when the cache does not hold it does taiki-e/install-action download
-# and checksum-verify the release; its copy is then kept for later runs.
-# taiki-e/install-action downloads on every call, so the cache sits in front
-# of it.
+# the release and check it against the checksum its manifest, at the commit
+# pinned below, records for that version and platform; its copy is then kept
+# for later runs. The key names that commit with the version, the operating
+# system and the architecture, so it names the checksum the copy was verified
+# against. taiki-e/install-action downloads on every call, so the cache sits
+# in front of it.
 name: Pinned cargo tool
 description: Puts a cargo tool at its pinned version on the path, fetching it at most once per pin.
 inputs:
@@ -22,7 +24,7 @@ runs:
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: ~/.cache/instrukt-ci/${{ inputs.tool }}
-        key: ${{ inputs.tool }}-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
+        key: ${{ inputs.tool }}-${{ inputs.version }}-install-action-cfdb7ed4ccc7c7dce37759eae89dc5674b469b39-${{ runner.os }}-${{ runner.arch }}
     - name: Install the pinned ${{ inputs.tool }}
       if: ${{ steps.cache.outputs.cache-hit != 'true' }}
       uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2

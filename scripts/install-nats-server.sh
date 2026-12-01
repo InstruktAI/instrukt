@@ -1,10 +1,11 @@
 #!/bin/sh
 # Install the nats-server release instrukt pins into DIR, checked against the
 # same pinned checksums `instrukt install` uses, and put DIR on the GitHub
-# Actions PATH when it runs there. Safe to run again: when DIR already holds
-# the binary of the pinned release, recorded by the checksum line it was
-# verified against, it downloads nothing (.github/actions/pinned-nats-server
-# restores DIR from the Actions cache).
+# Actions PATH when it runs there. DIR keeps the release archive, so the
+# script is safe to run again: when DIR already holds the pinned archive, as
+# .github/actions/pinned-nats-server restores it from the Actions cache, it
+# downloads nothing. The archive is checked against the pinned checksum every
+# time, whether downloaded or already there, before the binary is extracted.
 set -eu
 [ "$#" -eq 1 ] || { echo "usage: $0 DIR" >&2; exit 2; }
 dir=$1
@@ -27,24 +28,31 @@ sha256() {
 }
 line=$(grep -- "-$os-$arch\.tar\.gz\$" "$sums")
 asset=${line##* }
-stamp="$dir/nats-server.sha256"
-if [ -x "$dir/nats-server" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$line" ]; then
-    echo "$asset is already installed in $dir"
+# Checks the archive in directory $1 against the pinned checksum line.
+verified() {
+    (cd "$1" && printf '%s\n' "$line" | sha256 -c -)
+}
+mkdir -p "$dir"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [ -f "$dir/$asset" ] && verified "$dir"; then
+    echo "$asset is already in $dir"
 else
+    if [ -f "$dir/$asset" ]; then
+        echo "$asset in $dir does not match its pinned checksum; downloading it again" >&2
+        rm -f "$dir/$asset"
+    fi
     version=${asset#nats-server-v}
     version=${version%%-*}
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
     # The release host fails a single request now and then; a download that
     # still fails after these retries is a real failure.
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$work/$asset" \
         "https://github.com/nats-io/nats-server/releases/download/v$version/$asset"
-    (cd "$work" && printf '%s\n' "$line" | sha256 -c -)
-    tar -xzf "$work/$asset" -C "$work"
-    mkdir -p "$dir"
-    mv "$work/${asset%.tar.gz}/nats-server" "$dir/nats-server"
-    printf '%s\n' "$line" > "$stamp"
+    verified "$work"
+    mv "$work/$asset" "$dir/$asset"
 fi
+tar -xzf "$dir/$asset" -C "$work"
+mv "$work/${asset%.tar.gz}/nats-server" "$dir/nats-server"
 "$dir/nats-server" --version
 if [ -n "${GITHUB_PATH:-}" ]; then
     (cd "$dir" && pwd) >> "$GITHUB_PATH"
