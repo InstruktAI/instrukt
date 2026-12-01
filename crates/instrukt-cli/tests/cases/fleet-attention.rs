@@ -1,7 +1,8 @@
 //! `project/instrukt/spec/feature/runner/fleet-attention`: a project's
 //! stuck work wakes the standing procedure subscribed to fleet attention,
 //! through the real binary's ticks, its local event log and the fake T3
-//! host; healthy, person-waiting and released work wake no one.
+//! host; healthy, person-waiting, helper-waiting and released work wake no
+//! one.
 #![allow(clippy::unwrap_used, reason = "test: a failed step fails the test")]
 
 use crate::fixtures::documented;
@@ -125,6 +126,37 @@ fn take_up(project: &Tracked, fake: &FakeT3, todo: &str, from: &str) {
         .success();
 }
 
+/// The orchestrator session `from` dispatches `todo`'s planner into its
+/// worktree, as a native child the work record holds live.
+fn dispatch_planner(project: &Tracked, fake: &FakeT3, todo: &str, from: &str) {
+    let worktree = fake.worktree(from);
+    let caller = fake.native_id(from);
+    let out = project
+        .env
+        .instrukt(&worktree)
+        .env("T3CODE_THREAD_ID", &caller)
+        .args(["todo", "attempt", todo, "--role", "planner"])
+        .args(["--procedure", "acme/procedure/plan", "--args", todo])
+        .args(["--brief", "-"])
+        .write_stdin("Plan the parser.")
+        .assert()
+        .success();
+    let attempt: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    project.rt.open_session("planner-1");
+    project
+        .env
+        .instrukt(&worktree)
+        .env("T3CODE_THREAD_ID", &caller)
+        .args(["todo", "bind", todo, "--role", "planner"])
+        .args(["--attempt", &attempt["attempt"].to_string()])
+        .args(["--session", "t3:planner-1"])
+        .args(["--worktree", worktree.to_str().unwrap()])
+        .args(["--branch", attempt["branch"].as_str().unwrap()])
+        .args(["--base", attempt["base"].as_str().unwrap()])
+        .assert()
+        .success();
+}
+
 /// The session holding `todo`'s execution, as the runner watches it.
 fn holder(project: &Tracked, todo: &str) -> String {
     db(project)
@@ -159,15 +191,16 @@ fn deliveries(project: &Tracked) -> Vec<(String, String)> {
 fn a_developers_stuck_work_is_attended_to_without_their_watching() {
     let project = attended();
     let fake = FakeT3::create(&project.env);
-    // Three dispatched todos: `gate` reaches a person's approval, `handed`
-    // is released by its session to a developer's, and `tokens` keeps
-    // running, first parked on a worker it delegated.
-    for slug in ["gate", "handed", "tokens"] {
+    // Four dispatched todos: `gate` reaches a person's approval, `handed`
+    // is released by its session to a developer's, `helped` ends its turn
+    // while the planner it dispatched works, and `tokens` keeps running,
+    // first parked on a worker it delegated.
+    for slug in ["gate", "handed", "helped", "tokens"] {
         change(&project, slug);
     }
     project.tick();
     project.tick();
-    let (gate, handed, tokens) = ("s1", "s2", "s3");
+    let (gate, handed, helped, tokens) = ("s1", "s2", "s3", "s4");
 
     project.todo(["artifacts", "write", "gate", "prd", "Keep parser depth."]);
     project.todo([
@@ -186,6 +219,9 @@ fn a_developers_stuck_work_is_attended_to_without_their_watching() {
         "prd_review",
     ]);
     take_up(&project, &fake, "handed", handed);
+    dispatch_planner(&project, &fake, "helped", helped);
+    fake.set_status(helped, "completed");
+    let briefed = fake.message_count(helped);
     fake.set_pending(gate, 1);
     fake.set_pending(handed, 1);
     fake.park_on_delegate(tokens, "verifier · tokens");
@@ -203,6 +239,7 @@ fn a_developers_stuck_work_is_attended_to_without_their_watching() {
     let woken = (attention(&project), deliveries(&project));
     project.tick();
     let again = (attention(&project).len(), deliveries(&project).len());
+    let recovered = fake.message_count(helped) - briefed;
 
     assert_eq!(quiet, (Vec::new(), started));
     let (events, delivered) = woken;
@@ -226,4 +263,5 @@ fn a_developers_stuck_work_is_attended_to_without_their_watching() {
     assert_eq!(delivered[0].0, event.id);
     assert_eq!(fake.threads().len(), started + 1);
     assert_eq!(again, (1, 1));
+    assert_eq!(recovered, 0, "{}", fake.messages(helped));
 }

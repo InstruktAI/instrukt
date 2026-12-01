@@ -950,21 +950,16 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
     let active_attempts = evidence
         .bindings
         .iter()
-        .filter(|b| {
-            matches!(
-                b.attempt.assignment,
-                AssignmentKind::Workspace | AssignmentKind::Child
-            ) && b.attempt.released_at.is_none()
-        })
+        .filter(|b| open_role_attempt(b))
         .map(|b| {
             format!(
                 "{}:{}:{}",
                 b.role,
                 b.attempt.number,
-                if b.attempt.no_start_reason.is_some() {
-                    "nostart"
-                } else {
+                if live_role_attempt(b) {
                     "live"
+                } else {
+                    "nostart"
                 }
             )
         })
@@ -976,6 +971,20 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
         evidence.bindings.len(),
         u8::from(pushed)
     )
+}
+
+/// A role attempt open on the todo: an unreleased workspace or child
+/// attempt. A driver or task binding is not one.
+fn open_role_attempt(binding: &RoleBinding) -> bool {
+    matches!(
+        binding.attempt.assignment,
+        AssignmentKind::Workspace | AssignmentKind::Child
+    ) && binding.attempt.released_at.is_none()
+}
+
+/// An open role attempt that was not declared not started.
+pub(crate) fn live_role_attempt(binding: &RoleBinding) -> bool {
+    open_role_attempt(binding) && binding.attempt.no_start_reason.is_none()
 }
 
 /// Drift classification of one tracked artifact from current grounding and
