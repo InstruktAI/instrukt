@@ -784,61 +784,101 @@ mod tests {
         matches!(result, Err(WorkError::Refused(_)))
     }
 
-    #[test]
-    fn an_earlier_peer_approval_is_not_carried() {
-        let mut record = record();
-        let prd = ContentDigest::of("Nested lists keep their depth.");
+    /// One version of `name` holding `text`, pushed onto `record`.
+    fn artifact(record: &mut TodoRecord, name: &str, text: &str, sequence: u64) -> ContentDigest {
+        let digest = ContentDigest::of(text);
         record.artifacts.push(Artifact {
-            name: ArtifactName::new(artifact_names::PRD),
+            name: ArtifactName::new(name),
             address: None,
             versions: vec![Version {
-                digest: prd.clone(),
+                digest: digest.clone(),
                 writer: Actor::Person { name: "dev".into() },
                 created: Timestamp::from_second(6).unwrap(),
                 derived_from: Vec::new(),
-                sequence: 2,
+                sequence,
                 grounding: Grounding::default(),
                 remote: None,
                 content: None,
             }],
         });
+        digest
+    }
+
+    fn stamp(record: &mut TodoRecord, sequence: u64, fact: StampFact) {
         record.stamps.push(crate::evidence::StampRecord {
             source_comment: None,
-            fact: StampFact::Approval {
-                gate: ApprovalGate::Prd,
-                by: ApprovedBy::Peer,
-                target: prd,
-                carried_from: None,
-                reasoning: Some("it follows the input".into()),
-            },
+            fact,
             at: Timestamp::from_second(7).unwrap(),
-            actor: Actor::Person {
-                name: "peer".into(),
-            },
+            actor: Actor::Person { name: "dev".into() },
             model: None,
             eval_fingerprint: None,
             role: None,
             human_involved: None,
-            sequence: 3,
+            sequence,
             model_provenance: Default::default(),
         });
-        let request = StampRequest::CarriedApproval {
+    }
+
+    #[test]
+    fn a_human_approval_is_carried_and_an_earlier_peer_approval_is_not() {
+        // A revised PRD under a standing review approval: everything a carry
+        // needs, so the two carries below differ only in who approved.
+        let mut record = record();
+        let prd = artifact(&mut record, artifact_names::PRD, "The revised PRD.", 2);
+        let findings = artifact(
+            &mut record,
+            artifact_names::PRD_REVIEW_FINDINGS,
+            "No findings.",
+            3,
+        );
+        let earlier = ContentDigest::of("The PRD as first approved.");
+        let approval = |by| StampFact::Approval {
             gate: ApprovalGate::Prd,
-            from: 3,
+            by,
+            target: earlier.clone(),
+            carried_from: None,
+            reasoning: None,
         };
-        let inputs = StampInputs {
-            cwd: Path::new("."),
-            base_branch: "main",
-            session: None,
-            now: Timestamp::from_second(9).unwrap(),
-            follow_up: None,
-            completion: None,
-            workspace_head: None,
+        stamp(&mut record, 4, approval(ApprovedBy::Human));
+        stamp(&mut record, 5, approval(ApprovedBy::Peer));
+        stamp(
+            &mut record,
+            6,
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: prd.clone(),
+                report: findings,
+            },
+        );
+        let carry = |from| {
+            let request = StampRequest::CarriedApproval {
+                gate: ApprovalGate::Prd,
+                from,
+            };
+            let inputs = StampInputs {
+                cwd: Path::new("."),
+                base_branch: "main",
+                session: None,
+                now: Timestamp::from_second(9).unwrap(),
+                follow_up: None,
+                completion: None,
+                workspace_head: None,
+            };
+            resolve(&request, &record, &inputs).map(|resolved| resolved.fact)
         };
-        let Err(WorkError::Refused(why)) = resolve(&request, &record, &inputs) else {
-            panic!("carrying an earlier peer approval was not refused");
-        };
-        assert!(why.contains("earlier peer approval"), "{why}");
+
+        assert_eq!(
+            carry(4).ok(),
+            Some(StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: prd,
+                carried_from: Some(earlier.clone()),
+                reasoning: None,
+            })
+        );
+        assert!(refused(carry(5)));
     }
 
     #[test]
