@@ -29,6 +29,7 @@ changes this map in the same delivery.
 | Concern | Home | Specified in |
 |---|---|---|
 | Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
+| Showing instrukt's own state on an outside system | The owning context's reflection, decided from its own record: it writes where the record differs from what it last wrote there, or where a source's read shows that someone else changed it. It reads nothing back to check a write that was confirmed. | `project/instrukt/spec/feature/work/github-record` |
 | Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
 | Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
 | Saying which procedure reacts to which event | The procedure's frontmatter. | `project/instrukt/spec/feature/runner/procedure-subscription-routing` |
@@ -62,6 +63,19 @@ A change that needs one of these returns it to its dispatcher as an architecture
   the runtime already carries inside a todo.
 - A home is used through its published contract. A feature does not write
   another home's tables.
+- instrukt does not read an outside system to check what it wrote there
+  itself. What it last wrote is in its own record; it reads back only to
+  settle a write whose outcome was not confirmed. It writes again when
+  the record differs from what it last wrote, or when a source's own
+  read shows that someone else changed it.
+- The round's cadence and its sources' conditional reads are how
+  instrukt learns what others changed. Where a webhook names a thing a
+  source reads, it may bring that read forward; it never replaces the
+  read, and no source is rebuilt onto webhooks.
+- No round checks an outside system for damage to what instrukt set up
+  there. Damage is met by the write that runs into it, and a check for
+  it belongs on a slow schedule in the home for running something at a
+  time.
 
 ## Primary flows
 
