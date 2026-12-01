@@ -132,7 +132,7 @@ This repository publishes our own doctrine: `general` (working principles for ag
 
 When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
-T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when connected to a shared Redis.
+T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when they share a NATS server.
 
 Turn on `blueprint` and instrukt maintains a structural graph of your codebase as `main` advances:
 
