@@ -361,8 +361,10 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
         &["--verdict", "approve", "--phase", "build_review"],
     );
     crew.tier_0_skip("handoff");
-    stamp(&finalizer, &["--finalize-ready"]);
+    // The stamp announces its fact at once; with the server down that
+    // publication fails, and the tick's too.
     server.stop();
+    stamp(&finalizer, &["--finalize-ready"]);
     project.env.run(crew.root(), ["tick"]).success();
     let db = instrukt_core::state_db::rusqlite::Connection::open(
         project.env.instrukt_home().join("state/instrukt.db"),
