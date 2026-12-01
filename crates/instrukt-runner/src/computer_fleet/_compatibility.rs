@@ -27,6 +27,8 @@ pub(crate) const MAX_ENTRY_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_ADVERTISED: usize = 128;
 /// The most capabilities a request may require or a refusal name missing.
 pub(crate) const MAX_REQUIRED: usize = 64;
+/// The longest diagnostic summary a refusal may carry.
+pub(crate) const MAX_DIAGNOSTIC: usize = 200;
 
 /// The key a structured request's envelope travels under.
 pub(crate) const ENVELOPE: &str = "instrukt_fleet_envelope";
@@ -51,6 +53,11 @@ fn bounded(value: &str, max: usize, allowed: impl Fn(u8) -> bool) -> bool {
 /// Printable ASCII, space included.
 fn printable(byte: u8) -> bool {
     (b' '..=b'~').contains(&byte)
+}
+
+/// Whether `value` is a diagnostic summary a refusal may carry.
+pub(crate) fn is_diagnostic(value: &str) -> bool {
+    bounded(value, MAX_DIAGNOSTIC, printable)
 }
 
 macro_rules! token {

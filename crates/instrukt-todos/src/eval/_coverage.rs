@@ -16,7 +16,8 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::{self, MachineError, MachineId};
 use instrukt_core::publication::{PublicationError, PublicationStateError};
 use instrukt_runner::computer_fleet::{
-    self, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome, Unopened,
+    self, CompatibilityRefusal, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome,
+    OutdatedSide, Unopened,
 };
 use jiff::Timestamp;
 
@@ -53,14 +54,38 @@ const FLEET_UNREACHABLE: &str = "the fleet could not be reached";
 const UNREADABLE: &str = "answering in a form it cannot read";
 
 /// The reason a covered computer has no usable answer, as this report words
-/// what the fleet query observed.
-fn reason(outcome: &Outcome) -> &'static str {
+/// what the fleet query observed; a refusal is worded from its own fields.
+fn reason(outcome: &Outcome) -> String {
     match outcome {
-        Outcome::Answered(_) => UNREADABLE,
-        Outcome::Unreachable => FLEET_UNREACHABLE,
-        Outcome::NotDelivered => "the request could not be delivered",
-        Outcome::StoreFailed => "the store failed while its answer was awaited",
-        Outcome::NoAnswer => "answering after the wait ends",
+        Outcome::Answered(_) => UNREADABLE.to_owned(),
+        Outcome::Unreachable => FLEET_UNREACHABLE.to_owned(),
+        Outcome::NotDelivered => "the request could not be delivered".to_owned(),
+        Outcome::StoreFailed => "the store failed while its answer was awaited".to_owned(),
+        Outcome::NoAnswer => "answering after the wait ends".to_owned(),
+        Outcome::Incompatible(refusal) => {
+            let why = match refusal {
+                CompatibilityRefusal::Protocol {
+                    outdated: OutdatedSide::Local,
+                    local,
+                    peer,
+                } => format!("this computer is outdated, on fleet protocol {local} to its {peer}"),
+                CompatibilityRefusal::Protocol { local, peer, .. } => {
+                    format!("it is outdated, on fleet protocol {peer} to this computer's {local}")
+                }
+                CompatibilityRefusal::MissingCapability { missing } => format!(
+                    "it is outdated, lacking the required capabilities {}",
+                    missing
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                CompatibilityRefusal::UnreadablePeerMetadata => {
+                    "its compatibility metadata cannot be read".to_owned()
+                }
+            };
+            format!("the query was refused as wire-incompatible: {why}")
+        }
     }
 }
 
@@ -197,7 +222,7 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
                 }
                 Err(error) => {
                     tracing::warn!(event = "eval_answer_unreadable", %computer, %error);
-                    UNREADABLE
+                    UNREADABLE.to_owned()
                 }
             },
             other => reason(other),
