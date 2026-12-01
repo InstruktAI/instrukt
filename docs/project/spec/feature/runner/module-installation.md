@@ -269,8 +269,11 @@ While a module needs messaging — history, events, or a company home's MCP
 server declared with sign-in — installation demands one local NATS server on
 this computer and writes the global layer's `nats` entry for it itself
 (`project/instrukt/spec/feature/configuration/layered-configuration`); no one
-declares it by hand. An unfiltered `install` or `install --check`, or one
-filtered to a module with that demand, converges or checks it. Until
+declares it by hand. Once the entry is written, the minute wake-up or the
+runner service keeps the server as well: their runner keeps this computer in
+the computer fleet, whose cluster endpoint is this server unless
+`nats.cluster.url` names another. An unfiltered `install` or `install --check`,
+or one filtered to a module with that demand, converges or checks it. Until
 installation has written the entry, a command that needs the messaging
 endpoints names `instrukt install` as the fix. Event transport uses it, on both
 messaging endpoints (`project/instrukt/spec/feature/runner/event-transport`):
@@ -334,7 +337,7 @@ no server.
   that is an unmet finding with its door, stop the server holding that port or
   remove `nats.local.url` to have installation choose another, then
   `instrukt install`.
-- **Withdrawal.** Without that demand, read completely, the next unfiltered
+- **Withdrawal.** Without any of that demand, read completely, the next unfiltered
   `install` withdraws the owned unit; the `nats` entry, the store, the
   executable, the configuration and the seed stay.
 
