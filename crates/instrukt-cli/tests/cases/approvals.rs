@@ -8,10 +8,7 @@
 )]
 
 use crate::fixtures::work as support;
-use crate::fixtures::workflow;
-use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use support::{Project, REPOSITORY, redact};
-use workflow::Crew;
 
 // spec: project/instrukt/spec/feature/work/approvals UC-AP3
 #[test]
@@ -139,71 +136,6 @@ fn a_review_whose_findings_changed_since_no_longer_supports_a_carry() {
     );
 }
 
-/// The `crew` project with `approvals.prd` set to `approver`.
-fn prd_approved_by(crew: &Crew, approver: &str) {
-    crew.project.repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: true\ngithub:\n  repository: {REPOSITORY}\nworkflow:\n  domain: crew\napprovals:\n  prd: {approver}\n"
-        ),
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/approvals UC-AP4
-#[test]
-fn a_peer_approves_where_the_project_allows_it_with_its_session_and_reason() {
-    let mut crew = Crew::new();
-    let slug = "nested-lists";
-    prd_approved_by(&crew, "peer");
-    crew.project.create(
-        slug,
-        "feature",
-        "Keep the depth of nested lists when parsing Markdown.",
-    );
-    crew.next("prepare", slug);
-    crew.write(slug, "prd", "Lists keep their depth.");
-    crew.write(slug, "prd-review-findings", "No findings.");
-    crew.stamp(slug, &["--verdict", "approve", "--phase", "prd_review"]);
-    let approve = ["stamp", slug, "--prd-approved", "--by", "peer"];
-
-    // In the peer's session but stating no reason; then with no session.
-    crew.project.env.set_env("T3CODE_THREAD_ID", "peer-2");
-    let unreasoned = crew.project.todo(approve).failure();
-    crew.project.env.remove_env("T3CODE_THREAD_ID");
-    let sessionless = crew
-        .project
-        .todo(
-            approve
-                .iter()
-                .copied()
-                .chain(["--reason", "it follows the input"]),
-        )
-        .failure();
-
-    crew.project.env.set_env("T3CODE_THREAD_ID", "peer-2");
-    let approved = crew.todo(
-        approve
-            .iter()
-            .copied()
-            .chain(["--reason", "it follows the input"]),
-    );
-    crew.project.env.set_env("T3CODE_THREAD_ID", "lead-1");
-    let allowed = crew.next("prepare", slug);
-    // The project reserves the gate for the developer.
-    prd_approved_by(&crew, "human");
-    let reserved = crew.next("prepare", slug);
-    let shown = crew.todo(["show", slug]);
-
-    insta::assert_snapshot!(
-        "peer-approval",
-        redact(&format!(
-            "{}---\n{}---\n{approved}---\npeer allowed:\n{allowed}---\nhuman required:\n{reserved}---\n{shown}",
-            String::from_utf8_lossy(&unreasoned.get_output().stderr),
-            String::from_utf8_lossy(&sessionless.get_output().stderr),
-        ))
-    );
-}
-
 /// Writes the prd version `text` of `nested-lists` and records its
 /// independent review's approval.
 fn reviewed_prd(project: &Project, text: &str) {
@@ -243,7 +175,7 @@ fn an_approval_on_github_applies_to_the_evidence_it_names_attributed_to_the_appr
     project.repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 1\nproject: demo\nmodules:\n  todos: true\ngithub:\n  repository: {REPOSITORY}\n  approvers: [maintainer]\n"
+            "schema_version: 6\nproject: demo\nmodules:\n  todos: true\ngithub:\n  repository: {REPOSITORY}\n  approvers: [maintainer]\n"
         ),
     );
     project.create(

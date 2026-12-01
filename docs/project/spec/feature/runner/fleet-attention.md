@@ -169,6 +169,7 @@ Then no attention event is produced
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/event-activation](event-activation.md)
 - [project/instrukt/spec/feature/runner/procedure-standing-agent](procedure-standing-agent.md)
 - [project/instrukt/spec/feature/runner/anomaly-notification](anomaly-notification.md)

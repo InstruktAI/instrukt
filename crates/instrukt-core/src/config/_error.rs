@@ -58,8 +58,8 @@ pub enum FindingKind {
     ReferenceCycle,
     /// `modules.todos` is on for a project whose code is not on GitHub.
     TodosNeedGitHub,
-    /// `modules.events` is on while the event transport has no
-    /// `redis.cluster.url`.
+    /// `modules.events` is on while the machine declares no `nats`, the
+    /// event transport.
     EventsNeedTransport,
     /// A company home's local-only material that its repository tracks or
     /// does not ignore.
@@ -147,27 +147,23 @@ pub enum ConfigError {
         door: String,
     },
     #[error(
-        "{path} is a legacy company settings document; migrate it to company.yaml with `instrukt install`"
+        "{path} has schema_version {found}, older than the {baseline} this instrukt can bring forward"
     )]
-    LegacyCompanyDocument { path: PathBuf },
-    #[error(
-        "{path} is an unedited copy of earlier shipped defaults; migrate it with `instrukt install`"
-    )]
-    PendingAgentsMigration { path: PathBuf },
+    UnsupportedSchema {
+        path: PathBuf,
+        found: u64,
+        baseline: u64,
+    },
     #[error("{path}: schema_version is missing or not a positive integer")]
     UnknownSchema { path: PathBuf },
     #[error("{path} does not exist; create it with `{door}`")]
     NoLayer { path: PathBuf, door: String },
     #[error(
-        "{company} and {legacy} both hold a company's settings; keep the one that holds them and remove the other, then run instrukt again"
-    )]
-    BothCompanyDocuments { company: PathBuf, legacy: PathBuf },
-    #[error(
         "{path} is a symbolic link, and a company home's ignore lines are never read or written through one; replace it in the company's repository with the file itself, then run the command again"
     )]
     LinkedIgnoreFile { path: PathBuf },
     #[error(
-        "{path} is a symbolic link, and a company home's settings document is never read or converted through one; replace it with the regular file itself, then run the command again"
+        "{path} is a symbolic link, and a company home's settings document is never read through one; replace it with the regular file itself, then run the command again"
     )]
     LinkedCompanyDocument { path: PathBuf },
     #[error("cannot create the company home {path}: {source}")]
@@ -248,6 +244,16 @@ impl ConfigError {
                 path,
                 format!(
                     "its schema_version {found} is newer than this instrukt supports ({current})"
+                ),
+            )),
+            Self::UnsupportedSchema {
+                path,
+                found,
+                baseline,
+            } => Some((
+                path,
+                format!(
+                    "its schema_version {found} is older than this instrukt can bring forward ({baseline})"
                 ),
             )),
             Self::UnknownSchema { path } => Some((

@@ -36,7 +36,10 @@ approved intent enlarges the horizon and is invalid
 not reallocate ownership); a genuine intent gap is reported as an investigation
 lead, never encoded as a blocking demand.
 
-Lanes run in parallel, each in its own native subagent, under `sdlc/procedure/lifecycle/review`. Each lane produces findings with severity levels.
+Who answers a lane — the reviewer itself or an investigator it assigns —
+follows `sdlc/procedure/lifecycle/review`. Each lane retains its own
+applicability, proof obligations and reported findings or clean-pass evidence
+whoever answers it.
 
 A project-scope testing ruling (for example a test moratorium) supersedes the
 tests lane and every per-criterion named-test demand in Scope verification for
@@ -48,7 +51,7 @@ unchanged; in every project without such a ruling this catalog applies in full.
 
 | Lane                    | Reference                                                                                         | Task                                                                                                                                                                             |
 | ----------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| scope                   | § Scope verification                                                                              | Verify delivery matches PRD intent — no gold-plating, no gaps                                                                                                                    |
+| scope                   | § Scope verification                                                                              | Verify delivery matches PRD intent — no gold-plating, no gaps, within the size budget                                                                                            |
 | code                    | § Code quality review; `sdlc/policy/code-quality-practices`, `sdlc/principle/design-fundamentals` | Find bugs and pattern violations                                                                                                                                                 |
 | ownership               | § Domain ownership review; `sdlc/policy/domain-ownership`                                         | Verify every domain rule is implemented by its single owning context and crossed only through a published contract                                                               |
 | paradigm                | § Paradigm-fit assessment                                                                         | Check data flow, component reuse, pattern consistency, forward-migration of owned data                                                                                           |
@@ -62,7 +65,7 @@ unchanged; in every project without such a ruling this catalog applies in full.
 | logging                 | § Logging review                                                                                  | Enforce logging policy; reject ad-hoc debug probes                                                                                                                               |
 | docs                    | § Documentation and config surface check (when CLI, config, or API changed)                       | Verify help text, config surface, README, and affected doc snippets reflect changes                                                                                              |
 | doc-hygiene             | § Doc-snippet hygiene (when a `docs/**` snippet or any directive-text surface changed)            | Verify changed snippet bodies state present-tense contract — no narration; verify changed directive text was the author's to write and states the reality wanted from its reader |
-| simplify                | § Simplification review (after other lanes pass)                                                  | Simplify without behavior changes                                                                                                                                                |
+| simplify                | § Simplification review (after other lanes pass)                                                  | Simplify and remove without behavior changes                                                                                                                                     |
 
 ### A verdict and its lane scores are written together
 
@@ -156,6 +159,12 @@ Findings:
 - For a change/bug, a behavioral delta the intent does not call for — including one introduced alongside a necessary change, or one resolving a forced decision by new behavior where established behavior or human escalation was the path → **Critical**.
 - Directive text authored where the intent called only for its removal or correction → **Critical**. Replacing an instruction the intent condemned with a different instruction of the author's own devising is a behavioral delta wearing the shape of the requested edit; the one-line diff and the honest commit subject are what let it pass. `general/policy/documentation-discipline` owns which text is directive.
 - Gold-plating (scope creep beyond the authorized intent) → Important.
+- Volume beyond the plan's size budget — net production lines, durable state,
+  storage or dependencies — that no criterion requires → **Important**. The
+  finding names the part to remove. A mechanism or store that neither the
+  reviewed plan nor the intent names, introduced by the build or by a dispatch
+  brief, is reviewed as this finding, whatever its quality. A split or
+  deepening of planned code is decomposition, not volume.
 
 A reviewer cannot approve while any Scope verification entry is missing its
 reviewed change or satisfaction analysis. In a project that opts into tests, the
@@ -173,7 +182,7 @@ For each changed file, evaluate:
 1. **Bug detection** — Logic errors, null/undefined handling, race conditions, off-by-one errors, resource leaks. Focus on code paths that can produce wrong results or crash. A race or interleaving is a finding only when it is reachable under `sdlc/concept/defect-evidence` — a recorded occurrence, a real producer whose output reaches it, or a dangerous path; an unproven interleaving is at most a nonblocking lead.
 2. **Contract fidelity** — Do call sites honour the contract of the functions they call? Are preconditions met? Are return values handled correctly?
 3. **Pattern violations** — Does the code follow the established patterns in adjacent code? Import conventions, error handling style, naming, module structure.
-4. **Duplication** — Is logic copy-pasted where it should be extracted? Is an existing utility ignored?
+4. **Duplication** — Is logic copy-pasted where it should be extracted? Is an existing utility, or a dependency already in the lockfile, ignored?
 5. **Unnecessary complexity** — Premature abstraction, over-engineering, dead code, unreachable branches, abstractions with a single consumer, and a named constant for a string with a single use (`sdlc/policy/code-quality-practices`).
 6. **Language-policy ownership** — For every changed code file, load the applicable language policy and apply its rules for string ownership, closed vocabularies, typing, and tooling. Findings cite that language owner. A generic review rule never substitutes its own language construct or command.
 7. **Shared-resource cost** — Where the change makes a path wait on a lock, transaction or other resource that unrelated work also holds, name those other holders and what they do while holding it, whether the wait is bounded, and whether the outcome reaches each caller within that caller's deadline. Judge it from the change, the resource's other holders in the code, and the callers the path serves. The wait is a finding only when it is reachable under `sdlc/concept/defect-evidence`.
@@ -247,6 +256,10 @@ Check whether the implementation follows existing codebase paradigms:
    it, even one whose every part reuses an existing module
    (`sdlc/policy/substrate-anchoring`)? An undeclared parallel is **Critical**. A declared
    divergence whose reason does not hold is **Important**.
+   Being prescribed by a reviewed spec, plan or design does not declare a
+   divergence: a parallel is declared only where its reason for leaving the
+   existing path is stated, and that reason is judged here. The existing path
+   includes the homes the project's architecture design names.
    The existing path can lie outside the repository: a shared repository the
    project consumes — shared workflows, presets, packages — is part of the
    system it already has, and a local mechanism reproducing one is a parallel
@@ -254,7 +267,9 @@ Check whether the implementation follows existing codebase paradigms:
 
    The existing path can also be an established solution outside the system
    (`sdlc/policy/substrate-anchoring`, `general/principle/grounding`): an
-   external protocol, API client, auth/OAuth flow, or retry/backoff mechanism
+   external protocol, API client, auth/OAuth flow, retry/backoff mechanism, or
+   general-purpose machinery an established library already provides (parsing,
+   encoding, scheduling, schema generation, migrations, storage formats)
    adopts a maintained off-the-shelf SDK or library unless a grounded ADR
    (`general/policy/adr-discipline`) proves a concrete gap that adopting or
    bridging it cannot satisfy; an externally defined data or markup grammar or
@@ -583,6 +598,20 @@ pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because
 delivery touches it.
 
+**Skill-body boundary check.** When the diff changes a body selected for skill
+publication, its selection, or its export/reference-handling contract, apply
+the self-contained reference boundary in
+`general/policy/referencing-doc-snippets`. Inspect the complete declared authored
+body, its selected documents and their transitive prerequisites, as well as the
+intended skill content. Confirm that documentation references remain within the
+body's own skill and judge whether its instructions provide the specialised knowledge
+needed to execute the work. An outside reference or prerequisite, or a
+rendering that conceals a missing instruction, is
+**Important**. Report the affected body and closure evidence. For a body
+excluded from skill publication, record this additional check as `N/A` and
+retain the ordinary local reference checks. Structural checks cover declared
+references; prose completeness is reviewer judgment in this lane.
+
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
 outcome or necessary invariant at its actual owner, together with affected
@@ -834,7 +863,7 @@ A routing or documentation finding must satisfy the validity and closure rules i
 
 **Authority:** `sdlc/principle/design-fundamentals` on simplicity and naming clarity.
 
-Run after all other lanes pass. Simplify changed code for clarity, consistency, and maintainability without changing behaviour.
+Run after all other lanes pass. Simplify changed code for clarity, consistency, and maintainability without changing behaviour, and remove the code the change supersedes or makes redundant.
 
 Focus on:
 
@@ -843,13 +872,14 @@ Focus on:
 3. **Naming** — Improve variable and function names that don't communicate intent.
 4. **Over-abstraction** — Remove abstractions with a single consumer. Three similar lines are better than a premature abstraction.
 5. **Clarity over brevity** — Avoid nested ternaries; prefer explicit if/else or switch. Explicit code beats compact code.
+6. **Removal** — Code the change supersedes or makes redundant: a path its new path replaces, a read fallback whose migration it completes, a dependency it leaves unused, a hand-built equivalent of a dependency it adopts or that is already in the lockfile.
 
 Constraints:
 
 - Never change what the code does — only how it does it.
 - Do not combine too many concerns into single functions.
 - Do not remove helpful abstractions that improve organisation.
-- Scope to recently changed code unless explicitly instructed otherwise.
+- Scope to changed code and to the code the change supersedes or makes redundant.
 
 Simplification findings are **Important** severity. The simplify lane only flags concrete violations of KISS, design-fundamentals (over-abstraction, dead code), or naming-clarity policy — those are real maintainability concerns and they affect the verdict. If an observation cannot be tied to one of those policies, drop it; it is not a finding.
 
@@ -917,6 +947,19 @@ exception for when delivery is already correct and only the trailing record is
 wrong about it, not a general softening of root-cause rigor.
 
 ## Rationale
+
+A lane is a question a review answers; an investigator is one way of answering
+it. Separate investigators protect focused attention where a change is larger
+than one reviewer can hold whole. On a change the reviewer holds whole they add
+no attention a single careful read lacks, and each repeats the same source
+reading. Sizing a review by what the change is and what a wrong version would
+cost keeps its cost with its risk; sizing it by how many lanes the change
+touches turns every small change into a full dispatch. Related questions can share
+an investigation without repeating its source discovery: error handling and
+logging overlap in failure propagation and diagnostic evidence, while logging
+also covers ordinary operations. Grouping gives up a separate investigator for
+each constituent lane; bounded shared reasoning and distinct lane evidence
+preserve inspectable coverage without claiming the same independent attention.
 
 The lanes were embedded in the build-review procedure and re-described in the
 plan reviewer, so two reviewers shared one copy and a third forked it — the lane

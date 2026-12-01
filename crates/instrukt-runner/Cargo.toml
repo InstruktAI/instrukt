@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 age.workspace = true
-aws-credential-types.workspace = true
 aws-sdk-s3.workspace = true
 aws-smithy-http-client.workspace = true
 rpassword.workspace = true
@@ -19,6 +18,8 @@ tempfile.workspace = true
 zeroize.workspace = true
 zstd.workspace = true
 anyhow.workspace = true
+async-nats.workspace = true
+futures-util.workspace = true
 service-binding = "=3.0.0"
 notify.workspace = true
 base64.workspace = true
@@ -29,18 +30,18 @@ octocrab.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
 tokio.workspace = true
-tungstenite.workspace = true
 url.workspace = true
+percent-encoding.workspace = true
 hmac.workspace = true
 hex.workspace = true
 form_urlencoded.workspace = true
 tiny_http.workspace = true
 instrukt-core.workspace = true
 instrukt-blueprint.workspace = true
+instrukt-runtime.workspace = true
 jiff.workspace = true
 jsonwebtoken.workspace = true
-pem.workspace = true
-redis.workspace = true
+nkeys.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -54,7 +55,6 @@ darwin-libproc.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-proptest.workspace = true
 
 [lints]
 workspace = true

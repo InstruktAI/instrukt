@@ -41,15 +41,11 @@ The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
 identify the origin home; domain selects its declared source and event domain.
 Projects and company homes have endpoints. A person home is vocabulary only and
 has no endpoint. No other path segment or query parameter is accepted;
-secrets never occur in URLs. The other non-source paths under the prefix belong to MCP access
+secrets never occur in URLs. The other non-source path under the prefix belongs to MCP access
 (`project/instrukt/spec/feature/runner/mcp-access`): the MCP sign-in return
 (`GET /hooks/inbound/sign-in/<return id>`), which verifies no signature and
 publishes no event (and by OAuth's design carries an authorization code and a
-state in its query that the receiver never logs), and the built-in per-company
-OIDC issuer endpoints
-(`GET /hooks/inbound/issuers/<issuer-id>/.well-known/openid-configuration` and
-`GET /hooks/inbound/issuers/<issuer-id>/jwks.json`), which serve public issuer
-discovery and JWKS documents read-only from cluster Redis. An undeclared
+state in its query that the receiver never logs). An undeclared
 domain, an unregistered project or
 a company without a home has no endpoint, even with valid signing material. An
 empty map creates none.
@@ -337,7 +333,7 @@ But a missing subject value is refused without relay
 - A person home declares no source and has no endpoint.
 - WhatsApp handshakes and multi-message delivery (UC-IF3, UC-IF4, UC-IF12) are outside this port and their IDs are not repurposed.
 - Ingress needs the declaring home's declaration and secret values locally; the reacting computer needs the home its procedures run in. Producer registration, TLS and edge abuse protection are operator prerequisites.
-- Retransmission is protected only within the three-day ingress claim window; consumers own business idempotency.
+- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency.
 
 ## See Also
 

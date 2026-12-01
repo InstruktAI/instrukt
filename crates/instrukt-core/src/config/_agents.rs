@@ -12,6 +12,16 @@ use std::collections::BTreeMap;
 pub const SHIPPED_AGENTS: &str = include_str!("shipped/agents.yaml");
 pub(super) const VERSION: u64 = 4;
 
+/// Neutral agent/tier preference serialized inside persisted runtime-start
+/// requests and manual standing reservations (`agent` + optional `tier`).
+/// Omits `deny_unknown_fields` to remain wire-compatible with persisted rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPreference {
+    pub agent: ProfileName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<Tier>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSelection {
     pub profile: ProfileName,
@@ -92,14 +102,12 @@ pub const RETIRED_COORDINATOR_ROLE: &str = "coordinator";
 /// The role that drives a todo through preparation and work.
 pub const TODO_ORCHESTRATOR_ROLE: &str = "todo-orchestrator";
 
-/// The split orchestrator roles [`TODO_ORCHESTRATOR_ROLE`] replaced, in the
-/// order agents migration prefers their settings when neither file entry is
-/// unified yet: work's first.
+/// The split orchestrator roles [`TODO_ORCHESTRATOR_ROLE`] stands for.
 pub const RETIRED_ORCHESTRATOR_ROLES: [&str; 2] = ["work-orchestrator", "prepare-orchestrator"];
 
 /// The role whose `agents.yaml` entry governs work recorded under `role`: a
-/// retired split orchestrator's is [`TODO_ORCHESTRATOR_ROLE`]'s, because
-/// agents migration removes the split entries; any other role is its own.
+/// retired split orchestrator's is [`TODO_ORCHESTRATOR_ROLE`]'s; any other
+/// role is its own.
 pub fn current_role(role: &str) -> &str {
     if RETIRED_ORCHESTRATOR_ROLES.contains(&role) {
         TODO_ORCHESTRATOR_ROLE
@@ -219,9 +227,9 @@ impl Agents {
     }
 
     /// `text` parsed, checked for schema version and coordinator-role conflict,
-    /// with retired grants stripped and merged over the shipped defaults.
+    /// and merged over the shipped defaults.
     pub(super) fn effective_document(text: &str) -> Result<Value, ConfigError> {
-        let mut value: Value = serde_yaml_ng::from_str(text).map_err(|e| invalid(e.to_string()))?;
+        let value: Value = serde_yaml_ng::from_str(text).map_err(|e| invalid(e.to_string()))?;
         match value.get("schema_version") {
             None => {
                 return Err(ConfigError::UnknownSchema {
@@ -236,6 +244,15 @@ impl Agents {
                         path: "agents.yaml".into(),
                         found,
                         current: VERSION,
+                    });
+                }
+                if let Some(found) = found.as_u64()
+                    && found < VERSION
+                {
+                    return Err(ConfigError::UnsupportedSchema {
+                        path: "agents.yaml".into(),
+                        found,
+                        baseline: VERSION,
                     });
                 }
             }
@@ -255,7 +272,6 @@ impl Agents {
                 current: SDLC_COORDINATOR_ROLE,
             });
         }
-        super::_agents_migrate::retire_session_recover(&mut value);
         effective(value)
     }
 
@@ -327,61 +343,46 @@ impl Agents {
 
     /// The effective selection: the admitted one when served, else the file
     /// merged over the shipped defaults, or the shipped defaults when there
-    /// is no file. An inspection home converts older files in memory without
-    /// writing; an ordinary home refuses any unmigrated `agents.yaml` or
-    /// global `instrukt.yaml` directing to `instrukt install`.
+    /// is no file. A writing home first brings the file to its current state
+    /// ([`Self::converge_file`]); an inspection home writes and removes
+    /// nothing.
     pub fn load(home: &Home) -> Result<Self, ConfigError> {
         if let Some(admitted) = super::_admitted::served(home) {
             return Ok(admitted.agents().clone());
         }
         if home.is_inspection() {
             let existing = read_existing(&home.agents_file())?;
-            let global = super::_layer::read(&home.global_config())?.map(|doc| doc.value);
-            return Self::from_documents(existing, global.as_ref());
+            return Self::from_documents(existing);
         }
-        super::_layer::require_global_current(home)?;
-        super::_agents_file::require_agents_current(home)?;
+        super::_layer::migrate_if_needed(home, &super::Layer::Global)?;
+        Self::converge_file(home)?;
         let existing = read_existing(&home.agents_file())?;
-        Self::from_documents(existing, None)
+        Self::from_documents(existing)
+    }
+
+    /// Read `agents.yaml` merged over the shipped defaults without consulting
+    /// `instrukt.yaml` (used when an active company session continues under the
+    /// runner's admitted generation while `instrukt.yaml` is temporarily broken).
+    pub fn load_agents_only(home: &Home) -> Result<Self, ConfigError> {
+        let existing = read_existing(&home.agents_file())?;
+        Self::from_documents(existing)
     }
 
     /// The selection document text from `agents.yaml`'s bytes (`None` when
-    /// there is no file) and the global layer as read (`None` when there is
-    /// none), without reading or writing anything: an older `agents.yaml`
-    /// converted in memory, an older global layer's selection carried over
-    /// through `_migrate::carry_into`, and the shipped defaults when neither
-    /// states any.
-    pub(super) fn selection_text(
-        agents: Option<Vec<u8>>,
-        global: Option<&Value>,
-    ) -> Result<String, ConfigError> {
-        let existing = match agents {
-            Some(bytes) => Some(
-                super::_agents_migrate::current(&bytes)?.map_or(bytes, |converted| converted.bytes),
-            ),
-            None => None,
-        };
-        let bytes = match super::_migrate::carried_selection(global)? {
-            Some(carried) => Some(super::_migrate::carry_into(existing, &carried)?),
-            None => existing,
-        };
-        match bytes {
+    /// there is no file), without reading or writing anything: the shipped
+    /// defaults when there is no file.
+    pub(super) fn selection_text(agents: Option<Vec<u8>>) -> Result<String, ConfigError> {
+        match agents {
             Some(bytes) => String::from_utf8(bytes).map_err(|_| invalid("expected UTF-8")),
             None => Ok(SHIPPED_AGENTS.to_owned()),
         }
     }
 
     /// The effective selection from `agents.yaml`'s bytes (`None` when there
-    /// is no file) and the global layer as read (`None` when there is none),
-    /// without reading or writing anything: an older `agents.yaml` converted
-    /// in memory, the selection of an older global layer carried over, each
-    /// merged over the shipped defaults, and the shipped defaults alone when
-    /// neither states any.
-    pub(crate) fn from_documents(
-        agents: Option<Vec<u8>>,
-        global: Option<&Value>,
-    ) -> Result<Self, ConfigError> {
-        Self::parse(&Self::selection_text(agents, global)?)
+    /// is no file), without reading or writing anything: the file merged over
+    /// the shipped defaults, or the shipped defaults alone when there is none.
+    pub(crate) fn from_documents(agents: Option<Vec<u8>>) -> Result<Self, ConfigError> {
+        Self::parse(&Self::selection_text(agents)?)
     }
 
     pub fn undeclared_roles<'a>(&'a self, installed: &[&str]) -> Vec<&'a str> {
@@ -703,6 +704,15 @@ mod tests {
                 retired: super::RETIRED_COORDINATOR_ROLE,
                 current: super::SDLC_COORDINATOR_ROLE,
             })
+        ));
+    }
+
+    #[test]
+    fn a_file_below_the_current_version_is_refused_naming_its_version() {
+        let below = format!("schema_version: {}\nroles: {{}}\n", super::VERSION - 1);
+        assert!(matches!(
+            Agents::parse(&below),
+            Err(ConfigError::UnsupportedSchema { found, .. }) if found == super::VERSION - 1
         ));
     }
 

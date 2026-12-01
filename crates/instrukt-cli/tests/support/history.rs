@@ -25,10 +25,7 @@ impl T3Store {
         computer(env, "aaaaaaaaaaaaaaaa");
         std::fs::write(
             env.instrukt_home().join("instrukt.yaml"),
-            format!(
-                "schema_version: {}\nrunner: {{runtime: t3}}\n",
-                instrukt_core::config::GLOBAL_SCHEMA_VERSION
-            ),
+            "schema_version: 9\nrunner: {runtime: t3}\n",
         )
         .unwrap();
         Self::create(env)
@@ -808,15 +805,9 @@ pub fn computer(env: &TestEnv, id: &str) {
     std::fs::write(env.instrukt_home().join("state/machine-id"), id).unwrap();
 }
 
-pub fn configure_cluster(env: &TestEnv, url: &str) {
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{events: false, todos: false}}\nrunner: {{runtime: t3}}\nredis:\n  cluster:\n    url: {url}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
+pub fn configure_cluster(env: &TestEnv, cluster: &crate::common::nats::NatsServer) {
+    let declared = cluster.declaration(env, None);
+    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 9\nmodules: {{events: false, todos: false}}\nrunner: {{runtime: t3}}\n{declared}")).unwrap();
 }
 pub struct Runner(Child);
 impl Drop for Runner {
@@ -843,25 +834,20 @@ pub fn runner(env: &TestEnv) -> Runner {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    // The query worker publishes readiness only after opening its request queue.
-    let config: Value = serde_yaml_ng::from_str(
-        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
-    )
-    .unwrap();
-    let mut conn = redis::Client::open(config["redis"]["cluster"]["url"].as_str().unwrap())
-        .unwrap()
-        .get_connection()
-        .unwrap();
+    // The query worker is ready once its request queue exists on the cluster
+    // endpoint: requests sent from then on wait there for it.
+    let cluster = cluster_client(env);
     crate::common::wait_until("history responder startup", Duration::from_secs(15), || {
-        if redis::cmd("EXISTS")
-            .arg(format!(
-                "instrukt:history:ready:{}",
-                std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
-                    .unwrap()
-                    .trim()
-            ))
-            .query::<bool>(&mut conn)
+        let queue = format!(
+            "fleet-history-{}",
+            std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
+                .unwrap()
+                .trim()
+        );
+        if cluster
+            .consumer_info("INSTRUKT_FLEET", &queue)
             .unwrap()
+            .is_some()
         {
             return true;
         }
@@ -874,26 +860,23 @@ pub fn runner(env: &TestEnv) -> Runner {
     Runner(child)
 }
 
-/// Joins the computer of `env` to the cluster Redis at `url`, keeping its
-/// global layer, with the machine id `id`.
-pub fn join_cluster(env: &TestEnv, url: &str, id: &str) {
+/// Joins the computer of `env` to the cluster NATS server `cluster`, keeping
+/// its global layer, with the machine id `id`.
+pub fn join_cluster(env: &TestEnv, cluster: &crate::common::nats::NatsServer, id: &str) {
     computer(env, id);
     let path = env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&path).unwrap();
-    global.push_str(&format!("redis:\n  cluster:\n    url: {url}\n"));
+    global.push_str(&cluster.declaration(env, None));
     std::fs::write(path, global).unwrap();
 }
 
-/// A connection to the cluster Redis `env`'s global layer points at.
-pub fn cluster_connection(env: &TestEnv) -> redis::Connection {
+/// A client of the NATS server `env`'s global layer names as its endpoint.
+pub fn cluster_client(env: &TestEnv) -> instrukt_runner::transport::NatsClient {
     let config: Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
-    redis::Client::open(config["redis"]["cluster"]["url"].as_str().unwrap())
-        .unwrap()
-        .get_connection()
-        .unwrap()
+    crate::common::nats::client(config["nats"]["local"]["url"].as_str().unwrap())
 }
 
 /// `instrukt run` on `env`'s computer, once its evaluation responder has
@@ -909,17 +892,16 @@ pub fn evaluation_runner(env: &TestEnv) -> Runner {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let mut conn = cluster_connection(env);
+    let cluster = cluster_client(env);
     let id = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     crate::common::wait_until(
         "evaluation responder startup",
         Duration::from_secs(30),
         || {
-            if redis::cmd("HEXISTS")
-                .arg("instrukt:fleet:members")
-                .arg(id.trim())
-                .query::<bool>(&mut conn)
-                .unwrap()
+            // The membership bucket exists once the first entry is kept.
+            if cluster
+                .entries("instrukt_fleet_members")
+                .is_ok_and(|entries| entries.iter().any(|(key, _)| key == id.trim()))
             {
                 return true;
             }

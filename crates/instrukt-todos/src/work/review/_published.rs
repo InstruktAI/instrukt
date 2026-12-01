@@ -7,7 +7,7 @@
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{Access, Migration, Store, StoreDb, StoreLock};
+use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreLock};
 use jiff::Timestamp;
 
 use super::_publication::Published;
@@ -55,14 +55,18 @@ CREATE TABLE derived (
 );
 "#;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1)];
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: V1,
+    migrations: &[],
+};
 
-pub(super) fn store(home: &Home) -> Store {
+fn store(home: &Home) -> Store {
     Store {
         name: "the review publication store",
         file: home.review_publication_db_file(),
         lock: StoreLock::Exclusive(home.review_publication_lock_file(), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 
@@ -71,11 +75,22 @@ pub(super) fn open(home: &Home) -> Result<StoreDb, ReviewError> {
     Ok(StoreDb::open(&store(home))?)
 }
 
-/// Opens the store for reading without its lock, as `home` reads; `None`
-/// when it holds nothing yet. An older store is refused, directing to
-/// `instrukt install`.
+/// Opens the store for reading without its lock; `None` when it holds
+/// nothing yet.
 pub(super) fn reader(home: &Home) -> Result<Option<Connection>, ReviewError> {
-    Ok(store(home).read(Access::of(home))?)
+    let store = store(home);
+    let snapshot = home.is_state_read_only();
+    match store.read(snapshot)? {
+        Some(Read::Current(conn)) => Ok(Some(conn)),
+        Some(Read::Behind) if !snapshot => {
+            drop(open(home)?);
+            match store.read(false)? {
+                Some(Read::Current(conn)) => Ok(Some(conn)),
+                _ => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Where a verdict is delivered.

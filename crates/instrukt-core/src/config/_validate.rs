@@ -12,7 +12,7 @@ use super::_features::{Feature, availability};
 use super::_interpolate::{Interpolator, Mode, join, key_text};
 use super::_layer::{Layer, read_usable};
 use super::_module::Module;
-use super::_runtime::Runtime;
+use super::_runtime::{RuntimeDeclaration, resolve_runtime};
 use super::_schema::{self, DEFAULT_GITHUB_API_URL, KeyFinding, LayerKind};
 use crate::home::Home;
 
@@ -443,7 +443,7 @@ pub(super) fn missing_role_procedure(
         _ => "connectors".into(),
     };
     Finding {
-        document: Layer::Company(company.clone()).located(home),
+        document: Layer::Company(company.clone()).path(home),
         key,
         kind: FindingKind::InvalidValue,
         message: format!(
@@ -502,8 +502,8 @@ pub fn connector_procedure_finding(
 /// the inspection notice, and the next commit brings it current
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    let inspection = home.for_inspection();
-    let view = super::_layer::inspect_layer(&inspection, layer)?;
+    super::_layer::migrate_if_needed(home, layer)?;
+    let view = super::_layer::inspect_layer(home, layer)?;
     let path = view.path;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
@@ -511,17 +511,13 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
             door: layer.init_door(),
         });
     };
-    let mut findings = findings_for(&inspection, layer, &path, &value)?;
+    let mut findings = findings_for(home, layer, &path, &value)?;
     if let Layer::Company(name) = layer {
-        findings.extend(super::_company_document::local_material(
-            &inspection,
-            name,
-            &path,
-        )?);
+        findings.extend(super::_company_document::local_material(home, name)?);
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
-            let agents = super::Agents::load(&inspection).ok();
+            let agents = super::Agents::load(&home.for_inspection()).ok();
             let mut reported_default = false;
             for (key, entry) in entries {
                 let Some(connector_name) = key.as_str() else {
@@ -532,7 +528,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
                     .and_then(Value::as_str)
                     .unwrap_or(super::COMPANY_AGENT_ROLE);
                 if let Some(finding) = connector_role_procedure_finding(
-                    &inspection,
+                    home,
                     name,
                     connector_name,
                     role,
@@ -550,7 +546,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
         }
     }
     if layer.kind() == LayerKind::Global
-        && let Err(error) = super::Agents::load(&inspection)
+        && let Err(error) = super::Agents::load(home)
     {
         findings.push(Finding {
             document: home.agents_file(),
@@ -712,18 +708,15 @@ pub(super) fn thread_retention_unavailable(effective: &Value) -> Option<KeyFindi
     ))
 }
 
-/// The runtime the effective document `effective` chooses: the compiled
-/// one when `runner.runtime` is unset; `None` when it names no compiled
-/// runtime, which is its own finding.
-fn chosen_runtime(effective: &Value) -> Option<Runtime> {
-    match effective
+/// The runtime the effective document `effective` chooses: the sole compiled
+/// one when `runner.runtime` is unset; `None` when resolution fails, which
+/// is its own finding.
+fn chosen_runtime(effective: &Value) -> Option<&'static RuntimeDeclaration> {
+    let configured = effective
         .get("runner")
         .and_then(|r| r.get("runtime"))
-        .and_then(Value::as_str)
-    {
-        Some(name) => Runtime::named(name),
-        None => Some(Runtime::COMPILED),
-    }
+        .and_then(Value::as_str);
+    resolve_runtime(configured).ok()
 }
 
 /// A module switch this layer turns on whose features the chosen runtime
@@ -820,17 +813,11 @@ pub(crate) fn events_on(effective: &Value) -> bool {
 }
 
 /// Event responses need the event transport they are carried on: a finding
-/// at `modules.events` while it is on and `redis.cluster.url` is not set.
-/// Whether `effective` switches event responses on without naming the
+/// at `modules.events` while it is on and the machine declares no `nats`.
+/// Whether `effective` switches event responses on without declaring the
 /// event transport they are carried on.
 pub(crate) fn needs_transport(effective: &Value) -> bool {
-    let url = effective
-        .get("redis")
-        .and_then(|r| r.get("cluster"))
-        .and_then(|c| c.get("url"))
-        .and_then(Value::as_str)
-        .filter(|url| !url.trim().is_empty());
-    events_on(effective) && url.is_none()
+    events_on(effective) && effective.get(super::NATS_KEY).is_none()
 }
 
 fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
@@ -838,7 +825,7 @@ fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
         out.push(KeyFinding::new(
             "modules.events",
             FindingKind::EventsNeedTransport,
-            "event responses need the event transport, and `redis.cluster.url` is not set; set it in the global layer first (`instrukt config patch --global`)",
+            "event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`",
         ));
     }
 }
@@ -848,12 +835,16 @@ fn runner_runtime(value: &Value, _effective: &Value, out: &mut Vec<KeyFinding>) 
         .get("runner")
         .and_then(|r| r.get("runtime"))
         .and_then(Value::as_str)
-        && Runtime::named(name).is_none()
+        && let Err(error) = resolve_runtime(Some(name))
     {
+        let message = match error {
+            ConfigError::InvalidValue { message, .. } => message,
+            other => other.to_string(),
+        };
         out.push(KeyFinding::new(
             "runner.runtime",
             FindingKind::UnknownRuntime,
-            format!("unknown compiled runtime adapter `{name}`; available: t3"),
+            message,
         ));
     }
 }
@@ -906,12 +897,7 @@ fn workflow_capabilities(home: &Home, effective: &Value, out: &mut Vec<KeyFindin
     {
         return;
     }
-    let Some(runtime) = effective
-        .get("runner")
-        .and_then(|r| r.get("runtime"))
-        .and_then(Value::as_str)
-        .and_then(Runtime::named)
-    else {
+    let Some(runtime) = chosen_runtime(effective) else {
         return;
     };
     let domain = effective
@@ -995,9 +981,10 @@ mod tests {
     }
     #[test]
     fn t3_supports_todos_and_queued_event_delivery() {
+        crate::config::_runtime::install_fixture();
         let doc = current_document(
             LayerKind::Global,
-            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nredis: {cluster: {url: 'redis://127.0.0.1:6379'}}",
+            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nnats: {}",
         );
         let found = judge(&doc, LayerKind::Global, None, None);
         assert!(found.is_empty());
@@ -1005,6 +992,7 @@ mod tests {
     #[test]
     fn a_declared_connector_needs_a_chosen_runtime_that_carries_conversations() {
         crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
         let company = current_document(
             LayerKind::Company,
             "company: acme\nconnectors: {slack: {app_token: '${A}', bot_token: '${B}'}}",
@@ -1038,6 +1026,7 @@ mod tests {
     #[test]
     fn named_connectors_default_kind_and_validate_settings() {
         crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
         let global = current_document(LayerKind::Global, "runner: {runtime: t3}");
 
         // Multiple named Slack connectors with explicit kind and policy settings.
@@ -1053,7 +1042,6 @@ connectors:
     role: company-agent
     admit: admins_only
     session_scope: company
-    reply_mode: explicit
     app_token: '${APP_B}'
     bot_token: '${BOT_B}'
 "#,
@@ -1071,16 +1059,14 @@ connectors:
             first.session_scope,
             super::super::SessionScope::Conversation
         );
-        assert_eq!(first.reply_mode, super::super::ReplyMode::TurnOutput);
 
         let second = parsed.iter().find(|c| c.key == "second").unwrap();
         assert_eq!(second.kind, "slack");
         assert_eq!(second.role.as_str(), "company-agent");
         assert_eq!(second.admit, super::super::ConnectorAdmit::AdminsOnly);
         assert_eq!(second.session_scope, super::super::SessionScope::Company);
-        assert_eq!(second.reply_mode, super::super::ReplyMode::Explicit);
 
-        // Unknown kind, invalid admit/session_scope/reply_mode are all reported at their paths.
+        // Unknown kind, invalid admit/session_scope, and retired reply_mode are reported at their paths.
         let invalid = current_document(
             LayerKind::Company,
             r#"company: acme
@@ -1091,7 +1077,7 @@ connectors:
     kind: slack
     admit: everyone
     session_scope: global
-    reply_mode: silent
+    reply_mode: explicit
     app_token: '${APP}'
     bot_token: '${BOT}'
 "#,
@@ -1122,7 +1108,7 @@ connectors:
         assert!(
             keys.contains(&(
                 "connectors.bad-opts.reply_mode".into(),
-                FindingKind::InvalidValue
+                FindingKind::UnknownKey
             )),
             "{keys:?}"
         );
@@ -1131,6 +1117,7 @@ connectors:
     #[test]
     fn named_connector_secrets_and_roles_validate_against_home() {
         crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
         std::fs::create_dir_all(home.root()).unwrap();
@@ -1143,7 +1130,7 @@ connectors:
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
         std::fs::write(
-            company_dir.join(super::super::CONFIG_FILE_NAME),
+            company_dir.join(super::super::COMPANY_DOCUMENT),
             format!(
                 r#"schema_version: {COMPANY_SCHEMA_VERSION}
 company: acme

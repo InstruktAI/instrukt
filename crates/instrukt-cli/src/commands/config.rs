@@ -48,8 +48,7 @@ enum ConfigCommand {
     /// at --revision.
     Patch(PatchArgs),
     /// Create the layer with the current schema version and defaults, or
-    /// migrate an older project layer. Older machine layers require instrukt
-    /// install. With --company, also append each
+    /// migrate an existing older one. With --company, also append each
     /// ignore line the home's .gitignore lacks — /company.yaml,
     /// /secrets.env, /projects/ and /.instrukt/ — keeping every other line,
     /// in a new home or an existing one.
@@ -184,7 +183,7 @@ fn check_company_agent_scope(
 
     // Establish active turn's speaker and require is_admin && is_direct.
     let runtime = global.runner_runtime()?;
-    let adapter = instrukt_runner::runtime::adapter(runtime);
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
     let speaker = instrukt_company::conversations::speaker(&ctx.home, &session, adapter.as_ref())
         .map_err(|error| anyhow::anyhow!("config access refused: {error}; {DOOR}"))?
         .ok_or_else(|| {
@@ -359,7 +358,7 @@ fn patch(
     let layer = layer(args.global, args.company.as_ref(), ctx)?;
     let patch = parse_patch(&patch_text(&args)?)?;
     if let Some(own_company) = company_scope {
-        const DOOR: &str = "ask in a direct message as a workspace administrator for non-secret `mcp` settings (`sign_in.client_ref`, dynamic registration, or `sign_in.mode: issuer`), or have the local operator run the command outside any session";
+        const DOOR: &str = "ask in a direct message as a workspace administrator for non-secret `mcp` settings (`sign_in.client_ref` or dynamic registration), or have the local operator run the command outside any session";
         reject_yaml_tags(&patch, "patch", own_company)?;
         let Some(map) = patch.as_mapping() else {
             anyhow::bail!("patch must be a YAML mapping");
@@ -383,8 +382,8 @@ fn patch(
         }
         // Prevent a company-agent patch from introducing or rebinding any `${NAME}` secret
         // reference or secret-bearing field (`login`, `credential`, `sign_in.client`, `sign_in.identity`).
-        // The document is read where it stands, a legacy one unconverted,
-        // exactly as the patch below reads it; a document that cannot be
+        // The document is read exactly as the patch below reads it; a
+        // document that cannot be
         // read refuses the patch rather than being judged empty.
         let inspection = ctx.home.for_inspection();
         let existing = config::inspect_layer(&inspection, &layer)?;
@@ -427,7 +426,7 @@ pub(crate) fn review_readiness_finding(
         ),
     };
     Ok(Some(config::Finding {
-        document: layer.located(&ctx.home),
+        document: layer.path(&ctx.home),
         key: config::REVIEW_AUTOMATIC_KEY.to_owned(),
         kind: config::FindingKind::AutomaticReviewNotReady,
         message,
@@ -517,7 +516,7 @@ fn enforce_admin_dm_mcp_allowlist(
     existing_mcp: Option<&Value>,
     company: &ProjectSlug,
 ) -> anyhow::Result<()> {
-    const SECRET_DOOR: &str = "use a host `sign_in.client_ref`, dynamic registration, or `sign_in.mode: issuer`, or have the local operator update secret-bearing entries outside any session";
+    const SECRET_DOOR: &str = "use a host `sign_in.client_ref` or dynamic registration, or have the local operator update secret-bearing entries outside any session";
 
     if incoming_mcp.is_null() {
         return Ok(());

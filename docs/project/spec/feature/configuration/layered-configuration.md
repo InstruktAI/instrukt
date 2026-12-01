@@ -164,6 +164,54 @@ timer without withdrawing an existing owned unit
 (`project/instrukt/spec/feature/runner/module-installation`), and every other
 capability the global layer admits runs unchanged.
 
+### LLM endpoint configuration
+
+`llm` is a global-only mapping keyed by internal purpose, starting with
+`llm.screening` (`project/instrukt/spec/domain/screening`), so future internal
+LLM callers can add their own `llm.<purpose>` entries beside it while sharing
+provider secrets in `~/.instrukt/secrets.env`. A project layer or company home
+never configures `llm`. When absent, `llm.screening` is unconfigured.
+
+When present, `llm.screening` declares:
+
+- **Required:**
+  - `url` — base address of an OpenAI-compatible chat-completions service: an
+    `https` URL, or a loopback `http` URL (`localhost`, `127.0.0.0/8`, `::1`),
+    with no embedded credentials, query or fragment — rejecting malformed
+    addresses, embedded credentials and non-loopback plaintext `http` endpoints
+    whether or not `api_key` is set (`sdlc/policy/security-awareness`, reusing
+    `admitted_address` as in `project/instrukt/spec/feature/runner/mcp-access`);
+  - `model` — non-empty model identifier served by the endpoint. Bring a plain
+    model with no built-in search or browsing; instrukt performs no runtime
+    check on which model is configured, and a model that searches on its own is
+    outside the capability-free guarantee.
+- **Optional:**
+  - `api_key` — exact `${NAME}` secret reference resolved exclusively from
+    `~/.instrukt/secrets.env`
+    (`project/instrukt/spec/feature/configuration/owned-files`), shareable
+    across `llm.*` entries; omitted for local endpoints needing no key; literal
+    credentials are findings and expanded values are never disclosed in reads
+    or diagnostics;
+  - `timeout` — positive whole seconds within the `llm.screening.timeout`
+    bounds and default declared by the global configuration schema
+    (`instrukt config schema --global llm.screening`), bounding one HTTP
+    request try against the endpoint.
+
+An `llm` declaration in a project layer or company home, an unknown purpose key
+under `llm`, an unknown subkey under `llm.screening`, a missing `url` or
+`model`, an invalid `url`, a literal `api_key` instead of a `${NAME}`
+reference, or an out-of-range `timeout` is a validation finding at `llm` naming
+the offending key (never disclosing embedded credentials or secret values).
+`config patch` refuses a write introducing such a finding; `config validate
+--global`, `config validate` and `config validate --company <name>` report it
+without changing anything.
+
+An invalid `llm.screening` declaration in a loaded global layer withholds only
+screening admission on that computer: capability-free calls and
+`instrukt is-safe` refuse at entry naming the cause and configuration/secrets
+door without disclosing secret or embedded credential material, while every
+other capability the global layer admits runs unchanged.
+
 ### Layer rules
 
 | Key | Layer | Meaning owned by |
@@ -178,16 +226,16 @@ capability the global layer admits runs unchanged.
 | `company` | company home only; equals the home folder's name | configuration |
 | `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
 | `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
-| `connectors.<name>` (optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), optional `reply_mode` (`turn_output` \| `explicit`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
+| `connectors.<name>` (optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
 | `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
-| `issuer` (`enabled` boolean, optional `signing_key` `${NAME}` reference into the company home's `secrets.env`) | company home only; lightweight built-in per-company OIDC issuer for MCP Enterprise-Managed Authorization (`jwt-bearer`) | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
-| `redis.cluster`, `redis.local` | global only; `url`, optional `username`/`password` references and connection limits/timeouts | runner transport |
+| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
+| `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |
-| `runner.runtime` (compiled adapter name; unset, the one compiled adapter, initially `t3`) | global only | runner |
+| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
 | `runner.archive_finished_after` (retention window) | global only | runner thread retention |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
 | `runner.autostart` (boolean or map `{<kind>: bool}`) | both; the project overrides | runner |
@@ -198,7 +246,6 @@ capability the global layer admits runs unchanged.
 | `github.approvers` (GitHub logins) | project only | work |
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
-| `approvals.prd`, `approvals.task` (`human` or `peer`, each default `human`) | project only | workflow |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
@@ -233,15 +280,22 @@ there is no project-layer `actions` key. CI required checks remain the merge gat
 
 ### Event configuration values and cross-computer agreement
 
-`redis.cluster.url` is required where event responses are on and identifies one shared
-logical database/stream namespace, not a sharded Redis Cluster client. Local URL
-is Unix-socket-only; absence uses cluster visibly. `max_connections` and
-`socket_timeout` follow the port's connection settings, with timeout outlasting
-the blocking read. Credentials remain references and expanded values are masked
-in reads and findings. An unavailable configured local endpoint is not absence.
+A `nats` declaration is required where event responses are on: events travel
+over the local NATS server and the cluster endpoint `nats.cluster.url` names,
+which identifies one shared server; absence of the cluster endpoint uses the
+local server visibly. An unavailable configured endpoint is not absence.
+Installation writes the declaration wherever a module needs messaging
+(`project/instrukt/spec/feature/runner/module-installation`, Local NATS
+server); a command that needs the endpoints before it has names
+`instrukt install` as the fix. instrukt uses no Redis: a global layer that
+still declares `redis` has an unknown-key finding at `redis`.
+Approvers are not configured: a project layer that still declares
+`approvals` has an unknown-key finding at `approvals`.
+Credentials remain references and expanded values are masked in reads and
+findings.
 
 Where the effective configuration turns event responses on and the machine layer
-has no `redis.cluster.url`, that is a finding at `modules.events`: `config patch`
+has no `nats` declaration, that is a finding at `modules.events`: `config patch`
 refuses it, `config validate` and `install --check` report it, and a project layer
 that arrives with it through a commit is not admitted for event responses on that
 computer; its todos and history are unaffected
@@ -251,16 +305,15 @@ where they enter, never discovered by the running runner).
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for
 external facts; left out, the ingress reacts (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). All participating
-machine global layers agree on both IDs and the logical cluster Redis/namespace;
-URL spellings and ACL credentials may differ when they reach the same logical
-store with required permissions. `ingress.port` is a valid TCP port shared only
+machine global layers agree on both IDs and the cluster NATS server;
+URL spellings may differ when they reach the same server. `ingress.port` is a valid TCP port shared only
 by the ingress receiver and local edge. The bind host is fixed loopback.
 `ingress.url` is an `https` address with a host, an optional port and no
 credentials, path, query or fragment; the edge forwards `/hooks/inbound` below it to the
 receiver, and a sign-in's return address is built from it
 (`project/instrukt/spec/feature/runner/mcp-access`). All participating
-computers agree on it as on `ingress.computer`. Local
-Redis socket paths, local credentials, runtime and ticks settings stay local.
+computers agree on it as on `ingress.computer`. The local NATS server's
+address, the key's seed, runtime and ticks settings stay local.
 `instrukt events status` shows each computer's own machine ID and both IDs as
 that computer reads them (`project/instrukt/spec/feature/runner/module-installation`);
 agreement is established when the computers are configured
@@ -277,8 +330,8 @@ reacting computer. A project source's signing values needed on ingress resolve
 from the one owner-only machine-local
 `~/.instrukt/secrets.env`; a company source's resolve from its home's own
 secrets file (`project/instrukt/spec/feature/configuration/company-homes`). Source secret fields
-are exact raw `${NAME}` references; the same file also supplies Redis and all
-other instrukt secrets on every entry path. Project `.env` and process
+are exact raw `${NAME}` references; the same file also supplies the NATS key's
+seed and all other instrukt secrets on every entry path. Project `.env` and process
 environment supply no fallback. The protected read/write contract is
 `project/instrukt/spec/feature/configuration/owned-files`. A declared previous secret follows the same
 rules as current. Configuration reads preserve references and never expand
@@ -292,7 +345,7 @@ Invalid domains, unknown verification schemes, conflicting name sources, misplac
 values and configured sources with effective events off are findings. Unknown
 keys remain findings; no direction or `sources` subkey is accepted. The typed
 configuration also generates editor schemas. Schema validation itself starts
-no receiver, Redis or scheduler; infrastructure convergence belongs to
+no receiver, NATS server or scheduler; infrastructure convergence belongs to
 `project/instrukt/spec/feature/runner/module-installation`.
 
 ### Enablement and installation demand
@@ -312,16 +365,19 @@ installer toggle, shared configuration layer or runtime detection is added.
 
 ### Runtime choice
 
-The developer may choose global `runner.runtime` by compiled adapter name. `t3`
-selects the shipped T3 implementation; an unknown name is a validation finding.
-An unset value selects the one runtime compiled into this instrukt. No runtime is
-detected from installed tools or from a caller inside a runtime's session.
+The developer chooses global `runner.runtime` by compiled adapter name
+validated against the `RuntimeDeclaration` catalog installed once by the CLI at
+startup (`project/instrukt/spec/domain/runtime`); an unknown name is a
+validation finding, and calling runtime resolution with no declarations
+installed fails closed with a configuration error. An unset value selects the
+default compiled runtime registered by the CLI. No runtime is detected from
+installed tools or from a caller inside a runtime's session.
 
 `runtimes` is a map keyed by runtime name. Each entry holds the named nonempty
 agent-action instruction values below. `runner.runtime` selects that entry;
 `runtime.<name>` resolves its value at read time. Names and inputs are
-runtime-neutral. The entry supplies either its native instruction or an instrukt
-route for a capability with no native counterpart. The consuming doc, action,
+runtime-neutral. The entry supplies its native instruction or a concrete
+fallback supported and permitted by that runtime. The consuming doc, action,
 template or skill references only `@config: runtime.<name>`; it embeds neither
 native tool calls nor fallback commands. Instrukt executes none of this prose.
 No command/agent verb kind or agent-action exit-status router exists.
@@ -330,6 +386,8 @@ No command/agent verb kind or agent-action exit-status router exists.
 
 | Value under `runtimes.<runtime>` | What its instruction conveys |
 | --- | --- |
+| `prepare_workspace` | Prepare or reuse the current conversation's isolated workspace for the supplied project, non-canonical branch, base revision and continuing task. Preserve existing work, report the runtime-recognized repository/checkout, branch and head, and confirm them after a transition or resume. Current-conversation preparation and separately addressed startup are distinct operations. |
+| `open_pull_request` | Open or reuse a PR from the prepared workspace for the supplied repository, source branch, exact head, target branch, title and body. Confirm the resulting PR identity and repository/head/base against those inputs. This supplies no review approval, CI verdict or promotion authority. |
 | `dispatch` | Delegate this agent's worker using the supplied brief, role, attempt, semantic key, display title and preferences with shared isolation in the parent's recorded workspace. Return native child identity and matching workspace/branch/head evidence; retain native parent linkage. |
 | `message_child` | Send a bounded follow-up, findings, review continuation or recovery to this parent's identified child within its outstanding attempt, or the brief of a newly reserved attempt already bound to that child, using the native continuation behavior when idle. |
 | `message_peer` | Send the supplied substantive text to an addressed peer/coordinator conversation, preserving the target and source attribution. |
@@ -346,7 +404,7 @@ No command/agent verb kind or agent-action exit-status router exists.
 | `dispatch_remote` | Assign a local brief and report destination to an explicitly addressed connected environment, under its project and permissions; follow native completion evidence and retain partial results. |
 
 Each entry supplies the complete set, including a clear unsupported/prerequisite
-instruction where neither a native counterpart nor an implemented instrukt route
+instruction where neither a native counterpart nor a supported fallback
 exists. An unsupported instruction grants no capability. Unknown names, empty
 values and project-layer entries are findings. A missing selected entry or value
 fails `@config` lookup visibly. Native-capability availability and unattended
@@ -366,14 +424,14 @@ agent-facing consumers retrieve the value through its alias.
 | Value | T3 entry instruction |
 | --- | --- |
 | `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-orchestrator`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
-| `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped entry, `crates/instrukt-core/src/config/shipped/t3.yaml`. |
+| `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
 | `read_thread` | Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service. |
 | `inspect_thread` | Read the identified native thread or own delegated task through its native status/result operation. Follow native completion/wake instructions; inspect a running task only when those instructions permit it or your scheduled reply check fires. |
-| `schedule_check` | Set, update or clear the check with native scheduled tasks bound to this thread and running in its own session, as the `schedule_check` contract above requires. The native wording is owned by the shipped entry, `crates/instrukt-core/src/config/shipped/t3.yaml`. |
+| `schedule_check` | Set, update or clear the check with native scheduled tasks bound to this thread and running in its own session, as the `schedule_check` contract above requires. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `look_around` | Use native project thread listing and available current-thread metadata filters. Select the requested project and include settled threads when needed. Retain the runtime's visibility limits for children; listing absence proves no missing child. |
 | `steer` | Use native thread/child input with its supported steering mode. Preserve the running turn and children. For a target that queues rather than interjects, hand over now for its next supported turn. |
-| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`; legacy un-integrated `<slug>/prepare` branches are carried forward automatically). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. Ad hoc work uses its own one-off worktree; only the integrator writes main. |
+| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. Ad hoc work uses its own one-off worktree; only the integrator writes main. |
 | `cancel_child` | Use native delegated-task cancellation for the supplied own-child task id, preserving its branch, workspace and unfinished evidence. Read the returned cancellation state before deciding its remaining work. |
 | `finish_thread` | Preserve unfinished obligations. External agents and runner automation never settle a standing agent; a standing procedure may self-settle when parked dormant with no pending work, and other threads, including a resting conversation and a delivered or withdrawn todo's orchestrator thread, use native settling, which applies when the current turn ends. A settled standing thread stays reachable and wakes in place on a message. |
 | `discover_environments` | Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access. |
@@ -381,15 +439,17 @@ agent-facing consumers retrieve the value through its alias.
 | `dispatch_remote` | Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success. |
 
 Selection and entry values stay global; a project cannot replace either. A
-shipped entry never chooses the runtime on the developer's behalf. T3's host CLI
-continues serving unattended adapter starts independently of these agent values;
-caller-identity recognition remains an environment-only code operation.
+shipped entry is supplied by its compiled runtime's `RuntimeDeclaration` and
+never chooses the runtime on the developer's behalf. Unattended adapter
+operations run through `runtime`'s adapter boundary independently of these
+agent values; caller-identity recognition remains an environment-only code
+operation (`project/instrukt/spec/feature/runtime/adapter`).
 
-Feature enablement is checked against the selected runtime's native/adapter capabilities
-(`project/instrukt/spec/feature/runner/session-continuity`). Without a selected
-runtime, enabling runtime-dependent features is refused with that reason. A
-missing capability refuses and names the runtime and capability. Configuration
-reads and documentation remain usable without a runtime.
+Feature enablement is checked strictly against the selected runtime's installed
+`RuntimeDeclaration` capabilities (`project/instrukt/spec/feature/runtime/adapter`).
+Without a selected runtime, enabling runtime-dependent features is refused with
+that reason. A missing capability refuses and names the runtime and capability.
+Configuration reads and documentation remain usable without a runtime.
 
 ### Agent preferences and availability
 
@@ -445,24 +505,24 @@ with `--global` answers from the global layer alone. Writes address one layer
 - a value of the wrong type or outside its allowed values;
 - a missing `schema_version`;
 - `ingress.reactions` set while `ingress.computer` is not;
-- a feature switched on whose required capabilities the chosen adapter lacks,
-  or switched on while `runner.runtime` names no compiled adapter, naming each
-  missing capability and the selected runtime
-  (`project/instrukt/spec/feature/runner/session-continuity`). A write
-  that would switch such a feature on is refused with the same naming. Events
-  on a computer that is the ingress and not the reacting computer need no
-  runtime: receiving and publishing need no agent;
+- a feature switched on whose required capabilities the chosen adapter's
+  `RuntimeDeclaration` lacks, or switched on while `runner.runtime` names no
+  compiled adapter, naming each missing capability and the selected runtime
+  (`project/instrukt/spec/feature/runtime/adapter`). A write that would switch
+  such a feature on is refused with the same naming. Events on a computer that
+  is the ingress and not the reacting computer need no runtime: receiving and
+  publishing need no agent;
 - in a project, `modules.todos` on in the effective configuration while the
   project's code is not on GitHub, saying in plain words that todos need the
   project's code on GitHub
   (`project/instrukt/spec/feature/work/github-record`). A write to the
   project layer that would switch todos on there is refused with the same
   reason.
-- `runner.archive_finished_after` set while the selected runtime cannot
-  archive threads, naming the runtime and the missing capability
-  (`project/instrukt/spec/feature/runner/session-continuity`). A write that
-  would set it so, or choose such a runtime while it is set, is refused with
-  the same naming.
+- `runner.archive_finished_after` set while the selected runtime's
+  `RuntimeDeclaration` does not support thread archiving, naming the runtime
+  and the missing capability (`project/instrukt/spec/feature/runtime/adapter`).
+  A write that would set it so, or choose such a runtime while it is set, is
+  refused with the same naming.
 
 That capability finding withholds only thread retention: wherever the
 machine layer is admitted, a layer whose only findings are this one is
@@ -496,21 +556,11 @@ as an invalid `backup` declaration withholding only home backup).
   that kind's version, so documents of the other kinds stay current as written
   (`sdlc/policy/backward-compatibility-hygiene`: a shape read across a
   multi-version fleet moves once its slowest reader has caught up).
-- An older document converts with its settings preserved. Which path
-  converts it follows `project/instrukt/spec/feature/configuration/owned-files`:
-  the machine's documents only at the upgrade boundary, every other path
-  refusing them with the `instrukt install` door; a committed project layer
-  in memory on every path, and persisted only in a commit.
+- Every configuration path converts older configuration before schema refusal
+  or skip, preserving its settings. Which path persists a conversion, the
+  machine's layer on writing paths and a committed project layer only in a
+  commit, follows `project/instrukt/spec/feature/configuration/owned-files`.
 - A document already at its kind's current version is left untouched.
-- Conversion removes a machine's `modules.conversations` key, whatever its
-  value, and each company member's connector identity key. A member entry left
-  without an email address is the validation finding of
-  `project/instrukt/spec/feature/configuration/company-homes` until the
-  address is added; conversion derives none.
-- The global layer's conversion removes the `retire_thread` value from each
-  runtime entry of its `runtimes`, keeping every other agent-action value. A
-  runtime entry that this removal leaves empty is removed, and so is a
-  `runtimes` map it leaves empty.
 
 ### Environment
 
@@ -571,28 +621,14 @@ Then the declaration is reported as not permitted in a project
 And reading the runtime choice inside that project still answers the machine's own
 ```
 
-<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-CL3: A developer keeps working after upgrading instrukt
 
 ```gherkin
-Given a developer's machine and project configuration were written by an older instrukt
+Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
 When they upgrade instrukt and read or validate configuration or run a scheduled tick
 Then their configuration is brought to the current schema with every setting kept
 And the commands that read it work as before
-And validating the project's configuration passes while noting that its committed file is still to be converted
 ```
-<!-- change:live-home-build-identity-and-migration-boundary -->
-### UC-CL3: A developer keeps working after upgrading instrukt
-
-```gherkin
-Given a developer's machine and project configuration were written by an older instrukt
-When they upgrade instrukt and validate the project's configuration
-Then validation passes while noting that its committed file is still to be converted and that instrukt install converts the machine's
-When they then run instrukt install
-Then the machine's configuration is at the current schema with every setting kept
-And reading configuration and running a scheduled tick work as before
-```
-<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one
 
@@ -609,7 +645,7 @@ And the configuration is unchanged
 | --- | --- | --- |
 | `ticks` | `on` or `off` | `on` (installation registers one wake-up only with enabled project demand; `off` selects operator scheduling). |
 | `backup` | global-only mapping with required `endpoint` (`https` URL, or loopback `http`, without credentials), `region`, `bucket`, `access_key_id` and `secret_access_key` (`${NAME}` references resolving to non-blank values in `~/.instrukt/secrets.env`), `age_recipient` (public `age` recipient); optional `prefix`, `keep` (positive integer), `time` (`HH:MM` 24-hour local time) | absent (unconfigured); when present, `keep` defaults to `14`, `prefix` defaults to empty, and `time` follows the published global schema default (`instrukt config schema --global`). |
-| `runner.runtime` | compiled runtime adapter name (`t3`) | absent; the one compiled adapter |
+| `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
 | `runner.autostart` | boolean or map of kind to boolean | `false` (manual); in a map, an omitted kind is `false`. |
 | `runner.archive_finished_after` | a positive duration instrukt can represent, in the grammar the published global schema states (`instrukt config schema --global`), or `off` | the published global schema declares it; under it no thread is archived until a person sets a window (`project/instrukt/spec/feature/runner/thread-retention`). |
@@ -679,9 +715,8 @@ Then validation reports the offending setting and configuration writes refuse it
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting
   (`project/instrukt/spec/feature/publication/editor-schemas`).
-- An older machine document is refused, directing to `instrukt install`, on
-  every path but the upgrade boundary and the diagnostic reads; a committed
-  project layer is read converted. All commands refuse a newer schema version. For a project's layer they print the
+- Every entry path migrates older configuration before refusal or skip. All
+  commands refuse a newer schema version. For a project's layer they print the
   command that installs the current instrukt,
   `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`.
   A machine layer of a newer schema cannot be loaded: every command names

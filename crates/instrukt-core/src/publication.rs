@@ -7,7 +7,8 @@
 //! `docs/general/`, each `docs/domain/<x>/` and `docs/project/`. Each is claimed
 //! in the ownership record in the selected home's publication state.
 //!
-//! Three operations. [`inspect_units`] reports the state of a repository's
+//! [`check_budget`] measures checkout global entrypoints against declared caps
+//! without publication or writes. [`inspect_units`] reports the state of a repository's
 //! compressed units from its working tree alone. [`render_repository`] renders a repository's committed
 //! entrypoints from one view of it and nothing from the computer, as a
 //! [`RenderPlan`] its caller applies ([`write_rendering`] for the working
@@ -20,9 +21,15 @@
 
 mod _adoption;
 mod _agents;
+mod _budget;
+pub use _budget::{BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, check_budget};
 mod _company;
+mod _company_base;
+mod _compression;
 mod _editor;
 mod _fingerprint;
+mod _home_units;
+pub(crate) use _home_units::{DomainUnit, HomeUnitResolver, position_index as home_position_index};
 mod _patch;
 pub(crate) use _patch::target_entries;
 mod _plugin;
@@ -32,7 +39,7 @@ mod _sync;
 mod _tree;
 mod _tx;
 mod _units;
-pub(crate) use _units::published_digest;
+pub(crate) use _units::{LEGEND as UNIT_LEGEND, published_digest};
 
 use std::path::{Path, PathBuf};
 
@@ -44,6 +51,8 @@ pub use _adoption::{
 };
 pub use _agents::{InstructionOutcome, InstructionTarget, NonDelivery};
 pub use _company::{CompanyIndexKey, CompanyIndexProblem, CompanyReadProblem};
+pub use _company_base::{CompanyBaseError, CompanyBaseSource, CompanyUsage, company_base_source};
+pub use _compression::CompressionScope;
 pub use _editor::{
     EditorChange, EditorChangeKind, SCHEMAS_DIR, committed_modeline, editor_schema_describes,
     refresh_editor_schemas,
@@ -139,9 +148,8 @@ pub fn is_company_index(root: &Path, rel: &str) -> Result<bool, PublicationState
 
 /// Whether the working tree whose root is `root` is a company's repository:
 /// its root `instrukt.yaml` and its `docs/index.yaml` decide it by the rule
-/// rendering decides by — a project layer declaring `company_repository`, a
-/// company's settings document, or no root document beside a
-/// `docs/index.yaml`. A company's documents are its knowledge, never
+/// rendering decides by — a project layer declaring `company_repository`, or
+/// no root document beside a `docs/index.yaml`. A company's documents are its knowledge, never
 /// snippets: docs validation, sync and `init` read none of them as such
 /// (`project/instrukt/spec/domain/publication`).
 pub fn is_company_repository(root: &Path) -> Result<bool, PublicationStateError> {

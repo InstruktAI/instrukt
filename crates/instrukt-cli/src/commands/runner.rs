@@ -177,7 +177,8 @@ pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCod
     let env = crate::wiring::environment(ctx)?;
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
     let home = ctx.home.clone();
-    let sessions = Sessions::new(&home, &config, &env);
+    let runtimes = crate::runtimes::registry();
+    let sessions = Sessions::new(&home, &config, &env, &runtimes);
     match args.command {
         SessionsCommand::List(args) => {
             let since = if args.all {
@@ -220,7 +221,7 @@ pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCod
     after_help = "Scheduler locations: SYSTEMD_UNIT_PATH selects the native systemd search path (the running manager must include the first explicit absolute directory). INSTRUKT_LAUNCH_AGENTS_DIR selects an absolute plist directory, default ~/Library/LaunchAgents; alternate directories are loaded explicitly and are not login-scanned automatically. INSTRUKT_CRONTAB_FILE selects an absolute file-only table, never account registration; unset uses the executing user's native crontab."
 )]
 pub struct InstallArgs {
-    /// Compare desired and actual infrastructure, and report pending migrations, without changing packages, services or data; nonzero while anything is unmet or pending.
+    /// Compare desired and actual infrastructure without changing packages, services or data.
     #[arg(long)]
     check: bool,
     /// Limit convergence to an enabled module's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
@@ -308,11 +309,12 @@ where
         }
         Err(error) => return Err(error),
     };
-    let module_stores = crate::wiring::module_stores(&ctx.home)?;
+    let runtimes = crate::runtimes::registry();
     action(&instrukt_runner::installation::Request {
         home: &ctx.home,
         cwd: &ctx.cwd,
         env: &env,
+        runtimes: &runtimes,
         scheduler: Scheduler::detect(Some(&path_env)),
         wake: WakeUp {
             home: &ctx.home,
@@ -326,7 +328,6 @@ where
         github: ctx.github.as_ref(),
         now: ctx.clock.now(),
         company: Some(company.as_ref()),
-        module_stores,
     })
     .map_err(Into::into)
 }

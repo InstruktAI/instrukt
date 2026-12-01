@@ -28,19 +28,11 @@ importing one isolated company container remains owned by
 
 ### Commands
 
-<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 | Command | Contract |
 | --- | --- |
-| `instrukt backup run` | Convert any legacy company home settings forward through configuration, snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
+| `instrukt backup run` | Snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
 | `instrukt backup list` | List backup generations in the configured bucket for this machine, newest first, distinguishing validated from unvalidated generations. |
 | `instrukt backup restore [--from <key>] [--machine <id>] [--into <dir>] [--identity <path>] [--yes]` | Download, decrypt, safely extract, verify every restored SQLite database, and restore a backup generation under overwrite, disk-headroom, and live-home guards. |
-<!-- change:live-home-build-identity-and-migration-boundary -->
-| Command | Contract |
-| --- | --- |
-| `instrukt backup run` | Refuse, directing to `instrukt install`, while a company home's settings are older than this build; otherwise snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
-| `instrukt backup list` | List backup generations in the configured bucket for this machine, newest first, distinguishing validated from unvalidated generations. |
-| `instrukt backup restore [--from <key>] [--machine <id>] [--into <dir>] [--identity <path>] [--yes]` | Download, decrypt, safely extract, verify every restored SQLite database, and restore a backup generation under overwrite, disk-headroom, and live-home guards. |
-<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 Every subcommand accepts `-h` and prints its own contract without executing.
 Global configuration and entry validation are owned by
@@ -61,19 +53,19 @@ regenerable, ephemeral, and git-governed trees.
 | --- | --- |
 | Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including the work/runner state database, retained history, review stores, requested-review store, connector read-back store, and any future stores added there). |
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
-| Global research and exploration notes | Durable research notes under `git/` (such as `index.md`, `history.md`, and repo-scoped non-checkout notes) and `explore/` (cross-project exploration reports), included when present and skipped cleanly when absent. |
-| Company home local state | Under `companies/<name>/`, with older machine-owned settings requiring explicit `instrukt install` first (`project/instrukt/spec/feature/configuration/owned-files`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). Collection never migrates settings. |
+| Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
+| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). |
 
 Excluded unconditionally from every snapshot:
 
 - `cache/` (explicitly including `cache/git/`, the fixed cache for re-cloneable
-  external repositories) and any raw git working-tree checkout directory
-  containing `.git` under `git/`;
+  external repositories);
 - published and rendered documentation rebuilt by sync (`docs/`, `rendered/`,
   `state/index.yaml`, `state/publication/`);
 - regenerable and ephemeral state (`state/blueprint/`, `state/configuration/`,
-  `state/installation/`, `state/hook-runs/`, `state/redis/`,
-  `state/consumer-locks/`, `state/runner-hosts.json`, `state/backup-state.json`,
+  `state/installation/`, `state/hook-runs/`, `state/redis/`, `state/nats/`,
+  `state/consumer-locks/`, `state/company-turn-status/`,
+  `state/runner-hosts.json`, `state/backup-state.json`,
   `state/backup-staleness-notified.json`, `state/.backup-staging-*`,
   `state/.backup-restore-staging-*`, `state/.backup-restore-rollback-*`,
   `locks/`, all `*.lock` files, and `companies/<name>/.instrukt/schemas/`);
@@ -86,7 +78,7 @@ Excluded unconditionally from every snapshot:
 
 **Path confinement:** Snapshot collection confines every collected file and
 SQLite store to real paths inside its owning root (the instrukt home for
-machine state and research, and each company's own folder under
+machine state and living workspaces, and each company's own folder under
 `companies/<name>/` for company files). Escaping or unresolvable symlinks are
 never dereferenced and are refused fail-closed; symlinks are never archived as
 symlink entries (`sdlc/policy/security-awareness`).
@@ -217,12 +209,6 @@ symlink entries (`sdlc/policy/security-awareness`).
 - **Alternate target (`--into <dir>`):** When `<dir>` resolves outside the
   active instrukt home, extracts the verified backup contents into `<dir>`
   without acquiring or modifying the live instrukt home.
-- **Restored schemas:** After a live-home swap, restore snapshots restored
-  older configuration and databases before explicitly migrating them, using
-  the install migration boundary. Runner, installation, and backup locks stay
-  held until migration finishes; per-store and document locks are acquired by
-  their migration owners. An alternate target keeps the archived schemas for
-  inspection. Restore requires services to be stopped and does not start them.
 - **Overwrite confirmation:** Restore prompts unconditionally for confirmation
   before modifying the destination unless `--yes` is supplied. When
   `--identity -` consumes standard input on an interactive terminal,
@@ -267,10 +253,10 @@ symlink entries (`sdlc/policy/security-awareness`).
 
 ```gherkin
 Given an operator has configured encrypted offsite home backup on their computer
-And the computer's instrukt home holds active SQLite stores, machine settings and secrets, durable operational state, global research and exploration notes, a company home with local state beside its git-tracked checkout, and excluded caches, locks, raw git checkouts and stray recovery files
+And the computer's instrukt home holds active SQLite stores, machine settings and secrets, durable operational state, living workspaces, a company home with local state beside its git-tracked checkout, and excluded caches, locks and stray recovery files
 When the operator runs a home backup
 Then every SQLite store in machine state and company homes is snapshotted consistently and verified before archiving
-And the archive includes the irreplaceable machine state, research notes and company home local state confined to each owning root while omitting caches, locks, live database sidecars, recovery copies, published docs, raw git checkouts and git-tracked company repository trees
+And the archive includes the irreplaceable machine state, living workspaces and company home local state confined to each owning root while omitting caches, locks, live database sidecars, recovery copies, published docs and git-tracked company repository trees
 And the encrypted archive is verified in remote staging, promoted to this computer's namespace, marked validated and cleaned from staging
 And the archive cannot be read without the matching private decryption key
 And local backup bookkeeping records the completed generation

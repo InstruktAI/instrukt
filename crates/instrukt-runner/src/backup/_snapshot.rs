@@ -1,5 +1,5 @@
-//! Snapshot scope collection, owning-root symlink confinement, company
-//! forward-conversion delegation, and pre-staging disk headroom checks
+//! Snapshot scope collection, owning-root symlink confinement, and
+//! pre-staging disk headroom checks
 //! (`project/instrukt/spec/feature/runner/home-backup`, Snapshot scope).
 
 use std::path::{Path, PathBuf};
@@ -87,8 +87,7 @@ pub(super) fn resolve_root(root: &Path) -> Result<PathBuf, BackupError> {
     }
 }
 
-/// Collects every in-scope file and SQLite database from `home`, bringing any
-/// legacy company settings document forward through `configuration` first.
+/// Collects every in-scope file and SQLite database from `home`.
 pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
     let resolved_home = resolve_root(home.root())?;
     let resolved_state = resolve_root(&home.state_dir())?;
@@ -104,37 +103,27 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
         collect_state_dir(&resolved_state, &mut plan)?;
     }
 
-    // Durable global research notes under git/ (pruning any raw .git working tree before descent).
-    let git_rel = Path::new("git");
-    if exists_confined_dir(&resolved_home, git_rel)? {
+    // Workspace envelopes and retained removals are opaque backup inputs.
+    let workspace_root = home.workspaces_dir();
+    let workspace_rel =
+        workspace_root
+            .strip_prefix(home.root())
+            .map_err(|_| BackupError::Unconfined {
+                path: workspace_root.clone(),
+            })?;
+    if exists_confined_dir(&resolved_home, workspace_rel)? {
         walk_confined_dir(
             &resolved_home,
-            git_rel,
-            git_rel,
-            true,
+            workspace_rel,
+            workspace_rel,
             false,
             &[],
             &mut plan,
         )?;
     }
 
-    // Cross-project exploration reports under explore/.
-    let explore_rel = Path::new("explore");
-    if exists_confined_dir(&resolved_home, explore_rel)? {
-        walk_confined_dir(
-            &resolved_home,
-            explore_rel,
-            explore_rel,
-            false,
-            false,
-            &[],
-            &mut plan,
-        )?;
-    }
-
-    // Company homes: confine companies/ and each companies/<name> before checking
-    // the settings' schema, then collect company.yaml, secrets.env,
-    // and .instrukt/ (excluding .instrukt/schemas/).
+    // Company homes: confine companies/ and each companies/<name>, then collect
+    // company.yaml, secrets.env, and .instrukt/ (excluding .instrukt/schemas/).
     let companies_rel = Path::new("companies");
     if exists_confined_dir(&resolved_home, companies_rel)? {
         let companies_dir = confine_path(&resolved_home, companies_rel)?;
@@ -167,10 +156,6 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
             };
             let company_rel = companies_rel.join(slug.as_str());
             let _confined_company = confine_path(&resolved_home, &company_rel)?;
-            instrukt_core::config::bring_current(
-                &home.for_writing(),
-                &instrukt_core::config::Layer::Company(slug),
-            )?;
             for file in ["company.yaml", "secrets.env"] {
                 let rel = company_rel.join(file);
                 collect_single_file(&resolved_home, &rel, &rel, &mut plan)?;
@@ -181,7 +166,6 @@ pub(super) fn collect(home: &Home) -> Result<SnapshotPlan, BackupError> {
                     &resolved_home,
                     &dot_instrukt_rel,
                     &dot_instrukt_rel,
-                    false,
                     true,
                     &["schemas"],
                     &mut plan,
@@ -319,7 +303,9 @@ const EXCLUDED_STATE_DIRS: &[&str] = &[
     "installation",
     "hook-runs",
     "redis",
+    "nats",
     "consumer-locks",
+    "company-turn-status",
 ];
 
 const EXCLUDED_STATE_FILES: &[&str] = &[
@@ -392,7 +378,7 @@ fn collect_state_dir(resolved_state: &Path, plan: &mut SnapshotPlan) -> Result<(
             }
         } else if meta.is_dir() {
             if INCLUDED_STATE_DIRS.contains(&name.as_str()) {
-                walk_confined_dir(resolved_state, &rel, &archive_rel, false, true, &[], plan)?;
+                walk_confined_dir(resolved_state, &rel, &archive_rel, true, &[], plan)?;
             } else {
                 // Dynamically discover any *.db / *.sqlite files inside non-excluded subdirectories of state/.
                 walk_sqlite_only(resolved_state, &rel, &archive_rel, plan)?;
@@ -469,7 +455,6 @@ fn walk_confined_dir(
     root: &Path,
     rel_dir: &Path,
     archive_prefix: &Path,
-    prune_git_checkouts: bool,
     discover_sqlite: bool,
     excluded_top_dirs: &[&str],
     plan: &mut SnapshotPlan,
@@ -505,18 +490,7 @@ fn walk_confined_dir(
         }
         let child_archive = archive_prefix.join(&name);
         if meta.is_dir() {
-            if prune_git_checkouts && dir_contains_dot_git(&confined)? {
-                continue;
-            }
-            walk_confined_dir(
-                root,
-                &child_rel,
-                &child_archive,
-                prune_git_checkouts,
-                discover_sqlite,
-                &[],
-                plan,
-            )?;
+            walk_confined_dir(root, &child_rel, &child_archive, discover_sqlite, &[], plan)?;
         } else if meta.is_file() {
             if discover_sqlite && is_sqlite_filename(&name) {
                 let total_bytes = db_size_with_wal(&confined, meta.len())?;
@@ -527,18 +501,6 @@ fn walk_confined_dir(
         }
     }
     Ok(())
-}
-
-fn dir_contains_dot_git(dir: &Path) -> Result<bool, BackupError> {
-    let dot_git = dir.join(".git");
-    match std::fs::symlink_metadata(&dot_git) {
-        Ok(_) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(BackupError::Io {
-            path: dot_git,
-            source,
-        }),
-    }
 }
 
 #[cfg(test)]
@@ -553,133 +515,13 @@ mod tests {
     }
 
     #[test]
-    fn collect_includes_irreplaceable_scope_and_excludes_regenerable_and_git_checkouts() {
-        let (_dir, home) = make_home();
-        std::fs::write(home.global_config(), "schema_version: 8\n").unwrap();
-        std::fs::write(home.agents_file(), "schema_version: 4\n").unwrap();
-        std::fs::write(home.secrets_file(), "KEY=val\n").unwrap();
-        std::fs::write(home.machine_id_file(), "0123456789abcdef\n").unwrap();
-        std::fs::write(home.state_dir().join("instrukt.db"), b"db1").unwrap();
-        std::fs::write(home.state_dir().join("instrukt.db-wal"), b"wal-bytes").unwrap();
-        std::fs::write(home.state_dir().join("custom.sqlite"), b"db2").unwrap();
-        std::fs::create_dir_all(home.state_dir().join("known-issues")).unwrap();
-        std::fs::write(home.state_dir().join("known-issues/proj.json"), b"{}").unwrap();
-        std::fs::write(home.state_dir().join("known-issues/proj.lock"), b"").unwrap();
-        std::fs::create_dir_all(home.state_dir().join("company-generation")).unwrap();
-        std::fs::write(home.state_dir().join("company-generation/acme.json"), b"{}").unwrap();
-        // Excluded state artifacts
-        std::fs::write(home.state_dir().join("backup-state.json"), b"{}").unwrap();
-        std::fs::write(
-            home.state_dir().join("backup-staleness-notified.json"),
-            b"{}",
-        )
-        .unwrap();
-        std::fs::create_dir_all(home.state_dir().join(".backup-restore-staging-123")).unwrap();
-        std::fs::write(
-            home.state_dir()
-                .join(".backup-restore-staging-123/leaked.db"),
-            b"bad",
-        )
-        .unwrap();
-        std::fs::create_dir_all(home.state_dir().join("publication")).unwrap();
-        std::fs::write(home.state_dir().join("publication/p.json"), b"{}").unwrap();
-        std::fs::create_dir_all(home.root().join("cache/git")).unwrap();
-        std::fs::write(home.root().join("cache/git/cached.md"), b"cache").unwrap();
-        std::fs::create_dir_all(home.root().join("docs/general")).unwrap();
-        std::fs::write(home.root().join("docs/general/a.md"), b"doc").unwrap();
-        // Research notes under git/ beside a raw .git checkout
-        std::fs::create_dir_all(home.git_dir().join("raw-repo/.git")).unwrap();
-        std::fs::write(home.git_dir().join("raw-repo/README.md"), b"checkout").unwrap();
-        std::fs::write(home.git_dir().join("index.md"), b"notes").unwrap();
-        std::fs::create_dir_all(home.root().join("explore")).unwrap();
-        std::fs::write(home.root().join("explore/report.md"), b"explore").unwrap();
-        // Company home with settings, secrets, .instrukt/schemas, and DB.
-        let acme = ProjectSlug::parse("acme").unwrap();
-        let acme_dir = home.company_dir(&acme);
-        std::fs::create_dir_all(acme_dir.join(".instrukt/schemas")).unwrap();
-        std::fs::create_dir_all(acme_dir.join("projects/sub")).unwrap();
-        std::fs::write(
-            acme_dir.join("company.yaml"),
-            "schema_version: 6\ncompany: acme\n",
-        )
-        .unwrap();
-        std::fs::write(acme_dir.join("secrets.env"), "S=1\n").unwrap();
-        std::fs::write(acme_dir.join("tracked.md"), b"tracked").unwrap();
-        std::fs::write(acme_dir.join("projects/sub/a.txt"), b"proj").unwrap();
-        std::fs::write(acme_dir.join(".instrukt/schemas/s.json"), b"{}").unwrap();
-        std::fs::write(
-            acme_dir.join(".instrukt/knowledge-proposals.db"),
-            b"company-db",
-        )
-        .unwrap();
-
-        let plan = collect(&home).unwrap();
-        let paths: Vec<String> = plan
-            .entries
-            .iter()
-            .map(|e| match e {
-                SnapshotEntry::File { archive_path, .. } => {
-                    format!("F:{}", archive_path.display())
-                }
-                SnapshotEntry::Database { archive_path, .. } => {
-                    format!("D:{}", archive_path.display())
-                }
-            })
-            .collect();
-
-        for expected in [
-            "F:instrukt.yaml",
-            "F:agents.yaml",
-            "F:secrets.env",
-            "F:state/machine-id",
-            "D:state/instrukt.db",
-            "D:state/custom.sqlite",
-            "F:state/known-issues/proj.json",
-            "F:state/company-generation/acme.json",
-            "F:git/index.md",
-            "F:explore/report.md",
-            "F:companies/acme/company.yaml",
-            "F:companies/acme/secrets.env",
-            "D:companies/acme/.instrukt/knowledge-proposals.db",
-        ] {
-            assert!(
-                paths.iter().any(|p| p == expected),
-                "missing {expected} in {paths:?}"
-            );
-        }
-        // Excluded items must not appear.
-        for forbidden in [
-            "backup-state.json",
-            "backup-staleness-notified.json",
-            ".backup-restore-staging",
-            "publication/p.json",
-            "cache/git",
-            "docs/general",
-            "raw-repo",
-            "proj.lock",
-            "instrukt.db-wal",
-            "tracked.md",
-            "projects/sub",
-            "schemas/s.json",
-        ] {
-            assert!(
-                !paths.iter().any(|p| p.contains(forbidden)),
-                "unexpected {forbidden} in {paths:?}"
-            );
-        }
-        // Collection leaves the company's settings in place.
-        assert!(acme_dir.join("company.yaml").exists());
-        assert!(!acme_dir.join("instrukt.yaml").exists());
-    }
-
-    #[test]
-    fn collect_refuses_escaping_symlink_company_before_conversion_and_supports_symlinked_state() {
+    fn collect_refuses_an_escaping_symlink_company_and_supports_symlinked_state() {
         let outside = tempfile::tempdir().unwrap();
         let escaped_company = outside.path().join("escaped");
         std::fs::create_dir_all(&escaped_company).unwrap();
         std::fs::write(
-            escaped_company.join("instrukt.yaml"),
-            "schema_version: 6\ncompany: acme\n",
+            escaped_company.join("company.yaml"),
+            "schema_version: 7\ncompany: acme\n",
         )
         .unwrap();
 
@@ -690,8 +532,6 @@ mod tests {
             collect(&home),
             Err(BackupError::Unconfined { .. })
         ));
-        // Conversion never ran on the escaped target.
-        assert!(!escaped_company.join("company.yaml").exists());
 
         // Symlinked state/ mountpoint is supported as an owning root.
         let root2 = tempfile::tempdir().unwrap();

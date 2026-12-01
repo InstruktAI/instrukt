@@ -1,5 +1,5 @@
 ---
-description: Machine-local secrets for every instrukt entry path, versioned owned shapes converted at the upgrade boundary, and isolated homes for developing instrukt itself.
+description: Machine-local secrets for every instrukt entry path, versioned owned shapes and migration before configuration refusal or skip.
 ---
 # Owned Files — Spec
 
@@ -15,11 +15,13 @@ migration rules. A valid older configuration remains usable after an upgrade.
 ### Machine-local secrets
 
 `<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
-instrukt uses, including webhook signing material, Redis credentials and GitHub
-App private keys. App profiles carry protected references; installation tokens
-are issued in memory under `project/instrukt/spec/feature/work/github-apps`, not
-saved as long-lived secrets.
-Model-provider keys remain with T3. Configuration holds `${NAME}` references,
+instrukt uses, including webhook signing material, the NATS key's seed, GitHub
+App private keys and the API keys of configured capability-free model endpoints
+(`project/instrukt/spec/feature/screening/capability-free-calls`). App
+profiles carry protected references; installation tokens are issued in memory
+under `project/instrukt/spec/feature/work/github-apps`, not saved as
+long-lived secrets.
+The model-provider keys of agent runtimes remain with T3. Configuration holds `${NAME}` references,
 never secret values. Every instrukt path resolves such secrets from this file,
 including noninteractive ticks; a process environment or project `.env` cannot
 supply or override them. Names are shared within the selected home, so projects requiring distinct
@@ -46,21 +48,13 @@ resolves current and previous signing references at each request for rotation.
 
 ### Owned-shape migration
 
-Owned file shapes are versioned and migrated explicitly when they change.
-The files instrukt owns on the machine — the global layer, `agents.yaml` and
-company home documents, a legacy company document awaiting its rename among
-them — are converted only at the upgrade boundary: `instrukt install`, and
-`instrukt backup restore` into the live home
-(`project/instrukt/spec/feature/runner/module-installation`, which owns the
-backup taken before anything converts). Configuration decides the order its
-documents convert in (`project/instrukt/spec/domain/configuration`).
-
-Every other command, reading or writing, refuses an older machine-owned
-document, naming the file, its version and the `instrukt install` door, and
-leaves it as found. The diagnostic commands — `instrukt status`,
-`instrukt events status`, `instrukt ticks status`, `instrukt config validate`
-and `instrukt install --check` — instead read it converted in memory, leave
-files and locks untouched, and report that `instrukt install` converts it.
+Owned file shapes are versioned and migrated when they change. Configuration
+migration runs before refusal or skip on every path. Read-only inspection commands
+convert older configuration in memory, leave files and locks untouched, and report
+that the file migrates on the next writing command. For the files instrukt owns on
+the machine, the global layer and company home documents among them, writing commands, publication,
+installation convergence and ticks persist the conversion before proceeding; a sync
+compares its outputs only after migration, whether or not main has moved.
 
 A project layer is committed to its repository, so it changes only in a commit,
 as do the editor modelines and the repository's generated root `AGENTS.md`
@@ -81,19 +75,20 @@ Every write to a configuration layer, a conversion or an
 keys it changes, comments and formatting included. A conversion
 preserves supported user settings and writes atomically; a failed conversion leaves its source intact
 and reports the cause. Existing rejection of a configuration version newer
-than the binary remains the upgrade door. A revision read during inspection names
-the bytes on disk. A revision-checked writing patch verifies those bytes under
-the configuration write lock (converting only a committed project layer; refusing
-an older machine-owned layer with `instrukt install`). Receiver inspection
-and signature rejection use the in-memory view; a verified valid delivery refuses
-an unmigrated machine layer rather than rewriting it implicitly.
+than the binary remains the upgrade door. A document below its kind's baseline,
+the oldest schema version that kind is brought forward from (owned by each
+kind's schema declaration), is refused with an error that names the file and
+its version. A revision read during inspection names
+the bytes on disk. A revision-checked writing patch verifies those bytes and
+performs conversion under the same configuration write lock. Receiver inspection
+and signature rejection use the in-memory view; a verified valid delivery persists
+conversion before event publication.
 
 Migration preserves explicit module settings and configuration inheritance.
 An absent history setting follows the configuration owner
 (`project/instrukt/spec/feature/configuration/layered-configuration`); migration
-inserts no project override that would mask a global choice. Diagnostic
-inspection remains in-memory, and explicit migration writes the converted
-document atomically.
+inserts no project override that would mask a global choice. Inspection remains
+in-memory, and writing paths persist the converted document atomically.
 
 Other owned files gain a version when their shape first changes. Their readers
 use the owned migration path rather than treating prior data as malformed or
@@ -109,12 +104,11 @@ next recorded hook run persists the versioned shape
 (derived hook-run records rebuild on the next run, `sdlc/policy/state-storage`). Inspection never rewrites these records. A record belongs to
 the repository, keyed by a digest of its git common directory and naming the
 repository's path, so it is found without reading the repository's
-configuration (`sdlc/principle/design-fundamentals`: an outcome is never lost
-to a file that cannot be read). Records kept under the project-keyed folder
+configuration. Records kept under the project-keyed folder
 `state/hooks/` are not converted: the first hook run that finds that folder
 removes it, and the next run of each hook writes its outcome under the
-repository's key (`sdlc/policy/state-storage`: an entry retires with its
-scope).
+repository's key (`sdlc/policy/state-storage`: a growing store defines its
+retirement).
 
 Publication keeps no record of the files a sync wrote outside the home. The
 record an earlier release kept under `state/publication/outputs/` is not
@@ -146,13 +140,9 @@ scheduler files follow their separate native/location-specific inputs, not
 the development root. The wrapper selects its app log directory through
 `INSTRUKT_LOG_DIR` without moving HOME or XDG bases.
 
-An installed release instrukt in ordinary project worktrees retains the machine home;
+An installed instrukt in ordinary project worktrees retains the machine home;
 claims and todos remain shared there. Merely entering a linked worktree redirects
-nothing. Any development build (compiled without release build identity)
-unconditionally refuses to target `$HOME/.instrukt` (with no runtime opt-out),
-automatically fences writes to `$HOME/.instrukt` and `$HOME/.local/bin/instrukt`,
-and names `scripts/dev-instrukt` and an isolated `INSTRUKT_HOME` as its doors.
-The repository's worktree cleanup integration removes the development
+nothing. The repository's worktree cleanup integration removes the development
 home where such a hook exists; otherwise its cleanup is documented. The home
 contents are indexed in `project/instrukt/design/architecture/overview`.
 
@@ -179,40 +169,16 @@ And no output discloses its value
 But an unreadable or insufficiently protected required file refuses the dependent operation
 ```
 
-<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-OF2: Migrate before publication, even when main has not moved
 
 ```gherkin
-Given the machine and project configurations use an older owned schema
+Given the machine configuration uses an older owned schema
 And canonical main equals the last published commit
 When sync runs after an instrukt upgrade
 Then configuration migrates before anything is published
 And the machine configuration is written at the current schema while the project configuration stays as committed
-And ordinary reads inspect the converted configuration without writing it and report the pending migration
 And ticks persist the machine migration before schema-based refusal or skip
-And a failed conversion preserves the source and reports the failure
-When the developer next commits in that repository
-Then the commit carries the project configuration at the current schema
 ```
-<!-- change:live-home-build-identity-and-migration-boundary -->
-### UC-OF2: Machine configuration converts at the upgrade boundary, a committed project layer in a commit
-
-```gherkin
-Given the machine and project configurations use an older owned schema
-And canonical main equals the last published commit
-When sync or a scheduled tick runs after an instrukt upgrade
-Then it is refused naming instrukt install and the machine configuration is left as found
-And validating the configuration reads it converted in memory and reports that instrukt install converts it
-When the operator runs instrukt install
-Then the machine configuration is at the current schema with every setting kept while the project configuration stays as committed
-And sync then publishes
-And reading the project configuration converts it in memory without writing it and reports its pending conversion
-But when a machine configuration cannot be converted
-Then instrukt install leaves its source as found and reports why
-When the developer next commits in that repository
-Then the commit carries the project configuration at the current schema
-```
-<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-OF3: Keep worktree homes separate
 

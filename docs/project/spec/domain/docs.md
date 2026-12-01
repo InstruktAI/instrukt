@@ -65,15 +65,14 @@ wherever a domain name is accepted.
 **Reserved name**
 : `general` and `project`. No domain may carry either; a folder
 `docs/domain/general/` or `docs/domain/project/` is refused, naming the rule.
-`third-party` keeps its existing special case: it is not a domain, its
-published tree `~/.instrukt/docs/third-party/` is unchanged, and no domain may
-be called `third-party` either.
 
 **Position index**
 : A position's `index.yaml`: which of its snippets are rendered in full
-(`expanded`), which as one listing line (`listed`), a domain's one-line
-`description`, and in `general`'s alone, which snippets go to one agent CLI
-only (`agents`) (`project/instrukt/spec/feature/docs/position-index`).
+(`expanded`), which as one listing line (`listed`), an optional `compression`
+scope from publication's vocabulary (`project/instrukt/spec/domain/publication`),
+a domain's one-line `description`, and in `general`'s alone, which snippets go
+to one agent CLI only (`agents`)
+(`project/instrukt/spec/feature/docs/position-index`).
 Not to be confused with the generated global index.
 
 **Listing line**
@@ -118,10 +117,6 @@ by its repository-relative path.
 in-process when the snippet is read, with the value placed where the directive
 stood. The snippet format has no directive that runs a command or includes
 another file.
-
-**Third-party doc**
-: Curated external documentation under `docs/third-party/`, indexed apart from
-taxonomy snippets, never a required read.
 
 **Pending snippet**
 : A snippet carrying `delivered_by`: intended state not yet delivered.
@@ -177,7 +172,7 @@ recorded by publication.
 
 - **Owns** — the snippet model (positions, identity derivation, the domain
   definition and reserved names, taxonomy, frontmatter fields and where each
-  is allowed, sections, the reference form, third-party doc shape);
+  is allowed, sections, the reference form);
   the position index model, its keys per position, findings and notices; the
   root rules, the position schema chain and the effective schema; structural
   validation, its findings and notices, including the required-reads hygiene
@@ -197,16 +192,27 @@ recorded by publication.
   when publication runs (repository).
 - **Published contracts** — `instrukt docs validate [paths] [--json] [--no-todo-lookup]`;
   `instrukt docs fold <slug>`; `instrukt docs index [--domain <x>…] [--areas]
-  [--third-party] [--target <slug>] [--project <slug>]`; `instrukt docs get
-  <id…> [--closure] [--target <slug>]`; `instrukt docs get --domain <x>`;
-  `instrukt docs schema <folder>`; the snippet model as stated in
-  `general/spec/snippet-authoring-schema`, the position index model and the
-  listing-line shape, which publication relies on to derive index entries and
-  render agent files.
+  [--target <slug>] [--project <slug>]`; `instrukt docs get
+  <id…> [--closure] [--target <slug>]`; `instrukt docs get --domain <x>`
+  (which presents publication's legend once before the first section when
+  holding compressed baseline units, resolves read-time `@config` directives on
+  held bodies while propagating unresolved refusals to a non-zero exit, and
+  surfaces returned non-fatal home unit findings as `# WARNING:` header lines
+  without failing the read); `instrukt docs schema <folder>`; the snippet model
+  as stated in `general/spec/snippet-authoring-schema`, the position index
+  model and the listing-line shape, which publication relies on to derive index
+  entries and render agent files; and compressed-unit body rendering through
+  docs' read pipeline across read-time, publication-time, committed, and offline
+  `@config` evaluation modes (the offline mode evaluating against an empty
+  environment so host `${VAR}` references fail closed and refusing every
+  `runtime.*` path while accumulating all `@config` refusals).
 - **Allowed dependencies** — publication (reads the home it writes and the
-  published commit it records, and asks whether a repository's
-  `docs/index.yaml` is its company index, which validation leaves to
-  publication); configuration (the `project` slug, and the in-process
+  published commit it records, asks whether a repository's `docs/index.yaml`
+  is its company index, validates position-index `compression` values against
+  publication's published compression-scope vocabulary without redefining its
+  values or selection semantics, and consumes publication's domain-read
+  compressed-unit resolution contract and legend in `instrukt docs get
+  --domain <x>`); configuration (the `project` slug, and the in-process
   resolution of `@config` paths); work (todo-slug existence through an
   interface core declares and the CLI wires only when `todos` is enabled);
   workflow (declared flavor roles through a core-declared lookup interface
@@ -217,10 +223,9 @@ recorded by publication.
 A company repository's `docs/` folder is the company's knowledge, not
 documentation positions. Validation asks publication whether the repository
 it validates is a company's (`project/instrukt/spec/domain/publication`);
-in one, it reads no file under `docs/` as a snippet, a position index or a
-third-party doc, places none of them and reports no finding or notice on
-them. The company's index and documents are judged by publication's company
-rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+in one, it reads no file under `docs/` as a snippet or a position index,
+places none of them and reports no finding or notice on them. The company's
+index and documents are judged by publication's company rendering (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 In every other repository a `docs/index.yaml` stays a misplaced index, as
 `project/instrukt/spec/feature/docs/position-index` states.
 
@@ -265,10 +270,12 @@ index or schema file, and never a finding of validation.
 #### Position index (aggregate)
 
 - **Root:** the `index.yaml` at a position's root.
-- **Contains:** `expanded` and `listed` id lists; a domain's `description`;
-  `general`'s `agents` map.
+- **Contains:** `expanded` and `listed` id lists; optional `compression`
+  scope; a domain's `description`; `general`'s `agents` map.
 - **Invariants:**
   - Only the keys allowed at its position appear.
+  - `compression`, when present, is a value from publication's published
+    compression-scope vocabulary (`project/instrukt/spec/domain/publication`).
   - Every id it names is a delivered snippet of its own position, `general`'s
     index included.
   - No `listed` id is already in the closure of `expanded`.
@@ -276,6 +283,13 @@ index or schema file, and never a finding of validation.
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; absent for a domain that chooses
   no rendering, which is a notice.
+
+The domain skill-selection field follows
+`project/instrukt/spec/feature/docs/position-index`. Its admission and default
+belong to the one typed docs model consumed by parsing, structural validation
+and editor-schema derivation. Publication consumes that value and owns its
+export, removal and composition effects
+(`project/instrukt/spec/domain/publication`).
 
 #### Position schema (aggregate)
 
@@ -290,13 +304,17 @@ index or schema file, and never a finding of validation.
 - **Lifecycle:** authored with the position; once present in a project, the
   project's own and never rewritten by instrukt.
 
-#### Third-party doc (aggregate)
+### Ordinary company source values
 
-- **Root:** Third-party doc.
-- **Invariants:** authors only `description`; its `## Sources` are web URLs or
-  identifiers of a documentation service; never a required read.
-- **Identifier:** derived from its path below the third-party root.
-- **Lifecycle:** authored and curated in a repository; published with it.
+Company project knowledge and the company-base domain use the ordinary
+source values: repository-relative files, path-derived snippet identities,
+typed position indexes, position schemas and current-contract views. A
+publication consumer supplies those files to the ordinary corpus reader;
+company identity adds no alternate identity, index or frontmatter model to
+that source interface. The release's read-only base inventory is supplied by
+`project/instrukt/spec/domain/publication`.
+Its ordinary-publication admission boundary belongs to that source supplier;
+source-format validation does not grant publication or baseline inclusion.
 
 ### Published subscription declarations
 
@@ -361,8 +379,15 @@ This context emits no events.
   subscriptions.
 
 For compressed units, docs supplies publication a source's current-contract
-body, its `@config` directives and its reference forms, which publication
-digests and compares with a unit's
+body, its `@config` directives, its reference forms, and compressed-unit body
+rendering through docs' read pipeline (read-time, publication-time, committed,
+and offline `@config` evaluation modes, the offline mode using an empty
+environment and refusing every `runtime.*` path while accumulating all
+`@config` refusals); publication supplies docs its published compression-scope
+vocabulary for position-index parsing and validation, and its home-side
+domain-read compressed-unit resolution contract (held unit body or prose
+fallback, legend indicator and text, and structured non-fatal home unit
+findings) for `instrukt docs get --domain <x>`
 (`project/instrukt/spec/domain/publication`).
 
 ## Known caveats

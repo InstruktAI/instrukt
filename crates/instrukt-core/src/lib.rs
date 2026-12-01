@@ -1,8 +1,6 @@
 //! instrukt core: the always-on module — docs, configuration, publication,
-//! repository and specs — plus the shared identifiers, home layout, effects
-//! and the interfaces core declares for optional modules.
-//!
-//! Dependencies point one way: core depends on nothing of instrukt.
+//! repository, specs and living workspaces — plus the shared identifiers,
+//! home layout, effects and the interfaces core declares for optional modules.
 #![cfg_attr(
     test,
     allow(
@@ -12,6 +10,7 @@
 )]
 
 pub mod config;
+pub mod digest;
 pub mod docs;
 pub mod event_type;
 pub mod fsx;
@@ -27,32 +26,13 @@ pub mod publication;
 pub mod repository;
 pub mod specs;
 pub mod state_db;
+pub mod workspace;
 
 pub mod subscription;
 
 pub mod process;
 
 pub mod capabilities;
-
-#[cfg(all(instrukt_release_build, debug_assertions))]
-compile_error!("INSTRUKT_RELEASE_BUILD=1 cannot be enabled when debug_assertions are active");
-
-/// What this binary was compiled as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuildIdentity {
-    /// Built by the release workflow, with `INSTRUKT_RELEASE_BUILD=1`.
-    Release,
-    /// Every other build: local `cargo build`, `cargo test`, `cargo run` and
-    /// local `cargo build --release` alike.
-    Development,
-}
-
-/// This binary's build identity, fixed when it was compiled.
-pub const BUILD: BuildIdentity = if cfg!(instrukt_release_build) {
-    BuildIdentity::Release
-} else {
-    BuildIdentity::Development
-};
 
 /// The installer command printed when stored state requires a newer release.
 pub const INSTALLER_COMMAND: &str =

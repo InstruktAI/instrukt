@@ -28,9 +28,10 @@ pub fn caller(ctx: &Ctx) -> anyhow::Result<Option<Recorded>> {
 /// that role's grants.
 pub fn caller_identity(ctx: &Ctx) -> anyhow::Result<(Option<SessionRef>, Option<Recorded>)> {
     let inspection = ctx.home.for_inspection();
-    let config = Configuration::load_global(&inspection)?;
     let env = wiring::environment(ctx)?;
-    let Some(session) = config.caller(&env)? else {
+    let config = Configuration::load_global(&inspection)?;
+    let session = config.caller(&env)?;
+    let Some(session) = session else {
         return Ok((None, None));
     };
     let assignment = instrukt_runner::assignments::resolve(
@@ -41,7 +42,8 @@ pub fn caller_identity(ctx: &Ctx) -> anyhow::Result<(Option<SessionRef>, Option<
     )?;
     let recorded = assignment
         .map(|assignment| {
-            let grants = Agents::load(&inspection)?.capabilities(assignment.role.as_str())?;
+            let agents = Agents::load(&inspection)?;
+            let grants = agents.capabilities(assignment.role.as_str())?;
             Ok::<_, anyhow::Error>((assignment, grants))
         })
         .transpose()?;
@@ -56,7 +58,12 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["bugs", "report"] => BugReport,
         ["bugs", "suppress" | "unsuppress"] => TodoWrite,
         ["docs", "fold" | "render" | "plugin"] => DocsWrite,
-        ["docs", "index" | "get" | "schema" | "validate" | "units"] => DocsRead,
+        [
+            "docs",
+            "index" | "get" | "schema" | "validate" | "units" | "budget",
+        ] => DocsRead,
+        ["workspace", "show" | "list"] => WorkspaceRead,
+        ["workspace", "init" | "update" | "rm" | "restore"] => WorkspaceWrite,
         ["todo", "list" | "show"] => TodoRead,
         ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
         ["todo", "artifacts", "write"] => ArtifactWrite,
@@ -68,7 +75,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "todo",
             "create" | "update" | "freeze" | "unfreeze" | "remove" | "reactivate",
         ] => TodoWrite,
-        ["company", "reply"] => CompanyReply,
+        ["company", "reply" | "status"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show"] => HistoryRead,
         ["history", "extract"] => HistoryRead,
@@ -97,8 +104,8 @@ pub fn action(path: &[&str]) -> Option<Action> {
         [
             "mcp",
             "list" | "list-tools" | "call" | "clients" | "discover" | "check-ingress" | "sign-out",
-        ]
-        | ["mcp", "issuer", "init" | "publish" | "show"] => McpAccess,
+        ] => McpAccess,
+        ["is-safe"] => SafetyCheck,
         ["ticks", "status"] | ["backup", "list"] => InstallationRead,
         ["install"] | ["backup", "run" | "restore"] => InstallationWrite,
         ["run"] | ["tick"] | ["hooks", "worker"] | ["blueprint", "worker"] | ["webhooks", ..] => {
@@ -126,33 +133,30 @@ pub fn company_init(matches: &ArgMatches) -> bool {
     path == ["init"] && leaf.try_get_raw("company").ok().flatten().is_some()
 }
 
-/// The commands that work on the repository the caller stands in and need
-/// nothing else of the computer: `docs render [--plugin] [--check]`, `docs plugin
-/// [--check | --validate]`, `docs units`, `hooks run`, the
-/// detached `hooks worker` a run starts, and `hooks status`. They load no
-/// project layer and skip the layer notices, so a root document that cannot
-/// be read still has its runs recorded and shown; whether the caller is in
-/// its project comes from what the working tree's root document is.
+/// Commands that operate on checkout facts without admitting live
+/// configuration or emitting layer notices. Each owns its checkout inputs,
+/// which may include project-layer bytes.
 pub fn repository_local(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units"] | ["hooks", "run" | "worker" | "status"]
+        ["docs", "render" | "plugin" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
     )
 }
 
-/// Whether the command is `instrukt config validate`, a diagnostic command
-/// that inspects older layers in memory without mutating disk.
-pub fn config_validate(matches: &ArgMatches) -> bool {
-    command_path(matches).0 == ["config", "validate"]
+/// The documentation reads, as the catalog classifies them: they inspect the
+/// state database, so an older one is read through its migrated in-memory
+/// image and the file stays as found
+/// (`project/instrukt/spec/feature/work/state-database`).
+pub fn state_inspection(matches: &ArgMatches) -> bool {
+    action(&command_path(matches).0) == Some(Action::DocsRead)
 }
 
-/// The commands that write no log: `docs render [--plugin] [--check]`, `docs plugin
-/// [--check | --validate]` and `docs units`, so a check writes nothing
-/// anywhere and errors go to stderr alone.
+/// Commands entering without a file logger. Workspace mutations initialize it
+/// after admission; workspace reads and documentation checks stay file-free.
 pub fn untraced(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units"]
+        ["docs", "render" | "plugin" | "units" | "budget"] | ["workspace", ..]
     )
 }
 
@@ -175,36 +179,13 @@ fn root_project(ctx: &Ctx) -> anyhow::Result<Option<instrukt_core::ids::ProjectS
     )
 }
 
-/// Whether the command is the upgrade boundary of an existing home:
-/// `instrukt install` (not `--check`) or `instrukt backup restore`, which
-/// back up and migrate what an older release left behind.
-pub fn upgrade_boundary(matches: &ArgMatches) -> bool {
-    let (path, leaf) = command_path(matches);
-    (path == ["install"] && !leaf.get_flag("check")) || path == ["backup", "restore"]
-}
-
-/// Whether `error` refuses home state older than this build, which only the
-/// upgrade boundary migrates: the caller's recorded assignment cannot be
-/// read until it has run.
-pub fn older_state(error: &anyhow::Error) -> bool {
-    use instrukt_core::config::ConfigError;
-    use instrukt_core::state_db::{StateDbError, StoreError};
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<StateDbError>(),
-            Some(StateDbError::Older { .. })
-        ) || matches!(
-            cause.downcast_ref::<StoreError>(),
-            Some(StoreError::Older { .. })
-        ) || matches!(
-            cause.downcast_ref::<ConfigError>(),
-            Some(
-                ConfigError::OlderSchema { .. }
-                    | ConfigError::LegacyCompanyDocument { .. }
-                    | ConfigError::PendingAgentsMigration { .. }
-            )
-        )
-    })
+/// The commands that know only once they run whether they write: `mcp
+/// clients` lists read-only in an admin's direct message and materializes
+/// registrations for the local operator
+/// (`project/instrukt/spec/feature/runner/mcp-access`). They enter reading
+/// and turn writing themselves ([`crate::context::Ctx::enter_writing`]).
+pub fn deferred_writing(matches: &ArgMatches) -> bool {
+    command_path(matches).0 == ["mcp", "clients"]
 }
 
 pub fn strict_inspection(matches: &ArgMatches) -> bool {
@@ -245,14 +226,19 @@ pub fn read_only(matches: &ArgMatches) -> bool {
     matches!(
         path.as_slice(),
         ["status"]
+            | ["workspace", "show" | "list"]
             | ["bugs", "suppressions" | "list"]
             | ["config", "get" | "show" | "validate" | "schema"]
-            | ["docs", "get" | "index" | "schema" | "validate" | "units"]
+            | [
+                "docs",
+                "get" | "index" | "schema" | "validate" | "units" | "budget"
+            ]
             | ["events", "list" | "schema" | "status" | "dead-letters"]
             | ["agents", "list" | "availability"]
             | ["hooks", "status"]
             | ["ticks", "status"]
             | ["backup", "list"]
+            | ["is-safe"]
             | ["sessions", "list"]
             | ["history", "search" | "show"]
             | ["todo", "list" | "show"]
@@ -263,7 +249,6 @@ pub fn read_only(matches: &ArgMatches) -> bool {
                 "mcp",
                 "list" | "list-tools" | "call" | "discover" | "check-ingress"
             ]
-            | ["mcp", "issuer", "show"]
             | [
                 "blueprint",
                 "status" | "query" | "path" | "explain" | "affected"
@@ -325,7 +310,7 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
     if grants.class != RoleClass::Focused {
         return Ok(());
     }
-    if action == Action::ConfigRead {
+    if matches!(action, Action::ConfigRead | Action::SafetyCheck) {
         if !grants.admits(action, false) {
             return Err(PermissionRefused(grants.refusal(action, &path.join(" "))).into());
         }
@@ -462,6 +447,34 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
             ));
         }
         return Err(PermissionRefused(refusal).into());
+    }
+    Ok(())
+}
+
+/// Workspace admission consumes the exact address execution will use.
+pub fn check_workspace(
+    ctx: &Ctx,
+    matches: &ArgMatches,
+    scope: &instrukt_core::workspace::Scope,
+) -> anyhow::Result<()> {
+    let (path, _) = command_path(matches);
+    let action =
+        action(&path).ok_or_else(|| anyhow::anyhow!("workspace command has no action mapping"))?;
+    let Some((assignment, grants)) = caller(ctx)? else {
+        return Ok(());
+    };
+    if let Some(company) = &assignment.company {
+        return Err(PermissionRefused(format!(
+            "living workspaces are the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt {}` is refused whatever its role, and nothing was changed; ask the operator to manage workspaces",
+            path.join(" ")
+        )).into());
+    }
+    let owned = matches!(scope, instrukt_core::workspace::Scope::Project(project) if assignment.project.as_ref() == Some(project));
+    if !grants.admits(action, owned) {
+        return Err(PermissionRefused(
+            grants.refusal(action, &format!("{} ({scope})", path.join(" "))),
+        )
+        .into());
     }
     Ok(())
 }
