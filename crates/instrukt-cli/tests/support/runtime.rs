@@ -126,19 +126,15 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
             )
         })
         .unwrap_or_default();
-    let redis = if modules.contains("events: true") {
-        format!(
-            "redis:\n  cluster:\n    url: '{}'\n{}",
-            env.redis_url(),
-            env.nats_declaration()
-        )
+    let nats = if modules.contains("events: true") {
+        env.nats_declaration()
     } else {
         String::new()
     };
     std::fs::write(
         file,
         format!(
-            "schema_version: 9\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{redis}{extra}"
+            "schema_version: 9\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{nats}{extra}"
         ),
     )
     .unwrap();

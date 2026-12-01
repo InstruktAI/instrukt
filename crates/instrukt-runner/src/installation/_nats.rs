@@ -1,12 +1,13 @@
 //! The local NATS server (`project/instrukt/spec/feature/runner/module-installation`,
-//! Local NATS server): while the global layer declares `nats`, its
+//! Local NATS server): while a module needs messaging, its `nats` entry,
 //! executable, settings, key, configuration and owned unit are converged and
 //! its health checked, or an operator-supplied server is checked unchanged;
-//! without the declaration the owned unit is withdrawn.
+//! without that demand the owned unit is withdrawn.
+use super::_demand::Demand;
 use super::{_services, Disposition, Report, Request, ResourceKind};
 use crate::install::Scheduler;
 use crate::transport::NatsClient;
-use instrukt_core::config::{self, Configuration, Layer, NATS_KEY, NatsDeclaration};
+use instrukt_core::config::{self, Configuration, Layer, Module, NATS_KEY, NatsDeclaration};
 use serde_yaml_ng::{Mapping, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -24,20 +25,30 @@ const MAX_MEMORY_STORE: &str = "64M";
 /// The `secrets.env` entry holding the key's seed.
 const SEED_SECRET: &str = "INSTRUKT_NATS_SEED";
 
-/// Converges the declared server; with `events`, also this computer's
-/// event streams and readers on both endpoints, before producers.
-pub(super) fn converge(request: &Request<'_>, events: bool, report: &mut Report) {
-    let result = Configuration::load_global(request.home)
-        .and_then(|global| global.nats_declaration())
-        .map_err(anyhow::Error::from)
-        .and_then(|declared| match declared {
-            Some(declared) => ensure(request, declared, report).and_then(|()| match events {
+/// Converges the server while this run covers a demand for messaging
+/// ([`Demand::messaging`]); with events, also this computer's event streams
+/// and readers on both endpoints, before producers. Without that demand an
+/// unfiltered run with the whole demand read withdraws it.
+pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Report) {
+    let result = (|| -> anyhow::Result<()> {
+        let global = Configuration::load_global(request.home)?;
+        if !demand.messaging(request, &global)? {
+            return match request.module.is_none() && demand.complete {
+                true => withdraw(request, report),
                 false => Ok(()),
-                true if request.check => readers(request, report),
-                true => crate::consumers::prepare_installation(request.home),
-            }),
-            None => withdraw(request, report),
-        });
+            };
+        }
+        ensure(
+            request,
+            global.nats_declaration()?.unwrap_or_default(),
+            report,
+        )?;
+        match !demand.events.is_empty() && matches!(request.module, None | Some(Module::Events)) {
+            false => Ok(()),
+            true if request.check => readers(request, report),
+            true => crate::consumers::prepare_installation(request.home),
+        }
+    })();
     if let Err(error) = result {
         report.finding(ResourceKind::Nats, error);
     }
@@ -96,21 +107,32 @@ fn ensure(
         .ok_or_else(|| anyhow::anyhow!("`nats.local.url` must be nats://127.0.0.1:<port>"))?;
     let public = nkeys::KeyPair::from_seed(&settings.seed)?.public_key();
     let conf = dir.join("nats.conf");
+    // One name per home, so another server answering at this address is
+    // told apart from the one installation placed.
+    let name = match crate::install::home_suffix(request.home) {
+        Some(suffix) => format!("instrukt-{suffix}"),
+        None => "instrukt".into(),
+    };
     let mut definition = _services::nats(request, &server, &conf);
     definition
         .kept
-        .insert(conf, render(port, &dir.join("js"), &public));
+        .insert(conf, render(port, &dir.join("js"), &public, &name));
     _services::reconcile(request, &definition, true, true, &[], report)?;
     // A server just started or restarted is given until START_WAIT to
     // answer; inspection asks once.
     let started = std::time::Instant::now();
     loop {
-        let answered = NatsClient::connect_local(&settings).and_then(|client| client.health());
+        let answered = NatsClient::connect_local(&settings)
+            .and_then(|client| client.health().map(|()| client.server_name()));
         match answered {
-            Ok(()) => return Ok(()),
-            Err(_) if !request.check && started.elapsed() < START_WAIT => {
+            Ok(answering) if answering == name => return Ok(()),
+            _ if !request.check && started.elapsed() < START_WAIT => {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            Ok(answering) => anyhow::bail!(
+                "another NATS server answers at {}, named `{answering}` rather than this home's `{name}`; stop the server holding that port, or remove `nats.local.url` to have installation choose another, then run `instrukt install`",
+                settings.local
+            ),
             Err(error) => return Err(error.into()),
         }
     }
@@ -174,15 +196,16 @@ fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::
     Ok(())
 }
 
-/// The server's configuration: the client listener on the loopback address
-/// only, JetStream on with a capped store, and access for the one public key.
-fn render(port: u16, store: &Path, public: &str) -> String {
+/// The server's configuration: its name, the client listener on the
+/// loopback address only, JetStream on with a capped store, and access for
+/// the one public key.
+fn render(port: u16, store: &Path, public: &str, name: &str) -> String {
     let store = store
         .display()
         .to_string()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     format!(
-        "listen: \"127.0.0.1:{port}\"\njetstream {{\n  store_dir: \"{store}\"\n  max_file_store: {MAX_FILE_STORE}\n  max_memory_store: {MAX_MEMORY_STORE}\n}}\nauthorization {{\n  users: [\n    {{ nkey: \"{public}\" }}\n  ]\n}}\n"
+        "server_name: \"{name}\"\nlisten: \"127.0.0.1:{port}\"\njetstream {{\n  store_dir: \"{store}\"\n  max_file_store: {MAX_FILE_STORE}\n  max_memory_store: {MAX_MEMORY_STORE}\n}}\nauthorization {{\n  users: [\n    {{ nkey: \"{public}\" }}\n  ]\n}}\n"
     )
 }

@@ -241,8 +241,8 @@ jobs:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Refresh the package index
         run: sudo apt-get update
-      - name: Install disposable-test Redis and shasum
-        run: sudo apt-get install -y redis-server libdigest-sha-perl
+      - name: Install shasum
+        run: sudo apt-get install -y libdigest-sha-perl
       - name: Keep the pinned disposable-test NATS server between runs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -362,9 +362,9 @@ jobs:
         if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false') && steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
-      - name: Install disposable-test Redis
+      - name: Install shasum
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
-        run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl
+        run: sudo apt-get update && sudo apt-get install -y libdigest-sha-perl
       - name: Install and check the release pin against the real graph contract
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         run: cargo nextest run --locked -p instrukt-cli --features graphify-contract --test integration -E 'test(=graph_engine::real_pinned_graphify_contract)'
@@ -400,7 +400,7 @@ jobs:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install shared CLI harness prerequisites
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
-        run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl
+        run: sudo apt-get update && sudo apt-get install -y libdigest-sha-perl
       - name: Check the real pinned release and its fake
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         env:

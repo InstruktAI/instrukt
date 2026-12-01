@@ -57,7 +57,7 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
     wait for a bounded time. The Driver runs the candidate binary with that
     environment and keeps its raw evidence inside the slot directory, where
     the Checker reads it.
-  - Teardown ends the holder: stop the process group of any daemon or Redis
+  - Teardown ends the holder: stop the process group of any daemon or NATS server
     started for the slot, then send `SIGTERM` to the holder, which removes the
     slot and its raw evidence with it (`general/policy/shared-machine-resources`).
     No command deletes the slot directory.

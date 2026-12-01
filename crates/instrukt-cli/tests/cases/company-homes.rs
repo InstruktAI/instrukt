@@ -124,10 +124,10 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
 #[test]
 fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     let computer = Computer::new();
-    let redis = NatsServer::new();
+    let nats = NatsServer::new();
     // The machine's file holds HOOK_KEY too; the companies reuse the name.
     declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
-    let receiver = Receiver::start(&computer, &redis);
+    let receiver = Receiver::start(&computer, &nats);
     let env = &computer.env;
     let values = [
         ("acme", "acme-signing-value"),
@@ -170,7 +170,7 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
         assert_eq!(receiver.signed(&route("acme"), BODY, wrong, &[]).0, 401);
     }
     assert_eq!(receiver.signed(&route("bare"), BODY, SECRET, &[]).0, 500);
-    assert_eq!(hooks::events(&redis).len(), 2);
+    assert_eq!(hooks::events(&nats).len(), 2);
 
     // Reads and the finding name references and homes, never a value.
     let home = env.instrukt_home().display().to_string();

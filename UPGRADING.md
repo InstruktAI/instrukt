@@ -2,15 +2,15 @@
 
 ## 0.1.0
 
-### Events on NATS
+### Messaging on NATS; Redis is gone
 
-Events travel over NATS: a local NATS server on each computer, and the
-cluster server `nats.cluster.url` names, which computers that share events
-name alike. NATS keeps their delivery bookkeeping, so the state database drops
-the six tables that held it. Fleet queries, history and sign-in returns stay
-on cluster Redis.
+Events, fleet queries, history's merged search and sign-in returns travel over
+NATS: a local NATS server on each computer, and the cluster server
+`nats.cluster.url` names, which computers that share them name alike. NATS
+keeps the event delivery bookkeeping, so the state database drops the six
+tables that held it. instrukt no longer uses, installs or configures Redis.
 
-On a computer with event responses on, in this order:
+On each computer, in this order:
 
 1. With the earlier build, let pending event retries and parkings settle:
    `instrukt events status` shows no activation failure in progress. The new
@@ -19,16 +19,20 @@ On a computer with event responses on, in this order:
 2. Export the dead letters you want to keep with the earlier build
    (`instrukt events dead-letters --json`); they stay in Redis and the new
    build reads dead letters from NATS only.
-3. Declare `nats` in the machine layer (`nats: {}` through
-   `instrukt config patch --global`), and on computers that share events, the
-   same `nats.cluster.url` everywhere.
-4. Install this release and run `instrukt install`. It places the NATS server,
-   writes its address and this computer's key, and prepares the event streams
-   and this computer's readers on both endpoints before any producer runs.
-   A reader new to a stream starts at its present. A computer whose
-   declaration already names a NATS server of its own as `nats.local.url`
-   keeps that server: install places none and checks that it answers this
-   computer's key.
+3. Remove `redis` from the machine layer: the new build reports a `redis` key
+   as unknown. On computers that share events, set the same
+   `nats.cluster.url` everywhere.
+4. Install this release and run `instrukt install`. Wherever history, events
+   or a sign-in server needs messaging, it writes the `nats` entry, places the
+   NATS server, writes its address and this computer's key, and prepares the
+   event streams and this computer's readers on both endpoints before any
+   producer runs. A reader new to a stream starts at its present. A computer
+   whose `nats.local.url` already names a NATS server of its own keeps that
+   server: install places none and checks that it answers this computer's key.
+5. Installation no longer knows the private Redis it placed: withdraw that unit
+   yourself (`launchctl bootout` and its plist, or `systemctl --user disable
+   --now` and its unit file). Its data under `state/redis/` stays, and home
+   backup still leaves it out.
 
 ### Living workspaces and the plain-git clone cache
 

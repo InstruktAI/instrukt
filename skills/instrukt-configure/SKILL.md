@@ -43,8 +43,8 @@ existing runtime choice; an unset `runner.runtime` stays unset until the
 developer chooses one for runtime-dependent work.
 
 Offer history with its default-on setting like the other modules. Explain that
-local history needs no Redis and merged search independently demands cluster
-Redis, even when events are off. For an explicitly core-only setup, record
+local history needs no NATS, and that history demands the local NATS server,
+whose cluster endpoint merged search uses, even when events are off. For an explicitly core-only setup, record
 `modules.history: false`; existing history remains stored when disabled.
 
 Prepare one brief for the participating agents containing the agreed facts and
@@ -58,14 +58,11 @@ and project paths from local project metadata; never invent an ID.
   that reacts to external facts, or left out everywhere so the ingress reacts.
   instrukt does not detect computers that disagree, so compare what each
   computer's `instrukt events status` reads.
-- Every events participant declares `nats`, and its `nats.cluster.url` names
-  the same cluster NATS server; a computer that names none carries cluster
-  events on its own server only. Equivalent URLs may differ; verify their
+- `instrukt install` writes each participant's `nats` entry. Every events,
+  merged-history, fleet or sign-in participant's `nats.cluster.url` names the
+  same cluster NATS server; a computer that names none carries cluster
+  messages on its own server only. Equivalent URLs may differ; verify their
   common destination.
-- `redis.cluster.url` reaches the same logical database on every
-  merged-history, fleet or sign-in participant. Equivalent URLs and
-  machine-local credential references may differ; verify their common
-  destination and required access.
 - Record project identities and computer-local checkouts as placement facts.
   Ensure the ingress holds each source-declaring adopted project and company
   home's settings, with their signing values, for verification; it needs no
@@ -82,9 +79,9 @@ and project paths from local project metadata; never invent an ID.
   before the change left to read or settle, and the computer that reacted so
   far has settled what it accepted. Stopping intake keeps new entries from
   arriving; it does not satisfy that alone.
-- Align `ingress.port` with the ingress edge. Keep local Redis endpoints,
+- Align `ingress.port` with the ingress edge. Keep the local NATS server,
   runtime, credentials, ticks and project overrides specific to each computer.
-  Record signing, Redis, and `llm.*` API key material through `instrukt secrets
+  Record signing and `llm.*` API key material through `instrukt secrets
   set` or `instrukt secrets generate` on the computer that uses it. References
   resolve only from that machine's owner-only `~/.instrukt/secrets.env`,
   including on ticks; keep secret values out of patches, briefs and reports.
@@ -212,6 +209,6 @@ masked endpoints and credential references. Existing consumer positions and
 durable work are retained by the installation contract.
 
 Compare participating reports for agreement on the ingress, the reacting
-computer, the cluster NATS server, the logical Redis store and project placement. Mark a computer complete only with its own verification;
+computer, the cluster NATS server and project placement. Mark a computer complete only with its own verification;
 name inaccessible computers and operator prerequisites as incomplete. Report
 configuration-management distribution work separately from instrukt changes.

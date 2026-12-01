@@ -11,7 +11,7 @@ CLI that makes documentation the way agents are instructed and, when switched
 on, runs the work those docs describe. It has no consumer daemon beside its runner; with a company's connector declared, an owned service keeps the runner running. Core operations are commands; enabled events also
 have a narrow standalone loopback webhook receiver on the designated ingress.
 Commands, independent event readers and the company conversation relay work
-against files, git, GitHub, scoped NATS, cluster Redis and the chosen runtime's public
+against files, git, GitHub, scoped NATS and the chosen runtime's public
 interfaces. Later work is triggered by git hooks, the OS scheduler or retained
 events.
 Doctrine comes from adopted docs repositories. Publication also supplies the
@@ -220,8 +220,6 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/runner-workers/<id>.json` | per-worker current failure records shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next failing pass records the failure again |
 | `state/runner-skipped-wake.json` | the run loop's last skipped wake (`{at, cause}`), written whole atomically on dispatch-lock skip and removed on the next non-skipped wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next skipped wake records it again, and the next non-skipped wake clears it |
 | `state/runner-admission.json` | the run loop's last configuration admission outcome (`{at, outcome}`), written whole atomically on startup and each wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next wake overwrites it |
-| `state/redis-reachability.db` | per-Redis last observed reachability store (SQLite, WAL; `-wal` and `-shm` beside it) for background writers (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next background Redis command observes reachability again (at most one repeated transition log) |
-| `state/redis-reachability.lock` | write-isolation lock of `state/redis-reachability.db` (`project/instrukt/spec/domain/runner`, Runner background state) | taken again by the next background reachability transition |
 | `state/eval-fingerprint/current.yaml` | the current eval fingerprint with its prose digest and units digest (`project/instrukt/spec/feature/publication/eval-fingerprint`) | the next `sync` |
 | `state/eval-fingerprint/<commit>.yaml` | one record per published commit: the fingerprint it was published under and its prose and units digests; history that stamps' evaluation windows are attributed against, kept as written, a record that holds no digests holding its fingerprint alone | nothing: a lost record loses that commit's attribution; must be preserved |
 | `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/general/` owner's `sync` |
@@ -281,10 +279,9 @@ a link at the database file itself is refused
 (`project/instrukt/spec/feature/work/state-database`). The state database also holds
 the read-back cursor of each connector (`connector_read_back`) and each conversation
 message's no-work interval. Runner background worker failures live under
-`state/runner-workers/` beside `state/computer-fleet.json`, wake-loop admission
+`state/runner-workers/` beside `state/computer-fleet.json`, and wake-loop admission
 and skipped-wake state live in `state/runner-admission.json` and
-`state/runner-skipped-wake.json`, and per-Redis reachability lives in
-`state/redis-reachability.db` under `state/redis-reachability.lock`, outside
+`state/runner-skipped-wake.json`, outside
 the state database and `state/writer.lock`
 (`project/instrukt/spec/domain/runner`, Runner background state). Installation
 keeps no record of the units it wrote and the runner service publishes no

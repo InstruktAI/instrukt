@@ -131,7 +131,7 @@ impl Receiver {
                         let mut startup = String::new();
                         file.read_to_string(&mut startup).unwrap();
                         // Only this spawn's new records synchronize readiness.
-                        // The tests assert real HTTP/Redis outcomes, never logs.
+                        // The tests assert real HTTP/NATS outcomes, never logs.
                         if startup.contains("event=webhooks_listening") {
                             outcome = Some(Ok(()));
                             return true;

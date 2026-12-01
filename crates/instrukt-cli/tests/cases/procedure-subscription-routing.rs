@@ -12,10 +12,10 @@ use support::Computer;
 
 fn setup() -> (Computer, NatsServer) {
     let computer = Computer::new();
-    let redis = NatsServer::new();
-    computer.config(&redis, None);
+    let nats = NatsServer::new();
+    computer.config(&nats, None);
     computer.tick();
-    (computer, redis)
+    (computer, nats)
 }
 
 fn publish(computer: &Computer, location: &str, name: &str, fields: &str) {
@@ -42,8 +42,8 @@ fn event(computer: &Computer, id: &str, home: &str, event_type: &str) -> EventEn
     .unwrap()
 }
 
-fn append(redis: &NatsServer, event: &EventEnvelope) {
-    redis.publish(
+fn append(nats: &NatsServer, event: &EventEnvelope) {
+    nats.publish(
         EventScope::Local.subject(),
         &event.id,
         event.encode().unwrap().as_bytes(),
@@ -73,21 +73,20 @@ fn accepted_event(computer: &Computer) -> EventEnvelope {
     EventEnvelope::decode(&envelope).unwrap()
 }
 
-fn pending(redis: &NatsServer, computer: &Computer) -> u64 {
-    computer.reader(redis, EventScope::Local).in_flight
+fn pending(nats: &NatsServer, computer: &Computer) -> u64 {
+    computer.reader(nats, EventScope::Local).in_flight
 }
 
 /// The messages the local reader acknowledged: every one up to its position.
-fn handled(redis: &NatsServer, computer: &Computer) -> u64 {
-    redis
-        .reader(EventScope::Local.stream(), &computer.group())
+fn handled(nats: &NatsServer, computer: &Computer) -> u64 {
+    nats.reader(EventScope::Local.stream(), &computer.group())
         .map_or(0, |reader| reader.position)
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
 #[test]
 fn publication_registers_a_responsibility_without_any_other_handler_registration() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -95,17 +94,17 @@ fn publication_registers_a_responsibility_without_any_other_handler_registration
         "subscriptions: [erp.invoice.paid]\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "paid", "project:fork", "erp.invoice.paid"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
 #[test]
 fn pending_procedures_never_become_active_responsibilities() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -113,17 +112,17 @@ fn pending_procedures_never_become_active_responsibilities() {
         "subscriptions: ['*']\nsubscription_home: project\ndelivered_by: [pending-feature]\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "pending", "project:fork", "erp.invoice.paid"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 0));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (0, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR2
 #[test]
 fn exact_prefix_and_all_type_patterns_select_independent_responsibilities() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -143,7 +142,7 @@ fn exact_prefix_and_all_type_patterns_select_independent_responsibilities() {
         "subscriptions: ['*']\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "paid", "project:fork", "erp.invoice.paid"),
     );
     computer.tick();
@@ -153,7 +152,7 @@ fn exact_prefix_and_all_type_patterns_select_independent_responsibilities() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR2
 #[test]
 fn no_match_is_successful_handling_without_an_activation() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -161,15 +160,15 @@ fn no_match_is_successful_handling_without_an_activation() {
         "subscriptions: ['erp.invoice.*']\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "different", "project:fork", "erp.invoices.paid"),
     );
     computer.tick();
     assert_eq!(
         (
             computer.accepted(),
-            pending(&redis, &computer),
-            handled(&redis, &computer)
+            pending(&nats, &computer),
+            handled(&nats, &computer)
         ),
         (0, 0, 1)
     );
@@ -178,7 +177,7 @@ fn no_match_is_successful_handling_without_an_activation() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR3
 #[test]
 fn project_and_none_origins_select_only_their_exact_home_kind() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -192,13 +191,10 @@ fn project_and_none_origins_select_only_their_exact_home_kind() {
         "subscriptions: ['*']\nsubscription_home: platform\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "project", "project:fork", "example.fact"),
     );
-    append(
-        &redis,
-        &event(&computer, "platform", "none", "example.fact"),
-    );
+    append(&nats, &event(&computer, "platform", "none", "example.fact"));
     computer.tick();
     let accepted = declarations(&computer);
     assert_eq!(accepted.len(), 2);
@@ -221,7 +217,7 @@ fn project_and_none_origins_select_only_their_exact_home_kind() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR3
 #[test]
 fn unknown_origin_never_becomes_a_platform_home() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -229,7 +225,7 @@ fn unknown_origin_never_becomes_a_platform_home() {
         "subscriptions: ['*']\nsubscription_home: platform\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "unknown", "unknown", "example.fact"),
     );
     computer.tick();
@@ -239,7 +235,7 @@ fn unknown_origin_never_becomes_a_platform_home() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR4
 #[test]
 fn another_computer_reading_the_cluster_cannot_accept_the_ingress_responsibility() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -248,15 +244,15 @@ fn another_computer_reading_the_cluster_cannot_accept_the_ingress_responsibility
     );
     let mut foreign = event(&computer, "foreign", "project:fork", "example.fact");
     foreign.source = "a-different-computer".into();
-    append(&redis, &foreign);
+    append(&nats, &foreign);
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 0));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (0, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR5
 #[test]
 fn overlapping_patterns_select_each_procedure_once_and_keep_two_responsibilities() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -270,7 +266,7 @@ fn overlapping_patterns_select_each_procedure_once_and_keep_two_responsibilities
         "subscriptions: [erp.invoice.paid]\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "paid", "project:fork", "erp.invoice.paid"),
     );
     computer.tick();
@@ -280,7 +276,7 @@ fn overlapping_patterns_select_each_procedure_once_and_keep_two_responsibilities
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR7
 #[test]
 fn failed_submission_does_not_suppress_other_matches_and_retry_fills_only_missing_keys() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -295,20 +291,20 @@ fn failed_submission_does_not_suppress_other_matches_and_retry_fills_only_missin
     );
     computer.db().execute_batch("CREATE TRIGGER block_a BEFORE INSERT ON procedure_activations WHEN NEW.procedure = 'reactions/procedure/a' BEGIN SELECT RAISE(FAIL, 'acceptance unavailable'); END;").unwrap();
     append(
-        &redis,
+        &nats,
         &event(&computer, "partial", "project:fork", "example.fact"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 1));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 1));
     computer.db().execute_batch("DROP TRIGGER block_a").unwrap();
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (2, 0));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (2, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR11
 #[test]
 fn project_publication_is_local_while_domain_publication_reaches_other_projects() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "project",
@@ -322,7 +318,7 @@ fn project_publication_is_local_while_domain_publication_reaches_other_projects(
         "subscriptions: ['*']\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "other", "project:other", "example.fact"),
     );
     computer.tick();
@@ -337,7 +333,7 @@ fn project_publication_is_local_while_domain_publication_reaches_other_projects(
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR12
 #[test]
 fn project_ownership_never_converts_its_origin_to_company_or_person() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -353,7 +349,7 @@ fn project_ownership_never_converts_its_origin_to_company_or_person() {
     let mut owned = event(&computer, "owned", "project:fork", "example.fact");
     owned.home_owner =
         EventHomeOwner::Company(instrukt_core::ids::ProjectSlug::parse("fork").unwrap());
-    append(&redis, &owned);
+    append(&nats, &owned);
     computer.tick();
     assert_eq!(computer.accepted(), 0);
 }
@@ -361,7 +357,7 @@ fn project_ownership_never_converts_its_origin_to_company_or_person() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR12
 #[test]
 fn same_slug_company_and_person_homes_keep_distinct_acceptance_keys() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -375,11 +371,11 @@ fn same_slug_company_and_person_homes_keep_distinct_acceptance_keys() {
         "subscriptions: ['*']\nsubscription_home: person\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "company", "company:fork", "example.fact"),
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "person", "person:fork", "example.fact"),
     );
     computer.tick();
@@ -398,7 +394,7 @@ fn same_slug_company_and_person_homes_keep_distinct_acceptance_keys() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR14
 #[test]
 fn subject_bound_identity_preserves_the_original_subject_and_fact() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -406,7 +402,7 @@ fn subject_bound_identity_preserves_the_original_subject_and_fact() {
         "subscriptions: ['*']\nsubscription_home: project\nsubscription_identity: subject\n",
     );
     let original = event(&computer, "subject", "project:fork", "example.fact");
-    append(&redis, &original);
+    append(&nats, &original);
     computer.tick();
     assert_eq!(
         declarations(&computer)[0].subscription_identity,
@@ -418,7 +414,7 @@ fn subject_bound_identity_preserves_the_original_subject_and_fact() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR15
 #[test]
 fn republished_edits_and_removals_apply_to_the_next_event_in_a_running_consumer() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -427,7 +423,7 @@ fn republished_edits_and_removals_apply_to_the_next_event_in_a_running_consumer(
     );
     let _running = support::Running::start(&computer);
     append(
-        &redis,
+        &nats,
         &event(&computer, "first", "project:fork", "example.first"),
     );
     support::until(|| computer.accepted() == 1);
@@ -438,7 +434,7 @@ fn republished_edits_and_removals_apply_to_the_next_event_in_a_running_consumer(
         "subscriptions: [example.second]\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "second", "project:fork", "example.second"),
     );
     support::until(|| computer.accepted() == 2);
@@ -452,17 +448,17 @@ fn republished_edits_and_removals_apply_to_the_next_event_in_a_running_consumer(
     computer.project.commit("docs: remove a responsibility");
     documented::sync(&computer.env, &computer.project);
     append(
-        &redis,
+        &nats,
         &event(&computer, "removed", "project:fork", "example.second"),
     );
-    support::until(|| handled(&redis, &computer) == 3);
+    support::until(|| handled(&nats, &computer) == 3);
     assert_eq!(computer.accepted(), 2);
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR16
 #[test]
 fn invalid_index_cannot_reuse_stale_subscriptions_and_repair_is_observed() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -470,7 +466,7 @@ fn invalid_index_cannot_reuse_stale_subscriptions_and_repair_is_observed() {
         "subscriptions: ['*']\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "first", "project:fork", "example.fact"),
     );
     computer.tick();
@@ -478,20 +474,20 @@ fn invalid_index_cannot_reuse_stale_subscriptions_and_repair_is_observed() {
     let valid = std::fs::read(&index).unwrap();
     std::fs::write(&index, "invalid: [").unwrap();
     append(
-        &redis,
+        &nats,
         &event(&computer, "invalid", "project:fork", "example.fact"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 1));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 1));
     std::fs::write(&index, valid).unwrap();
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (2, 0));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (2, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR17
 #[test]
 fn a_late_fact_is_attention_due_without_asserting_a_completed_business_effect() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -500,7 +496,7 @@ fn a_late_fact_is_attention_due_without_asserting_a_completed_business_effect() 
     );
     let mut original = event(&computer, "late", "project:fork", "example.superseded");
     original.data.insert("superseded".into(), true.into());
-    append(&redis, &original);
+    append(&nats, &original);
     computer.tick();
     assert_eq!(accepted_event(&computer), original);
     let accepted: u64 = computer
@@ -517,7 +513,7 @@ fn a_late_fact_is_attention_due_without_asserting_a_completed_business_effect() 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR18
 #[test]
 fn attendance_is_carried_without_changing_selection_or_event_data() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -531,7 +527,7 @@ fn attendance_is_carried_without_changing_selection_or_event_data() {
         "subscriptions: ['*']\nsubscription_home: project\nsubscription_attendance: unattended\n",
     );
     let original = event(&computer, "audience", "project:fork", "example.fact");
-    append(&redis, &original);
+    append(&nats, &original);
     computer.tick();
     let declarations = declarations(&computer);
     assert_eq!(declarations.len(), 2);
@@ -549,7 +545,7 @@ fn attendance_is_carried_without_changing_selection_or_event_data() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR19
 #[test]
 fn accepted_delivery_and_reads_remain_immutable_after_publication_changes() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     computer.project.write(
         "docs/domain/reactions/policy/handling.md",
         &documented::snippet(
@@ -577,7 +573,7 @@ fn accepted_delivery_and_reads_remain_immutable_after_publication_changes() {
         .commit("docs: publish delivery policy and reads");
     documented::sync(&computer.env, &computer.project);
     append(
-        &redis,
+        &nats,
         &event(&computer, "delivery", "project:fork", "example.fact"),
     );
     computer.tick();
@@ -600,7 +596,7 @@ fn accepted_delivery_and_reads_remain_immutable_after_publication_changes() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR20
 #[test]
 fn project_local_responsibilities_answer_their_project_but_not_another_or_none() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "project",
@@ -608,14 +604,14 @@ fn project_local_responsibilities_answer_their_project_but_not_another_or_none()
         "subscriptions: ['*']\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "own", "project:fork", "example.fact"),
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "other", "project:other", "example.fact"),
     );
-    append(&redis, &event(&computer, "none", "none", "example.fact"));
+    append(&nats, &event(&computer, "none", "none", "example.fact"));
     computer.tick();
     assert_eq!(computer.accepted(), 1);
     assert!(matches!(
@@ -627,7 +623,7 @@ fn project_local_responsibilities_answer_their_project_but_not_another_or_none()
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR7
 #[test]
 fn persistently_missing_acceptance_is_parked_while_previously_accepted_keys_survive() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -642,21 +638,21 @@ fn persistently_missing_acceptance_is_parked_while_previously_accepted_keys_surv
     );
     computer.db().execute_batch("CREATE TRIGGER block_a BEFORE INSERT ON procedure_activations WHEN NEW.procedure = 'reactions/procedure/a' BEGIN SELECT RAISE(FAIL, 'acceptance unavailable'); END;").unwrap();
     append(
-        &redis,
+        &nats,
         &event(&computer, "park", "project:fork", "example.fact"),
     );
     for _ in 0..=instrukt_runner::consumers::MAX_HANDLING_ATTEMPTS {
         computer.tick();
     }
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
-    let parked = redis.messages(EventScope::Local.dead_letters()).len();
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 0));
+    let parked = nats.messages(EventScope::Local.dead_letters()).len();
     assert_eq!(parked, 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR16
 #[test]
 fn missing_index_is_a_visible_retryable_failure_instead_of_a_stale_match() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     publish(
         &computer,
         "domain/reactions",
@@ -664,24 +660,24 @@ fn missing_index_is_a_visible_retryable_failure_instead_of_a_stale_match() {
         "subscriptions: ['*']\nsubscription_home: project\n",
     );
     append(
-        &redis,
+        &nats,
         &event(&computer, "first", "project:fork", "example.fact"),
     );
     computer.tick();
     let index = computer.env.instrukt_home().join("state/index.yaml");
     std::fs::remove_file(&index).unwrap();
     append(
-        &redis,
+        &nats,
         &event(&computer, "missing", "project:fork", "example.fact"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 1));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 1));
     // The failed attempt is retried: the message is not acknowledged.
-    assert_eq!(handled(&redis, &computer), 1);
+    assert_eq!(handled(&nats, &computer), 1);
 }
 
 fn invalid_subscription(location: &str, fields: &str, snapshot: &str) {
-    let (computer, _redis) = setup();
+    let (computer, _nats) = setup();
     let file = format!("docs/{location}/procedure/invalid.md");
     computer.project.write(
         &file,
@@ -747,7 +743,7 @@ fn home_identity_metadata_requires_a_subscription() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
 #[test]
 fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_are_off() {
-    let (computer, _redis) = setup();
+    let (computer, _nats) = setup();
     computer.project.write(
         "docs/domain/reactions/index.yaml",
         "description: Reactions to project facts.\n",
@@ -778,24 +774,24 @@ fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_a
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR3
 #[test]
 fn unknown_origin_needs_no_subscription_index_to_be_ignored() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     std::fs::write(
         computer.env.instrukt_home().join("state/index.yaml"),
         "invalid: [",
     )
     .unwrap();
     append(
-        &redis,
+        &nats,
         &event(&computer, "unknown", "unknown", "example.fact"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 0));
+    assert_eq!((computer.accepted(), pending(&nats, &computer)), (0, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR13
 #[test]
 fn an_unavailable_execution_home_is_a_visible_failure_and_nothing_substitutes() {
-    let (computer, redis) = setup();
+    let (computer, nats) = setup();
     for (name, home) in [
         ("projects", "project"),
         ("companies", "company"),
@@ -831,7 +827,7 @@ fn an_unavailable_execution_home_is_a_visible_failure_and_nothing_substitutes() 
         ("unversioned", "company:unversioned"),
         ("person", "person:fork"),
     ] {
-        append(&redis, &event(&computer, id, home, "example.fact"));
+        append(&nats, &event(&computer, id, home, "example.fact"));
     }
     computer.tick();
     computer.tick();

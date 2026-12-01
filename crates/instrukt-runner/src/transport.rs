@@ -1,9 +1,6 @@
-//! Scoped event publication over the two messaging endpoints, and the Redis
-//! connections the fleet query, history and sign-in returns use. A source
-//! identity names a server or endpoint/database, never a credential.
+//! Scoped event publication over the two messaging endpoints. A source
+//! identity names a server, never a credential.
 
-mod _endpoint;
-mod _reachability;
 pub mod nats;
 
 use async_nats::jetstream::stream;
@@ -13,31 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::event_log::DbEventLog;
 use crate::events::{EnvelopeError, EventEnvelope};
 
-pub(crate) use _endpoint::endpoint_identity_from_url as redis_identity;
-pub(crate) use _reachability::retire_unconfigured as retire_unconfigured_reachability;
 pub use nats::{NatsClient, NatsEndpoints, NatsError};
-
-/// Logical source identities for the currently configured Redis endpoints,
-/// derived from endpoint URLs alone (no credential resolution). Returns
-/// `Err(_)` on configuration or URL errors so retirement callers never prune
-/// active endpoints on a transient configuration failure.
-pub(crate) fn configured_source_identities(
-    config: &Configuration,
-) -> Result<Vec<String>, TransportError> {
-    let mut sources = Vec::new();
-    for (scope, url) in [
-        ("cluster", config.cluster_redis_url()?),
-        ("local", config.local_redis_url()?),
-    ] {
-        if let Some(url) = url {
-            let identity = _endpoint::endpoint_identity_from_url(&url, scope)?;
-            if !sources.contains(&identity) {
-                sources.push(identity);
-            }
-        }
-    }
-    Ok(sources)
-}
 
 /// The most messages an event stream keeps; the oldest are discarded.
 pub const STREAM_MAXLEN: i64 = 10_000;
@@ -134,10 +107,6 @@ pub enum TransportError {
     State(#[from] crate::state::StateError),
     #[error(transparent)]
     Nats(#[from] NatsError),
-    #[error(
-        "invalid redis.{scope}.url; configure a supported Redis endpoint without inline credentials"
-    )]
-    Url { scope: &'static str },
 }
 
 /// Event publication over the two messaging endpoints: each scope's stream
