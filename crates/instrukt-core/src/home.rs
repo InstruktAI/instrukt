@@ -248,12 +248,6 @@ impl Home {
         self.state_dir().join("instrukt.db")
     }
 
-    /// The Redis socket address keeps the home spelling. A short home
-    /// alias can fit the Unix socket address limit when the resolved path does not.
-    pub fn redis_socket(&self) -> PathBuf {
-        self.root.join("state/redis/redis.sock")
-    }
-
     /// `~/.instrukt/state/writer.lock` — the per-computer writer lock every
     /// state-database write runs under.
     pub fn writer_lock_file(&self) -> PathBuf {
@@ -332,20 +326,6 @@ impl Home {
     /// Runner background state).
     pub fn runner_admission_file(&self) -> PathBuf {
         self.state_dir().join("runner-admission.json")
-    }
-
-    /// Dedicated SQLite database storing per-Redis last observed reachability
-    /// for background writers, isolated from the state database's writer lock
-    /// (`project/instrukt/spec/domain/runner`, Runner background state).
-    pub fn redis_reachability_db_file(&self) -> PathBuf {
-        self.state_dir().join("redis-reachability.db")
-    }
-
-    /// Write-isolation lock for [`Home::redis_reachability_db_file`], taken
-    /// only by background reachability transitions and retirement
-    /// (`project/instrukt/spec/domain/runner`, Runner background state).
-    pub fn redis_reachability_lock_file(&self) -> PathBuf {
-        self.state_dir().join("redis-reachability.lock")
     }
 
     /// `~/.instrukt/state/history.lock` — the history store's
@@ -527,8 +507,6 @@ mod tests {
             home.computer_fleet_file(),
             home.runner_skipped_wake_file(),
             home.runner_admission_file(),
-            home.redis_reachability_db_file(),
-            home.redis_reachability_lock_file(),
             home.requested_review_db_file(),
             home.requested_review_lock_file(),
             home.company_replies_db_file(),

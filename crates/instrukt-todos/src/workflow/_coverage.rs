@@ -651,7 +651,7 @@ mod tests {
         let repo = Repo::new();
         repo.commit(
             "instrukt.yaml",
-            "schema_version: 4\nproject: demo\n",
+            "schema_version: 6\nproject: demo\n",
             "adopt",
         );
         repo.commit(
@@ -699,7 +699,7 @@ mod tests {
         let repo = Repo::new();
         repo.commit(
             "instrukt.yaml",
-            "schema_version: 4\nproject: demo\n",
+            "schema_version: 6\nproject: demo\n",
             "adopt",
         );
         repo.commit(

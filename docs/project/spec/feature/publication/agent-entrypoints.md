@@ -272,9 +272,6 @@ the home and leaves any other there as it is.
     `company_repository`: company rendering — the company's home, a clone of
     the company's repository, or its CI
     (`project/instrukt/spec/feature/configuration/company-homes`);
-  - a root `instrukt.yaml` that declares `company` is a company's settings
-    document not yet converted to `company.yaml`: company rendering — the
-    company's home, where that file is present and ignored;
   - any other root `instrukt.yaml` is the project layer: project rendering,
     from the moment `instrukt init` writes it
     (`project/instrukt/spec/feature/repository/project-initialization`),

@@ -39,8 +39,8 @@ pub struct DiscoveryReport {
     pub ema_jwt_bearer_supported: bool,
 }
 
-/// Full discovered authorization server metadata used internally by sign-in,
-/// dynamic registration, and issuer token exchange flows.
+/// Full discovered authorization server metadata used internally by sign-in
+/// and dynamic registration flows.
 #[derive(Debug, Clone)]
 pub(crate) struct DiscoveredAuth {
     pub report: DiscoveryReport,
@@ -157,7 +157,7 @@ fn classify_discovery_resolution(
     }
 }
 
-/// Discover authorization server metadata for sign-in / issuer token exchange,
+/// Discover authorization server metadata for sign-in,
 /// enforcing RFC 9728 `resource` and RFC 8414 `issuer` matching.
 pub(crate) fn discover_auth(url: &str) -> Result<DiscoveredAuth, McpError> {
     let LiveResolution {

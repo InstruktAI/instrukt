@@ -35,8 +35,7 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original =
-        "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [codex], tier: strong}\n";
+    let original = "schema_version: 8\nrunner: {runtime: t3}\n";
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
@@ -44,7 +43,7 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert!(!report["notices"].as_array().unwrap().is_empty());
     let report = status(&env, env.home());
-    assert_eq!(report["machine"]["schema_version"], 1);
+    assert_eq!(report["machine"]["schema_version"], 8);
     env.run(env.home(), ["config", "get", "--global", "--json"])
         .success();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
@@ -66,7 +65,7 @@ fn status_uses_compiled_capabilities_and_recognizes_native_caller_without_runtim
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 8\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -174,7 +173,7 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     first.write("instrukt.yaml","schema_version: 6\nproject: first\nmodules: {todos: true}\ngithub: {repository: example/project}\n");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 8\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let report = status(&env, first.path());
@@ -210,7 +209,7 @@ fn revision_from_old_inspection_is_accepted_by_the_next_atomic_writing_command()
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original = "schema_version: 2\nticks: off\n";
+    let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
     let revision = env
         .run(env.home(), ["config", "get", "--global", "--revision"])
@@ -304,7 +303,7 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     drop(StateDb::open(&home).unwrap());
     std::fs::write(
         home.global_config(),
-        "schema_version: 8\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -333,7 +332,7 @@ fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     documented::sync(&env, &foreign);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 8\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
+        "schema_version: 9\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let first = status(&env, env.home());

@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+assertion_line: 614
 expression: h.help()
 ---
 Context engineering for coding agents
@@ -36,6 +37,7 @@ Commands:
   install    Converge/check machine backup timer and module infrastructure across adopted projects;
              repair with the same command
   backup     Encrypted offsite backup, generation listing and guarded restore of this instrukt home
+  is-safe    Check whether untrusted text is safe (free of prompt injection) before reading it
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -49,4 +51,4 @@ Usual capabilities: role: builder; class: agent; grants: docs-read:any, docs-wri
 workspace-read:any, workspace-write:own, todo-read:any, todo-write:own, bug-report:own,
 artifact-read:any, artifact-write:own, stamp:own, agents-read:any, config-read:any,
 repository-read:any, code-commit:own, code-check:any, eval-read:any, events-read:any,
-installation-read:any
+installation-read:any, safety-check:any

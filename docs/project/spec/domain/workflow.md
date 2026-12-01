@@ -30,7 +30,7 @@ commit. Intelligence owns all activity routing in clear prose
 ## Ubiquitous language
 
 - **Factual ledger:** read-only structured observation of a todo's artifacts, digests, stamps, claims, bindings, workspace/git state, open findings, verification dispositions, drift, prerequisites, and gate status.
-- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned `approvals.prd`/`approvals.task` gates).
+- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned PRD and task-plan approval gates).
 - **Unified orchestrator:** the single `todo-orchestrator` role routing composable primitives in prose inside one `<slug>/work` worktree (or with no worktree for tasks).
 - **Integration candidate:** an exact published commit SHA on `<slug>/work` carrying an independent reviewer's `build_review` `approve` stamp bound to that exact SHA and current `review-findings` report, and a current verification disposition for that SHA that admits handoff, handed to `integrate` via `--finalize-ready`.
 
@@ -72,7 +72,9 @@ that wait, by the rule it owns for its `Needs you` marker
 (`project/instrukt/spec/feature/work/github-record`); workflow answers only
 whether an approval gate currently waits for a human, as it does for that
 marker, and relays work's decision and the claim's session from the evidence of
-the same derivation. The runner consumes both for execution observation
+the same derivation. From that evidence it also states whether a role attempt
+of the todo is live: a workspace or child attempt neither released nor
+declared not started. The runner consumes these for execution observation
 (`project/instrukt/spec/feature/runner/session-continuity`).
 
 Workflow also derives the standing of each todo worktree git lists for a
@@ -142,7 +144,7 @@ CI-generated output authority is the separate commit-policy contract.
 - `general/principle/intelligence-boundaries` — code owns facts and integrity invariants; prose owns judgment and routing.
 - `general/principle/trust-and-guardrails` — guardrails exist only where state restoration cannot repair harm (interference, contract violation).
 - `general/principle/verification-independence` — a change is verified only against a standard that originated outside the session that produced it.
-- `general/policy/human-contract` — human-owned approvals (`approvals.prd`, `approvals.task`) remain enforced where configured.
+- `general/policy/human-contract` — human-owned approvals of the PRD and the task plan are always enforced.
 
 ## Use cases
 

@@ -46,20 +46,6 @@ impl Tier {
     }
 }
 
-/// A gate whose approver the project configures (`approvals.<gate>`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalGate {
-    Prd,
-    Task,
-}
-
-/// Who approves a gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approver {
-    Human,
-    Peer,
-}
-
 /// A ref the runner watches (`events.watch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedRef {
@@ -104,9 +90,10 @@ impl OfflineDefaults {
 /// Redaction and interpolation for every configuration read capability.
 fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
     let mut value = value.clone();
-    super::_redis::redact(&mut value, "");
+    super::_nats::redact(&mut value);
     super::_webhooks::redact(&mut value);
     super::_backup::redact(&mut value);
+    super::_llm::redact(&mut value);
     if let Some(apps) = value
         .get_mut("github")
         .and_then(|g| g.get_mut("apps"))
@@ -300,55 +287,16 @@ impl Configuration {
         lookup(&self.value, path, env)
     }
 
-    /// Read machine-owned Redis settings, resolving credential references for I/O.
-    pub fn redis(&self, _env: &Env) -> Result<super::RedisSettings, ConfigError> {
-        super::_redis::settings(self, true)
-    }
-
     /// Read machine-owned home backup settings, resolving credential references
     /// from `<selected INSTRUKT_HOME>/secrets.env` solely for I/O.
     pub fn backup(&self) -> Result<Option<super::BackupConfig>, ConfigError> {
         super::_backup::from_effective(&self.home, &self.value)
     }
 
-    /// Read only the cluster endpoint for modules with no local Redis demand.
-    pub fn cluster_redis(&self) -> Result<super::RedisEndpoint, ConfigError> {
-        Ok(super::_redis::settings(self, false)?.cluster)
-    }
-
-    /// The configured cluster address without resolving unrelated authentication references.
-    pub fn cluster_redis_url(&self) -> Result<Option<String>, ConfigError> {
-        self.redis_raw()
-            .and_then(|r| r.get("cluster"))
-            .and_then(|r| r.get("url"))
-            .and_then(Value::as_str)
-            .map(|url| self.secret_template(url))
-            .transpose()
-    }
-
-    /// The local Redis endpoint's address, with no credential resolved.
-    pub fn local_redis_url(&self) -> Result<Option<String>, ConfigError> {
-        self.redis_raw()
-            .and_then(|r| r.get("local"))
-            .and_then(|r| r.get("url"))
-            .and_then(Value::as_str)
-            .map(|url| self.secret_template(url))
-            .transpose()
-    }
-
-    /// Whether this project explicitly refers to a local Redis endpoint, independently
-    /// of inherited defaults or module enablement. Installation retains such demand.
-    pub fn project_local_redis(&self) -> Result<Option<String>, ConfigError> {
-        let Some(value) = &self.project_value else {
-            return Ok(None);
-        };
-        value
-            .get("redis")
-            .and_then(|r| r.get("local"))
-            .and_then(|r| r.get("url"))
-            .and_then(Value::as_str)
-            .map(|text| self.secret_template(text))
-            .transpose()
+    /// Read machine-owned capability-free screening LLM endpoint settings,
+    /// resolving any optional `${NAME}` API key from `<selected INSTRUKT_HOME>/secrets.env`.
+    pub fn llm_screening(&self) -> Result<Option<super::LlmEndpointConfig>, ConfigError> {
+        super::_llm::from_effective(&self.home, &self.value)
     }
 
     fn recorded_path(home: &Home, project: &ProjectSlug) -> PathBuf {
@@ -455,11 +403,6 @@ impl Configuration {
         super::_mcp::clients(self.value.get("mcp_clients"))
     }
 
-    /// A company home's built-in OIDC issuer configuration (`issuer:`), if declared.
-    pub fn company_issuer(&self) -> Result<Option<super::CompanyIssuerConfig>, ConfigError> {
-        super::_mcp::company_issuer(self.value.get("issuer"))
-    }
-
     /// The configured `ingress.url`, trimmed without a trailing slash.
     pub fn ingress_url(&self) -> Result<Option<String>, ConfigError> {
         let Some(url) = self.str_at(&["ingress", "url"])? else {
@@ -506,8 +449,8 @@ impl Configuration {
         super::_webhooks::reacting(Some(ingress))
     }
 
-    pub(super) fn redis_raw(&self) -> Option<&Value> {
-        self.value.get("redis")
+    pub(super) fn nats_raw(&self) -> Option<&Value> {
+        self.value.get(super::NATS_KEY)
     }
 
     /// The value at dotted `path` as a string, interpolated in `env`; a
@@ -580,10 +523,6 @@ impl Configuration {
         }
     }
 
-    pub(super) fn secret_template(&self, template: &str) -> Result<String, ConfigError> {
-        Interpolator::new(&self.value, Mode::Secrets(&self.home)).expand_text(template, None)
-    }
-
     pub(super) fn secret(&self, reference: &str) -> Result<String, ConfigError> {
         super::resolve_secret(&self.home, reference)
     }
@@ -639,22 +578,6 @@ impl Configuration {
     pub fn workflow_domain(&self) -> Result<DomainName, ConfigError> {
         let raw = self.str_at(&["workflow", "domain"])?.unwrap_or("sdlc");
         DomainName::parse(raw).map_err(|err| invalid("workflow.domain", &err.to_string()))
-    }
-
-    /// `approvals.<gate>` (default human).
-    pub fn approver(&self, gate: ApprovalGate) -> Result<Approver, ConfigError> {
-        let key = match gate {
-            ApprovalGate::Prd => "prd",
-            ApprovalGate::Task => "task",
-        };
-        match self.str_at(&["approvals", key])? {
-            None | Some("human") => Ok(Approver::Human),
-            Some("peer") => Ok(Approver::Peer),
-            Some(_) => Err(invalid(
-                &format!("approvals.{key}"),
-                "is not `human` or `peer`",
-            )),
-        }
     }
 
     /// `events.watch` (empty by default).
@@ -905,21 +828,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offline_project_reads_upcycle_the_layer_before_lookup() {
-        let defaults = OfflineDefaults::from_project_bytes(Some(
-            b"schema_version: 1\nproject: demo\nmodules: {todos: false}\n",
-        ))
-        .unwrap();
-        assert_eq!(
-            defaults
-                .get(Some("modules.todos"), &Env::default())
-                .unwrap()
-                .as_bool(),
-            Some(false)
-        );
-    }
-
-    #[test]
     fn offline_project_reads_refuse_an_unknown_schema() {
         assert!(matches!(
             OfflineDefaults::from_project_bytes(Some(b"project: demo\n")),
@@ -961,7 +869,7 @@ mod tests {
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
         let project = "schema_version: 1\nproject: demo\nmodules: {todos: false}\n\
             runner: {autostart: {build: true}, runtime: a}\nruntimes: []\nticks: 'off'\n\
-            approvals: {task: peer}\nagents: {order: [other]}\n";
+            agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
         assert!(cfg.module_enabled(Module::Blueprint).unwrap());
@@ -976,7 +884,6 @@ mod tests {
             cfg.ticks_enabled().unwrap(),
             global.ticks_enabled().unwrap()
         );
-        assert_eq!(cfg.approver(ApprovalGate::Task).unwrap(), Approver::Peer);
     }
 
     #[test]

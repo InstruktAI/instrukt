@@ -39,25 +39,13 @@ by resolved grants; an explicitly configured bundle wins.
 The default role of conversation sessions is `company-agent`; a named connector
 may declare a different `role` in its company home's `company.yaml`, which is
 recorded on the session's `connected_conversations` binding and returned by
-caller assignment lookup. An agents file of schema
-version 2 converts to version 3 on the owned migration path
-(`project/instrukt/spec/feature/configuration/owned-files`): its
-`roles.conversation` entry becomes `roles.company-agent` with every field as
-it was, and nothing else changes. A version-2 file that holds both entries is
-refused with its source intact, naming both, until one is removed.
+caller assignment lookup.
 
-The standing project coordinator's role is `sdlc-coordinator`. An agents file
-of schema version 3 converts to version 4 on the same owned migration path: a
-configured `roles.coordinator` entry becomes `roles.sdlc-coordinator` with
-every field as it was, and nothing else changes; a version-2 file takes both
-conversions. The file
-overrides everything it names
-(`project/instrukt/spec/feature/configuration/agent-selection`), and a
-person's stated choices and restrictions are migrated, never discarded
-(`project/instrukt/spec/feature/configuration/owned-files`); the conversion takes no value
-from the shipped defaults. A file that holds both entries is refused with its
-source intact, naming both, until one is removed. A file that names neither
-entry takes the new version and no other change.
+The standing project coordinator's role is `sdlc-coordinator`. The agents
+file overrides everything it names
+(`project/instrukt/spec/feature/configuration/agent-selection`). A file that
+holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
+its source intact, naming both, until one is removed.
 
 Every effective entry has a class and grants; model inputs inherit from
 `default` as agent-selection specifies. The shipped `default` and
@@ -89,6 +77,7 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Events | `events-read`, `attention-raise` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`). Subscription declarations retain their documentation/configuration write boundary. |
 | Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
 | Company conversations | `company-reply` | `company reply` and `company status`: queue an explicit reply or set the curated working status for an admitted conversation of the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound conversation (or, under `session_scope: company`, any admitted conversation on that `(company, connector)` for `company reply`, and strictly the currently active addressed turn's admitted conversation for `company status`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 
 
@@ -197,6 +186,14 @@ operator's door, and nothing runs
 (`project/instrukt/spec/feature/configuration/company-homes`,
 `sdlc/policy/security-awareness`).
 
+`instrukt is-safe` belongs to the Screening family: it is `safety-check`,
+addressing the computer's configured global `llm.screening` endpoint as a
+stateless read-only check that requires no project or repository context. The
+shipped `read` and `all` bundles carry `{action: safety-check, scope: any}`,
+so every shipped role that reads — focused roles and company conversations
+among them — can screen untrusted text before reading it
+(`project/instrukt/spec/domain/screening`).
+
 ### Caller and object resolution
 
 The selected runtime adapter recognizes the native caller and maps its
@@ -220,8 +217,7 @@ the canonical procedure, exact subscription home, optional subject and own
 thread. Project scope resolves to that recorded project home; platform scope
 resolves to the recorded platform responsibility, not all projects. The
 subject does not imply a todo claim. The own-thread object is the caller's
-recorded native session. Obsolete `session-recover` grants migrate away with
-the removed commands; every other configured grant and restriction is retained. Scheduled and other
+recorded native session. Scheduled and other
 instrukt starts retain their role and placement in their existing assignment
 evidence. No second session registry or login identity is introduced.
 

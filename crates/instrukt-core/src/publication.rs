@@ -139,9 +139,9 @@ pub fn inspect_units(
 
 /// Whether the working tree whose root is `root` is a company's repository:
 /// its root `instrukt.yaml` decides it by the rule rendering decides by — a
-/// project layer declaring `company_repository`, or a company's settings
-/// document. A company's own knowledge is its ordinary project position,
-/// validated and published as every project's is
+/// project layer declaring `company_repository`. A company's own knowledge
+/// is its ordinary project position, validated and published as every
+/// project's is
 /// (`project/instrukt/spec/domain/publication`).
 pub fn is_company_repository(root: &Path) -> Result<bool, PublicationStateError> {
     let document =

@@ -9,8 +9,8 @@
 #   scripts/ci-changes.sh --classify    the outputs for the paths read from standard input, one per line
 # The outputs, each true or false:
 #   shell     shellcheck
-#   rust      on Linux fmt, clippy, the doctests and the test suite sharded
-#             across runners; on macOS clippy and the macOS tests
+#   rust      fmt, clippy, the doctests and the test suite sharded across
+#             runners (Linux)
 #   docs      document, entrypoint, use-case coverage and configuration checks (Linux)
 #   deps      the dependency audit
 #   graphify  the pinned Graphify contract
@@ -21,8 +21,8 @@
 #             check runs in that job):
 #             with validate true and rust false it validates and no test runs;
 #             with both false neither the Linux build job, the archive job
-#             nor the shard job starts, while the required platform jobs
-#             still start and report
+#             nor the shard job starts, while the required jobs still start
+#             and report
 # and precommit_skip, the commit checks (.pre-commit-config.yaml hook ids) this
 # classification leaves out: the Rust ones unless rust, shellcheck unless
 # shell, the Python ones unless python, the ratchet unless a file it reads
@@ -52,7 +52,7 @@ classify() {
     # named here.
     .github/workflows/ci.yml | scripts/ci-changes.sh | scripts/test-tools.env | \
         scripts/ci-ubuntu-build.sh | scripts/ci-ubuntu-shard.sh | \
-        scripts/ci-verify-jobs.sh | scripts/ci-macos.sh)
+        scripts/ci-verify-jobs.sh | scripts/install-nats-server.sh)
         everything; return 0 ;;
     esac
     known=false

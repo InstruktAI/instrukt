@@ -1,32 +1,23 @@
 //! The event log in the state database (`runner` domain, "Domain events
 //! emitted" and "Domain events consumed"; `event-activation`, "Delivery and
-//! restart boundary"; `state-database`, `events`, `consumer_cursors`,
-//! `handled_events`).
+//! restart boundary"; `state-database`, `events`, `event_coordinates`).
 //!
 //! Stable occurrence identity and publication obligations are separate from local
-//! sequence and Redis coordinates. Work appends inside its source transaction.
+//! sequence and stream coordinates. Work appends inside its source transaction.
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::events::{
-    AppendOutcome, EmissionContext, Event, EventEnvelope, EventHomeOwner, EventLog, EventLogError,
+    AppendOutcome, EmissionContext, Event, EventEnvelope, EventHome, EventHomeOwner, EventLog,
+    EventLogError,
 };
 use crate::state::{self, RunnerState, StateError};
 use crate::transport::{EventScope, TransportCoordinate};
 
 /// A wake-up publishes a bounded batch from each scope independently.
 const PUBLICATION_BATCH_SIZE: u64 = 50;
-
-/// One logged event with its position in the log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoggedEvent {
-    pub seq: u64,
-    #[serde(flatten)]
-    pub event: Event,
-}
 
 /// The event log of one home, stamping what it records at `now`.
 #[derive(Debug, Clone)]
@@ -43,82 +34,6 @@ impl DbEventLog {
     /// The time this log stamps what it records.
     pub fn now(&self) -> Timestamp {
         self.now
-    }
-
-    /// Locally produced activations accepted for this procedure but still
-    /// awaiting its runtime delivery, oldest first. Retained Redis readers
-    /// never use this local scan as transport replay.
-    pub fn pending(
-        &self,
-        consumer: &str,
-        wanted: impl Fn(&Event) -> bool,
-    ) -> Result<Vec<LoggedEvent>, EventLogError> {
-        let logged = self.state.read(|conn, path| {
-            let sql = state::sql(path);
-            let mut statement = conn
-                .prepare(
-                    "SELECT seq, name, payload FROM events
-                     WHERE seq > COALESCE((SELECT seq FROM consumer_cursors WHERE consumer = ?1 AND source = 'local-log'), 0)
-                       AND idempotency_key IS NOT NULL
-                       AND EXISTS (SELECT 1 FROM procedure_activations a WHERE a.event_id = events.id AND a.procedure || '@' || substr(a.exact_home, 9) = ?1)
-                       AND seq NOT IN (SELECT seq FROM handled_events WHERE consumer = ?1)
-                     ORDER BY seq",
-                )
-                .map_err(&sql)?;
-            let rows = statement
-                .query_map(params![consumer], |row| {
-                    Ok((
-                        row.get::<_, u64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(&sql)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(&sql)?;
-            rows.into_iter()
-                .map(|(seq, name, payload)| {
-                    Ok(LoggedEvent {
-                        seq,
-                        event: event_of(path, &name, &payload)?,
-                    })
-                })
-                .collect::<Result<Vec<_>, StateError>>()
-        })?;
-        Ok(logged
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|logged| wanted(&logged.event))
-            .collect())
-    }
-
-    /// Records that `consumer` was handed the events `seqs` (oldest first):
-    /// a handled mark for each, and its cursor moved to the last; a cursor
-    /// never moves back. One transaction.
-    pub fn acknowledge(&self, consumer: &str, seqs: &[u64]) -> Result<(), EventLogError> {
-        let Some(last) = seqs.iter().copied().max() else {
-            return Ok(());
-        };
-        let at = self.now.to_string();
-        self.state.write(|tx| {
-            let path = state::db_path(tx);
-            let sql = state::sql(&path);
-            for seq in seqs {
-                tx.execute(
-                    "INSERT OR IGNORE INTO handled_events (consumer, event_id, seq, handled_at)
-                     SELECT ?1, id, ?2, ?3 FROM events WHERE seq = ?2",
-                    params![consumer, seq, at],
-                )
-                .map_err(&sql)?;
-            }
-            tx.execute(
-                "INSERT INTO consumer_cursors (consumer, source, stream, entry_id, seq) VALUES (?1, 'local-log', '', '', ?2)
-                 ON CONFLICT (consumer, source, stream) DO UPDATE SET seq = MAX(seq, excluded.seq)",
-                params![consumer, last],
-            )
-            .map_err(&sql)?;
-            Ok::<_, EventLogError>(())
-        })
     }
 
     /// Appends `event` in a transaction of its own.
@@ -165,6 +80,48 @@ impl DbEventLog {
             Ok(())
         })
     }
+}
+
+/// Keeps a received `event` and its `coordinate` in the log, once: an event
+/// already logged keeps its row and gains the coordinate. Returns its `seq`.
+pub(crate) fn materialize(
+    state: &RunnerState,
+    event: &EventEnvelope,
+    coordinate: &TransportCoordinate,
+    now: Timestamp,
+) -> Result<u64, StateError> {
+    state.write(|tx| {
+        let path = state::db_path(tx);
+        let project = match &event.home { EventHome::Project(slug) => Some(slug.as_str()), _ => None };
+        let envelope = event.encode().map_err(|e| state::invalid(&path, e))?;
+        tx.execute("INSERT OR IGNORE INTO events (id, name, project, payload, envelope, logged_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![event.id, event.event_type, project, serde_json::Value::Object(event.data.clone()).to_string(), envelope, now.to_string()]).map_err(state::sql(&path))?;
+        let seq: u64 = tx.query_row("SELECT seq FROM events WHERE id = ?1", [&event.id], |row| row.get(0)).map_err(state::sql(&path))?;
+        tx.execute("INSERT OR IGNORE INTO event_coordinates (source, stream, entry_id, seq) VALUES (?1, ?2, ?3, ?4)", params![coordinate.source, coordinate.stream, coordinate.entry_id, seq]).map_err(state::sql(&path))?;
+        Ok(seq)
+    })
+}
+
+/// Records `event`, emitted on this computer, as a fact pending publication
+/// to `scope`, once by its occurrence ID; the publication round publishes it
+/// until it is accepted.
+pub(crate) fn record(
+    state: &RunnerState,
+    event: &EventEnvelope,
+    scope: EventScope,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    state.write(|tx| {
+        let path = state::db_path(tx);
+        let project = match &event.home { EventHome::Project(slug) => Some(slug.as_str()), _ => None };
+        let envelope = event.encode().map_err(|e| state::invalid(&path, e))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
+             VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?1, ?2, ?3, ?4, ?5, ?1, ?6, ?7, 'pending')",
+            params![event.id, event.event_type, project, serde_json::Value::Object(event.data.clone()).to_string(), envelope, now.to_string(), scope.as_str()],
+        )
+        .map_err(state::sql(&path))?;
+        Ok(())
+    })
 }
 
 impl EventLog for DbEventLog {
@@ -231,14 +188,4 @@ fn payload_of(path: &std::path::Path, event: &Event) -> Result<String, StateErro
         object.remove("event");
     }
     Ok(value.to_string())
-}
-
-fn event_of(path: &std::path::Path, name: &str, payload: &str) -> Result<Event, StateError> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(payload).map_err(|e| state::invalid(path, e))?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| state::invalid(path, "an event payload that is not an object"))?;
-    object.insert("event".to_owned(), serde_json::Value::from(name));
-    serde_json::from_value(value).map_err(|e| state::invalid(path, e))
 }

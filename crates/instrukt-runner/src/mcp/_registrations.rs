@@ -12,14 +12,15 @@ use base64::Engine as _;
 use instrukt_core::config::{
     Configuration, LayerKind, McpClient, McpServer, SecretSource, SignInClient, resolve_secret_from,
 };
+use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_core::machine;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use super::_discover::{self, DiscoveredAuth};
 use super::_http;
@@ -75,14 +76,10 @@ struct StoredDeclaredRow {
 
 /// 32 lowercase hex characters from 128 cryptographically random bits.
 pub(crate) fn random_hex_128() -> Result<String, McpError> {
-    let mut bytes = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| McpError::Server {
-            server: "random".into(),
-            cause: "secure random source unavailable".into(),
-        })?;
-    Ok(hex::encode(bytes))
+    machine::random_hex(16).map_err(|_| McpError::Server {
+        server: "random".into(),
+        cause: "secure random source unavailable".into(),
+    })
 }
 
 /// Base64url (unpadded) encoding of 256 cryptographically random bits.
@@ -95,10 +92,6 @@ pub(crate) fn random_base64url_256() -> Result<String, McpError> {
             cause: "secure random source unavailable".into(),
         })?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
-}
-
-pub(crate) fn sha256_hex(input: &str) -> String {
-    hex::encode(Sha256::digest(input.as_bytes()))
 }
 
 pub(crate) fn return_address_for(ingress_url: Option<&str>, return_id: &str) -> String {
@@ -301,7 +294,9 @@ pub(crate) fn ensure_host_client_registration(
     let secret_digest = client
         .secret
         .as_deref()
-        .map(|r| resolve_secret_from(home, &SecretSource::Machine, r).map(|v| sha256_hex(&v)))
+        .map(|r| {
+            resolve_secret_from(home, &SecretSource::Machine, r).map(|v| sha256_hex(v.as_bytes()))
+        })
         .transpose()?;
 
     if let Some(read) = StateRead::open(&home.for_inspection())?
@@ -384,7 +379,7 @@ pub(crate) fn ensure_company_client_registration(
     let secret_digest = client
         .secret
         .as_deref()
-        .map(|r| resolve_secret_from(home, &source, r).map(|v| sha256_hex(&v)))
+        .map(|r| resolve_secret_from(home, &source, r).map(|v| sha256_hex(v.as_bytes())))
         .transpose()?;
 
     if let Some(read) = StateRead::open(&home.for_inspection())?
