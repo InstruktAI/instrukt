@@ -1,19 +1,18 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-assertion_line: 1928
 expression: "redact(&project.ok([\"show\", \"reflected-cockpit\"]))"
 ---
 reflected-cockpit · bug · active
 identity: <id 1>
-record status: active
+record status: held
 created: <time> by Test Developer
-revision: 1
+revision: 2
 intent:
   Keep cockpit failures visible.
-reflection: pending: GitHub: GitHub answered POST /orgs/acme/projectsV2/1/views with 503: Service unavailable
+reflection: pending: GitHub is unreachable
 issue: #1
 claim: not held
-hold: none
+hold: waiting (manual, by Test Developer, <time>)
 artifacts:
   input (1 version)
     <digest 1> by Test Developer at <time>
