@@ -46,10 +46,11 @@ table.
    an approval or a `pass` recorded by the orchestrator or any writer is
    refused. Only the standing `integrator` writes `main`, and only for that
    handed-off SHA once its CI is green.
-3. **Human-owned approval gates:** configured `approvals.prd` (required for
+3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
-   finalization) and `approvals.task` (required before `task-runner` executes a
-   `task` todo).
+   finalization) and the task plan (required before `task-runner` executes a
+   `task` todo). Each approval is a person's decision, and each request
+   reaches them with a separate reader's advice in plain words.
 
 ### Composable Primitives & Prose Routing
 
@@ -127,8 +128,8 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `prd` (and pending feature-spec scenarios when applicable), then
      independent `prd-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-prd`).
-  2. Obtain configured PRD approval (`approvals.prd`). When human approval is
-     required, present the reviewed PRD clearly, unclaim
+  2. Obtain the human's PRD approval. Present the reviewed PRD with the
+     reviewer's `## For the approver` section quoted in full, unclaim
      (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
      automatically when the approval arrives.
   3. Dispatch optional `architect` + `architecture-reviewer` (or skip when
@@ -144,14 +145,15 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
   `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) as a
   worktree-less child attempt (`instrukt todo attempt` / `bind` without
   `--worktree`, `--branch`, or `--base`, completed via `--role-complete`), then
-  unclaim and wait for `approvals.task` when human-owned. Once approved, the
+  present it with the separate reader's advice that procedure's step 6
+  describes, unclaim and wait for the human's approval. Once approved, the
   runner dispatches `task-runner` (`sdlc/procedure/lifecycle/task/run-task`) on
   schedule.
 
 ### Waiting & Re-Dispatch Discipline
 
 The runner suppresses re-dispatch for unclaimed active todos only while waiting
-on configured human approval (`approvals.prd` / `approvals.task`) or while a
+on human approval of the PRD or the task plan, or while a
 `--finalize-ready` handoff stands for `integrate`. When waiting on anything else
 (a human clarification, external input, or a peer reply), keep the claim on your
 live session or place an explicit hold (`instrukt todo update <slug> --hold --reason "..."`)

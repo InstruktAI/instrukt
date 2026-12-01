@@ -20,7 +20,8 @@ parameters:
 ## Goal
 
 Decide whether a drafted `prd` is a trustworthy product contract ready for
-the configured approval gate, and whether any recorded approval carries to it.
+the human's approval, tell the approver in plain words what they are asked to
+approve, and decide whether any recorded approval carries to it.
 Review the authority, feasibility premises, standing-principle compliance, and
 reasoning that survived into the PRD, then independently probe for supported
 outcomes the draft may have omitted. Leave architectural decomposition,
@@ -93,12 +94,22 @@ implementation mechanism, and concrete proof to downstream phases.
    `sdlc/procedure/lifecycle/overview`. Compare the two versions with
    `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>`.
    In an `## Approval carry` section, state for each change the ground it
-   carries on or why it returns to the configured approval gate, and conclude
+   carries on or why it returns to the human, and conclude
    `carries` or `returns to the approval gate`; an uncertain change returns.
-   Carry preserves the approval's attribution and evidence; a carried peer
-   approval stays a peer approval. Human-owned decisions return to the human. This judgment is not a
+   Carry preserves the approval's attribution and evidence. Human-owned
+   decisions return to the human. This judgment is not a
    finding and does not enter the verdict.
-7. Write the complete `prd-review-findings` report for this pass, including all
+7. Write a `## For the approver` section for the person who approves this
+   PRD and has not followed the work. In plain words, free of this
+   lifecycle's vocabulary, say whether the PRD asks for what `input` asked
+   for; name everything it adds beyond that — each service, store,
+   dependency, capability, setting or promise `input` does not ask for —
+   with what each adds to build and to keep; and say what you would have
+   them look at before they approve. Where the PRD adds nothing, say so.
+   You took no part in drafting, which is what makes this reading worth
+   having: write what you see, whichever way it points. The section is
+   advice; it is not a finding and does not enter the verdict.
+8. Write the complete `prd-review-findings` report for this pass, including all
    review sections and the verdict even when no findings remain. Classify and
    cite every finding under the severity schema and citation requirement the
    shared review procedure defines, and derive the verdict arithmetically from
@@ -106,12 +117,14 @@ implementation mechanism, and concrete proof to downstream phases.
    `needs_work` or `approve` for `prd_review`. The stamp binds the current PRD
    digest and the current report digest. `todo-orchestrator` reads the updated
    factual ledger, routes `needs_work` back to `intaker`, and presents a current
-   approved PRD for configured `approvals.prd` approval.
+   approved PRD, with your `## For the approver` section, for the human's
+   approval.
 
 ## Outputs
 
-- A complete `prd-review-findings` report for every pass, with an
-  `## Approval carry` conclusion whenever any earlier recorded approval exists.
+- A complete `prd-review-findings` report for every pass, with a
+  `## For the approver` section and an `## Approval carry` conclusion
+  whenever any earlier recorded approval exists.
 - A `prd_review` verdict bound to the current PRD and report digests.
 - No edit to the PRD or any downstream artifact.
 

@@ -29,9 +29,10 @@ ledger. The ledger and write commands expose three integrity checks.
    current `review-findings` digest, plus a disposition admitting handoff
    of that SHA with the current `verification-findings` digest. It records
    the commit and appends `workflow.finalized` atomically.
-3. **Human-owned approval gates.** A feature or todo with a PRD checks
-   `approvals.prd` at build start and finalize readiness. Task firing checks
-   `approvals.task`. Both checks bind the current artifact digest.
+3. **Human-owned approval gates.** A feature or todo with a PRD checks for a
+   human PRD approval at build start and finalize readiness. Task firing
+   checks for a human task-plan approval. Both checks bind the current
+   artifact digest.
 
 ### Live verification disposition
 
