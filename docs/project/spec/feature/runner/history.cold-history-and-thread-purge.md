@@ -170,11 +170,13 @@ History extraction remains independently keyed by source identity and keeps its
 retained archives. A company's recorded conversation bindings select its runtime
 dialogue; raw business-chat archives are not a cold text source.
 
-Local extraction, lookup and search require no Redis and never require
+Local extraction, lookup and search require no NATS and never require
 `modules.events`. Each always-on runtime environment owns its own history
 store: the operator home and each hosted company's home are separate owners
 and scopes. A company environment neither joins nor connects to a shared
-multi-tenant Redis history-search bus.
+multi-tenant history-search transport: its history starts no responder on the
+cluster NATS endpoint, opens no connection to it and contributes no messaging
+demand (`project/instrukt/spec/feature/runner/module-installation`).
 
 Platform Admin searches hosted companies by opening their history stores
 read-only from the host and keeps company identity on each result. Host search
@@ -183,12 +185,17 @@ Unavailable or incompatible company stores are reported individually without
 mixing their identity into another company's results.
 
 An operator may optionally merge history across that operator's own nodes over
-private operator Redis. This is history's kind of the runner's fleet query
-(`project/instrukt/spec/domain/runner`), using explicitly named operator
-computer identities rather than discovering companies or using the fleet
-membership record. A remote answer requires a running, history-enabled
-participant. Redis carries bounded queries and answers, not a central archive.
-The store computer remains distinct from original source-computer provenance.
+the cluster NATS endpoint they share. On an operator computer, installation
+counts enabled history as demand for the local NATS server, whose cluster
+endpoint merged search uses
+(`project/instrukt/spec/feature/runner/module-installation`), without local
+event consumers or receiver demand. This is history's kind of the runner's
+fleet query (`project/instrukt/spec/domain/runner`), using explicitly named
+operator computer identities rather than discovering companies or using the
+fleet membership record. A remote answer requires a running, history-enabled
+participant. The cluster endpoint carries bounded queries and answers and holds
+no central durable archive. The store computer remains distinct from original
+source-computer provenance.
 
 Unavailable or incomplete stores and participants remain explicit in the result.
 Successful retained matches still return, with unsuccessful completion status
@@ -227,18 +234,16 @@ log.
 The history lock `state/history.lock` is the store's write-isolation unit
 (`sdlc/policy/state-storage`). Every history write runs while its process holds
 it: a catch-up section, bringing a store of an earlier schema version
-forward, reclaiming the space that freed, or moving earlier
-history in. Only the history maintenance executor holds that lock and writes
-this store. Search, lookup, capture queries and receipt/outcome reads acquire
-no history writer lock, create no history store or sidecars, and perform no
-migration, reclamation or legacy move, including on a copied image. A store
-that needs migration or an unfinished move is reported with its owner-maintenance
-recovery door. The same read-only rule applies locally and to host-side company
-search. Work's writes and foreground extraction requests never wait on the
-history lock. Once
-the store records that earlier history has been moved in, no history read or
-write opens the state database or takes its writer lock. Moving earlier
-history in is the only history operation that does, as described below.
+forward, the dialogue-selection migration, or reclaiming the space that freed.
+Only the history maintenance executor holds that lock and writes this store.
+Search, lookup, capture queries and receipt/outcome reads acquire no history
+writer lock, create no history store or sidecars, and perform no migration or
+reclamation, including on a copied image. A store that needs migration or whose
+dialogue-selection migration is unfinished is reported with its
+owner-maintenance recovery door. The same read-only rule applies locally and to
+host-side company search. Work's writes and foreground extraction requests
+never wait on the history lock. No history read or write opens the state
+database or takes its writer lock.
 
 | Table | Holds | Nature and loss cost |
 | --- | --- | --- |
@@ -246,7 +251,7 @@ history in is the only history operation that does, as described below.
 | `history_messages` | one row per retained text of a conversation: its native id, role, text, creation and update times, its place in the conversation's document and, for a runtime message, the source's record of the message without that text | authoritative for the same reason |
 | `history_fts` | the full-text index over each retained conversation's title and the text of its messages, one entry per conversation | derived from `history_conversations` and `history_messages` and written with them; rebuilt on this computer from the retained rows, without any source |
 | `history_source_positions` | each runtime source's opaque committed position; history does not interpret adapter cursor fields | external bookkeeping; losing it reads the whole source again |
-| `history_sources` | rows earlier builds wrote: the progress of each import they performed, and a position the runtime source kept here before `history_source_positions` held it. Apart from moving them in from the state database, no history operation reads or writes them | external bookkeeping; losing it loses nothing a history operation reads |
+| `history_sources` | rows earlier builds wrote: the progress of each import they performed, and a position the runtime source kept here before `history_source_positions` held it. No history operation reads or writes them | external bookkeeping; losing it loses nothing a history operation reads |
 
 Each retained text is stored once, in its row of `history_messages`: the
 member of the conversation's document it was taken from no longer holds it,
@@ -276,8 +281,8 @@ A conversation's row, its messages and its index entry commit in the
 transaction that commits the source position that delivered them. A message
 whose conversation the store has not retained and whose batch does not carry
 that conversation's own record fails its batch, which commits nothing. The
-store also records how far moving earlier history in has progressed and whether
-space a migration freed is still to be reclaimed.
+store also records how far the dialogue-selection migration has progressed and
+whether space a migration freed is still to be reclaimed.
 
 A store at an earlier schema version is brought to the current one in place
 by the maintenance executor before it writes, in one transaction under the
@@ -318,58 +323,20 @@ selected to remain survives with its messages and, for an imported conversation,
 its document and the texts it is searched by; the migration removes only what
 the rules above take out of the store, which history no longer retains.
 Reclaiming follows the
-migration under the same hold of the history lock: the rewrite and checkpoint
-`project/instrukt/spec/feature/work/state-database` describes for the state
-database, applied to this store, and recorded done once the rewrite has
-committed. A store opened for writing while reclaiming is still recorded
+migration under the same hold of the history lock, and is recorded done once
+its rewrite has committed. It rewrites the store without its free pages and
+then runs one checkpoint; it is not a transaction. The rewrite commits to the
+write-ahead log: from then on the store holds no free pages, while its file
+keeps its length until a checkpoint has applied every committed change to it.
+The checkpoint that follows the rewrite does that and shortens the file,
+unless another connection is then reading a snapshot taken before the
+rewrite; it does not wait for that reader. Where such a reader prevents it,
+the file shortens at the next checkpoint that reaches the end of the log,
+which SQLite runs after a commit once the log passes its automatic threshold
+and when the last connection to the store closes. Reclaiming does not
+truncate the log file `-wal`, which keeps its length and is reused by later
+writes. A store opened for writing while reclaiming is still recorded
 pending reclaims before anything else is written.
-
-Earlier builds kept history in the state database. The maintenance executor
-completes the move of that history before anything else is written. A reader
-that finds the move incomplete reports the required owner maintenance instead
-of performing it. The move holds the history lock throughout and proceeds by
-what the state database holds:
-
-- **No state database exists.** It is created at its current schema, which
-  holds no history tables and which earlier builds refuse to open, and the move
-  is recorded complete.
-- **The state database is at its current schema and holds no history tables.**
-  The move is recorded complete without taking the writer lock.
-- **The state database holds history tables.** An older database is first
-  brought to its current schema under the writer lock, which earlier builds
-  then refuse to open. The retained rows are copied and then removed.
-
-Copying reads the state database without the writer lock. Each retained
-conversation is written with its key in the store's current shape, by the rule
-the store's own migration applies to a conversation of an earlier schema
-version, in batches bounded in conversations and in retained text, each
-committed with its progress; a copy that stops continues after its last
-committed batch. Run, subagent and turn-item records are not copied. Rows of
-`history_source_positions` and `history_sources` are written unchanged in the
-transaction that records the copy finished and the removal pending. The
-full-text index is not copied: each batch writes the index entries of its
-conversations. A store whose copy an earlier schema version left unfinished
-starts the copy again from the first conversation: its migration removes the
-conversations copied so far, every one of which the state database still
-holds.
-
-Rows of `history_sources` moved from the state database keep the values they
-held there; no history operation reads them.
-
-Removal starts only after that record is committed. In one hold of the writer
-lock, one state-database transaction drops the history tables still present
-and the state database then reclaims the freed space
-(`project/instrukt/spec/feature/work/state-database`). The move is recorded
-complete once that database has been rewritten without the freed pages. A move
-that stops after the copy finished continues with removal and reclamation
-whether or not the tables are already gone, so space freed by a drop is
-reclaimed even when the process stopped between the two. Every conversation
-the selection rules preserve reaches the store with its messages and, for an
-imported conversation, its document and the texts it is searched by; the move
-leaves behind only what the store's migration rules take out, which history
-no longer retains. While history
-is off nothing moves, and the rows stay in the state database until history is
-switched on.
 
 Search and lookup read a compatible store without entering the writer path.
 They read what the store holds of a conversation: its source
@@ -386,7 +353,7 @@ Given a developer has direct human–agent dialogue and pure automated work in t
 When periodic extraction retains their dialogue
 Then they can search and read the human exchange and its agent replies in local history
 And pure automated work and operational traces are absent from that history
-And no central service or Redis is required
+And no central service or messaging server is required
 But when the developer disables history
 Then history data operations report the module is off without touching their data or source
 And stored dialogue survives disabling and can be searched after re-enabling
@@ -400,7 +367,7 @@ Retired: history imports no archive; this id is not reused.
 
 ```gherkin
 Given an operator's participating computers hold their local dialogue history
-And the computers use the operator's private search transport
+And the computers share the operator's cluster NATS endpoint
 When the operator searches across those computers
 Then the results combine retained matches with their source computer identified
 And the search introduces no central archive or company-tenant participation
@@ -438,14 +405,14 @@ And the search changes no company's store and needs no shared company search bus
 - Native provider transcript storage, retention settings and cleanup remain
   outside history. History consumes only the runtime's durable cold text
   source; it parses no provider's native transcript files.
-- Migration, legacy-history moves and reclamation run only in history
-  maintenance. A reader encountering incompatible state or an unfinished move
+- Migration and reclamation run only in history maintenance. A reader
+  encountering incompatible state or an unfinished dialogue-selection migration
   reports the owner-maintenance door without upgrading any image. Explicit
   requests can remain pending while maintenance is occupied; their callers
   receive durable receipts without taking the history lock. Compatible reads
-  take no history writer lock. The legacy move alone takes work's writer lock
-  for its existing state-database steps; periodic pulls and purge bookkeeping
-  never use that lock (`sdlc/policy/state-storage`).
+  take no history writer lock. No history operation, periodic pull or purge
+  bookkeeping opens the state database or uses work's writer lock
+  (`sdlc/policy/state-storage`).
 
 ## See Also
 
