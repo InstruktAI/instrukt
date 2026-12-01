@@ -1,5 +1,5 @@
 ---
-description: Cross-version interoperability across a computer fleet sharing one cluster NATS endpoint — peer version, channel, protocol and capability advertisement, tolerant additive wire evolution, live capability-gated retirement, and fail-closed protocol boundaries.
+description: Cross-version interoperability across a computer fleet sharing cluster Redis — peer version, channel, protocol and capability advertisement, tolerant additive wire evolution, live capability-gated retirement, and fail-closed protocol boundaries.
 delivered_by:
   - fleet-cross-version-interop
 ---
@@ -9,7 +9,7 @@ delivered_by:
 ## What it is
 
 Computer fleet compatibility keeps computers running different versions and
-release channels (`edge` and `stable`) on the same cluster NATS endpoint safely
+release channels (`edge` and `stable`) on the same cluster Redis safely
 interoperable as the steady state (`sdlc/policy/backward-compatibility-hygiene`).
 Newer computers do not break older peers on shared wire surfaces, shared
 compatibility behaviors remain in place until every fleet member advertises
@@ -99,7 +99,7 @@ compatibility boundary (`sdlc/principle/design-fundamentals`):
   non-sensitive diagnostic context (peer identity, protocol versions or missing
   capability, and any safe peer-reported diagnostic summary), carrying no URLs,
   credentials, internal or checkout paths, stack traces, or raw internal error
-  text across the cluster NATS endpoint or into caller-facing outcomes
+  text across cluster Redis or into caller-facing outcomes
   (`sdlc/policy/security-awareness`). Detailed internal error context remains
   in the responding computer's own logs. A peer failure occurring between
   protocol- and capability-compatible peers preserves its safe diagnostic
@@ -113,7 +113,7 @@ compatibility boundary (`sdlc/principle/design-fundamentals`):
 ### UC-CFC1: Read fleet membership across skewed versions without losing compatibility metadata
 
 ```gherkin
-Given an operator runs a multi-machine fleet sharing one cluster NATS endpoint with computers on skewed versions and channels
+Given an operator runs a multi-machine fleet sharing cluster Redis with computers on skewed versions and channels
 And the fleet membership record holds an older member with only a last-seen timestamp, a current member advertising version, channel, wire protocol version and capabilities, and a newer member carrying unfamiliar fields and an unfamiliar optional capability
 When the operator or an agent acting for them reads live fleet membership
 Then every identified member is returned without failing the read
@@ -125,7 +125,7 @@ And the newer member's unfamiliar fields and optional capability do not break de
 ### UC-CFC2: Complete fleet queries across skewed versions within a compatibility series
 
 ```gherkin
-Given an operator's fleet runs skewed versions within a compatible wire protocol series on the same cluster NATS endpoint
+Given an operator's fleet runs skewed versions within a compatible wire protocol series on the same cluster Redis
 When a newer computer exchanges a fleet query carrying additive optional fields with an older peer, or receives a response omitting newer optional fields
 Then the interaction succeeds using the known fields without crashing, misinterpreting, or rejecting the message
 And unfamiliar optional capabilities are ignored cleanly rather than failing the query
