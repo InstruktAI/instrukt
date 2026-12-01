@@ -191,7 +191,7 @@ impl ConsumerRuntime {
             for (consumer, gate, scope) in self.readers() {
                 threads.spawn(move || {
                     let reader = _reader::Reader::new(self, consumer, gate, scope);
-                    if let Err(error) = reader.drain(now, TICK_ENTRY_BUDGET) {
+                    if let Err(error) = reader.drain(now, TICK_ENTRY_BUDGET, None) {
                         tracing::warn!(event = "consumer_drain_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
                     }
                 });
@@ -224,8 +224,10 @@ impl ConsumerRuntime {
                 .spawn(move || {
                     let reader = _reader::Reader::new(&runtime, &consumer, &gate, scope);
                     while !stop.requested.load(Ordering::Acquire) {
-                        match reader.drain(clock(), TICK_ENTRY_BUDGET) {
-                            Ok(_reader::DrainState::BudgetUsed) => continue,
+                        // A reader with nothing to read waits on its stream
+                        // for up to the sweep instead of sleeping.
+                        match reader.drain(clock(), TICK_ENTRY_BUDGET, Some(RECOVERY_SWEEP)) {
+                            Ok(_reader::DrainState::BudgetUsed | _reader::DrainState::Waited) => continue,
                             Ok(_reader::DrainState::Waiting) => {}
                             Err(error) => tracing::warn!(event = "consumer_reader_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error),
                         }
