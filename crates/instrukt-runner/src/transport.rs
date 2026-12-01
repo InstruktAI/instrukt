@@ -238,3 +238,26 @@ impl EventTransport {
         Ok(())
     }
 }
+
+/// Announces at once what a command just recorded: publishes this
+/// computer's unconfirmed facts the way the runner's round does, while the
+/// admitted configuration enables events anywhere. What does not get out
+/// stays pending for the round (`project/instrukt/spec/feature/runner/event-transport`).
+pub fn announce(home: &instrukt_core::home::Home, now: jiff::Timestamp) {
+    let announced = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let admitted = instrukt_core::config::Admitted::load(home)?.generation;
+        if !admitted.module_anywhere(instrukt_core::config::Module::Events)? {
+            return Ok(());
+        }
+        let log = DbEventLog::new(crate::state::RunnerState::new(home), now);
+        EventTransport::from_config(admitted.global())?.publish_pending(&log)?;
+        Ok(())
+    })();
+    if let Err(error) = announced {
+        tracing::warn!(
+            event = "event_announcement_pending",
+            %error,
+            "the recorded facts stay pending for the runner's round"
+        );
+    }
+}
