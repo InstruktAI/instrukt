@@ -45,12 +45,12 @@ command installs.
   channel.
 
 **Green `main` commit**
-: A commit of this repository's `main` on which every check
-  `project/instrukt/policy/testing` runs for the supported targets has passed:
-  the Linux checks of its push, which `main` requires before it accepts the
-  commit, and the full macOS suite, which runs on `main`'s head every night and
-  when started by hand. The latest run of each on that commit decides. A commit
-  `main` accepted but the macOS suite never ran on is not green.
+: A commit of this repository's `main` on which every check that
+  `project/instrukt/policy/testing` runs for the supported targets has passed.
+  Testing decides which checks those are, when each runs, and which of them
+  `main` requires before accepting a commit. The latest run of each check on
+  that commit decides. A commit that one of those checks never ran on is not
+  green, even if `main` accepted it.
 
 **Release**
 : The published GitHub release of one channel: an immutable `stable` release
@@ -182,9 +182,9 @@ command installs.
 - **Invariants:**
   - Every build comes from a revision on which every check
     `project/instrukt/policy/testing` runs for every supported target passed,
-    through the shared build workflow: for a `stable` release the Linux checks
-    and the macOS suite on the tagged revision, for `edge` a green `main`
-    commit. No archive of any target comes from a revision whose checks for
+    through the shared build workflow: for a `stable` release the checks
+    `project/instrukt/policy/testing` runs on a tagged revision, and for `edge`
+    a green `main` commit. No archive of any target comes from a revision whose checks for
     that target did not pass. While any supported target's archive is missing,
     nothing is published. `SHA256SUMS` has exactly one line for each archive of
     the release's current build. Only the publication step after the build
@@ -199,8 +199,9 @@ command installs.
     completes successfully, and confirms that the latest run of each on that
     commit succeeded. Distribution adds no schedule and runs no check of its
     own: `edge` is refreshed as often as `main` gets a green commit. Refreshes
-    run one at a time in the order they arrive and never displace one another;
-    a completed run that cannot refresh `edge` never waits among them.
+    run one at a time in the order they arrive and never displace one another.
+    A completed run that did not succeed, or did not come from this repository's
+    `main`, never waits among them.
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a
     refresh that stopped before `SHA256SUMS` named it. The tag moves by a
