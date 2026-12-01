@@ -283,6 +283,7 @@ Then the listing shows this computer's generations newest first, distinguishing 
 And generations belonging to the other computer are omitted
 ```
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 ### UC-HB3: Restore a home backup with integrity, headroom and live-home guards
 
 ```gherkin
@@ -295,6 +296,21 @@ Then restore refuses before modifying the destination and names the options to s
 And when the archive fails decryption, contains unsafe paths, fails database integrity verification or the operator declines overwrite confirmation
 Then restore aborts without modifying the destination and cleans up temporary staging
 ```
+<!-- change:live-home-build-identity-and-migration-boundary -->
+### UC-HB3: Restore a home backup with integrity, headroom and live-home guards
+
+```gherkin
+Given an operator has a validated encrypted home backup in remote storage and holds its matching private decryption identity file
+When the operator restores into a stopped home or an alternate target directory and confirms overwrite
+Then disk headroom is verified before staging, the archive is decrypted and safely extracted, every restored SQLite database passes full integrity verification before the destination is modified, and temporary staging is cleaned up
+And restoring into an alternate directory leaves the live home untouched
+And when the restored home is one an earlier release left behind, restoring into the live home backs it up and migrates it before restore finishes, while an alternate directory keeps it as it was
+But when the operator attempts to restore into a live home while instrukt services hold active locks
+Then restore refuses before modifying the destination and names the options to stop services or restore into an alternate directory
+And when the archive fails decryption, contains unsafe paths, fails database integrity verification or the operator declines overwrite confirmation
+Then restore aborts without modifying the destination and cleans up temporary staging
+```
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 ### UC-HB5: Prune excess backup generations per machine without disturbing other machines
 
