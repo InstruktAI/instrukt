@@ -39,9 +39,10 @@ On each computer, in this order:
 Only a human approval satisfies the PRD gate and the task-plan gate, and
 `instrukt todo stamp --prd-approved|--task-approved` takes `--by human` only.
 The project settings `approvals.prd` and `approvals.task` are gone: a project
-layer that still declares `approvals` reports it as an unknown key, and it
-has no effect. Remove it. A peer approval recorded earlier stays in the
-record as history and satisfies neither gate; such a todo waits for a human
+layer that still declares `approvals` reports it as an unknown key, with
+what any unknown key brings, and it no longer changes who approves. Remove
+it. A peer approval recorded earlier stays in the record as history,
+satisfies neither gate and is not carried; such a todo waits for a human
 approval of its current PRD or task plan.
 
 ### Living workspaces and the plain-git clone cache

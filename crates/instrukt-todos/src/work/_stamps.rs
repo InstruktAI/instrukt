@@ -195,7 +195,6 @@ pub(crate) fn resolve(
                 gate: earlier_gate,
                 by,
                 target: earlier_target,
-                reasoning,
                 ..
             } = &earlier.fact
             else {
@@ -206,6 +205,13 @@ pub(crate) fn resolve(
             if earlier_gate != gate {
                 return Err(WorkError::refused(format!(
                     "stamp #{from} approves another gate"
+                )));
+            }
+            // Only a human's approval is carried: a peer approval recorded
+            // earlier is history and satisfies no gate.
+            if *by != ApprovedBy::Human {
+                return Err(WorkError::refused(format!(
+                    "stamp #{from} is an earlier peer approval, which satisfies no gate and is not carried; a human approves the current evidence with `--by human`"
                 )));
             }
             // Carry is accepted only under an independent review's approval
@@ -227,10 +233,10 @@ pub(crate) fn resolve(
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
-                    by: *by,
+                    by: ApprovedBy::Human,
                     target,
                     carried_from: Some(earlier_target.clone()),
-                    reasoning: reasoning.clone(),
+                    reasoning: None,
                 },
                 branch: None,
                 // The original approver stays attributed.
@@ -776,6 +782,63 @@ mod tests {
 
     fn refused(result: Result<StampFact, WorkError>) -> bool {
         matches!(result, Err(WorkError::Refused(_)))
+    }
+
+    #[test]
+    fn an_earlier_peer_approval_is_not_carried() {
+        let mut record = record();
+        let prd = ContentDigest::of("Nested lists keep their depth.");
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::PRD),
+            address: None,
+            versions: vec![Version {
+                digest: prd.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(6).unwrap(),
+                derived_from: Vec::new(),
+                sequence: 2,
+                grounding: Grounding::default(),
+                remote: None,
+                content: None,
+            }],
+        });
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment: None,
+            fact: StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Peer,
+                target: prd,
+                carried_from: None,
+                reasoning: Some("it follows the input".into()),
+            },
+            at: Timestamp::from_second(7).unwrap(),
+            actor: Actor::Person {
+                name: "peer".into(),
+            },
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence: 3,
+            model_provenance: Default::default(),
+        });
+        let request = StampRequest::CarriedApproval {
+            gate: ApprovalGate::Prd,
+            from: 3,
+        };
+        let inputs = StampInputs {
+            cwd: Path::new("."),
+            base_branch: "main",
+            session: None,
+            now: Timestamp::from_second(9).unwrap(),
+            follow_up: None,
+            completion: None,
+            workspace_head: None,
+        };
+        let Err(WorkError::Refused(why)) = resolve(&request, &record, &inputs) else {
+            panic!("carrying an earlier peer approval was not refused");
+        };
+        assert!(why.contains("earlier peer approval"), "{why}");
     }
 
     #[test]
