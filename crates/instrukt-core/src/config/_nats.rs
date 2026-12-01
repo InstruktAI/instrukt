@@ -43,6 +43,9 @@ pub fn is_nats_address(url: &str) -> bool {
 pub struct NatsDeclaration {
     /// The local server's address, `nats.local.url`.
     pub local_url: Option<String>,
+    /// `nats.local.owned`: installation wrote that address for a server it
+    /// places; an address without it names an operator's server.
+    pub local_owned: bool,
     /// The `${NAME}` reference to this computer's key seed in `secrets.env`.
     pub seed: Option<String>,
     /// The cluster endpoint's address, `nats.cluster.url`.
@@ -98,8 +101,14 @@ impl Configuration {
                 Some(_) => Err(invalid(scope, "expected a mapping")),
             }
         };
+        let owned = match raw.get("local").and_then(|local| local.get("owned")) {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(owned)) => *owned,
+            Some(_) => return Err(invalid("local.owned", "expected a boolean")),
+        };
         Ok(Some(NatsDeclaration {
             local_url: url("local")?,
+            local_owned: owned,
             seed: text(raw.get("seed"), "seed")?,
             cluster_url: url("cluster")?,
         }))

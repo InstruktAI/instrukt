@@ -22,12 +22,8 @@ use tiny_http::{Method, Request, Response, Server};
 use crate::events::{
     EventEnvelope, EventHome, EventHomeOwner, EventRef, ReferenceKind, occurrence_id,
 };
-use crate::state::RunnerState;
-use crate::transport::ScopedTransport;
 
 pub use _github::{GithubView, github_view};
-
-const CLAIM_TTL: u64 = 3 * 24 * 60 * 60;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -82,9 +78,11 @@ pub struct ServeRequest<'a> {
     pub prepared: Option<PreparedReceiver>,
 }
 pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
+    // The receiver reads its transport from the declaring home's
+    // configuration; the environment carries nothing it needs.
     let ServeRequest {
         home,
-        env,
+        env: _,
         clock,
         socket_activation,
         prepared,
@@ -214,7 +212,7 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
                 }
             }
         } else {
-            receive_http(home, env, computer.as_str(), &mut request, clock())
+            receive_http(home, computer.as_str(), &mut request, clock())
         };
         let mut http_response = Response::from_string(reply.body).with_status_code(reply.status);
         for (name, value) in reply.headers {
@@ -489,13 +487,7 @@ fn is_hex_128(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn receive_http(
-    home: &Home,
-    env: &Env,
-    computer: &str,
-    request: &mut Request,
-    now: Timestamp,
-) -> HttpReply {
+fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
     if url.starts_with("/hooks/inbound/sign-in/") {
         let mut reply = receive_sign_in(home, request);
@@ -517,7 +509,7 @@ fn receive_http(
         }
         return reply;
     }
-    let (status, body) = receive(home, env, computer, request, now);
+    let (status, body) = receive(home, computer, request, now);
     HttpReply::plain(status, body)
 }
 
@@ -638,13 +630,7 @@ fn valid_percent_encoding(query: &str) -> bool {
     true
 }
 
-fn receive(
-    home: &Home,
-    env: &Env,
-    computer: &str,
-    request: &mut Request,
-    now: Timestamp,
-) -> (u16, String) {
+fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> (u16, String) {
     let Some((kind, slug, domain)) = route(request.url()) else {
         return (404, "endpoint absent\n".into());
     };
@@ -771,9 +757,8 @@ fn receive(
         let writing = home.for_writing();
         // Only a verified, valid delivery reaches the writing migration boundary.
         declaring.migrate(&writing)?;
-        let transport =
-            ScopedTransport::from_config(&declaring.transport, env, &RunnerState::new(&writing))?;
-        transport.publish_claimed(&event, &claim, CLAIM_TTL)?;
+        crate::transport::EventTransport::from_config(&declaring.transport)?
+            .publish_claimed(&event, &claim)?;
         Ok(())
     })();
     match result {

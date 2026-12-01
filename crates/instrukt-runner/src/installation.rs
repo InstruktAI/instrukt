@@ -306,7 +306,11 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     if request.module.is_none() && !request.conversations {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
-        _nats::converge(request, &mut report);
+    }
+    if (request.module.is_none() || request.module == Some(Module::Events))
+        && !request.conversations
+    {
+        _nats::converge(request, !demand.events.is_empty(), &mut report);
     }
     if request.module.is_none() {
         runner_service(request, &demand, &mut report);
@@ -344,7 +348,11 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         }
     }
     if request.module != Some(Module::Todos) {
-        if (request.module != Some(Module::History) && !demand.events.is_empty())
+        // Events travel over NATS: a home that names no cluster Redis asks
+        // nothing of Redis for them.
+        let events_redis =
+            !demand.events.is_empty() && global.cluster_redis_url().ok().flatten().is_some();
+        if (request.module != Some(Module::History) && events_redis)
             || (request.module != Some(Module::Events) && !demand.history_owned_redis.is_empty())
         {
             if let Err(error) = _redis::ensure(request, &demand, &mut report) {
@@ -965,7 +973,10 @@ fn ticks_status_with_demand(
 }
 /// Inspect retained failure identities and coordinates without exposing payloads.
 pub fn dead_letters(request: &Request<'_>) -> Result<Vec<serde_json::Value>, InstallationError> {
-    _redis::dead_letters(request).map_err(|e| inspection_error("dead letters", e))
+    Configuration::load_global(&request.home.for_inspection())
+        .map_err(anyhow::Error::from)
+        .and_then(|config| crate::consumers::dead_letters(&config))
+        .map_err(|e| inspection_error("dead letters", e))
 }
 
 fn receiver_health(port: u16, route: &str) -> anyhow::Result<()> {

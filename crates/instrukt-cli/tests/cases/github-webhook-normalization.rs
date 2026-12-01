@@ -3,14 +3,14 @@
 use crate::common;
 use crate::fixtures::event_transport as support;
 use crate::fixtures::webhooks as hooks;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 use hooks::{GITHUB, Receiver, SECRET, declare, events};
 use instrukt_runner::webhooks::{GithubView, github_view};
 use support::Computer;
 
 fn receive(name: Option<&str>, payload: serde_json::Value, pattern: &str) -> GithubView {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     declare(
         &computer,
         "{github: {verify: github, secret: '${HOOK_KEY}'}}",
@@ -120,7 +120,7 @@ fn malformed_or_missing_properties_stay_present_as_nulls() {
 fn the_provider_view_keeps_the_original_relay_timestamp_and_document() {
     let mut computer = Computer::new();
     computer.env.set_env("INSTRUKT_NOW", "2026-11-05T03:04:05Z");
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     declare(
         &computer,
         "{github: {verify: github, secret: '${HOOK_KEY}'}}",
@@ -152,7 +152,7 @@ fn the_provider_view_keeps_the_original_relay_timestamp_and_document() {
 #[test]
 fn github_verification_uses_the_declared_domain_instead_of_a_protocol_path() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     declare(&computer, "{code: {verify: github, secret: '${HOOK_KEY}'}}");
     let receiver = Receiver::start(&computer, &redis);
     computer.subscribe("code.push");

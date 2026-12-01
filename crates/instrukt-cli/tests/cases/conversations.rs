@@ -9,7 +9,7 @@ use crate::fixtures::documented;
 use crate::fixtures::slack::Fate;
 use instrukt_company::conversations::{self, STANDARD_ERROR_REPLY};
 use instrukt_connector_slack::{SLACK_MESSAGE_LIMIT, TURN_AWAY, UNAVAILABLE, WORKING};
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 
 /// How many snapshot reads T3's readiness server served on sessions T3
 /// issued after its first `issued`: the reads of a runner started once that
@@ -360,7 +360,8 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
 #[test]
 fn a_conversation_message_activates_no_subscribed_procedure() {
     let env = common::TestEnv::new();
-    let redis = common::redis::RedisServer::new(&env);
+    let redis = common::nats::NatsServer::new();
+    let declaration = redis.declaration(&env, None);
     let project = documented::project(
         &env,
         "fork",
@@ -385,12 +386,7 @@ fn a_conversation_message_activates_no_subscribed_procedure() {
     );
     project.commit("docs: answer every event");
     documented::sync(&env, &project);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis: {{cluster: {{url: '{}'}}}}\n", redis.url),
-        "",
-    );
+    let mut c = Company::on(env, ", events: true", &declaration, "");
     c.run();
     c.slack
         .mention("C1", "USTEVEN", "<@UAGENT> Anything new?", None);
@@ -403,13 +399,11 @@ fn a_conversation_message_activates_no_subscribed_procedure() {
     let computer = std::fs::read_to_string(c.env.instrukt_home().join("state/machine-id")).unwrap();
     let barrier = "barrier-event";
     let event = serde_json::json!({"id": barrier, "type": "example.changed", "source": computer.trim(), "subject": "todo:demo", "home": "project:fork", "home_owner": "unresolved", "time": "2026-11-05T00:00:00Z", "data": {}});
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg(event.to_string())
-        .query::<String>(&mut redis.connection())
-        .unwrap();
+    redis.publish(
+        EventScope::Local.subject(),
+        barrier,
+        event.to_string().as_bytes(),
+    );
     let db = instrukt_core::state_db::rusqlite::Connection::open(
         c.env.instrukt_home().join("state/instrukt.db"),
     )
@@ -5087,7 +5081,11 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
         .unwrap();
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
-    let redis = format!("redis:\n  cluster:\n    url: '{}'\n", env.redis_url());
+    let redis = format!(
+        "redis:\n  cluster:\n    url: '{}'\n{}",
+        env.redis_url(),
+        env.nats_declaration()
+    );
     let github = crate::common::github::FakeGitHub::start();
     github.add_repo(KNOWLEDGE_REPOSITORY);
     let mut c = Company::on(env, ", events: true, history: false", &redis, "");

@@ -43,6 +43,7 @@ pub use polling::{wait_until, wait_until_with_interval};
 
 pub mod github;
 pub mod nats;
+pub mod nats_proxy;
 pub mod redis;
 pub mod redis_proxy;
 pub mod t3_readiness;
@@ -104,6 +105,7 @@ pub struct TestEnv {
     home: PathBuf,
     vars: BTreeMap<String, String>,
     redis: std::sync::Mutex<Option<redis::RedisServer>>,
+    nats: std::sync::Mutex<Option<nats::NatsServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
     /// Last, so the readiness server above is stopped before the directory it
     /// writes into is removed: fields drop in declaration order.
@@ -308,6 +310,7 @@ impl TestEnv {
             home,
             vars,
             redis: std::sync::Mutex::new(None),
+            nats: std::sync::Mutex::new(None),
             readiness: std::sync::Mutex::new(None),
         }
     }
@@ -321,6 +324,42 @@ impl TestEnv {
     /// listens on, so T3 cannot be asked until it starts again.
     pub fn stop_readiness_server(&self) {
         drop(self.readiness.lock().unwrap().take());
+    }
+
+    /// The global layer's `nats` declaration of this environment's own NATS
+    /// server, started on first use, as the messaging endpoint of both scopes.
+    pub fn nats_declaration(&self) -> String {
+        let mut server = self.nats.lock().unwrap();
+        server
+            .get_or_insert_with(nats::NatsServer::new)
+            .declaration(self, None)
+    }
+
+    /// The readers of the activation consumer on this environment's NATS
+    /// server: its local and cluster stream readers, when prepared.
+    pub fn nats_readers(&self) -> (Option<nats::Reader>, Option<nats::Reader>) {
+        let machine = std::fs::read_to_string(self.instrukt_home().join("state/machine-id"))
+            .unwrap_or_default();
+        let name = format!("procedure-activation-{}", machine.trim());
+        let server = self.nats.lock().unwrap();
+        let server = server
+            .as_ref()
+            .expect("this environment's NATS server is declared");
+        (
+            server.reader("INSTRUKT_LOCAL", &name),
+            server.reader("INSTRUKT_EVENTS", &name),
+        )
+    }
+
+    /// The messages the cluster event stream on this environment's NATS
+    /// server holds.
+    pub fn nats_cluster_events(&self) -> usize {
+        let server = self.nats.lock().unwrap();
+        server
+            .as_ref()
+            .expect("this environment's NATS server is declared")
+            .messages("INSTRUKT_EVENTS")
+            .len()
     }
 
     /// Lazily start this temporary computer's Redis; it dies with the test.

@@ -1,19 +1,19 @@
-//! Scoped Redis publication. A source identity names an endpoint/database, never a credential.
+//! Scoped event publication over the two messaging endpoints, and the Redis
+//! connections the fleet query, history and sign-in returns use. A source
+//! identity names a server or endpoint/database, never a credential.
 
 mod _endpoint;
 mod _reachability;
 pub mod nats;
 
-use std::sync::Arc;
-
-use instrukt_core::config::{Configuration, Env};
+use async_nats::jetstream::stream;
+use instrukt_core::config::Configuration;
 use serde::{Deserialize, Serialize};
 
 use crate::event_log::DbEventLog;
 use crate::events::{EnvelopeError, EventEnvelope};
-use crate::state::RunnerState;
 
-pub(crate) use _endpoint::Endpoint;
+pub(crate) use _endpoint::endpoint_identity_from_url as redis_identity;
 pub(crate) use _reachability::retire_unconfigured as retire_unconfigured_reachability;
 pub use nats::{NatsClient, NatsEndpoints, NatsError};
 
@@ -39,9 +39,18 @@ pub(crate) fn configured_source_identities(
     Ok(sources)
 }
 
-pub const EVENT_STREAM: &str = "instrukt:events";
-pub const DEAD_LETTER_STREAM: &str = "instrukt:events:dlq";
-pub const STREAM_MAXLEN: u64 = 10_000;
+/// The most messages an event stream keeps; the oldest are discarded.
+pub const STREAM_MAXLEN: i64 = 10_000;
+
+/// How long a stream drops a repeat of a message identity.
+pub const DUPLICATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The stream on each server keeping the server's notices that a reader's
+/// attempts at a message ran out.
+pub const ADVISORY_STREAM: &str = "INSTRUKT_ADVISORIES";
+
+/// The subjects of those notices; a reader's own end in `.<stream>.<reader>`.
+pub const GIVE_UP_NOTICES: &str = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +65,45 @@ impl EventScope {
             Self::Local => "local",
             Self::Cluster => "cluster",
         }
+    }
+
+    /// The scope's event stream on its endpoint.
+    pub fn stream(self) -> &'static str {
+        match self {
+            Self::Local => "INSTRUKT_LOCAL",
+            Self::Cluster => "INSTRUKT_EVENTS",
+        }
+    }
+
+    /// The subject events of this scope are published to.
+    pub fn subject(self) -> &'static str {
+        match self {
+            Self::Local => "instrukt.local.events",
+            Self::Cluster => "instrukt.cluster.events",
+        }
+    }
+
+    /// The scope's dead-letter stream on its endpoint.
+    pub fn dead_letters(self) -> &'static str {
+        match self {
+            Self::Local => "INSTRUKT_LOCAL_DLQ",
+            Self::Cluster => "INSTRUKT_DLQ",
+        }
+    }
+
+    /// The subject of the scope's dead-letter stream.
+    pub fn dead_letter_subject(self) -> &'static str {
+        match self {
+            Self::Local => "instrukt.local.dlq",
+            Self::Cluster => "instrukt.cluster.dlq",
+        }
+    }
+
+    /// The scope whose event stream `stream` is.
+    pub fn of_stream(stream: &str) -> Option<Self> {
+        [Self::Local, Self::Cluster]
+            .into_iter()
+            .find(|scope| scope.stream() == stream)
     }
 }
 
@@ -84,213 +132,115 @@ pub enum TransportError {
     Log(#[from] crate::events::EventLogError),
     #[error(transparent)]
     State(#[from] crate::state::StateError),
+    #[error(transparent)]
+    Nats(#[from] NatsError),
     #[error(
         "invalid redis.{scope}.url; configure a supported Redis endpoint without inline credentials"
     )]
     Url { scope: &'static str },
-    #[error("Redis source {source_id} failed ({kind})")]
-    Redis {
-        source_id: String,
-        kind: String,
-        class: RedisFailure,
-    },
 }
 
-/// Which side a Redis failure came from: the store could not be reached or
-/// its connection failed, or the store answered with an error (or with an
-/// answer that could not be used).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RedisFailure {
-    /// A connection or I/O failure: the store was not reached, or stopped
-    /// answering.
-    Connection,
-    /// The store answered, refusing the operation or with an answer that
-    /// could not be read.
-    Reply,
+/// Event publication over the two messaging endpoints: each scope's stream
+/// on its endpoint, provisioned by the first use that needs it
+/// (`project/instrukt/spec/feature/runner/event-transport`).
+pub struct EventTransport {
+    endpoints: NatsEndpoints,
 }
 
-impl TransportError {
-    /// Whether this is a Redis failure of the connection class: the store
-    /// was not reached or its connection failed.
-    pub fn is_connection_failure(&self) -> bool {
-        matches!(
-            self,
-            Self::Redis {
-                class: RedisFailure::Connection,
-                ..
-            }
-        )
-    }
-}
-
-/// Whether a transport's uses of a Redis keep that Redis's reachability
-/// record in [`instrukt_core::home::Home::redis_reachability_db_file`],
-/// isolated from the state database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reachability {
-    /// Each background use that succeeds or fails to reach the Redis updates
-    /// its reachability record on transitions.
-    Recorded,
-    /// Interactive or inspection uses write no reachability record and take no
-    /// reachability lock.
-    Unrecorded,
-}
-
-#[derive(Debug, Clone)]
-pub struct ScopedTransport {
-    local: Arc<Endpoint>,
-    cluster: Arc<Endpoint>,
-}
-
-impl ScopedTransport {
-    /// Cluster-only consumers neither resolve local credentials nor create local scopes.
-    pub fn cluster_only(
-        config: &Configuration,
-        state: &RunnerState,
-    ) -> Result<Self, TransportError> {
-        Self::cluster_with(config, state, Reachability::Recorded)
-    }
-
-    /// A cluster-only transport whose uses keep, or do not keep, the
-    /// cluster Redis's reachability record.
-    pub fn cluster_with(
-        config: &Configuration,
-        state: &RunnerState,
-        reachability: Reachability,
-    ) -> Result<Self, TransportError> {
-        let endpoint = Arc::new(
-            Endpoint::new(&config.cluster_redis()?, "cluster", state)?
-                .with_reachability(reachability),
-        );
+impl EventTransport {
+    /// The endpoints `config` declares under `nats`; nothing is connected yet.
+    pub fn from_config(config: &Configuration) -> Result<Self, TransportError> {
         Ok(Self {
-            local: Arc::clone(&endpoint),
-            cluster: endpoint,
+            endpoints: NatsEndpoints::new(config.nats()?),
         })
     }
 
-    pub fn from_config(
-        config: &Configuration,
-        env: &Env,
-        state: &RunnerState,
-    ) -> Result<Self, TransportError> {
-        Self::from_config_with(config, env, state, Reachability::Recorded)
+    /// The client of `scope`'s endpoint.
+    pub fn endpoint(&self, scope: EventScope) -> Result<NatsClient, TransportError> {
+        Ok(self.endpoints.endpoint(scope)?)
     }
 
-    /// Configures both scopes with explicit reachability recording policy.
-    pub fn from_config_with(
-        config: &Configuration,
-        env: &Env,
-        state: &RunnerState,
-        reachability: Reachability,
-    ) -> Result<Self, TransportError> {
-        let settings = config.redis(env)?;
-        let cluster = Arc::new(
-            Endpoint::new(&settings.cluster, "cluster", state)?.with_reachability(reachability),
-        );
-        let local = match settings.local {
-            None => {
-                tracing::warn!(
-                    event = "local_redis_fallback",
-                    "local Redis is unconfigured; local events use cluster Redis"
-                );
-                Arc::clone(&cluster)
-            }
-            Some(settings) => {
-                let endpoint =
-                    Endpoint::new(&settings, "local", state)?.with_reachability(reachability);
-                if endpoint.identity == cluster.identity {
-                    Arc::clone(&cluster)
-                } else {
-                    Arc::new(endpoint)
-                }
-            }
-        };
-        Ok(Self { local, cluster })
+    /// The identity of `scope`'s server in transport coordinates.
+    pub fn source(&self, scope: EventScope) -> String {
+        crate::events::occurrence_id(&["nats", self.endpoints.url(scope)])
     }
 
-    pub(crate) fn endpoint(&self, scope: EventScope) -> &Arc<Endpoint> {
-        match scope {
-            EventScope::Local => &self.local,
-            EventScope::Cluster => &self.cluster,
-        }
+    /// Makes sure `scope`'s event, dead-letter and advisory streams are on
+    /// its endpoint, and returns its client.
+    pub fn prepare(&self, scope: EventScope) -> Result<NatsClient, TransportError> {
+        let client = self.endpoint(scope)?;
+        client.ensure_stream(stream::Config {
+            name: scope.stream().into(),
+            subjects: vec![scope.subject().into()],
+            max_messages: STREAM_MAXLEN,
+            discard: stream::DiscardPolicy::Old,
+            duplicate_window: DUPLICATE_WINDOW,
+            allow_direct: true,
+            ..Default::default()
+        })?;
+        client.ensure_stream(stream::Config {
+            name: scope.dead_letters().into(),
+            subjects: vec![scope.dead_letter_subject().into()],
+            duplicate_window: DUPLICATE_WINDOW,
+            ..Default::default()
+        })?;
+        client.ensure_stream(stream::Config {
+            name: ADVISORY_STREAM.into(),
+            subjects: vec![format!("{GIVE_UP_NOTICES}.>")],
+            max_age: DUPLICATE_WINDOW,
+            ..Default::default()
+        })?;
+        Ok(client)
     }
 
-    pub(crate) fn distinct(&self, scopes: &[EventScope]) -> Vec<Arc<Endpoint>> {
-        let mut endpoints = Vec::new();
-        for scope in scopes {
-            let endpoint = self.endpoint(*scope);
-            if !endpoints
-                .iter()
-                .any(|known: &Arc<Endpoint>| known.identity == endpoint.identity)
-            {
-                endpoints.push(Arc::clone(endpoint));
-            }
-        }
-        endpoints
-    }
-
-    /// Relay boundaries must pass Cluster regardless of the producer's vocabulary.
+    /// Publishes `event` to `scope`'s stream under its occurrence ID; a
+    /// repeat names the message the stream already holds. Relay boundaries
+    /// pass Cluster regardless of the producer's vocabulary.
     pub fn publish(
         &self,
         scope: EventScope,
         event: &EventEnvelope,
     ) -> Result<TransportCoordinate, TransportError> {
-        let endpoint = self.endpoint(scope);
-        let entry_id = endpoint.command(
-            redis::cmd("XADD")
-                .arg(EVENT_STREAM)
-                .arg("MAXLEN")
-                .arg("~")
-                .arg(STREAM_MAXLEN)
-                .arg("*")
-                .arg("event")
-                .arg(event.encode()?),
-        )?;
-        Ok(TransportCoordinate {
-            source: endpoint.identity.clone(),
-            stream: EVENT_STREAM.into(),
-            entry_id,
-        })
+        self.append(scope, &event.id, event)
     }
 
-    /// A claim is confirmed only after append. An append error leaves no false completed claim.
+    /// Publishes an ingress fact under its claim: the stream stores one
+    /// message per claim and drops a repeat. A publication whose answer was
+    /// lost may have been stored: the provider's retry is then dropped as a
+    /// repeat and answered as accepted, so it never stores a second message
+    /// nor leaves a claim that swallows the retry.
     pub fn publish_claimed(
         &self,
         event: &EventEnvelope,
         claim: &str,
-        ttl_seconds: u64,
     ) -> Result<TransportCoordinate, TransportError> {
-        let key = format!(
-            "instrukt:ingress:claim:{}",
-            crate::events::occurrence_id(&[claim])
-        );
-        let script = redis::Script::new(
-            r#"
-            local prior = redis.call('GET', KEYS[2])
-            if prior then return prior end
-            local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', 'event', ARGV[2])
-            redis.call('SET', KEYS[2], id, 'EX', ARGV[3])
-            return id
-        "#,
-        );
-        let encoded = event.encode()?;
-        let entry_id = self.cluster.run(|conn| {
-            script
-                .key(EVENT_STREAM)
-                .key(key)
-                .arg(STREAM_MAXLEN)
-                .arg(encoded)
-                .arg(ttl_seconds)
-                .invoke(conn)
-        })?;
+        let identity = format!("claim:{}", crate::events::occurrence_id(&[claim]));
+        self.prepare(EventScope::Cluster)?;
+        self.append(EventScope::Cluster, &identity, event)
+    }
+
+    fn append(
+        &self,
+        scope: EventScope,
+        identity: &str,
+        event: &EventEnvelope,
+    ) -> Result<TransportCoordinate, TransportError> {
+        let accepted = self.endpoint(scope)?.publish(
+            scope.subject(),
+            nats::message_id(identity),
+            event.encode()?.into_bytes(),
+        )?;
         Ok(TransportCoordinate {
-            source: self.cluster.identity.clone(),
-            stream: EVENT_STREAM.into(),
-            entry_id,
+            source: self.source(scope),
+            stream: accepted.stream,
+            entry_id: accepted.sequence.to_string(),
         })
     }
 
-    /// Each scope retries independently. No network operation is inside a local write section.
+    /// Publishes the oldest pending local facts again under their
+    /// occurrence IDs, a bounded batch per scope. Each scope proceeds
+    /// independently; a failing endpoint gets one opportunity per round. No
+    /// network operation is inside a local write section.
     pub fn publish_pending(&self, log: &DbEventLog) -> Result<(), TransportError> {
         let pending = log.unconfirmed()?;
         std::thread::scope(|threads| {
@@ -309,7 +259,6 @@ impl ScopedTransport {
                                     tracing::warn!(event = "event_publication_failure_not_recorded", error = %record_error);
                                 }
                                 tracing::warn!(event = "event_publication_pending", id = %publication.envelope.id, error = %error);
-                                // A failed endpoint gets one opportunity per bounded drain.
                                 break;
                             }
                         }

@@ -1,7 +1,8 @@
-//! Source acquisition through the real binary with isolated scoped Redis instances.
+//! Source acquisition through the real binary with isolated NATS servers as
+//! the messaging endpoints.
 #![allow(dead_code, clippy::unwrap_used, reason = "shared integration setup")]
 
-use crate::common::redis::RedisServer;
+use crate::common::nats::{NatsServer, Reader};
 use crate::common::{Repo, TestEnv};
 use crate::fixtures::documented::{project, sync};
 use instrukt_core::state_db::rusqlite::Connection;
@@ -53,13 +54,19 @@ impl Computer {
         }
     }
 
-    pub fn config(&self, cluster: &RedisServer, local: Option<&RedisServer>) {
-        self.config_urls(&cluster.url, local.map(|server| server.url.as_str()));
-    }
-
-    pub fn config_urls(&self, cluster: &str, local: Option<&str>) {
-        let local = local.map_or(String::new(), |url| format!("  local:\n    url: '{url}'\n"));
-        std::fs::write(self.env.instrukt_home().join("instrukt.yaml"), format!("schema_version: 9\nmodules: {{events: true}}\nrunner: {{runtime: t3}}\nredis:\n  cluster:\n    url: '{cluster}'\n{local}")).unwrap();
+    /// Events on, carried by `cluster` as the cluster endpoint and `local`
+    /// as this computer's server; without `local`, by `cluster` alone, which
+    /// then carries both scopes.
+    pub fn config(&self, cluster: &NatsServer, local: Option<&NatsServer>) {
+        let declaration = match local {
+            Some(local) => local.declaration(&self.env, Some(cluster)),
+            None => cluster.declaration(&self.env, None),
+        };
+        std::fs::write(
+            self.env.instrukt_home().join("instrukt.yaml"),
+            format!("schema_version: 9\nmodules: {{events: true}}\nrunner: {{runtime: t3}}\n{declaration}"),
+        )
+        .unwrap();
     }
 
     pub fn tick(&self) {
@@ -106,14 +113,20 @@ impl Computer {
             .unwrap()
     }
 
-    pub fn handled(&self) -> u64 {
-        self.db()
-            .query_row(
-                "SELECT count(*) FROM handled_events WHERE consumer = 'procedure-activation'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
+    /// Has this computer reach the server at `url` through `via` instead.
+    pub fn reroute(&self, url: &str, via: &str) {
+        let global = self.env.instrukt_home().join("instrukt.yaml");
+        let text = std::fs::read_to_string(&global).unwrap();
+        std::fs::write(global, text.replace(url, via)).unwrap();
+    }
+
+    /// This computer's activation reader of `scope`'s stream on `server`.
+    pub fn reader(
+        &self,
+        server: &NatsServer,
+        scope: instrukt_runner::transport::EventScope,
+    ) -> Reader {
+        server.reader(scope.stream(), &self.group()).unwrap()
     }
 
     /// What `instrukt events status` shows of the retained consumers.
@@ -126,8 +139,9 @@ impl Computer {
         status["consumers"].clone()
     }
 
+    /// The name of this computer's activation reader on each stream.
     pub fn group(&self) -> String {
-        format!("consumer-procedure-activation-{}", self.computer())
+        format!("procedure-activation-{}", self.computer())
     }
 
     pub fn db(&self) -> Connection {

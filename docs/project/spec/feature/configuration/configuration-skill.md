@@ -38,7 +38,7 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 | Fact | Agreement and scope |
 | --- | --- |
 | `ingress.computer` | All participants use the same existing stable instrukt machine ID for the one ingress. A runtime environment ID or hostname does not substitute for it. |
-| `redis.cluster.url` | All event participants reach the same logical Redis database and stream namespace. URL spellings may differ when they resolve to that same store. |
+| `nats.cluster.url` | All event, fleet, merged-history and sign-in participants name the same cluster NATS server. URL spellings may differ when they resolve to that same server. |
 | `redis.cluster.username`, `redis.cluster.password` | Machine-local credential references grant the required access to that common store (`project/instrukt/spec/feature/runner/module-installation`); credentials and reference spellings need not match. |
 | Project identity and placement | The coordination brief records which computer holds each participating project and its local checkout. Project `project` identity and source declarations identify the same project wherever needed. This is a configuration-management fact, not a new YAML key or a replacement for todo claims. |
 | `ingress.reactions` | All participants use the same existing stable instrukt machine ID for the one computer that reacts to external facts, or all leave it out so the ingress reacts. |

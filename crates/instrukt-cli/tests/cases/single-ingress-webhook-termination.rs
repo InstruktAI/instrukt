@@ -5,15 +5,16 @@ use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks as hooks;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 use hooks::{BODY, GITHUB, NATIVE, Receiver, SECRET, declare, events};
 use instrukt_runner::events::{EventHome, EventRef, ReferenceKind};
+use instrukt_runner::transport::EventScope;
 use sha2::{Digest, Sha256};
 use support::Computer;
 
-fn setup() -> (Computer, RedisServer, Receiver) {
+fn setup() -> (Computer, NatsServer, Receiver) {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     declare(
         &computer,
         "{erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
@@ -27,11 +28,14 @@ fn setup() -> (Computer, RedisServer, Receiver) {
 #[test]
 fn a_second_computer_consumes_the_relay_from_cluster_without_a_listener() {
     let (ingress, redis, receiver) = setup();
-    let local = RedisServer::new(&ingress.env);
+    let local = NatsServer::new();
     let global = ingress.env.instrukt_home().join("instrukt.yaml");
     let config = std::fs::read_to_string(&global).unwrap().replace(
-        "redis:\n",
-        &format!("redis:\n  local:\n    url: '{}'\n", local.url),
+        &format!("  local: {{url: '{}'}}\n", redis.url),
+        &format!(
+            "  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n",
+            local.url, redis.url
+        ),
     );
     std::fs::write(global, config).unwrap();
     ingress.tick();
@@ -53,13 +57,13 @@ fn a_second_computer_consumes_the_relay_from_cluster_without_a_listener() {
     };
     assert_eq!((received(&ingress), received(&other)), (1, 1));
     assert_eq!(other.accepted(), 0);
-    let local_entries: u64 = redis::cmd("XLEN")
-        .arg(instrukt_runner::transport::EVENT_STREAM)
-        .query(&mut local.connection())
-        .unwrap();
     assert_eq!(
-        local_entries, 0,
-        "intake must bypass the configured local Redis"
+        (
+            local.messages(EventScope::Local.stream()).len(),
+            local.messages(EventScope::Cluster.stream()).len()
+        ),
+        (0, 0),
+        "intake must bypass the configured local endpoint"
     );
 }
 
@@ -84,7 +88,7 @@ fn invalid_signed_deliveries_never_reach_cluster() {
 #[test]
 fn a_non_ingress_computer_refuses_to_start_a_listener() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let redis = NatsServer::new();
     computer.config(&redis, None);
     computer.tick();
     let global = computer.env.instrukt_home().join("instrukt.yaml");

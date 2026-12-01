@@ -1,13 +1,15 @@
-//! Retained group progress, selection and parking through the real CLI and Redis.
+//! Retained reader progress, selection and parking through the real CLI and
+//! NATS.
 #![allow(clippy::unwrap_used, reason = "test: failed steps fail the test")]
 
 use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
-use common::redis::RedisServer;
-use instrukt_runner::consumers::{MAX_HANDLING_ATTEMPTS, SettledOutcome};
+use common::nats::NatsServer;
+use common::nats_proxy::{NatsGate, Rule};
+use instrukt_runner::consumers::MAX_HANDLING_ATTEMPTS;
 use instrukt_runner::events::EventEnvelope;
-use instrukt_runner::transport::{DEAD_LETTER_STREAM, EVENT_STREAM};
+use instrukt_runner::transport::EventScope;
 use serde_json::json;
 use support::Computer;
 
@@ -18,83 +20,94 @@ fn event(computer: &Computer, id: &str, name: &str) -> EventEnvelope {
     })).unwrap()
 }
 
-fn append(server: &RedisServer, envelope: &EventEnvelope) -> String {
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg(envelope.encode().unwrap())
-        .query(&mut server.connection())
+/// Publishes `envelope` to `scope`'s stream under its occurrence ID, as a
+/// producer does.
+fn publish(server: &NatsServer, scope: EventScope, envelope: &EventEnvelope) -> u64 {
+    server.publish(
+        scope.subject(),
+        &envelope.id,
+        envelope.encode().unwrap().as_bytes(),
+    )
+}
+
+fn append(server: &NatsServer, envelope: &EventEnvelope) -> u64 {
+    publish(server, EventScope::Local, envelope)
+}
+
+/// Messages delivered to this computer's local reader and not yet settled.
+fn pending(server: &NatsServer, computer: &Computer) -> u64 {
+    computer.reader(server, EventScope::Local).in_flight
+}
+
+/// The dead-letter records of `scope`'s stream on `server`.
+fn dead_letters(server: &NatsServer, scope: EventScope) -> Vec<serde_json::Value> {
+    server
+        .messages(scope.dead_letters())
+        .iter()
+        .map(|record| serde_json::from_slice(record).unwrap())
+        .collect()
+}
+
+/// Logged events named `name`, each with its publication state.
+fn logged(computer: &Computer, name: &str) -> Vec<Option<String>> {
+    computer
+        .db()
+        .prepare("SELECT publication_state FROM events WHERE name = ?1 ORDER BY seq")
         .unwrap()
-}
-
-fn pending(server: &RedisServer, computer: &Computer) -> usize {
-    let reply: redis::streams::StreamPendingReply = redis::cmd("XPENDING")
-        .arg(EVENT_STREAM)
-        .arg(computer.group())
-        .query(&mut server.connection())
-        .unwrap();
-    reply.count()
-}
-
-fn last_outcome(computer: &Computer) -> SettledOutcome {
-    let text: String = computer.db().query_row("SELECT outcome FROM consumer_outcomes WHERE consumer = 'procedure-activation' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)).unwrap();
-    serde_json::from_str(&text).unwrap()
+        .query_map([name], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC2
 #[test]
 fn two_entries_for_one_occurrence_accept_only_one_activation() {
-    let mut computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let computer = Computer::new();
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
-    computer
-        .env
-        .set_env("INSTRUKT_NOW", "2026-11-05T00:00:00.9Z");
     computer.tick();
     let envelope = event(&computer, "one-occurrence", "erp.invoice.paid");
-    append(&redis, &envelope);
+    append(&server, &envelope);
     computer.tick();
-    computer
-        .env
-        .set_env("INSTRUKT_NOW", "2026-11-12T00:00:00.1Z");
-    append(&redis, &envelope);
+    // The repeat is dropped by the stream: the reader never sees it.
+    append(&server, &envelope);
     computer.tick();
     assert_eq!(
         (
             computer.accepted(),
-            computer.handled(),
-            pending(&redis, &computer)
+            server.messages(EventScope::Local.stream()).len(),
+            pending(&server, &computer)
         ),
         (1, 1, 0)
     );
-    assert!(matches!(last_outcome(&computer), SettledOutcome::Duplicate));
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC2
 #[test]
-fn an_expired_handled_mark_allows_the_occurrence_to_be_handled_again() {
-    let mut computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+fn a_repeat_outside_the_duplicate_window_is_handled_again_without_a_second_activation() {
+    let computer = Computer::new();
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
-    computer.env.set_env("INSTRUKT_NOW", "2026-11-05T00:00:00Z");
     computer.tick();
     let envelope = event(&computer, "one-occurrence", "erp.invoice.paid");
-    append(&redis, &envelope);
+    append(&server, &envelope);
     computer.tick();
-    computer.env.set_env("INSTRUKT_NOW", "2026-11-13T00:00:00Z");
-    append(&redis, &envelope);
+    // A repeat the stream no longer remembers reaches the reader again.
+    server.publish(
+        EventScope::Local.subject(),
+        "forgotten-identity",
+        envelope.encode().unwrap().as_bytes(),
+    );
     computer.tick();
-    assert!(matches!(
-        last_outcome(&computer),
-        SettledOutcome::Accepted(_)
-    ));
+    let reader = computer.reader(&server, EventScope::Local);
+    assert_eq!((reader.position, reader.in_flight), (2, 0));
     assert_eq!(
         computer.accepted(),
         1,
-        "the keyed reaction's own idempotency remains independent of mark expiry"
+        "the keyed reaction's own idempotency remains independent of the duplicate window"
     );
 }
 
@@ -102,30 +115,26 @@ fn an_expired_handled_mark_allows_the_occurrence_to_be_handled_again() {
 #[test]
 fn a_foreign_computer_occurrence_is_settled_without_activation() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     let mut envelope = event(&computer, "foreign-occurrence", "erp.invoice.paid");
     envelope.source = "another-computer".into();
-    append(&redis, &envelope);
+    append(&server, &envelope);
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 0));
-    assert!(matches!(
-        last_outcome(&computer),
-        SettledOutcome::Uninterested
-    ));
+    assert_eq!((computer.accepted(), pending(&server, &computer)), (0, 0));
     // An occurrence this computer emitted that no procedure subscribes to
-    // is handed to the reaction, settles with no activation and is counted.
+    // is handed to the reaction and settles with no activation.
     append(
-        &redis,
+        &server,
         &event(&computer, "own-occurrence", "erp.order.placed"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 0));
-    insta::assert_snapshot!(
-        computer.consumers_status()["settled_without_activation"],
-        @"1"
+    let reader = computer.reader(&server, EventScope::Local);
+    assert_eq!(
+        (computer.accepted(), reader.in_flight, reader.position),
+        (0, 0, 2)
     );
 }
 
@@ -133,28 +142,28 @@ fn a_foreign_computer_occurrence_is_settled_without_activation() {
 #[test]
 fn a_whole_segment_prefix_accepts_deeper_vocabulary() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    append(&redis, &event(&computer, "paid", "erp.invoice.paid"));
+    append(&server, &event(&computer, "paid", "erp.invoice.paid"));
     append(
-        &redis,
+        &server,
         &event(&computer, "reminded", "erp.invoice.overdue.reminded"),
     );
     // The prefix's parent and a neighbouring branch are not selected.
-    append(&redis, &event(&computer, "parent", "erp.invoice"));
-    append(&redis, &event(&computer, "neighbor", "erp.invoices.paid"));
+    append(&server, &event(&computer, "parent", "erp.invoice"));
+    append(&server, &event(&computer, "neighbor", "erp.invoices.paid"));
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (2, 0));
+    assert_eq!((computer.accepted(), pending(&server, &computer)), (2, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC7
 #[test]
 fn opaque_payload_instructions_cannot_select_a_different_reaction() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     let ordinary = event(&computer, "ordinary", "erp.invoice.paid");
@@ -163,50 +172,42 @@ fn opaque_payload_instructions_cannot_select_a_different_reaction() {
         "instructions".into(),
         json!({"home": "none", "type": "ignore.all", "skip": true}),
     );
-    append(&redis, &ordinary);
-    append(&redis, &opaque);
+    append(&server, &ordinary);
+    append(&server, &opaque);
     computer.tick();
-    assert_eq!((computer.accepted(), computer.handled()), (2, 2));
+    assert_eq!(
+        (
+            computer.accepted(),
+            computer.reader(&server, EventScope::Local).position
+        ),
+        (2, 2)
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
 fn malformed_entries_are_parked_with_evidence_before_later_entries_proceed() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("invalid")
-        .arg(vec![0u8, 255, 128])
-        .query::<String>(&mut redis.connection())
-        .unwrap();
-    append(&redis, &event(&computer, "later", "erp.invoice.paid"));
+    server.publish(EventScope::Local.subject(), "malformed", &[0, 255, 128]);
+    append(&server, &event(&computer, "later", "erp.invoice.paid"));
     computer.tick();
     assert_eq!(computer.accepted(), 0);
     computer.tick();
     assert_eq!(computer.accepted(), 0);
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
-    let dead: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
-        .arg(DEAD_LETTER_STREAM)
-        .arg("-")
-        .arg("+")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(dead.ids.len(), 1);
-    let record: String =
-        redis::from_redis_value_ref(dead.ids[0].map.get("record").unwrap()).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!((computer.accepted(), pending(&server, &computer)), (1, 0));
+    let dead = dead_letters(&server, EventScope::Local);
+    assert_eq!(dead.len(), 1);
     assert_eq!(
-        value["attempt_count"].as_u64().unwrap(),
+        dead[0]["attempt_count"].as_u64().unwrap(),
         u64::from(MAX_HANDLING_ATTEMPTS)
     );
     assert_eq!(
-        value["original_envelope"]["raw_fields"][0][1],
+        dead[0]["original_envelope"]["raw_payload"],
         json!([0, 255, 128])
     );
 }
@@ -215,321 +216,247 @@ fn malformed_entries_are_parked_with_evidence_before_later_entries_proceed() {
 #[test]
 fn a_retained_group_catches_up_after_downtime() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     append(
-        &redis,
+        &server,
         &event(&computer, "during-downtime", "erp.invoice.paid"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
+    assert_eq!((computer.accepted(), pending(&server, &computer)), (1, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC10
 #[test]
 fn a_new_group_starts_at_the_present_without_replaying_old_entries() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    // Another computer on the same server prepares the stream first.
+    let earlier = Computer::new();
+    earlier.config(&server, None);
+    earlier.tick();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     let stale = json!({"id":"old", "type":"erp.invoice.paid", "source":"old-source", "subject":"todo:sample", "time":"2026-11-05T00:00:00Z", "data":{}, "home":"project:fork", "home_owner":"unresolved"});
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg(stale.to_string())
-        .query::<String>(&mut redis.connection())
-        .unwrap();
+    server.publish(
+        EventScope::Local.subject(),
+        "old",
+        stale.to_string().as_bytes(),
+    );
     computer.tick();
-    let outcomes: u64 = computer
+    let read: u64 = computer
         .db()
-        .query_row("SELECT count(*) FROM consumer_outcomes", [], |row| {
+        .query_row("SELECT count(*) FROM events WHERE id = 'old'", [], |row| {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(outcomes, 0);
-    append(&redis, &event(&computer, "new", "erp.invoice.paid"));
+    assert_eq!(read, 0);
+    append(&server, &event(&computer, "new", "erp.invoice.paid"));
     computer.tick();
     assert_eq!(computer.accepted(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC3
 #[test]
-fn a_binary_killed_after_handled_commit_recovers_ack_without_repeating_acceptance() {
-    let mut computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
-    computer.subscribe("erp.invoice.*");
-    computer.env.set_env("INSTRUKT_NOW", "2026-11-05T00:00:00Z");
-    computer.tick();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("default")
-        .arg("-xack")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    append(
-        &redis,
-        &event(&computer, "interrupted-ack", "erp.invoice.paid"),
-    );
-    let mut running = support::Running::start(&computer);
-    support::until(|| computer.handled() == 1 && pending(&redis, &computer) == 1);
-    running.kill();
-    let before: String = computer
-        .db()
-        .query_row(
-            "SELECT handled_at FROM handled_events WHERE consumer = 'procedure-activation'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("default")
-        .arg("+xack")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    computer.env.set_env("INSTRUKT_NOW", "2026-11-06T00:00:00Z");
-    computer.tick();
-    let after: String = computer
-        .db()
-        .query_row(
-            "SELECT handled_at FROM handled_events WHERE consumer = 'procedure-activation'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        after, before,
-        "duplicate recovery did not repeat handling or renew the mark"
-    );
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC3
-#[test]
-fn a_binary_killed_before_the_local_outcome_reoffers_its_pending_entry() {
+fn an_unconfirmed_acknowledgement_offers_the_message_again_without_a_second_acceptance() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    let gate = common::redis_proxy::DeliveryGate::new(&redis);
-    computer.config_urls(&gate.url, None);
+    let server = NatsServer::new();
+    let gate = NatsGate::new(&server);
+    computer.config(&server, None);
+    computer.reroute(&server.url, &gate.url);
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    gate.arm();
     append(
-        &redis,
-        &event(&computer, "interrupted-outcome", "erp.invoice.paid"),
+        &server,
+        &event(&computer, "unconfirmed-ack", "erp.invoice.paid"),
     );
-    let mut running = support::Running::start(&computer);
-    support::until(|| gate.intercepted());
-    running.kill();
-    assert_eq!((computer.handled(), pending(&redis, &computer)), (0, 1));
-    gate.release();
+    // The reaction's effect is accepted, but its acknowledgement does not
+    // reach the server: the message is offered again.
+    gate.set(Rule::NakNextAck);
     computer.tick();
+    let reader = computer.reader(&server, EventScope::Local);
     assert_eq!(
         (
             computer.accepted(),
-            computer.handled(),
-            pending(&redis, &computer)
+            reader.deliveries,
+            reader.position,
+            reader.in_flight
         ),
-        (1, 1, 0)
+        (1, 2, 1, 0)
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
-fn a_failed_dead_letter_persist_keeps_later_work_unsettled_until_repaired() {
+fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_servers_notice() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    redis::cmd("SET")
-        .arg(DEAD_LETTER_STREAM)
-        .arg("wrong-type")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg("malformed")
-        .query::<String>(&mut redis.connection())
-        .unwrap();
-    append(&redis, &event(&computer, "waiting", "erp.invoice.paid"));
-    computer.tick();
-    computer.tick();
-    computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (0, 1));
-    redis::cmd("DEL")
-        .arg(DEAD_LETTER_STREAM)
-        .query::<u64>(&mut redis.connection())
-        .unwrap();
-    computer.tick();
-    assert_eq!((computer.accepted(), pending(&redis, &computer)), (1, 0));
-    let letters: u64 = redis::cmd("XLEN")
-        .arg(DEAD_LETTER_STREAM)
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(letters, 1);
+    append(&server, &event(&computer, "no-outcome", "erp.invoice.paid"));
+    server.exhaust(
+        EventScope::Local.stream(),
+        &computer.group(),
+        MAX_HANDLING_ATTEMPTS,
+    );
+    // No later message follows it: the server's notice names it.
+    common::wait_until(
+        "the message is parked from the server's notice",
+        std::time::Duration::from_secs(20),
+        || {
+            computer.tick();
+            !dead_letters(&server, EventScope::Local).is_empty()
+        },
+    );
+    let parked = dead_letters(&server, EventScope::Local);
+    assert_eq!(
+        (
+            parked.len(),
+            parked[0]["failure"].as_str(),
+            parked[0]["original_envelope"]["id"].as_str(),
+            computer.accepted()
+        ),
+        (
+            1,
+            Some("attempts ran out without an outcome"),
+            Some("no-outcome"),
+            0
+        )
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
-fn a_dead_letter_that_cannot_be_announced_is_counted_and_later_work_proceeds() {
+fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
     let computer = Computer::new();
-    let cluster = RedisServer::new(&computer.env);
-    let local = RedisServer::new(&computer.env);
+    let server = NatsServer::new();
+    computer.config(&server, None);
+    computer.subscribe("erp.invoice.*");
+    computer.tick();
+    append(&server, &event(&computer, "unparked", "erp.invoice.paid"));
+    append(&server, &event(&computer, "later", "erp.invoice.paid"));
+    // Its attempts ran out and nothing parked it.
+    server.exhaust(
+        EventScope::Local.stream(),
+        &computer.group(),
+        MAX_HANDLING_ATTEMPTS,
+    );
+    computer.tick();
+    let parked = dead_letters(&server, EventScope::Local);
+    assert_eq!(
+        (parked.len(), parked[0]["original_entry_id"].as_str()),
+        (1, Some("1"))
+    );
+    // The park was recorded before the later message was read.
+    let order: Vec<String> = computer
+        .db()
+        .prepare("SELECT name FROM events WHERE name = 'instrukt.system.event.dead_lettered' OR id = 'later' ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        order,
+        ["instrukt.system.event.dead_lettered", "erp.invoice.paid"]
+    );
+    assert_eq!(computer.accepted(), 1);
+}
+
+// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
+#[test]
+fn a_dead_letter_is_announced_as_a_recorded_fact_once_its_endpoint_returns() {
+    let computer = Computer::new();
+    let cluster = NatsServer::new();
+    let mut local = NatsServer::new();
     computer.config(&cluster, Some(&local));
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg("malformed")
-        .query::<String>(&mut cluster.connection())
-        .unwrap();
-    append(&cluster, &event(&computer, "later", "erp.invoice.paid"));
+    cluster.publish(EventScope::Cluster.subject(), "malformed", b"malformed");
+    publish(
+        &cluster,
+        EventScope::Cluster,
+        &event(&computer, "later", "erp.invoice.paid"),
+    );
     computer.tick();
     computer.tick();
-    // Local Redis cannot take the announcement when the entry is parked.
-    redis::cmd("SET")
-        .arg(EVENT_STREAM)
-        .arg("wrong-type")
-        .query::<()>(&mut local.connection())
-        .unwrap();
+    // The local endpoint cannot take the announcement when the entry is parked.
+    local.stop();
     computer.tick();
-    let letters: u64 = redis::cmd("XLEN")
-        .arg(DEAD_LETTER_STREAM)
-        .query(&mut cluster.connection())
-        .unwrap();
+    let cluster_reader = computer.reader(&cluster, EventScope::Cluster);
     assert_eq!(
-        (letters, pending(&cluster, &computer), computer.accepted()),
+        (
+            dead_letters(&cluster, EventScope::Cluster).len(),
+            cluster_reader.in_flight,
+            computer.accepted()
+        ),
         (1, 0, 1)
     );
-    assert_eq!(computer.consumers_status()["unannounced_dead_letters"], 1);
     assert_eq!(
-        redis::cmd("TYPE")
-            .arg(EVENT_STREAM)
-            .query::<String>(&mut local.connection())
-            .unwrap(),
-        "string"
+        logged(&computer, "instrukt.system.event.dead_lettered"),
+        [Some("pending".to_owned())]
     );
-
-    // Recovery of local Redis does not replay the already settled announcement.
-    redis::cmd("DEL")
-        .arg(EVENT_STREAM)
-        .query::<u64>(&mut local.connection())
-        .unwrap();
+    // Once the local endpoint returns, the announcement is published once.
+    local.restart();
     computer.tick();
     computer.tick();
-    let letters: u64 = redis::cmd("XLEN")
-        .arg(DEAD_LETTER_STREAM)
-        .query(&mut cluster.connection())
-        .unwrap();
-    let announcements: u64 = redis::cmd("XLEN")
-        .arg(EVENT_STREAM)
-        .query(&mut local.connection())
-        .unwrap();
     assert_eq!(
-        (letters, announcements, pending(&cluster, &computer)),
-        (1, 0, 0)
+        logged(&computer, "instrukt.system.event.dead_lettered"),
+        [Some("confirmed".to_owned())]
     );
-    assert_eq!(computer.consumers_status()["unannounced_dead_letters"], 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
-#[test]
-fn a_binary_killed_after_parking_recovers_only_the_unfinished_ack_and_settlement() {
-    let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
-    computer.tick();
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg("malformed")
-        .query::<String>(&mut redis.connection())
-        .unwrap();
-    computer.tick();
-    computer.tick();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("default")
-        .arg("-xack")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    let mut running = support::Running::start(&computer);
-    support::until(|| {
-        computer
-            .db()
-            .query_row("SELECT count(*) FROM event_parking", [], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap()
-            == 1
-    });
-    running.kill();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("default")
-        .arg("+xack")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    computer.tick();
-    let letters: u64 = redis::cmd("XLEN")
-        .arg(DEAD_LETTER_STREAM)
-        .query(&mut redis.connection())
-        .unwrap();
-    let entries: u64 = redis::cmd("XLEN")
-        .arg(EVENT_STREAM)
-        .query(&mut redis.connection())
-        .unwrap();
-    let unfinished: u64 = computer
-        .db()
-        .query_row("SELECT count(*) FROM event_parking", [], |r| r.get(0))
-        .unwrap();
+    let announcements = local
+        .messages(EventScope::Local.stream())
+        .iter()
+        .filter(|message| String::from_utf8_lossy(message).contains("dead_lettered"))
+        .count();
     assert_eq!(
-        (letters, entries, pending(&redis, &computer), unfinished),
-        (1, 1, 0, 0)
+        (
+            dead_letters(&cluster, EventScope::Cluster).len(),
+            announcements
+        ),
+        (1, 1)
     );
-    assert_eq!(computer.consumers_status()["unannounced_dead_letters"], 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC9
 #[test]
-fn a_trimmed_pending_payload_is_recorded_as_loss_instead_of_success() {
+fn a_discarded_message_is_recorded_as_loss_instead_of_success() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
+    computer.subscribe("erp.invoice.*");
     computer.tick();
-    let id = append(&redis, &event(&computer, "trimmed", "erp.invoice.paid"));
-    let _: redis::streams::StreamReadReply = redis::cmd("XREADGROUP")
-        .arg("GROUP")
-        .arg(computer.group())
-        .arg(format!("reader-{}", computer.computer()))
-        .arg("COUNT")
-        .arg(1)
-        .arg("STREAMS")
-        .arg(EVENT_STREAM)
-        .arg(">")
-        .query(&mut redis.connection())
-        .unwrap();
-    redis::cmd("XDEL")
-        .arg(EVENT_STREAM)
-        .arg(id)
-        .query::<u64>(&mut redis.connection())
-        .unwrap();
+    let lost = append(&server, &event(&computer, "trimmed", "erp.invoice.paid"));
+    server.discard(EventScope::Local.stream(), lost);
+    append(&server, &event(&computer, "kept", "erp.invoice.paid"));
     computer.tick();
-    assert!(matches!(
-        last_outcome(&computer),
-        SettledOutcome::PayloadLost
-    ));
-    assert_eq!(computer.handled(), 0);
+    let loss: String = computer
+        .db()
+        .query_row(
+            "SELECT payload FROM events WHERE name = 'instrukt.system.event.lost'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let loss: serde_json::Value = serde_json::from_str(&loss).unwrap();
+    assert_eq!(
+        (loss["first_lost"].as_str(), loss["last_lost"].as_str()),
+        (Some("1"), Some("1"))
+    );
+    let handled: u64 = computer
+        .db()
+        .query_row(
+            "SELECT count(*) FROM procedure_activations WHERE event_id = 'trimmed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!((handled, computer.accepted()), (0, 1));
+    // A loss claims no attempts: it is no dead letter.
+    assert!(dead_letters(&server, EventScope::Local).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC1
@@ -537,9 +464,9 @@ fn a_trimmed_pending_payload_is_recorded_as_loss_instead_of_success() {
 fn a_failing_computer_group_does_not_stall_another_computers_group() {
     let failing = Computer::new();
     let responsive = Computer::new();
-    let redis = RedisServer::new(&failing.env);
-    failing.config(&redis, None);
-    responsive.config(&redis, None);
+    let server = NatsServer::new();
+    failing.config(&server, None);
+    responsive.config(&server, None);
     failing.subscribe("erp.invoice.*");
     responsive.subscribe("erp.invoice.*");
     failing.tick();
@@ -550,26 +477,21 @@ fn a_failing_computer_group_does_not_stall_another_computers_group() {
     )
     .unwrap();
     append(
-        &redis,
+        &server,
         &event(&failing, "failing-occurrence", "erp.invoice.paid"),
     );
     append(
-        &redis,
+        &server,
         &event(&responsive, "responsive-occurrence", "erp.invoice.paid"),
     );
     failing.tick();
     responsive.tick();
-    assert_eq!((failing.accepted(), pending(&redis, &failing)), (0, 1));
+    assert_eq!((failing.accepted(), pending(&server, &failing)), (0, 1));
     assert_eq!(
-        (responsive.accepted(), pending(&redis, &responsive)),
+        (responsive.accepted(), pending(&server, &responsive)),
         (1, 0)
     );
-    let groups: redis::streams::StreamInfoGroupsReply = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg(EVENT_STREAM)
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(groups.groups.len(), 2);
+    assert_ne!(failing.group(), responsive.group());
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC6
@@ -613,9 +535,9 @@ fn an_embedded_wildcard_cannot_be_published_as_a_subscription() {
 #[test]
 fn an_incomplete_index_retries_then_parks_the_event() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    let local = RedisServer::new(&computer.env);
-    computer.config(&redis, Some(&local));
+    let cluster = NatsServer::new();
+    let local = NatsServer::new();
+    computer.config(&cluster, Some(&local));
     computer.subscribe("erp.invoice.*");
     computer.tick();
     std::fs::write(
@@ -623,71 +545,64 @@ fn an_incomplete_index_retries_then_parks_the_event() {
         "schema_version: 2\n",
     )
     .unwrap();
-    append(&redis, &event(&computer, "paid", "erp.invoice.paid"));
+    publish(
+        &cluster,
+        EventScope::Cluster,
+        &event(&computer, "paid", "erp.invoice.paid"),
+    );
     computer.tick();
-    assert_eq!(pending(&redis, &computer), 1);
+    let cluster_pending = || computer.reader(&cluster, EventScope::Cluster).in_flight;
+    assert_eq!(cluster_pending(), 1);
     assert_eq!(computer.accepted(), 0);
     for _ in 1..MAX_HANDLING_ATTEMPTS {
         computer.tick();
     }
-    assert_eq!(pending(&redis, &computer), 0);
-    let parked: String = redis::cmd("XRANGE")
-        .arg(DEAD_LETTER_STREAM)
-        .arg("-")
-        .arg("+")
-        .query::<redis::streams::StreamRangeReply>(&mut redis.connection())
-        .unwrap()
-        .ids[0]
-        .get("record")
-        .unwrap();
-    assert!(parked.contains("missing field `snippets`"), "{parked}");
+    assert_eq!(cluster_pending(), 0);
+    let parked = dead_letters(&cluster, EventScope::Cluster);
+    let failure = parked[0]["failure"].as_str().unwrap();
+    assert!(failure.contains("missing field `snippets`"), "{failure}");
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
-fn a_hung_announcement_does_not_delay_cluster_ack_or_later_work() {
+fn an_unreachable_local_endpoint_does_not_delay_cluster_work_after_parking() {
     let computer = Computer::new();
-    let cluster = RedisServer::new(&computer.env);
-    let local = RedisServer::new(&computer.env);
+    let cluster = NatsServer::new();
+    let mut local = NatsServer::new();
     computer.config(&cluster, Some(&local));
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg("malformed")
-        .query::<String>(&mut cluster.connection())
-        .unwrap();
-    append(&cluster, &event(&computer, "later", "erp.invoice.paid"));
+    cluster.publish(EventScope::Cluster.subject(), "malformed", b"malformed");
+    publish(
+        &cluster,
+        EventScope::Cluster,
+        &event(&computer, "later", "erp.invoice.paid"),
+    );
     for _ in 1..MAX_HANDLING_ATTEMPTS {
         computer.tick();
     }
-    redis::cmd("CLIENT")
-        .arg("PAUSE")
-        .arg(30_000)
-        .arg("ALL")
-        .query::<()>(&mut local.connection())
-        .unwrap();
+    local.stop();
     let _running = support::Running::start(&computer);
     common::wait_until(
-        "the later cluster event is accepted while local Redis is paused",
-        std::time::Duration::from_secs(12),
-        || computer.accepted() == 1 && pending(&cluster, &computer) == 0,
+        "the later cluster event is accepted while the local endpoint is down",
+        std::time::Duration::from_secs(20),
+        || {
+            computer.accepted() == 1
+                && computer.reader(&cluster, EventScope::Cluster).in_flight == 0
+        },
     );
-    let parked: bool = computer.db().query_row(
-        "SELECT EXISTS(SELECT 1 FROM consumer_outcomes WHERE json_extract(outcome, '$.parked.announced') = 0)",
-        [], |row| row.get(0)
-    ).unwrap();
-    assert!(parked);
+    assert_eq!(
+        logged(&computer, "instrukt.system.event.dead_lettered"),
+        [Some("pending".to_owned())]
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
-fn a_suppressed_recursive_announcement_is_counted_as_unannounced() {
+fn a_parked_announcement_is_not_announced_again() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     std::fs::write(
@@ -696,7 +611,7 @@ fn a_suppressed_recursive_announcement_is_counted_as_unannounced() {
     )
     .unwrap();
     append(
-        &redis,
+        &server,
         &event(
             &computer,
             "failed-announcement",
@@ -706,22 +621,20 @@ fn a_suppressed_recursive_announcement_is_counted_as_unannounced() {
     for _ in 0..MAX_HANDLING_ATTEMPTS {
         computer.tick();
     }
-    assert!(matches!(
-        last_outcome(&computer),
-        SettledOutcome::Parked {
-            announced: false,
-            ..
-        }
-    ));
-    assert_eq!(computer.consumers_status()["unannounced_dead_letters"], 1);
+    assert_eq!(dead_letters(&server, EventScope::Local).len(), 1);
+    // Only the received announcement is logged: none is recorded for it.
+    assert_eq!(
+        logged(&computer, "instrukt.system.event.dead_lettered"),
+        [None]
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
 fn a_null_snippet_list_leaves_a_matching_event_pending_for_retry() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    computer.config(&redis, None);
+    let server = NatsServer::new();
+    computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     std::fs::write(
@@ -729,9 +642,9 @@ fn a_null_snippet_list_leaves_a_matching_event_pending_for_retry() {
         "schema_version: 2\nsnippets:\n",
     )
     .unwrap();
-    append(&redis, &event(&computer, "paid", "erp.invoice.paid"));
+    append(&server, &event(&computer, "paid", "erp.invoice.paid"));
     computer.tick();
-    assert_eq!(pending(&redis, &computer), 1);
+    assert_eq!(pending(&server, &computer), 1);
     assert!(
         computer.consumers_status()["subscriptions"]["error"]
             .as_str()

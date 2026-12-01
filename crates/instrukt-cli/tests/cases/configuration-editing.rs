@@ -337,7 +337,7 @@ fn switching_on_event_responses_asks_for_the_event_transport_first() {
             "--revision",
             global.trim(),
             "--yaml",
-            "redis: {cluster: {url: 'redis://127.0.0.1:6379'}}",
+            "nats: {}",
         ],
     )
     .success();
@@ -365,7 +365,7 @@ fn switching_on_event_responses_asks_for_the_event_transport_first() {
     global_patch("modules: {events: true}").success();
     let machine = env.instrukt_home().join("instrukt.yaml");
     let before = std::fs::read_to_string(&machine).unwrap();
-    let refused = global_patch("redis: null").failure();
+    let refused = global_patch("nats: null").failure();
     insta::assert_snapshot!("transport-removed-under-events", stderr(&env, &refused));
     assert_eq!(std::fs::read_to_string(&machine).unwrap(), before);
 }

@@ -58,8 +58,8 @@ pub enum FindingKind {
     ReferenceCycle,
     /// `modules.todos` is on for a project whose code is not on GitHub.
     TodosNeedGitHub,
-    /// `modules.events` is on while the event transport has no
-    /// `redis.cluster.url`.
+    /// `modules.events` is on while the machine declares no `nats`, the
+    /// event transport.
     EventsNeedTransport,
     /// A company home's local-only material that its repository tracks or
     /// does not ignore.

@@ -2,10 +2,8 @@ use super::_demand::Demand;
 use super::{_services, Disposition, Report, Request, ResourceKind};
 use crate::install::Scheduler;
 use crate::process::Invocation;
-use crate::transport::{EVENT_STREAM, Endpoint};
 use instrukt_core::config::Configuration;
 use instrukt_core::config::{self, Layer};
-use serde_json::{Value, json};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
@@ -146,13 +144,12 @@ pub(super) fn ensure(
             };
             private_socket(&endpoint)?;
             if !request.check {
-                // Answering is not ready: within the same bound, the
-                // diagnostic waits until Redis has finished loading its data.
-                // Past it, the diagnostic reports what Redis answers.
+                // Answering is not ready: within the same bound, installation
+                // waits until Redis has finished loading its data.
                 while started.elapsed() < REDIS_START_WAIT && !loaded(&mut conn) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                diagnose(&mut conn)?;
+                server_version(&mut conn)?;
             }
             if settings.local.is_none() && !request.check {
                 let patch = serde_yaml_ng::from_str(&format!(
@@ -173,10 +170,10 @@ pub(super) fn ensure(
             if settings.local.is_some() {
                 return Err(error);
             }
-            // Only a fully verified cluster can carry unconfigured-local fallback.
+            // Only a verified cluster can stand in for an unconfigured local one.
             let verified = (|| -> anyhow::Result<()> {
                 let mut cluster = connect(&settings.cluster)?;
-                permissions(&mut cluster)
+                server_version(&mut cluster)
             })();
             if let Err(fallback) = verified {
                 anyhow::bail!(
@@ -203,10 +200,11 @@ pub(super) fn ensure(
     if !events_required {
         return Ok(());
     }
+    // Each configured store answers at a supported version, and the local
+    // one's socket is the owner's alone.
     let config = Configuration::load_global(request.home)?;
     let settings = config.redis(request.env)?;
     let mut identities = Vec::new();
-    let state = crate::state::RunnerState::new(request.home);
     for (scope, endpoint) in [
         ("cluster", Some(&settings.cluster)),
         ("local", settings.local.as_ref()),
@@ -217,21 +215,13 @@ pub(super) fn ensure(
         if scope == "local" {
             private_socket(endpoint)?;
         }
-        let identity = Endpoint::new(endpoint, scope, &state)?.identity;
+        let identity = crate::transport::redis_identity(&endpoint.url, scope)?;
         if identities.contains(&identity) {
             continue;
         }
         identities.push(identity);
-        let mut connection = connect(endpoint)?;
-        permissions(&mut connection)?;
-        if !request.check {
-            diagnose(&mut connection)?;
-        }
+        server_version(&mut connect(endpoint)?)?;
     }
-    if !request.check {
-        crate::consumers::prepare_installation(request.home, request.env)?;
-    }
-    inspect(request, report)?;
     Ok(())
 }
 fn connect(settings: &config::RedisEndpoint) -> anyhow::Result<redis::Connection> {
@@ -298,112 +288,9 @@ fn server_version(connection: &mut redis::Connection) -> anyhow::Result<()> {
     );
     Ok(())
 }
-fn permissions(connection: &mut redis::Connection) -> anyhow::Result<()> {
-    server_version(connection)?;
-    let commands = [
-        "XADD",
-        "XGROUP",
-        "XREADGROUP",
-        "XACK",
-        "XAUTOCLAIM",
-        "EVAL",
-        "EVALSHA",
-        "SCRIPT",
-        "ACL",
-    ];
-    let info: Vec<redis::Value> = redis::cmd("COMMAND")
-        .arg("INFO")
-        .arg(&commands)
-        .query(connection)
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "cannot inspect required Redis commands ({}); grant Streams, Lua and ACL access",
-                e.category()
-            )
-        })?;
-    anyhow::ensure!(
-        info.len() == commands.len() && info.iter().all(|v| !matches!(v, redis::Value::Nil)),
-        "Redis lacks required Streams, stale-pending reclaim, Lua or ACL support; upgrade Redis"
-    );
-    let user: String = redis::cmd("ACL")
-        .arg("WHOAMI")
-        .query(connection)
-        .map_err(|e| anyhow::anyhow!("Redis ACL inspection failed ({})", e.category()))?;
-    let claim_key = format!(
-        "instrukt:ingress:claim:{}",
-        crate::events::occurrence_id(&["installation-check"])
-    );
-    for args in [
-        vec!["XADD", "instrukt:diagnostic:check", "*", "event", "check"],
-        vec![
-            "XGROUP",
-            "CREATE",
-            "instrukt:events",
-            "diagnostic",
-            "$",
-            "MKSTREAM",
-        ],
-        vec![
-            "XREADGROUP",
-            "GROUP",
-            "diagnostic",
-            "check",
-            "STREAMS",
-            "instrukt:events",
-            ">",
-        ],
-        vec![
-            "XAUTOCLAIM",
-            "instrukt:events",
-            "diagnostic",
-            "check",
-            "0",
-            "0-0",
-        ],
-        vec!["EVAL", "return 1", "0"],
-        vec![
-            "EVALSHA",
-            "0000000000000000000000000000000000000000",
-            "2",
-            EVENT_STREAM,
-            &claim_key,
-        ],
-        vec!["SCRIPT", "LOAD", "return 1"],
-        vec!["XADD", EVENT_STREAM, "*", "event", "diagnostic"],
-        vec![
-            "XADD",
-            crate::transport::DEAD_LETTER_STREAM,
-            "*",
-            "record",
-            "diagnostic",
-        ],
-        vec!["DEL", "instrukt:diagnostic:check"],
-        vec!["GET", &claim_key],
-        vec!["SET", &claim_key, "diagnostic", "EX", "1"],
-        vec!["XACK", "instrukt:events", "diagnostic", "0-0"],
-        vec!["XPENDING", "instrukt:events", "diagnostic"],
-    ] {
-        let result: redis::RedisResult<String> = redis::cmd("ACL")
-            .arg("DRYRUN")
-            .arg(&user)
-            .arg(args)
-            .query(connection);
-        match result {
-            Ok(answer) => anyhow::ensure!(
-                answer == "OK",
-                "Redis ACL denies required transport operations"
-            ),
-            Err(e) => anyhow::bail!(
-                "Redis ACL capability check failed ({}); grant transport permissions",
-                e.category()
-            ),
-        }
-    }
-    Ok(())
-}
 /// Whether the Redis on `connection` has finished loading its data: it
 /// answers a command without `LOADING` and reports `loading:0`. Any other
-/// failure counts as loaded, and the diagnostic that follows reports it.
+/// failure counts as loaded, and the version check that follows reports it.
 fn loaded(connection: &mut redis::Connection) -> bool {
     use redis::{ErrorKind, ServerErrorKind};
     let busy = |e: &redis::RedisError| e.kind() == ErrorKind::Server(ServerErrorKind::BusyLoading);
@@ -419,196 +306,6 @@ fn loaded(connection: &mut redis::Connection) -> bool {
         },
     }
 }
-fn diagnose(connection: &mut redis::Connection) -> anyhow::Result<()> {
-    let key = format!(
-        "instrukt:diagnostic:{}",
-        instrukt_core::machine::random_hex(16)?
-    );
-    let checked = (|| -> redis::RedisResult<()> {
-        redis::cmd("XADD")
-            .arg(&key)
-            .arg("*")
-            .arg("event")
-            .arg("diagnostic")
-            .query::<String>(connection)?;
-        redis::cmd("XGROUP")
-            .arg("CREATE")
-            .arg(&key)
-            .arg("diagnostic")
-            .arg("0")
-            .query::<()>(connection)?;
-        redis::cmd("XAUTOCLAIM")
-            .arg(&key)
-            .arg("diagnostic")
-            .arg("check")
-            .arg(0)
-            .arg("0-0")
-            .query::<redis::Value>(connection)?;
-        redis::cmd("EVAL")
-            .arg("return redis.call('XLEN', KEYS[1])")
-            .arg(1)
-            .arg(&key)
-            .query::<u64>(connection)?;
-        Ok(())
-    })();
-    let cleaned = redis::cmd("DEL").arg(&key).query::<u64>(connection);
-    checked.map_err(|e| {
-        anyhow::anyhow!(
-            "Redis diagnostic failed ({}); grant Streams, Lua and ACL operations",
-            e.category()
-        )
-    })?;
-    cleaned.map_err(|e| anyhow::anyhow!("Redis diagnostic cleanup failed ({})", e.category()))?;
-    Ok(())
-}
-pub(super) fn inspect(request: &Request<'_>, report: &mut Report) -> anyhow::Result<Vec<Value>> {
-    let settings = Configuration::load_global(request.home)?.redis(request.env)?;
-    let machine=std::fs::read_to_string(request.home.machine_id_file()).map_err(|_|anyhow::anyhow!("machine identity missing/unreadable; run instrukt install or restore the recorded machine-id before reader inspection"))?;
-    anyhow::ensure!(
-        instrukt_core::machine::MachineId::parse(machine.trim()).is_some(),
-        "invalid recorded machine identity; restore it before reader inspection"
-    );
-    let group = format!("consumer-procedure-activation-{}", machine.trim());
-    let mut result = Vec::new();
-    let mut checked = std::collections::BTreeMap::<String, Value>::new();
-    let state = crate::state::RunnerState::new(request.home);
-    for (scope, endpoint) in [
-        ("cluster", Some(&settings.cluster)),
-        ("local", settings.local.as_ref()),
-    ] {
-        let Some(endpoint) = endpoint else {
-            result.push(json!({"scope":scope,"mode":"unconfigured_local_cluster_fallback"}));
-            continue;
-        };
-        let identity = Endpoint::new(endpoint, scope, &state)?.identity;
-        // Local filesystem requirements still apply when both scopes share a connection.
-        if scope == "local"
-            && let Err(error) = private_socket(endpoint)
-        {
-            report.finding("Redis local", error);
-            let reachable = checked
-                .get(&identity)
-                .and_then(|value| value.get("reachable"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            result.push(
-                json!({"scope":scope,"reachable":reachable,"healthy":false,"socket_private":false}),
-            );
-            continue;
-        }
-
-        if let Some(shared) = checked.get(&identity) {
-            let mut value = shared.clone();
-            value["scope"] = scope.into();
-            value["shared_connection"] = true.into();
-            result.push(value);
-            continue;
-        }
-        let inspected = (|| -> anyhow::Result<Value> {
-            let mut connection = connect(endpoint)?;
-            if scope == "local" {
-                private_socket(endpoint)?;
-            }
-            permissions(&mut connection)?;
-            let groups: redis::streams::StreamInfoGroupsReply = redis::cmd("XINFO")
-                .arg("GROUPS")
-                .arg(EVENT_STREAM)
-                .query(&mut connection)
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "retained reader inspection failed ({}); run instrukt install",
-                        e.category()
-                    )
-                })?;
-            use instrukt_core::state_db::rusqlite::OptionalExtension;
-            let prepared=state.read(|conn,path| conn.query_row("SELECT prepared FROM consumer_sources WHERE consumer = 'procedure-activation' AND source = ?1 AND state = 'active'",[&identity],|row|row.get::<_,bool>(0)).optional().map_err(crate::state::sql(path)))?.flatten().unwrap_or(false);
-            anyhow::ensure!(
-                prepared,
-                "local retained-reader coverage is unprepared; run instrukt install"
-            );
-            let reader = groups
-                .groups
-                .into_iter()
-                .find(|g| g.name == group)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("required retained reader is unprepared; run instrukt install")
-                })?;
-            Ok(
-                json!({"scope":scope,"reachable":true,"consumer":group,"last_delivered_id":reader.last_delivered_id,"pending":reader.pending,"lag":reader.lag}),
-            )
-        })();
-        match inspected {
-            Ok(value) => {
-                checked.insert(identity, value.clone());
-                result.push(value);
-            }
-            Err(error) => {
-                report.finding(format!("Redis {scope}"), error);
-                result.push(json!({"scope":scope,"reachable":false}));
-            }
-        }
-    }
-    Ok(result)
-}
-
-pub(super) fn dead_letters(request: &Request<'_>) -> anyhow::Result<Vec<Value>> {
-    let settings = Configuration::load_global(request.home)?.redis(request.env)?;
-    let state = crate::state::RunnerState::new(request.home);
-    let mut seen = Vec::new();
-    let mut result = Vec::new();
-    for (scope, endpoint) in [
-        ("cluster", Some(&settings.cluster)),
-        ("local", settings.local.as_ref()),
-    ] {
-        let Some(endpoint) = endpoint else {
-            continue;
-        };
-        let source = Endpoint::new(endpoint, scope, &state)?.identity;
-        if seen.contains(&source) {
-            continue;
-        }
-        seen.push(source.clone());
-        let mut connection = connect(endpoint)?;
-        let entries: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
-            .arg(crate::transport::DEAD_LETTER_STREAM)
-            .arg("-")
-            .arg("+")
-            .query(&mut connection)
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "dead-letter inspection failed for {scope} ({}); restore Redis access",
-                    e.category()
-                )
-            })?;
-        for entry in entries.ids {
-            let record = entry.get::<String>("record").ok_or_else(|| {
-                anyhow::anyhow!("invalid retained dead-letter record at {}", entry.id)
-            })?;
-            let record: Value = serde_json::from_str(&record)?;
-            let mut facts = serde_json::Map::new();
-            for field in [
-                "consumer",
-                "consumer_id",
-                "source",
-                "original_stream",
-                "original_entry_id",
-                "attempt_count",
-                "first_attempt_at",
-                "last_attempt_at",
-                "failure",
-            ] {
-                if let Some(value) = record.get(field) {
-                    facts.insert(field.into(), value.clone());
-                }
-            }
-            facts.insert("dead_letter_id".into(), entry.id.into());
-            facts.insert("transport_source".into(), source.clone().into());
-            result.push(Value::Object(facts));
-        }
-    }
-    Ok(result)
-}
-
 /// Proves with `ACL DRYRUN` that the cluster Redis user may run each of
 /// `commands`, failing with `denial` on the first it may not.
 fn cluster_permits(

@@ -231,7 +231,7 @@ other capability the global layer admits runs unchanged.
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
 | `redis.cluster`, `redis.local` | global only; `url`, optional `username`/`password` references and connection limits/timeouts | runner transport |
-| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; its presence demands the local NATS server | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
+| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; its presence demands the local NATS server | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
@@ -282,15 +282,19 @@ there is no project-layer `actions` key. CI required checks remain the merge gat
 
 ### Event configuration values and cross-computer agreement
 
-`redis.cluster.url` is required where event responses are on and identifies one shared
-logical database/stream namespace, not a sharded Redis Cluster client. Local URL
-is Unix-socket-only; absence uses cluster visibly. `max_connections` and
-`socket_timeout` follow the port's connection settings, with timeout outlasting
-the blocking read. Credentials remain references and expanded values are masked
-in reads and findings. An unavailable configured local endpoint is not absence.
+A `nats` declaration is required where event responses are on: events travel
+over the local NATS server and the cluster endpoint `nats.cluster.url` names,
+which identifies one shared server; absence of the cluster endpoint uses the
+local server visibly. An unavailable configured endpoint is not absence.
+`redis.cluster.url` identifies one shared logical Redis database for the fleet
+query, history and sign-in returns, not a sharded Redis Cluster client. Local
+Redis URL is Unix-socket-only. `max_connections` and `socket_timeout` follow the
+port's connection settings, with timeout outlasting the blocking read.
+Credentials remain references and expanded values are masked in reads and
+findings.
 
 Where the effective configuration turns event responses on and the machine layer
-has no `redis.cluster.url`, that is a finding at `modules.events`: `config patch`
+has no `nats` declaration, that is a finding at `modules.events`: `config patch`
 refuses it, `config validate` and `install --check` report it, and a project layer
 that arrives with it through a commit is not admitted for event responses on that
 computer; its todos and history are unaffected
@@ -300,7 +304,7 @@ where they enter, never discovered by the running runner).
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for
 external facts; left out, the ingress reacts (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). All participating
-machine global layers agree on both IDs and the logical cluster Redis/namespace;
+machine global layers agree on both IDs, the cluster NATS server and the logical cluster Redis;
 URL spellings and ACL credentials may differ when they reach the same logical
 store with required permissions. `ingress.port` is a valid TCP port shared only
 by the ingress receiver and local edge. The bind host is fixed loopback.

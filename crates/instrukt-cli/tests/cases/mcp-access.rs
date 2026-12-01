@@ -18,7 +18,7 @@ use common::TestEnv;
 use common::nats::NatsServer;
 use common::redis::RedisServer;
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 
 /// Steven's own login for the company's ERP.
 const STEVEN_LOGIN: &str = "steven-erp-login-7f3a";
@@ -60,11 +60,11 @@ fn stderr(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8(assert.get_output().stderr.clone()).unwrap()
 }
 
-/// Companies whose work events start: cluster Redis, the fake T3 host and
-/// one published procedure answering every company home.
+/// Companies whose work events start: a NATS server carrying events, the
+/// fake T3 host and one published procedure answering every company home.
 struct Unattended {
     computer: Computer,
-    redis: RedisServer,
+    redis: common::nats::NatsServer,
     runtime: FakeT3,
 }
 
@@ -72,7 +72,7 @@ impl Unattended {
     fn new(companies: &[&str]) -> Self {
         let computer = Computer::new();
         let runtime = FakeT3::create(&computer.env);
-        let redis = RedisServer::new(&computer.env);
+        let redis = common::nats::NatsServer::new();
         computer.config(&redis, None);
         computer.project.write(
             "docs/domain/reactions/procedure/company.md",
@@ -136,13 +136,11 @@ impl Unattended {
             "time": "2026-11-05T00:00:00Z",
             "data": {},
         });
-        redis::cmd("XADD")
-            .arg(EVENT_STREAM)
-            .arg("*")
-            .arg("event")
-            .arg(event.to_string())
-            .query::<String>(&mut self.redis.connection())
-            .unwrap();
+        self.redis.publish(
+            EventScope::Local.subject(),
+            event["id"].as_str().unwrap(),
+            event.to_string().as_bytes(),
+        );
         self.computer.tick();
         let target: String = self
             .computer
@@ -1131,15 +1129,8 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 #[test]
 fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
     let cluster = NatsServer::new();
-    computer.config(&redis, None);
-    let global = computer.env.instrukt_home().join("instrukt.yaml");
-    let mut settings = std::fs::read_to_string(&global).unwrap();
-    settings.push_str(&cluster.declaration(&computer.env, None));
-    std::fs::write(&global, settings).unwrap();
-    computer.tick();
-    let receiver = Receiver::start_for_env(&computer.env, &computer.computer(), true);
+    let receiver = Receiver::start_with_url(&computer, &cluster);
 
     let full_server = FakeOAuthMcp::start(OAuthMcpOptions {
         name: "full-ema".into(),

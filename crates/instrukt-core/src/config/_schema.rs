@@ -284,7 +284,10 @@ fn schema() -> Node {
             map(vec![
                 (
                     "local",
-                    map(vec![("url", Leaf(GlobalOnly, Shape::NatsUrl))]),
+                    map(vec![
+                        ("url", Leaf(GlobalOnly, Shape::NatsUrl)),
+                        ("owned", Leaf(GlobalOnly, Shape::Bool)),
+                    ]),
                 ),
                 ("seed", Leaf(GlobalOnly, Shape::Credential)),
                 (

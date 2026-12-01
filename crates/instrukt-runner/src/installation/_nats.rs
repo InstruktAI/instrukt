@@ -1,8 +1,9 @@
 //! The local NATS server (`project/instrukt/spec/feature/runner/module-installation`,
 //! Local NATS server): while the global layer declares `nats`, its
 //! executable, settings, key, configuration and owned unit are converged and
-//! its health checked; without the declaration its unit is withdrawn.
-use super::{_services, Report, Request, ResourceKind};
+//! its health checked, or an operator-supplied server is checked unchanged;
+//! without the declaration the owned unit is withdrawn.
+use super::{_services, Disposition, Report, Request, ResourceKind};
 use crate::install::Scheduler;
 use crate::transport::NatsClient;
 use instrukt_core::config::{self, Configuration, Layer, NATS_KEY, NatsDeclaration};
@@ -23,12 +24,18 @@ const MAX_MEMORY_STORE: &str = "64M";
 /// The `secrets.env` entry holding the key's seed.
 const SEED_SECRET: &str = "INSTRUKT_NATS_SEED";
 
-pub(super) fn converge(request: &Request<'_>, report: &mut Report) {
+/// Converges the declared server; with `events`, also this computer's
+/// event streams and readers on both endpoints, before producers.
+pub(super) fn converge(request: &Request<'_>, events: bool, report: &mut Report) {
     let result = Configuration::load_global(request.home)
         .and_then(|global| global.nats_declaration())
         .map_err(anyhow::Error::from)
         .and_then(|declared| match declared {
-            Some(declared) => ensure(request, declared, report),
+            Some(declared) => ensure(request, declared, report).and_then(|()| match events {
+                false => Ok(()),
+                true if request.check => readers(request, report),
+                true => crate::consumers::prepare_installation(request.home),
+            }),
             None => withdraw(request, report),
         });
     if let Err(error) = result {
@@ -51,24 +58,44 @@ fn ensure(
     declared: NatsDeclaration,
     report: &mut Report,
 ) -> anyhow::Result<()> {
+    if declared.local_url.is_some() && !declared.local_owned {
+        if !request.check {
+            write_settings(request, &declared)?;
+        }
+        let settings = Configuration::load_global(request.home)?.nats()?;
+        NatsClient::connect_local(&settings)
+            .and_then(|client| client.health())
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "the operator-supplied local NATS server at {} does not answer this computer's key with JetStream on: {error}; start it, or remove `nats.local.url` to have installation place its own",
+                    settings.local
+                )
+            })?;
+        report.resource(
+            ResourceKind::Nats,
+            Disposition::ExternallySupplied,
+            vec![],
+            &[],
+            "operator-owned local NATS server: configuration and service unchanged",
+        );
+        return Ok(());
+    }
     anyhow::ensure!(
         request.scheduler != Scheduler::Crontab,
         "the local NATS server needs launchd or systemd user services; cron cannot keep a process running"
     );
     let server = super::_package::nats_server(request)?;
+    let dir = request.home.state_dir().join("nats");
     if !request.check {
         write_settings(request, &declared)?;
+        instrukt_core::fsx::create_dir_all(&dir)?;
+        instrukt_core::fsx::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
     let settings = Configuration::load_global(request.home)?.nats()?;
     let port = config::nats_loopback_port(&settings.local)
         .ok_or_else(|| anyhow::anyhow!("`nats.local.url` must be nats://127.0.0.1:<port>"))?;
     let public = nkeys::KeyPair::from_seed(&settings.seed)?.public_key();
-    let dir = request.home.state_dir().join("nats");
     let conf = dir.join("nats.conf");
-    if !request.check {
-        instrukt_core::fsx::create_dir_all(&dir)?;
-        instrukt_core::fsx::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
     let mut definition = _services::nats(request, &server, &conf);
     definition
         .kept
@@ -89,8 +116,20 @@ fn ensure(
     }
 }
 
+/// Reports each of this computer's readers that is missing or cannot be
+/// read on its endpoint.
+fn readers(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
+    let config = Configuration::load_global(request.home)?;
+    let (_, findings) = crate::consumers::inspect(request.home, &config)?;
+    for finding in findings {
+        report.finding(ResourceKind::Nats, anyhow::anyhow!(finding));
+    }
+    Ok(())
+}
+
 /// Writes the settings installation has not written yet, once: the local
-/// server's address on a free loopback port and the key's seed reference. A
+/// server's address on a free loopback port, marked as its own, and the
+/// key's seed reference. A
 /// missing seed behind the default reference is generated; an existing one
 /// is reused.
 fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::Result<()> {
@@ -115,6 +154,7 @@ fn write_settings(request: &Request<'_>, declared: &NatsDeclaration) -> anyhow::
         let url = format!("{}{port}", config::NATS_LOOPBACK_PREFIX);
         let mut local = Mapping::new();
         local.insert("url".into(), url.into());
+        local.insert("owned".into(), true.into());
         missing.insert("local".into(), Value::Mapping(local));
     }
     if declared.seed.is_none() {

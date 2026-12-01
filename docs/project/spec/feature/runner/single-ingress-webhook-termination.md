@@ -1,5 +1,5 @@
 ---
-description: "One loopback receiver verifies and unconditionally relays authenticated external events to cluster Redis, and one computer reacts to them."
+description: "One loopback receiver verifies and unconditionally relays authenticated external events to the cluster messaging endpoint, and one computer reacts to them."
 ---
 # Single-Ingress Webhook Termination — Spec
 
@@ -44,24 +44,27 @@ Source declarations themselves refresh per request.
 
 ### Publication and source-scoped repeat claims
 
-Every verified, well-formed domain-source delivery is published to cluster Redis
+Every verified, well-formed domain-source delivery is published to the cluster
+endpoint's event stream
 regardless of matching subscribers or local reaction readiness. Its source is
 the ingress computer; origin is the declaring project or company; subject is
 its typed inbound source including domain. It references no session, regardless of
 request identity headers. Data is the producer document/native payload.
 Relayed names require no per-name registration.
 
-One cluster operation claims and appends a new authenticated delivery without
-interleaving. The claim key includes domain, verification scheme, declaring home,
-provider delivery ID (GitHub's `X-GitHub-Delivery`, when present) or SHA-256 digest of verified raw
-body, then emitted-event index. Claim lifetime is three days. A repeat claim is
-accepted without a second append only when that claim represents successful
-publication. Failed append leaves no false completed claim that swallows retry.
+One publication claims and appends a new authenticated delivery: the claim is
+the message's identity, so the stream stores it once and drops a repeat. The
+claim key includes domain, verification scheme, declaring home, provider
+delivery ID (GitHub's `X-GitHub-Delivery`, when present) or SHA-256 digest of
+verified raw body, then emitted-event index. A claim lasts the cluster stream's
+seven-day duplicate window. A repeat claim is accepted without a second append
+only when the stream holds or remembers that publication. A failed append
+stores nothing, so no false completed claim swallows retry.
 Two source domains, homes or verification schemes never share a claim. All
 admitted sources emit one event per verified document in this scope.
 
 Ingress acceptance ends at append or recognized duplicate, never at a local
-SQLite-only buffer. Unavailable cluster Redis yields transient failure. The
+SQLite-only buffer. An unavailable cluster endpoint yields transient failure. The
 receiver does not invoke procedure matching or provider reactions inline.
 All reactions use independent stream consumers. Protocol interpretation follows
 the retained `inbound_verify` extension, not the event type prefix: a native
@@ -121,7 +124,7 @@ Then each running computer can read the resulting fact without exposing an inbou
 ```gherkin
 Given a developer has no matching procedure or runtime available on ingress
 When a valid signed delivery arrives
-Then ingress still publishes it to cluster Redis and acknowledges acceptance
+Then ingress still publishes it to the cluster endpoint and acknowledges acceptance
 ```
 
 ### UC-SIT-3: Reject unauthenticated external input at intake

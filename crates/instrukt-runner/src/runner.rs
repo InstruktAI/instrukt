@@ -31,7 +31,7 @@ use crate::sources;
 use crate::standing;
 use crate::state::{RunnerState, StateError};
 use crate::ticks;
-use crate::transport::{EventScope, ScopedTransport, TransportError};
+use crate::transport::{EventScope, EventTransport, TransportError};
 
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
@@ -506,7 +506,10 @@ pub fn run(
         }
         // An event platform holds the transport it was prepared on: a
         // generation admitting other transport settings prepares it again.
-        let transport_settings = admitted.global().get(Some("redis"), cx.env).ok();
+        let transport_settings = admitted
+            .global()
+            .get(Some(instrukt_core::config::NATS_KEY), cx.env)
+            .ok();
         if platform.is_some() && (handover_pending || platform_transport != transport_settings) {
             handover_pending = true;
             if readers
@@ -756,7 +759,7 @@ fn retain(
 }
 
 struct EventPlatform {
-    transport: ScopedTransport,
+    transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
     wakeups: tokio::sync::mpsc::Receiver<()>,
 }
@@ -788,12 +791,12 @@ fn event_platform(
     if !admitted.module_anywhere(Module::Events)? {
         return Ok(None);
     }
-    let transport = ScopedTransport::from_config(admitted.global(), cx.env, state)?;
+    let transport = Arc::new(EventTransport::from_config(admitted.global())?);
     let computer = instrukt_core::machine::machine_id(cx.home)?;
     let (wakeup, wakeups) = tokio::sync::mpsc::channel(1);
     let runtime = ConsumerRuntime::new(
         state.clone(),
-        transport.clone(),
+        Arc::clone(&transport),
         computer.as_str(),
         vec![consumers::activation_consumer(cx.home, state, wakeup)?],
     )?;

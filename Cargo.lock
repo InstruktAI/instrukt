@@ -2126,6 +2126,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "form_urlencoded",
+ "futures-util",
  "hex",
  "hmac 0.12.1",
  "insta",
