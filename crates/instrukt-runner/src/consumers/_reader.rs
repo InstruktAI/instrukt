@@ -20,7 +20,8 @@ use crate::transport::{
 pub(super) enum DrainState {
     BudgetUsed,
     Waiting,
-    /// Nothing arrived within the reader's patience: it already waited.
+    /// The stream had nothing more to read: a reader with patience goes
+    /// back to waiting on it rather than sleeping.
     Waited,
 }
 
@@ -138,9 +139,9 @@ impl<'a> Reader<'a> {
         self.record_loss(&client, now)?;
         let mut state = DrainState::BudgetUsed;
         for read in 0..budget {
-            let patience = patience.filter(|_| read == 0);
+            let wait = patience.filter(|_| read == 0);
             let Some(message) = client
-                .fetch(self.scope.stream(), &self.durable(), 1, patience)
+                .fetch(self.scope.stream(), &self.durable(), 1, wait)
                 .map_err(crate::transport::TransportError::from)?
                 .pop()
             else {
