@@ -29,6 +29,7 @@ changes this map in the same delivery.
 | Concern | Home | Specified in |
 |---|---|---|
 | Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
+| Showing instrukt's own state on an outside system | The owning context's reflection, decided from its own record: it writes where the record differs from what it last wrote there, or where a source's read shows that someone else changed it. It reads back only to confirm a write it just made or to settle one whose outcome it does not know. | `project/instrukt/spec/feature/work/github-record` |
 | Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
 | Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
 | Saying which procedure reacts to which event | The procedure's frontmatter. | `project/instrukt/spec/feature/runner/procedure-subscription-routing` |
@@ -62,6 +63,19 @@ A change that needs one of these returns it to its dispatcher as an architecture
   the runtime already carries inside a todo.
 - A home is used through its published contract. A feature does not write
   another home's tables.
+- instrukt does not read an outside system to check what it wrote there
+  itself. What it last wrote is in its own record; it reads back only to
+  confirm a write it just made or to settle one whose outcome it does
+  not know. It writes again when the record differs from what it last
+  wrote, or when a source's own read shows that someone else changed it.
+- The round's cadence and its sources' conditional reads are how
+  instrukt learns what others changed. Where a webhook names a thing a
+  source reads, it may bring that read forward; it never replaces the
+  read, and no source is rebuilt onto webhooks.
+- No round checks an outside system for damage to what instrukt set up
+  there. Damage is met by the write that runs into it, and a check for
+  it belongs at the runner service's start and on a slow schedule in
+  the home for running something at a time.
 
 ## Primary flows
 
@@ -88,9 +102,10 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 ### Known divergences
 
-These deliver to a session, or keep a schedule, outside the homes above. A
-change inside one keeps its current shape and adds no state to it. A
-divergence that is not listed here is reported to the dispatcher.
+These deliver to a session, keep a schedule, or read an outside system for
+what instrukt wrote there, outside the homes above. A change inside one
+keeps its current shape and adds no state to it. A divergence that is not
+listed here is reported to the dispatcher.
 
 | Divergence | Where it is specified |
 |---|---|
@@ -101,3 +116,5 @@ divergence that is not listed here is reported to the dispatcher.
 | The input log accepts these as direct writers. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
 | A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
+| A computer that holds no review evidence for an eligible head reads the reviewer bot's own publications for that commit from GitHub each round, with unconditional requests. | `project/instrukt/spec/feature/work/github-apps` (Verdict publication) |
+| Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
