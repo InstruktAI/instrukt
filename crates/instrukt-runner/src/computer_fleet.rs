@@ -29,8 +29,8 @@ pub(crate) use _evaluation::{EvaluationHost, tick_step};
 pub(crate) use _failure::{FailureFile, status as failure_status};
 
 pub use _compatibility::{
-    Advertisement, Capability, ChannelToken, LOCAL_CAPABILITIES, LOCAL_PROTOCOL_VERSION,
-    VersionString,
+    Advertisement, CAPABILITY_REFUSED, Capability, ChannelToken, LOCAL_CAPABILITIES,
+    LOCAL_PROTOCOL_VERSION, PROTOCOL_REFUSED, VersionString,
 };
 pub use _members::{
     Blocking, Compatibility, LastSeen, Member, Members, MembersUnread, RemovalAssessment,
@@ -38,5 +38,8 @@ pub use _members::{
 };
 
 pub(crate) use _query::HISTORY;
-pub use _query::{AskError, EVALUATION, Fleet, Kind, MAX_DEADLINE, Outcome, Unopened, open};
+pub use _query::{
+    AskError, CompatibilityRefusal, EVALUATION, Fleet, Kind, MAX_DEADLINE, Outcome, OutdatedSide,
+    QueryOptions, QueryRequirements, Unopened, open,
+};
 pub(crate) use _responder::{Answering, Responder, ResponderSpec, StartError};
