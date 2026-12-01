@@ -25,7 +25,7 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 | --- | --- | --- |
 | Deterministic CLI commands, doc validation, rendering, specs, state migrations | Compiled candidate `instrukt` binary against isolated `TestEnv` | Tier 0 — compiler + real-binary `TestEnv` integration tests and `insta` snapshots (`project/instrukt/policy/testing`); skip separate live `verifier` |
 | Daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication | Built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, and isolated relocatable runtime roots | Tier 1/2 — isolated-root live smoke executing the exact built candidate binary and inspecting filesystem, hook, lock, and rendered output effects |
-| Inbound webhooks and company Slack connector | Local loopback webhook receiver and ephemeral local Redis transport | Tier 1/2 — isolated-root smoke with candidate binary + ephemeral local Redis port and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
+| Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
 
 ### Execution host, isolation primitive, and concurrency
 

@@ -2,6 +2,34 @@
 
 ## 0.1.0
 
+### Events on NATS
+
+Events travel over NATS: a local NATS server on each computer, and the
+cluster server `nats.cluster.url` names, which computers that share events
+name alike. NATS keeps their delivery bookkeeping, so the state database drops
+the six tables that held it. Fleet queries, history and sign-in returns stay
+on cluster Redis.
+
+On a computer with event responses on, in this order:
+
+1. With the earlier build, let pending event retries and parkings settle:
+   `instrukt events status` shows no activation failure in progress. The new
+   build refuses to bring the state database to version 47 while
+   `event_attempts` or `event_parking` hold rows, naming their counts.
+2. Export the dead letters you want to keep with the earlier build
+   (`instrukt events dead-letters --json`); they stay in Redis and the new
+   build reads dead letters from NATS only.
+3. Declare `nats` in the machine layer (`nats: {}` through
+   `instrukt config patch --global`), and on computers that share events, the
+   same `nats.cluster.url` everywhere.
+4. Install this release and run `instrukt install`. It places the NATS server,
+   writes its address and this computer's key, and prepares the event streams
+   and this computer's readers on both endpoints before any producer runs.
+   A reader new to a stream starts at its present. A computer whose
+   declaration already names a NATS server of its own as `nats.local.url`
+   keeps that server: install places none and checks that it answers this
+   computer's key.
+
 ### Living workspaces and the plain-git clone cache
 
 After installing the release that supplies `instrukt workspace`, durable
@@ -707,10 +735,11 @@ In this order:
 
 Then:
 
-- Switching on event responses now needs `redis.cluster.url` in the machine
+- Switching on event responses now needs a `nats` declaration in the machine
   layer: `config patch` refuses it without, and a project whose committed layer
   switches them on is not admitted for event responses on a computer without it
-  (its todos and history run as before). Set the URL and run `instrukt install`.
+  (its todos and history run as before). Declare it and run `instrukt install`
+  (see "Events on NATS").
 - `agents.yaml` now holds only your overrides; the defaults are in the program.
   An unedited copy an earlier release wrote is removed by the first writing
   command. An edited one is kept and overrides everything it names: delete the

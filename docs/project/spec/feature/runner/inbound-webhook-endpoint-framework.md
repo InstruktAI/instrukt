@@ -333,7 +333,7 @@ But a missing subject value is refused without relay
 - A person home declares no source and has no endpoint.
 - WhatsApp handshakes and multi-message delivery (UC-IF3, UC-IF4, UC-IF12) are outside this port and their IDs are not repurposed.
 - Ingress needs the declaring home's declaration and secret values locally; the reacting computer needs the home its procedures run in. Producer registration, TLS and edge abuse protection are operator prerequisites.
-- Retransmission is protected only within the three-day ingress claim window; consumers own business idempotency.
+- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency.
 
 ## See Also
 

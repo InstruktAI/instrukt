@@ -119,7 +119,7 @@ meaning and the writes of the conversation tables.
   all: a todo with its new stamp and revision, a finalize-ready stamp with
   its `workflow.finalized` event, a todo's status, hold or attempt change
   with the fleet-attention events it leads to, a dependency or group change across several
-  todos, a delivery's outcome with its handled marks and cursor.
+  todos, a reaction's keyed activations.
 - A committed transaction survives a process crash and a power loss
   (`synchronous = FULL`). An interrupted transaction leaves nothing of itself
   behind.
@@ -563,50 +563,31 @@ history store owned by `project/instrukt/spec/feature/runner/history`, which
 survives source removal and is never reflected to GitHub or stored centrally in
 Redis.
 
-**`events`** — the local event log, oldest first. `seq` is a monotone local
-position, never a transport or occurrence identity. Rows hold the stable event
-`id`, `type`, full canonical envelope including opaque `data`, `logged_at` and
-optional project association derived from explicit origin. Platform and unknown
-origins require no project value. Locally emitted rows additionally hold their
-producer occurrence key, target publication scope, pending/confirmed publication
-state and last failure. Transport coordinates identify endpoint/database, stream
-and entry ID; one occurrence can have multiple transport coordinates. Observed
-records are distinct from local publication obligations and are not republished.
-Confirmed publication records acceptance only, not reaction completion.
+**`events`** — the local event log, oldest first, and the one local record of
+an event. `seq` is a monotone local position, never a transport or occurrence
+identity. Rows hold the stable event `id`, `type`, full canonical envelope
+including opaque `data`, `logged_at` and optional project association derived
+from explicit origin. Platform and unknown origins require no project value.
+Locally emitted rows, dead-letter announcements and recorded losses among them,
+additionally hold their producer occurrence key, target publication scope,
+pending/confirmed publication state and last failure; each round publishes
+every pending row again with its occurrence ID as the message identity.
+Observed records are distinct from local publication obligations and are not
+republished. Confirmed publication records acceptance only, not reaction
+completion.
 
-**`consumer_sources`** — per logical consumer, each Redis source it reads and
-whether its group was prepared. `state` is `active`, `retiring` (a former source
-being drained), `retired`, or `abandoned`: a former source no longer in the
-configuration, whose pending events stay unread in that Redis and whose
-`prepared` fact is kept, so configuring it again drains its own group
-(`project/instrukt/spec/feature/runner/event-transport`).
+**`event_coordinates`** — the transport coordinates of a logged event: the
+endpoint's server, the stream and the stream sequence. One occurrence can have
+several.
 
-**`consumer_cursors`** — settled local accounting partitioned by logical consumer
-and transport source. It records contiguous settled progress and its associated
-transport coordinate. It neither substitutes for nor advances a Redis group's
-position. A higher observed entry alone cannot move a cursor past unsettled work.
-
-**`handled_events`** — occurrence protection keyed by `(consumer, event_id)` on
-this computer, with `handled_at` and an optional local sequence reference. Two
-stream entries carrying one ID share the mark. Successful local reaction outcome,
-handled mark and settled cursor commit together before Redis ACK. Seven-day
-retention is distinct from the local log and stream retention.
-
-A parked outcome is distinct from a successful handled mark. Retry and parking
-stage recovery retain enough identity to recognize completed stages after a
-crash; no later event settles past unfinished parking. Raw malformed entries
-remain diagnosable at the transport boundary.
-
-**`consumer_outcomes`** — parked coordinates and their `announced` confirmation
-remain after durable settlement. The announcement is attempted once afterwards;
-only a successful append response followed by a state transaction sets the
-boolean. Failure or interruption leaves a conservative unannounced count and
-never creates replay work. Migration retires the open-announcement index and
-announcement source, receipt, payload and abandonment metadata, preserving base
-parking coordinates, outcomes, cursors, failures and confirmation booleans. The
-same normalization applies to in-progress parking records before consumption.
-Old open announcements get no final replay. The former recovery cursor is inert.
-
+**Delivery bookkeeping** — `consumer_sources`, `consumer_cursors`,
+`handled_events`, `consumer_outcomes`, `event_attempts` and `event_parking` are
+dropped by version 47: the stream holds each reader's position, attempts and
+repeat protection, and dead letters are held by the dead-letter streams
+(`project/instrukt/spec/feature/runner/event-consumers`). The migration refuses
+while `event_attempts` or `event_parking` hold rows, naming each count: those are
+retries and parkings still in progress, drained by the build that wrote them
+before the switch.
 
 **Worker failures and Redis reachability** — retired from this database in
 version 41 once moved to `state/runner-workers/` and
@@ -627,15 +608,17 @@ about in that project's latest held-candidate derivation
 candidate's authors). The tick's review pass writes it and removes it on the
 first derivation that leaves no session unanswered or finds no held candidate.
 
-Redis itself owns stream payloads, group pending entries, transport progress,
-source-scoped ingress claims and dead letters. These are not alternate work
-records or database tables. Redis and SQLite have no shared transaction.
+The event streams own message payloads, readers' pending messages and
+positions, ingress claims and dead letters
+(`project/instrukt/spec/feature/runner/event-transport`). These are not
+alternate work records or database tables. The streams and SQLite have no
+shared transaction.
 
 **`procedure_activations`** — durable acceptance keyed by `(event_id, procedure,
 exact_home)`, where home includes kind and slug or platform. Retains immutable
 event, accepted identity/attendance/delivery declaration, procedure-read references,
 acceptance state and visible failure/outcome. A duplicate key returns its existing
-acceptance. Submission failures leave the consumer unsettled; accepted rows precede the final consumer-outcome, handled-mark and cursor transaction before Redis ACK. Later runtime handover and entry consumption are separate boundaries under
+acceptance. Submission failures leave the message unacknowledged; accepted rows precede its acknowledgement. Later runtime handover and entry consumption are separate boundaries under
 `project/instrukt/spec/feature/runner/procedure-event-delivery`.
 
 **`procedure_responsibilities`** — continuing procedure/home[/subject] assignments.
@@ -1147,9 +1130,9 @@ observations are replaced in place. A kept refusal goes when GitHub accepts
 another request to its target, and otherwise with its todo's rows. Key-lock rows are reused with
 ownership cleared on release; they are not event history. Runtime bindings
 remain as identity caches, including completed occurrences and standalone runs.
-Local events and settled cursors are retained as operational accounting. Redis
-stream retention separately bounds replay; occurrence duplicate marks expire
-after seven days. Local history does not backfill a newly created Redis group.
+Local events are retained as operational accounting. Stream retention
+separately bounds replay (`project/instrukt/spec/feature/runner/event-transport`).
+Local history does not backfill a newly created reader.
 Conversation bindings, addressed messages, answer pieces and refusal receipts
 are kept with their text, captured context and framed input after delivery and
 posting; a `failure` cause is the only value cleared, when its operation
@@ -1225,7 +1208,7 @@ And the database passes its integrity check
 
 - UC-SD1 is retired: reading the database directly is not a feature; agents use instrukt's commands. Its id is not reused.
 
-- The local event log grows with activity; retaining it does not extend Redis replay or occurrence duplicate protection.
+- The local event log grows with activity; retaining it does not extend stream replay or repeat dropping.
 - A signed-in login and its refresh token lie in this database for as long
   as the login is kept; any process of the same operating-system user can
   read them.

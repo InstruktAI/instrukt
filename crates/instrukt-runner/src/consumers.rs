@@ -1,10 +1,11 @@
-//! Independent retained reactions. Redis owns replay; SQLite commits local outcomes before ACK.
+//! Independent retained reactions over the event streams
+//! (`project/instrukt/spec/feature/runner/event-consumers`). The stream owns
+//! delivery bookkeeping: each reader's position, attempts, redelivery and
+//! repeat dropping. A reaction is acknowledged after it succeeds.
 
 mod _activation;
 mod _parking;
 mod _reader;
-mod _sources;
-mod _store;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,20 +14,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{EventEnvelope, HomeKind, ReferenceKind, TypePattern};
 use crate::state::RunnerState;
-use crate::transport::{EventScope, ScopedTransport, TransportError};
+use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable};
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;
-pub const STALE_PENDING_MS: u64 = 30_000;
+/// How long an attempt may run without an outcome before its message is
+/// offered again.
+pub const STALE_PENDING: Duration = Duration::from_millis(30_000);
 pub const RECOVERY_SWEEP: Duration = Duration::from_millis(5_000);
-pub const HANDLED_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub const TICK_ENTRY_BUDGET: usize = 50;
+/// How long a source transition waits for the readers it replaces.
+const HANDOVER_WAIT: Duration = Duration::from_secs(1);
 
 /// Selection reads envelope attributes only. Empty kind lists impose no kind filter.
 #[derive(Debug, Clone)]
@@ -75,8 +78,8 @@ pub fn is_external(event: &EventEnvelope) -> bool {
     event.subject.kind() == crate::events::ReferenceKind::InboundSource.as_str()
 }
 
-/// The reaction owns idempotent acceptance at its effect boundary. Its returned
-/// local outcome commits with the handled mark and cursor in the runtime.
+/// The reaction owns idempotent acceptance at its effect boundary: a message
+/// can be offered again after its effect was accepted.
 pub type Reaction = dyn Fn(&EventEnvelope, Timestamp) -> Result<Value, ReactionError> + Send + Sync;
 
 #[derive(Debug, thiserror::Error)]
@@ -112,53 +115,28 @@ pub enum ConsumerError {
     State(#[from] crate::state::StateError),
     #[error("retained consumer names must be nonempty and unique: `{0}`")]
     Name(String),
-    #[error("local consumer positions are not prepared; publication remains pending")]
-    NotPrepared,
     #[error("cannot start retained consumer reader: {0}")]
     Thread(#[from] std::io::Error),
     #[error("cannot read which computer reacts to external facts: {0}")]
     Reacting(#[from] instrukt_core::config::ConfigError),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SettledOutcome {
-    Accepted(Value),
-    Duplicate,
-    Uninterested,
-    Parked {
-        destination: String,
-        entry_id: String,
-        /// Whether `instrukt.system.event.dead_lettered` was announced. A
-        /// failed announcement is counted in status and never holds the
-        /// entries after it; a settlement recorded before this was kept was
-        /// announced.
-        #[serde(default = "announced")]
-        announced: bool,
-    },
-    PayloadLost,
-}
-
-fn announced() -> bool {
-    true
-}
-
-/// One registration set for a runner invocation. Every source has its own reader;
-/// a single reaction gate serializes each logical consumer across its sources.
+/// One registration set for a runner invocation. Every stream a consumer
+/// selects has its own reader; a single reaction gate serializes each
+/// logical consumer across its streams.
 #[derive(Clone)]
 pub struct ConsumerRuntime {
     state: RunnerState,
-    transport: ScopedTransport,
+    transport: Arc<EventTransport>,
     computer: String,
     consumers: Vec<Consumer>,
     gates: Vec<Arc<Mutex<()>>>,
-    sources: Vec<Vec<_sources::BoundSource>>,
 }
 
 impl ConsumerRuntime {
     pub fn new(
         state: RunnerState,
-        transport: ScopedTransport,
+        transport: Arc<EventTransport>,
         computer: &str,
         consumers: Vec<Consumer>,
     ) -> Result<Self, ConsumerError> {
@@ -168,10 +146,6 @@ impl ConsumerRuntime {
                 return Err(ConsumerError::Name(consumer.name.clone()));
             }
         }
-        let sources = consumers
-            .iter()
-            .map(|consumer| _sources::bind(&state, &transport, consumer))
-            .collect::<Result<Vec<_>, _>>()?;
         let gates = consumers.iter().map(|_| Arc::new(Mutex::new(()))).collect();
         Ok(Self {
             state,
@@ -179,33 +153,33 @@ impl ConsumerRuntime {
             computer: computer.into(),
             consumers,
             gates,
-            sources,
         })
     }
 
-    /// Prepare just the source admitting this invocation's local producers.
+    /// Each consumer with each stream it selects.
+    fn readers(&self) -> impl Iterator<Item = (&Consumer, &Arc<Mutex<()>>, EventScope)> {
+        self.consumers
+            .iter()
+            .zip(&self.gates)
+            .flat_map(|(consumer, gate)| {
+                consumer
+                    .scopes
+                    .iter()
+                    .map(move |scope| (consumer, gate, *scope))
+            })
+    }
+
+    /// Prepare the readers of `scope`'s stream, before this invocation's
+    /// local producers run.
     pub fn prepare_scope(&self, scope: EventScope) -> bool {
         let mut ready = true;
-        let endpoint = self.transport.endpoint(scope);
-        for (consumer, gate) in self.consumers.iter().zip(&self.gates) {
-            if consumer
-                .scopes
-                .iter()
-                .any(|selected| self.transport.endpoint(*selected).identity == endpoint.identity)
-            {
-                let reader = _reader::Reader::new(
-                    self,
-                    consumer,
-                    gate,
-                    _sources::BoundSource {
-                        endpoint: Arc::clone(endpoint),
-                        retiring: false,
-                    },
-                );
-                if let Err(error) = reader.prepare_bound() {
-                    ready = false;
-                    tracing::warn!(event = "consumer_prepare_failed", consumer = %consumer.name, error = %error);
-                }
+        for (consumer, gate, selected) in self.readers() {
+            if selected != scope {
+                continue;
+            }
+            if let Err(error) = _reader::Reader::new(self, consumer, gate, scope).prepare() {
+                ready = false;
+                tracing::warn!(event = "consumer_prepare_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
             }
         }
         ready
@@ -214,13 +188,13 @@ impl ConsumerRuntime {
     /// One bounded pending-first opportunity for every independent reader.
     pub fn drain(&self, now: Timestamp) {
         std::thread::scope(|threads| {
-            for ((consumer, gate), sources) in
-                self.consumers.iter().zip(&self.gates).zip(&self.sources)
-            {
-                for source in sources {
-                    let source = source.clone();
-                    threads.spawn(move || { let reader = _reader::Reader::new(self, consumer, gate, source); if let Err(error) = reader.drain(now, TICK_ENTRY_BUDGET) { tracing::warn!(event = "consumer_drain_failed", consumer = %consumer.name, error = %error); } });
-                }
+            for (consumer, gate, scope) in self.readers() {
+                threads.spawn(move || {
+                    let reader = _reader::Reader::new(self, consumer, gate, scope);
+                    if let Err(error) = reader.drain(now, TICK_ENTRY_BUDGET) {
+                        tracing::warn!(event = "consumer_drain_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
+                    }
+                });
             }
         });
     }
@@ -239,30 +213,27 @@ impl ConsumerRuntime {
             stop,
             threads: Vec::new(),
         };
-        for ((consumer, gate), sources) in self.consumers.iter().zip(&self.gates).zip(&self.sources)
-        {
-            for source in sources {
-                let source = source.clone();
-                let runtime = self.clone();
-                let consumer = consumer.clone();
-                let gate = Arc::clone(gate);
-                let stop = Arc::clone(&workers.stop);
-                let clock = Arc::clone(&clock);
-                let thread = std::thread::Builder::new().name(format!("event-{}", consumer.name)).spawn(move || {
-                    let reader = _reader::Reader::new(&runtime, &consumer, &gate, source);
+        for (consumer, gate, scope) in self.readers() {
+            let runtime = self.clone();
+            let consumer = consumer.clone();
+            let gate = Arc::clone(gate);
+            let stop = Arc::clone(&workers.stop);
+            let clock = Arc::clone(&clock);
+            let thread = std::thread::Builder::new()
+                .name(format!("event-{}-{}", consumer.name, scope.as_str()))
+                .spawn(move || {
+                    let reader = _reader::Reader::new(&runtime, &consumer, &gate, scope);
                     while !stop.requested.load(Ordering::Acquire) {
                         match reader.drain(clock(), TICK_ENTRY_BUDGET) {
                             Ok(_reader::DrainState::BudgetUsed) => continue,
-                            Ok(_reader::DrainState::Retired) => break,
-                            Ok(_reader::DrainState::Waiting) => {},
-                            Err(error) => tracing::warn!(event = "consumer_reader_failed", consumer = %consumer.name, error = %error),
+                            Ok(_reader::DrainState::Waiting) => {}
+                            Err(error) => tracing::warn!(event = "consumer_reader_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error),
                         }
                         let guard = stop.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let _wait = stop.wake.wait_timeout_while(guard, RECOVERY_SWEEP, |_| !stop.requested.load(Ordering::Acquire));
                     }
                 })?;
-                workers.threads.push(thread);
-            }
+            workers.threads.push(thread);
         }
         Ok(workers)
     }
@@ -296,7 +267,7 @@ impl ConsumerWorkers {
     /// The caller keeps ownership of unfinished threads for the next wake.
     pub(crate) fn stop_for_handover(&self) -> bool {
         self.request_stop();
-        let deadline = Instant::now() + _sources::HANDOVER_WAIT;
+        let deadline = Instant::now() + HANDOVER_WAIT;
         loop {
             if self.threads.iter().all(JoinHandle::is_finished) {
                 return true;
@@ -321,133 +292,123 @@ impl Drop for ConsumerWorkers {
     }
 }
 
-const TRANSITION_PREFIX: &str = "consumer-source-transition:";
-const CONSUMER_TRANSITION_PREFIX: &str = "consumer-source-transition:consumer:";
 pub(crate) const RUNNER_TRANSITION: &str = "consumer-source-transition:runner";
 
 /// What `instrukt events status` shows of the retained consumers: the
-/// published subscriptions the activation matcher drops, each named with why
-/// (or why the index cannot be read); how many events settled with no
-/// activation; how many dead letters could not be announced; and each source
-/// abandoned when it left the configuration, whose pending events stay unread
-/// in that Redis.
-pub(crate) fn status(
-    home: &instrukt_core::home::Home,
-    state: &RunnerState,
-) -> Result<Value, crate::state::StateError> {
-    let subscriptions = match _activation::subscriptions(home) {
-        Ok(subscriptions) => serde_json::json!({"dropped": subscriptions.dropped}),
-        Err(error) => serde_json::json!({"error": error.to_string()}),
-    };
-    let count = |sql: &str| -> Result<u64, crate::state::StateError> {
-        Ok(state
-            .read(|conn, path| {
-                conn.query_row(sql, [_activation::ACTIVATION_CONSUMER], |row| row.get(0))
-                    .map_err(crate::state::sql(path))
-            })?
-            .unwrap_or(0))
-    };
-    let settled_without_activation = count(
-        "SELECT count(*) FROM consumer_outcomes WHERE consumer = ?1 AND json_extract(outcome, '$.accepted.activations') = 0",
-    )?;
-    let unannounced = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT count(*) FROM consumer_outcomes WHERE json_extract(outcome, '$.parked.announced') = 0",
-                [],
-                |row| row.get::<_, u64>(0),
-            )
-            .map_err(crate::state::sql(path))
-        })?
-        .unwrap_or(0);
-    let now = Timestamp::now();
-    let mut transitions: Vec<_> = crate::state::read_worker_failures(home)?
-        .into_iter()
-        .filter(|entry| entry.worker.starts_with(TRANSITION_PREFIX))
-        .collect();
-    transitions.sort_by(|a, b| a.worker.cmp(&b.worker));
-    let transitions = transitions
-        .into_iter()
-        .map(|entry| {
-            let transition = entry
-                .worker
-                .strip_prefix(TRANSITION_PREFIX)
-                .unwrap_or(&entry.worker)
-                .to_owned();
-            let age_seconds = entry
-                .since
-                .map_or(0, |started| now.duration_since(started).as_secs().max(0));
-            serde_json::json!({
-                "transition": transition,
-                "cause": entry.failure,
-                "since": entry.since.map(|at| at.to_string()),
-                "age_seconds": age_seconds,
-            })
-        })
-        .collect::<Vec<_>>();
-    let abandoned = _sources::abandoned(state)?
-        .into_iter()
-        .map(|(consumer, source)| {
-            serde_json::json!({
-                "consumer": consumer,
-                "source": source,
-                "pending": "its pending events stay unread in that Redis until it is configured again",
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(serde_json::json!({
-        "subscriptions": subscriptions,
-        "settled_without_activation": settled_without_activation,
-        "unannounced_dead_letters": unannounced,
-        "abandoned_sources": abandoned,
-        "pending_source_transitions": transitions,
-    }))
+/// published subscriptions the activation matcher drops, each named with
+/// why, or why the index cannot be read.
+pub(crate) fn status(home: &instrukt_core::home::Home) -> Value {
+    match _activation::subscriptions(home) {
+        Ok(subscriptions) => {
+            serde_json::json!({"subscriptions": {"dropped": subscriptions.dropped}})
+        }
+        Err(error) => serde_json::json!({"subscriptions": {"error": error.to_string()}}),
+    }
 }
 
-/// Prepare the runner's retained readers before installation admits producers.
-/// Uses the same registrations and source handover as ordinary runner startup.
-pub(crate) fn prepare_installation(
+/// The runtime of the runner's one consumer on `home`'s endpoints, as
+/// `computer`.
+fn activation_runtime(
     home: &instrukt_core::home::Home,
-    env: &instrukt_core::config::Env,
-) -> anyhow::Result<()> {
+    config: &instrukt_core::config::Configuration,
+    computer: &instrukt_core::machine::MachineId,
+) -> anyhow::Result<ConsumerRuntime> {
     let state = RunnerState::new(home);
-    let config = instrukt_core::config::Configuration::load_global(home)?;
-    let transport = ScopedTransport::from_config_with(
-        &config,
-        env,
-        &state,
-        crate::transport::Reachability::Unrecorded,
-    )?;
-    let computer = instrukt_core::machine::machine_id(home)?;
     let (wakeup, _) = tokio::sync::mpsc::channel(1);
-    let runtime = ConsumerRuntime::new(
+    Ok(ConsumerRuntime::new(
         state.clone(),
-        transport,
+        Arc::new(EventTransport::from_config(config)?),
         computer.as_str(),
         vec![activation_consumer(home, &state, wakeup)?],
-    )?;
+    )?)
+}
+
+/// Prepare the runner's retained readers on both endpoints before
+/// installation admits producers, as ordinary runner startup prepares them.
+pub(crate) fn prepare_installation(home: &instrukt_core::home::Home) -> anyhow::Result<()> {
+    let config = instrukt_core::config::Configuration::load_global(home)?;
+    let computer = instrukt_core::machine::machine_id(home)?;
+    let runtime = activation_runtime(home, &config, &computer)?;
     let local = runtime.prepare_scope(EventScope::Local);
     let cluster = runtime.prepare_scope(EventScope::Cluster);
     anyhow::ensure!(
         local && cluster,
-        "retained reader preparation failed; restore Redis and rerun instrukt install"
+        "retained reader preparation failed; restore the messaging endpoints and rerun instrukt install"
     );
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_dead_letter_settled_before_its_announcement_was_kept_reads_as_announced() {
-        let stored = r#"{"parked":{"destination":"instrukt:events:dlq","entry_id":"1-0"}}"#;
-        assert!(matches!(
-            serde_json::from_str::<SettledOutcome>(stored).unwrap(),
-            SettledOutcome::Parked {
-                announced: true,
-                ..
+/// Each of the runner's readers as its endpoint shows it: reachable, its
+/// stream and reader, the messages it has in flight and not yet read, and
+/// the dead letters kept for its stream. Each provisioned stream or reader
+/// that is missing is a finding, returned beside the readings. Reading
+/// creates no machine identity.
+pub(crate) fn inspect(
+    home: &instrukt_core::home::Home,
+    config: &instrukt_core::config::Configuration,
+) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
+    let computer = instrukt_core::machine::existing_machine_id(home)?.ok_or_else(|| {
+        anyhow::anyhow!("machine identity missing; run instrukt install before reader inspection")
+    })?;
+    let runtime = activation_runtime(home, config, &computer)?;
+    let mut readings = Vec::new();
+    let mut findings = Vec::new();
+    for (consumer, gate, scope) in runtime.readers() {
+        let reader = _reader::Reader::new(&runtime, consumer, gate, scope);
+        match reader.inspect() {
+            Ok((reading, missing)) => {
+                findings.extend(missing.into_iter().map(|missing| {
+                    format!(
+                        "the {} endpoint lacks {missing}; run instrukt install",
+                        scope.as_str()
+                    )
+                }));
+                readings.push(reading);
             }
-        ));
+            Err(error) => {
+                findings.push(format!(
+                    "the {} messaging endpoint: {error}",
+                    scope.as_str()
+                ));
+                readings.push(serde_json::json!({"scope": scope.as_str(), "reachable": false}));
+            }
+        }
     }
+    Ok((readings, findings))
+}
+
+/// Whether this computer's reader of `consumer` on `stream` acknowledged the
+/// message at `sequence`: its acknowledged position is at or past it. A
+/// stream that is no event stream, or a reader that does not exist, has
+/// acknowledged nothing; an endpoint that cannot be read is a failure.
+pub(crate) fn acknowledged(
+    home: &instrukt_core::home::Home,
+    consumer: &str,
+    stream: &str,
+    sequence: u64,
+) -> anyhow::Result<bool> {
+    let Some(scope) = EventScope::of_stream(stream) else {
+        return Ok(false);
+    };
+    let Some(computer) = instrukt_core::machine::existing_machine_id(home)? else {
+        return Ok(false);
+    };
+    let config = instrukt_core::config::Configuration::load_global(home)?;
+    let reader = EventTransport::from_config(&config)?
+        .endpoint(scope)?
+        .consumer_info(stream, &_reader::reader_name(consumer, computer.as_str()))?;
+    Ok(reader.is_some_and(|reader| reader.ack_floor.stream_sequence >= sequence))
+}
+
+/// Every dead letter kept for the runner's readers, from each scope's
+/// dead-letter stream.
+pub(crate) fn dead_letters(
+    config: &instrukt_core::config::Configuration,
+) -> anyhow::Result<Vec<Value>> {
+    let transport = EventTransport::from_config(config)?;
+    let mut letters = Vec::new();
+    for scope in [EventScope::Cluster, EventScope::Local] {
+        letters.extend(_parking::read(&transport, scope)?);
+    }
+    Ok(letters)
 }

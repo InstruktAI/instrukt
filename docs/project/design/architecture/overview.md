@@ -11,7 +11,7 @@ CLI that makes documentation the way agents are instructed and, when switched
 on, runs the work those docs describe. It has no consumer daemon beside its runner; with a company's connector declared, an owned service keeps the runner running. Core operations are commands; enabled events also
 have a narrow standalone loopback webhook receiver on the designated ingress.
 Commands, independent event readers and the company conversation relay work
-against files, git, GitHub, scoped Redis and the chosen runtime's public
+against files, git, GitHub, scoped NATS, cluster Redis and the chosen runtime's public
 interfaces. Later work is triggered by git hooks, the OS scheduler or retained
 events.
 Doctrine comes from adopted docs repositories. Publication also supplies the
@@ -44,7 +44,7 @@ runtime adapter and consumed as facts by publication.
 | `blueprint` | blueprint | on/off | a graph engine adapter |
 | `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
 | `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only, independently of events |
-| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | scoped Redis; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
@@ -205,7 +205,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
-| `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log with consumer cursors and handled marks, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
+| `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
 | `state/writer.lock` | the per-computer writer lock (the database's write-isolation unit), held for each local state-database write transaction, including migration before an older-state read; current-schema readers, network waits and reactions run outside it | taken again by the next writer |
 | `state/reflection.lock` | the per-computer lock serializing the runner's GitHub reflection passes; it briefly takes the writer lock for each local commit of what reflection learned, always in reflection → writer order; todo commands and current-schema local readers never acquire it; older-state readers first take the locked migration path | taken again by the next reflection |
 | `state/withdrawal.lock` | the per-computer lock a withdrawal command holds from before it records or resumes its intent (`withdrawal_intents`) until it closes it or returns, across its git and filesystem release and outside the writer lock, so a recorded intent no command holds is told apart from one in progress; an intent a refusal keeps stays recorded after the command releases the lock; taken before the writer lock and released when the withdrawal finishes | taken again by the next withdrawal |
@@ -637,10 +637,10 @@ the end of an attention episode wakes it once so it can rest
 ```mermaid
 flowchart LR
   W[Signed domain-source request] --> I[One loopback ingress receiver]
-  I --> C[Cluster Redis: claimed append]
+  I --> C[Cluster endpoint: claim as message identity]
   P[Local source fact + SQLite event row] --> H[Retry publication with stable ID]
-  H --> R[Redis selected by scope]
-  C --> Q[Independent retained consumer groups]
+  H --> R[Endpoint stream selected by scope]
+  C --> Q[Independent durable readers]
   R --> Q
   Q --> A[One procedure matcher per computer: its own facts, and external facts on the reacting computer]
   X[Published index: declarations and reach] --> A
@@ -659,11 +659,13 @@ no endpoint. Person intake remains unavailable.
 
 Local commit and stream acceptance are separate. Existing event rows supply a
 retryable publication handover; ingress accepts only after cluster append or a
-recognized source-scoped duplicate. Redis groups own transport positions and
-bounded replay. SQLite retains local settled accounting, seven-day occurrence
-marks and keyed activations. Consumer outcomes commit before Redis ACK; neither
-is a business-effect completion. Ordered retries park persistently failing events
-with evidence and announcement before ACK, independently of other consumers.
+recognized source-scoped duplicate. NATS JetStream owns delivery bookkeeping:
+reader positions, bounded replay, attempts, seven-day duplicate dropping and the
+dead-letter streams. SQLite retains the event log and keyed activations.
+Activations are accepted before the acknowledgement; neither is a
+business-effect completion. Ordered retries park persistently failing events
+with evidence in the dead-letter stream, announced as a recorded fact,
+independently of other consumers.
 
 Subscription validation belongs to docs, registration/index replacement to
 publication, selection and acceptance to runner. A computer's own events
