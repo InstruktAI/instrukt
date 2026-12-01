@@ -213,33 +213,27 @@ fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
 #[test]
 fn a_messages_interval_is_its_own_or_the_relays_failure_from_its_admission() {
     let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
+    let admitted = "2026-11-19T10:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(effective_since(None, admitted, None), None);
     assert_eq!(
-        effective_since(None, at("2026-11-19T10:00:00Z"), None),
-        None
-    );
-    assert_eq!(
-        effective_since(at("2026-11-19T10:05:00Z"), at("2026-11-19T10:00:00Z"), None),
+        effective_since(at("2026-11-19T10:05:00Z"), admitted, None),
         at("2026-11-19T10:05:00Z")
     );
     assert_eq!(
-        effective_since(None, at("2026-11-19T10:00:00Z"), at("2026-11-19T09:00:00Z")),
+        effective_since(None, admitted, at("2026-11-19T09:00:00Z")),
         at("2026-11-19T10:00:00Z")
     );
     assert_eq!(
-        effective_since(None, at("2026-11-19T10:00:00Z"), at("2026-11-19T10:02:00Z")),
+        effective_since(None, admitted, at("2026-11-19T10:02:00Z")),
         at("2026-11-19T10:02:00Z")
     );
     assert_eq!(
         effective_since(
             at("2026-11-19T10:01:00Z"),
-            at("2026-11-19T10:00:00Z"),
+            admitted,
             at("2026-11-19T10:02:00Z")
         ),
         at("2026-11-19T10:01:00Z")
-    );
-    assert_eq!(
-        effective_since(None, None, at("2026-11-19T09:00:00Z")),
-        at("2026-11-19T09:00:00Z")
     );
 }
 
@@ -467,8 +461,8 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,written_us,written_at,arrived_at,state,text,is_direct,dispatch_command_id)
-             VALUES ('acme','slack','C1','m1','U1','Ada','ada@acme.example',1,1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','sent','hello',1,'cmd-1')",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,written_us,written_at,arrived_at,admitted_at,state,text,is_direct,dispatch_command_id)
+             VALUES ('acme','slack','C1','m1','U1','Ada','ada@acme.example',1,1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','sent','hello',1,'cmd-1')",
             [],
         )
         .unwrap();
@@ -587,15 +581,15 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
         .unwrap();
         // Earlier failed message from U1 (admission_position = 1).
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admission_position,state,text,is_direct,failed_turns)
-             VALUES ('acme','slack','C1','m-earlier','U1','Ada',1000,'2026-11-20T09:50:00Z','2026-11-20T09:50:00Z',1,'failed','first',1,1)",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,admission_position,state,text,is_direct,failed_turns)
+             VALUES ('acme','slack','C1','m-earlier','U1','Ada',1000,'2026-11-20T09:50:00Z','2026-11-20T09:50:00Z','2026-11-20T09:50:00Z',1,'failed','first',1,1)",
             [],
         )
         .unwrap();
         // The later message has exhausted FAILED_RETRY_MAX_ATTEMPTS before this failure.
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admission_position,state,text,is_direct,dispatch_command_id,failed_turns)
-             VALUES ('acme','slack','C1','m-exhausted','U1','Ada',2000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',2,'sent','second',1,'cmd-exhaust',?1)",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,admission_position,state,text,is_direct,dispatch_command_id,failed_turns)
+             VALUES ('acme','slack','C1','m-exhausted','U1','Ada',2000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',2,'sent','second',1,'cmd-exhaust',?1)",
             [FAILED_RETRY_MAX_ATTEMPTS],
         )
         .unwrap();
@@ -711,8 +705,8 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,attempted_at,admission_position,state,text,is_direct,dispatch_command_id)
-             VALUES ('acme','slack','C1','m-evict','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',?1,1,'sent','hi',1,'cmd-evict')",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,attempted_at,admission_position,state,text,is_direct,dispatch_command_id)
+             VALUES ('acme','slack','C1','m-evict','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',?1,1,'sent','hi',1,'cmd-evict')",
             [t0.to_string()],
         )
         .unwrap();
@@ -767,8 +761,8 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
     state
         .write::<_, instrukt_runner::state::StateError>(|tx| {
             tx.execute(
-                "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,attempted_at,admission_position,state,text,is_direct,dispatch_command_id)
-                 VALUES ('acme','slack','C1','m-grace','U1','Ada',2000,'2026-11-20T10:05:00Z','2026-11-20T10:05:00Z',?1,2,'sent','hi2',1,'cmd-grace')",
+                "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,attempted_at,admission_position,state,text,is_direct,dispatch_command_id)
+                 VALUES ('acme','slack','C1','m-grace','U1','Ada',2000,'2026-11-20T10:05:00Z','2026-11-20T10:05:00Z','2026-11-20T10:05:00Z',?1,2,'sent','hi2',1,'cmd-grace')",
                 [(t0 + SignedDuration::from_mins(5)).to_string()],
             )
             .unwrap();
@@ -814,8 +808,8 @@ fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
         // Answered message m1 with two distinct reply_ids both pointing at source_message='m1':
         // reply:first is unposted while reply:second (m1.turn) is already posted.
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,state,text,is_direct,turn)
-             VALUES ('acme','slack','C1','m1','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','answered','hi',1,'reply:second')",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,state,text,is_direct,turn)
+             VALUES ('acme','slack','C1','m1','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','answered','hi',1,'reply:second')",
             [],
         )
         .unwrap();
@@ -828,8 +822,8 @@ fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
         .unwrap();
         // Pending message m2 in replay branch whose prior dispatch_write_at is older than SEND_RECONCILE_BOUND.
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,attempted_at,dispatch_command_id,dispatch_write_at,boundary,content,state,text,is_direct)
-             VALUES ('acme','slack','C1','m2','U1','Ada',2000,'2026-11-20T10:02:00Z','2026-11-20T10:02:00Z',?1,'cmd-replay',?1,'bnd-2','framed','pending','hi2',1)",
+            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,attempted_at,dispatch_command_id,dispatch_write_at,boundary,content,state,text,is_direct)
+             VALUES ('acme','slack','C1','m2','U1','Ada',2000,'2026-11-20T10:02:00Z','2026-11-20T10:02:00Z','2026-11-20T10:02:00Z',?1,'cmd-replay',?1,'bnd-2','framed','pending','hi2',1)",
             [t0.to_string()],
         )
         .unwrap();

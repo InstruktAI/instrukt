@@ -18,7 +18,7 @@ The owning routing contract is
 `project/instrukt/spec/feature/runner/procedure-subscription-routing`. Docs validates
 the declaration and publication supplies its resolved facts and reach through
 the generated index. The matcher is one independent retained consumer, with
-per-procedure acceptance keys rather than another group or SQLite scan for each
+per-procedure acceptance keys rather than another reader or SQLite scan for each
 procedure. General/domain and project-local subscription reach follow that
 contract. Pending declarations stay inactive; event-source data selects no route.
 
@@ -132,11 +132,11 @@ of workflow progress. A turn-completion event cannot stand in for a step's
 artifact and stamp. Session observation follows
 `project/instrukt/spec/feature/runner/session-continuity`.
 
-Local event records survive restarts in A1's SQLite store. Publication to
-scoped Redis is a separate effect, retried from the same local row with the same
-occurrence ID and recorded publication coordinates. Redis groups retain
-per-consumer/per-computer progress. Successful handling commits its local outcome,
-handled event ID and settled local cursor before Redis acknowledgment. Duplicate
+Local event records survive restarts in A1's SQLite store. Publication to the
+scope's messaging endpoint is a separate effect, retried from the same local row
+with the same occurrence ID and recorded publication coordinates. Each
+consumer's durable reader on the stream keeps its per-computer progress.
+Successful handling is acknowledged after its outcome is accepted. Duplicate
 protection lasts seven days; retained stream replay is independently bounded.
 Handlers reconcile their subject idempotently after interrupted acceptance.
 

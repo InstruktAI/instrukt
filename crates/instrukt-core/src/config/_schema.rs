@@ -28,10 +28,6 @@ pub const COMPANY_SCHEMA_VERSION: u64 = 7;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 
-/// The key below `modules` that switched conversations on in schema
-/// versions before 6; conversion removes it.
-pub(super) const CONVERSATIONS: &str = "conversations";
-
 /// The `blueprint.engine` values that name a shipped adapter: the only
 /// values a project layer may give it. Any other value is a command, which
 /// only the global layer may configure — a cloned repository does not
@@ -61,6 +57,16 @@ impl LayerKind {
     pub fn current_schema_version(self) -> u64 {
         match self {
             LayerKind::Global => GLOBAL_SCHEMA_VERSION,
+            LayerKind::Project => PROJECT_SCHEMA_VERSION,
+            LayerKind::Company => COMPANY_SCHEMA_VERSION,
+        }
+    }
+
+    /// The oldest schema version of this kind of document this instrukt
+    /// brings forward; an older one is refused.
+    pub fn baseline_schema_version(self) -> u64 {
+        match self {
+            LayerKind::Global => 8,
             LayerKind::Project => PROJECT_SCHEMA_VERSION,
             LayerKind::Company => COMPANY_SCHEMA_VERSION,
         }
@@ -147,23 +153,22 @@ impl Rule {
 
 #[derive(Debug, Clone, Copy)]
 enum Shape {
-    /// A positive integer.
-    Version,
-    /// `schema_version`: a [`Shape::Version`] with that key's contract.
+    /// `schema_version`: a positive integer with that key's contract.
     SchemaVersion,
-    RedisTimeout,
+    /// `nats.local.url`: a local NATS client address.
+    NatsUrl,
+    /// `nats.cluster.url`: a NATS address with a host and a port.
+    NatsClusterUrl,
     Webhooks,
     Members,
     Connectors,
     Mcp,
     McpClients,
-    Issuer,
     IngressUrl,
     Runtimes,
     MachineId,
     Port,
     Credential,
-    LocalRedisUrl,
     Slug,
     /// `company`: a [`Shape::Slug`] naming the company home's folder.
     CompanyName,
@@ -180,7 +185,6 @@ enum Shape {
     Apps,
     Str,
     OnOff,
-    Approver,
     Autostart,
     WatchList,
     StrList,
@@ -228,7 +232,6 @@ fn schema() -> Node {
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
         ("mcp_clients", Leaf(GlobalOnly, Shape::McpClients)),
-        ("issuer", Leaf(Rule::CompanyOnly, Shape::Issuer)),
         ("requires", Leaf(ProjectOnly, Shape::ModuleList)),
         ("board", Leaf(ProjectOnly, Shape::Board)),
         (
@@ -240,13 +243,6 @@ fn schema() -> Node {
                 ("apps", Leaf(GlobalOnly, Shape::Apps)),
                 ("project_app", Leaf(GlobalOnly, Shape::Str)),
                 ("org", Leaf(GlobalOnly, Shape::OwningOrganisation)),
-            ]),
-        ),
-        (
-            "approvals",
-            map(vec![
-                ("prd", Leaf(ProjectOnly, Shape::Approver)),
-                ("task", Leaf(ProjectOnly, Shape::Approver)),
             ]),
         ),
         (
@@ -265,10 +261,20 @@ fn schema() -> Node {
             map(vec![("watch", Leaf(ProjectOnly, Shape::WatchList))]),
         ),
         (
-            "redis",
+            super::_nats::NATS_KEY,
             map(vec![
-                ("cluster", redis_scope(false)),
-                ("local", redis_scope(true)),
+                (
+                    "local",
+                    map(vec![
+                        ("url", Leaf(GlobalOnly, Shape::NatsUrl)),
+                        ("owned", Leaf(GlobalOnly, Shape::Bool)),
+                    ]),
+                ),
+                ("seed", Leaf(GlobalOnly, Shape::Credential)),
+                (
+                    "cluster",
+                    map(vec![("url", Leaf(GlobalOnly, Shape::NatsClusterUrl))]),
+                ),
             ]),
         ),
         ("webhooks", Leaf(Rule::ProjectOrCompany, Shape::Webhooks)),
@@ -334,28 +340,6 @@ fn schema() -> Node {
                 )]))),
             },
         ),
-    ])
-}
-
-fn redis_scope(local: bool) -> Node {
-    use Node::Leaf;
-    use Rule::GlobalOnly;
-    map(vec![
-        (
-            "url",
-            Leaf(
-                GlobalOnly,
-                if local {
-                    Shape::LocalRedisUrl
-                } else {
-                    Shape::Str
-                },
-            ),
-        ),
-        ("username", Leaf(GlobalOnly, Shape::Credential)),
-        ("password", Leaf(GlobalOnly, Shape::Credential)),
-        ("max_connections", Leaf(GlobalOnly, Shape::Version)),
-        ("socket_timeout", Leaf(GlobalOnly, Shape::RedisTimeout)),
     ])
 }
 
@@ -519,7 +503,6 @@ fn check_shape(
         Shape::Connectors => super::_company::check_connectors(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
-        Shape::Issuer => super::_mcp::check_issuer(value, path, out),
         Shape::IngressUrl => {
             if !value
                 .as_str()
@@ -555,23 +538,21 @@ fn check_shape(
                 out.push(invalid("credentials must be references"));
             }
         }
-        Shape::LocalRedisUrl => {
-            if !value
-                .as_str()
-                .is_some_and(|s| s.starts_with("unix://") || mask_references(s, "reference").1)
-            {
-                out.push(invalid("local Redis requires a unix:// socket URL"));
-            }
-        }
-        Shape::RedisTimeout => {
+        Shape::NatsUrl => {
             if value
-                .as_u64()
-                .is_none_or(|v| v <= super::_redis::REDIS_BLOCK_SECONDS)
+                .as_str()
+                .and_then(super::_nats::nats_loopback_port)
+                .is_none()
             {
-                out.push(invalid("must outlast the 10 second blocking read"));
+                out.push(invalid("expected nats://127.0.0.1:<port>"));
             }
         }
-        Shape::Version | Shape::SchemaVersion => {
+        Shape::NatsClusterUrl => {
+            if !value.as_str().is_some_and(super::_nats::is_nats_address) {
+                out.push(invalid("expected nats://<host>:<port>"));
+            }
+        }
+        Shape::SchemaVersion => {
             if value.as_u64().is_none_or(|v| v < 1) {
                 out.push(invalid("expected a positive integer"));
             }
@@ -613,11 +594,6 @@ fn check_shape(
         Shape::OnOff => {
             if !matches!(value.as_str(), Some("on" | "off")) {
                 out.push(invalid("expected `on` or `off`"));
-            }
-        }
-        Shape::Approver => {
-            if !matches!(value.as_str(), Some("human" | "peer")) {
-                out.push(invalid("expected `human` or `peer`"));
             }
         }
 
@@ -839,8 +815,6 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
         }
         LayerKind::Project => {
             insert_at(&mut root, &["board"], Value::Bool(false));
-            insert_at(&mut root, &["approvals", "prd"], text("human"));
-            insert_at(&mut root, &["approvals", "task"], text("human"));
             insert_at(&mut root, &["workflow", "domain"], text("sdlc"));
             insert_at(
                 &mut root,
@@ -887,10 +861,10 @@ mod tests {
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         requires: [todos]\n\
-        board: acme/7\ngithub: {approvers: [me]}\napprovals: {prd: peer, task: human}\n\
+        board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {build: true}}\n";
-    const BOTH: &str = "schema_version: 1\nmodules: {blueprint: true, todos: false, events: true}\n\
+    const BOTH: &str = "schema_version: 9\nmodules: {blueprint: true, todos: false, events: true}\n\
         blueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
@@ -996,7 +970,7 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 1\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| format!("schema_version: 9\nruntimes:\n  t3:\n{actions}");
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1036,7 +1010,7 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 1\nruntimes: {t3: {}}\n");
+            let mut doc = yaml("schema_version: 9\nruntimes: {t3: {}}\n");
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1054,7 +1028,7 @@ mod tests {
     /// Whether validation and the published global schema each admit
     /// `window` as the retention window.
     fn window_admitted(window: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\nrunner: {{archive_finished_after: {window}}}\n");
+        let doc = format!("schema_version: 9\nrunner: {{archive_finished_after: {window}}}\n");
         (
             check(&yaml(&doc), LayerKind::Global).is_empty(),
             fits(&layer_json_schema(LayerKind::Global), &as_json(&doc)),
@@ -1159,7 +1133,7 @@ mod tests {
     /// Whether validation and the company home's JSON Schema each admit a
     /// company home holding `members`, in that order.
     fn members_admitted(members: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\ncompany: acme\nmembers: {members}\n");
+        let doc = format!("schema_version: 7\ncompany: acme\nmembers: {members}\n");
         (
             check(&yaml(&doc), LayerKind::Company).is_empty(),
             fits(&layer_json_schema(LayerKind::Company), &as_json(&doc)),
@@ -1228,7 +1202,7 @@ mod tests {
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 1\n")
+            yaml("schema_version: 9\n")
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(
@@ -1310,7 +1284,7 @@ mod tests {
             &yaml(&format!("schema_version: 1\n{PROJECT_ONLY}")),
             LayerKind::Global,
         );
-        assert_eq!(findings.len(), 8, "{findings:?}");
+        assert_eq!(findings.len(), 6, "{findings:?}");
         assert!(
             findings
                 .iter()

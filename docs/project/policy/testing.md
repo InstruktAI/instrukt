@@ -49,7 +49,10 @@ without implementation visibility changes. The `t3-contract` feature selects
 this suite; missing prerequisites fail a selected run. The pre-commit hook and the
 default test commands run without a T3 release or provider.
 Each feature use case is realized by exactly one named test checking its
-complete situation and outcomes (`sdlc/policy/testing`, rule 8).
+complete situation and outcomes (`sdlc/policy/testing`, rule 8). The binding
+allowances in `instrukt-coverage-baseline.json` only shrink: a further test for
+a use case merges into that case's one test or binds a use case of its own, and
+a change never leaves the baseline with a raised or added allowance.
 
 
 - This repository's pre-commit check runs what the content of the commit
@@ -92,26 +95,26 @@ complete situation and outcomes (`sdlc/policy/testing`, rule 8).
   or repeating OS-independent checks across platforms:
   - On every pull request, Linux runs the OS-independent checks once,
     doctests and the full workspace test suite (built once and sharded across
-    parallel runners); macOS runs workspace clippy across all targets and the
-    macOS-specific test suite (launchd, module installation, Darwin
-    process-group cleanup, kqueue notifications, hooks and write-fence paths).
-    `main` requires these pull-request checks: a failing Linux test or scoped
-    macOS test blocks a pull request, not a commit.
-  - On every `main` push and tagged release, macOS runs workspace clippy
-    across all targets, the full workspace test suite and doctests; a failure
-    in a non-platform-specific test that manifests only on macOS is detected
-    by the full macOS job on `main` pushes and tagged releases and blocks
-    tagged release publication, not pull requests.
-  - A pull request runs, of the checks above, only those its changed files
-    reach, as `scripts/ci-changes.sh` classifies them; a `main` push or tagged
-    release runs every check. A shipped document or configuration file a
+    parallel runners). `main` requires these pull-request checks: a failing
+    Linux test blocks a pull request, not a commit. No macOS job runs on a
+    pull request or on a `main` push.
+  - Every night, on the head of `main`, and on every tagged release, macOS
+    runs workspace clippy across all targets, the full workspace test suite
+    and doctests. A failure that shows only on macOS is detected by that
+    job: a red nightly run marks `main` as failing, and a red run on a tagged
+    revision blocks that release's publication. Neither blocks a pull
+    request. A nightly run that was cancelled before its job ran, for want
+    of a hosted runner, says nothing about `main`: it is started again.
+  - A pull request runs, of the Linux checks above, only those its changed
+    files reach, as `scripts/ci-changes.sh` classifies them; a `main` push or
+    tagged release runs all of them. A shipped document or configuration file a
     workspace test reads is a Rust input, and a change to it runs the Rust
     checks alongside the document checks. A change confined to documents and
     configuration that no Rust check or test reads, root `instrukt.yaml`
     among them, reaches no Rust input:
     Linux builds the CLI binary and runs the document, configuration,
     use-case coverage and instruction-file checks with it,
-    without the workspace test suite, doctests, macOS, the dependency audit,
+    without the workspace test suite, doctests, the dependency audit,
     the pinned contracts, or the commit checks whose inputs did not change.
     Among the commit checks, fmt, clippy and the unit tests run when a Rust
     input changes, shellcheck when a script or a hook file changes, the
@@ -202,12 +205,17 @@ A missing tool is installed, not asked for: installing it is idempotent, and
 a refusal would only make a developer run the command the check could have
 run itself.
 
-Running OS-independent checks once on Linux, compiling the Linux test archive
-once for parallel shards, and scoping macOS pull-request runs to
-platform-specific surfaces keeps pull-request feedback fast while preserving
-full cross-platform verification on `main` and every tagged release.
+Running OS-independent checks once on Linux and compiling the Linux test
+archive once for parallel shards keeps pull-request feedback fast. Linux is
+the platform no author runs locally, so pull requests are gated there. The
+commit checks run the colocated unit tests on the author's own computer,
+which is macOS, so a macOS job on every pull request mostly repeats them and
+makes landing depend on a hosted macOS runner being available. Running the
+full macOS suite every night and on every tagged release keeps
+cross-platform verification: a failure that shows only on macOS is found
+within a day, among that day's merges, and never reaches a release.
 Running, of those checks, only the ones a pull request's files reach spares a
-change to documents no test reads the workspace test suite, macOS and every
+change to documents no test reads the workspace test suite and every
 check its files do not reach. A document a test reads is that test's input:
 sparing its change the suite would let a pull request pass that then turns
 `main` red. An unnamed, unreadable or unclassified change runs everything, so a

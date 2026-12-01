@@ -7,11 +7,8 @@
 //! Agents file).
 use super::_agents::{Agents, VERSION, overrides_only};
 use super::_merge::merge_patch;
-use super::{ConfigError, Layer, Revision};
-use crate::{
-    fsx::{LockGuard, atomic_write},
-    home::Home,
-};
+use super::{ConfigError, Revision};
+use crate::{fsx::LockGuard, home::Home};
 use serde::Deserialize;
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
@@ -57,14 +54,12 @@ pub fn agents_value(home: &Home, path: Option<&str>) -> Result<Value, ConfigErro
     Ok(value.clone())
 }
 
-/// The effective agent selection as every reading command sees the file —
-/// an older file converted and an older global layer's selection carried
-/// over in memory, merged over the shipped defaults — validated, as literal
-/// data. Nothing is locked or written.
+/// The effective agent selection as every reading command sees the file,
+/// merged over the shipped defaults, validated, as literal data. Nothing is
+/// locked or written.
 fn agents_document(home: &Home) -> Result<Value, ConfigError> {
     let stored = read_existing(&home.agents_file())?;
-    let global = super::_layer::read(&home.global_config())?.map(|document| document.value);
-    let text = Agents::selection_text(stored, global.as_ref())?;
+    let text = Agents::selection_text(stored)?;
     let document = Agents::effective_document(&text)?;
     Agents::validated(document.clone())?;
     Ok(document)
@@ -80,9 +75,8 @@ fn agents_document(home: &Home) -> Result<Value, ConfigError> {
 /// current.
 ///
 /// As a layer patch does with the machine's layer, the patch first persists,
-/// under the same locks, what the next writing command does to the file —
-/// its shape conversion or recognised-copy removal, and an older global
-/// layer's selection carried into it — and keeps that when it refuses.
+/// under the same lock, what the next writing command does to the file — its
+/// recognised-copy removal — and keeps that when it refuses.
 pub fn patch_agents(
     home: &Home,
     expected: &Revision,
@@ -92,15 +86,10 @@ pub fn patch_agents(
         return Err(ConfigError::PatchNotAMapping);
     }
     let started = Instant::now();
-    // Lock order: the global layer's lock, then the agents file's.
-    let global = super::_layer::lock_if_older(home, &Layer::Global)?;
     let agents = LockGuard::acquire(&agents_lock(home), LOCK_TIMEOUT)?;
     let path = home.agents_file();
     let inspected = revision_of(read_existing(&path)?.as_deref());
     converge_holding(home, &agents)?;
-    if let Some(ref global_lock) = global {
-        super::_layer::migrate_holding(home, &Layer::Global, global_lock, Some(&agents))?;
-    }
     let before = read_existing(&path)?;
     if &inspected != expected {
         return Err(ConfigError::RevisionMismatch {
@@ -184,17 +173,9 @@ fn converge_holding(home: &Home, _agents: &LockGuard) -> Result<(), ConfigError>
     let Some(current) = read_existing(&path)? else {
         return Ok(());
     };
-    match next_write(&current, Deployment::load(&state).as_ref())? {
+    match next_write(&current, Deployment::load(&state).as_ref()) {
         NextWrite::Keep => {}
         NextWrite::Remove => remove_copy(&path, &state)?,
-        NextWrite::Convert(converted) => {
-            atomic_write(&path, &converted.bytes)?;
-            tracing::info!(
-                event = "agents_shape_migrated",
-                from_version = converted.from,
-                to_version = VERSION
-            );
-        }
     }
     Ok(())
 }
@@ -202,16 +183,14 @@ fn converge_holding(home: &Home, _agents: &LockGuard) -> Result<(), ConfigError>
 impl Agents {
     /// What a writing command does to `agents.yaml` before reading it. A full
     /// copy of shipped defaults the deployment record recognises as unedited
-    /// is removed, and then the record; any other file is kept and has a due
-    /// shape conversion persisted. Removal comes first, so a recognised copy
-    /// is never converted and kept.
+    /// is removed, and then the record; any other file is kept.
     pub fn converge_file(home: &Home) -> Result<(), ConfigError> {
         let path = home.agents_file();
         let state = home.agents_deployment_file();
         let Some(before) = read_existing(&path)? else {
             return Ok(());
         };
-        if next_write(&before, Deployment::load(&state).as_ref())? == NextWrite::Keep {
+        if next_write(&before, Deployment::load(&state).as_ref()) == NextWrite::Keep {
             return Ok(());
         }
         let lock = LockGuard::acquire(&agents_lock(home), LOCK_TIMEOUT)?;
@@ -227,14 +206,10 @@ impl Agents {
         };
         let state = home.agents_deployment_file();
         Ok(
-            match next_write(&bytes, Deployment::load(&state).as_ref())? {
+            match next_write(&bytes, Deployment::load(&state).as_ref()) {
                 NextWrite::Keep => None,
                 NextWrite::Remove => Some(format!(
                     "{}: an unedited copy of earlier shipped defaults; the next writing command removes it and the shipped defaults apply",
-                    path.display()
-                )),
-                NextWrite::Convert(_) => Some(format!(
-                    "{}: selection configuration inspected in memory; file migrates on the next writing command",
                     path.display()
                 )),
             },
@@ -245,28 +220,21 @@ impl Agents {
 /// What the next writing command does to `agents.yaml`.
 #[derive(Debug, PartialEq, Eq)]
 enum NextWrite {
-    /// Nothing for this operation: the file is not a recognised copy and no
-    /// shape conversion applies. Whether it is valid is for [`Agents::parse`]
-    /// to decide.
+    /// Nothing for this operation: the file is not a recognised copy.
+    /// Whether it is valid is for [`Agents::parse`] to decide.
     Keep,
     /// Remove the file and then the deployment record: the record recognises
     /// the file as a copy an earlier release wrote and nobody edited.
     Remove,
-    /// Persist the file's own bytes at the current shape.
-    Convert(super::_agents_migrate::Converted),
 }
 
 /// The decision for `file` beside `record`, the readable deployment record
-/// (`None` when there is none, or it is unreadable). Removal comes first, so
-/// a recognised copy is never converted and kept.
-fn next_write(file: &[u8], record: Option<&Deployment>) -> Result<NextWrite, ConfigError> {
+/// (`None` when there is none, or it is unreadable).
+fn next_write(file: &[u8], record: Option<&Deployment>) -> NextWrite {
     if record.is_some_and(|record| record.recognises(file)) {
-        return Ok(NextWrite::Remove);
+        return NextWrite::Remove;
     }
-    Ok(match super::_agents_migrate::current(file)? {
-        Some(converted) => NextWrite::Convert(converted),
-        None => NextWrite::Keep,
-    })
+    NextWrite::Keep
 }
 
 /// Removes a recognised copy at `path`, then its record at `state`.
@@ -393,27 +361,16 @@ mod tests {
     fn a_recognised_older_copy_is_removed_rather_than_converted() {
         let older = older_shape(SHIPPED_AGENTS);
         assert_eq!(
-            super::next_write(older.as_bytes(), Some(&record_of(&older))).unwrap(),
+            super::next_write(older.as_bytes(), Some(&record_of(&older))),
             super::NextWrite::Remove
         );
-    }
-
-    #[test]
-    fn an_edited_older_file_is_converted_and_kept() {
-        let edited = format!("{}# my own note\n", older_shape(SHIPPED_AGENTS));
-        let decided = super::next_write(
-            edited.as_bytes(),
-            Some(&record_of(&older_shape(SHIPPED_AGENTS))),
-        )
-        .unwrap();
-        assert!(matches!(decided, super::NextWrite::Convert(_)));
     }
 
     #[test]
     fn an_edited_current_file_is_kept_as_it_is() {
         let edited = format!("{SHIPPED_AGENTS}# my own note\n");
         assert_eq!(
-            super::next_write(edited.as_bytes(), Some(&record_of(SHIPPED_AGENTS))).unwrap(),
+            super::next_write(edited.as_bytes(), Some(&record_of(SHIPPED_AGENTS))),
             super::NextWrite::Keep
         );
     }
@@ -468,19 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn absent_agents_revision_stays_stable_when_an_older_global_layer_carries_a_selection() {
-        let (_dir, home) = temp_home();
-        let absent = super::agents_revision(&home).unwrap();
-        std::fs::write(
-            home.global_config(),
-            "schema_version: 1\nagents:\n  order: [codex, claude]\n",
-        )
-        .unwrap();
-        assert_eq!(super::agents_revision(&home).unwrap(), absent);
-        assert!(!home.agents_file().exists());
-    }
-
-    #[test]
     fn patching_from_a_stale_revision_is_refused_and_leaves_the_file_unchanged() {
         let (_dir, home) = temp_home();
         let absent = super::agents_revision(&home).unwrap();
@@ -516,103 +460,6 @@ mod tests {
         );
         assert!(!home.agents_file().exists());
         assert_eq!(super::agents_revision(&home).unwrap(), absent);
-    }
-
-    #[test]
-    fn of_two_concurrent_patches_from_the_absent_revision_over_an_older_global_layer_exactly_one_lands()
-     {
-        let (_dir, home) = temp_home();
-        std::fs::write(
-            home.global_config(),
-            "schema_version: 1\nagents:\n  order: [codex, claude]\n",
-        )
-        .unwrap();
-        let rev = super::agents_revision(&home).unwrap();
-        let outcomes: Vec<Result<super::Revision, super::ConfigError>> =
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = ["builder", "planner"]
-                    .into_iter()
-                    .map(|role| {
-                        let (home, rev) = (&home, &rev);
-                        scope.spawn(move || {
-                            super::patch_agents(
-                                home,
-                                rev,
-                                &yaml(&format!("roles: {{{role}: {{tier: light}}}}")),
-                            )
-                        })
-                    })
-                    .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
-        assert_eq!(
-            outcomes.iter().filter(|r| r.is_ok()).count(),
-            1,
-            "{outcomes:?}"
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|r| matches!(r, Err(super::ConfigError::RevisionMismatch { .. })))
-                .count(),
-            1,
-            "{outcomes:?}"
-        );
-        let global = yaml(&std::fs::read_to_string(home.global_config()).unwrap());
-        assert_eq!(
-            global["schema_version"],
-            Value::from(super::super::GLOBAL_SCHEMA_VERSION)
-        );
-        assert_eq!(global.get("agents"), Some(&yaml("{}")));
-        let stored = yaml(&std::fs::read_to_string(home.agents_file()).unwrap());
-        assert_eq!(stored["schema_version"], Value::from(VERSION));
-        assert_eq!(stored["default"], yaml("{order: [codex, claude]}"));
-        assert_eq!(stored["roles"].as_mapping().map(|m| m.len()), Some(1));
-    }
-
-    #[test]
-    fn patching_a_v3_full_copy_converts_it_and_prunes_to_overrides() {
-        let (_dir, home) = temp_home();
-        let mut full = yaml(SHIPPED_AGENTS);
-        full["schema_version"] = Value::from(3_u64);
-        let (other_role, reversed_order) = full["roles"]
-            .as_mapping()
-            .unwrap()
-            .iter()
-            .find_map(|(name, entry)| {
-                let role = name.as_str()?;
-                if role == "builder" {
-                    return None;
-                }
-                let order = entry.get("order")?.as_sequence()?;
-                if order.len() < 2 {
-                    return None;
-                }
-                let mut reversed = order.clone();
-                reversed.reverse();
-                Some((role.to_owned(), reversed))
-            })
-            .unwrap();
-        full["roles"][other_role.as_str()]["order"] = Value::Sequence(reversed_order.clone());
-        std::fs::write(home.agents_file(), serde_yaml_ng::to_string(&full).unwrap()).unwrap();
-
-        let rev = super::agents_revision(&home).unwrap();
-        super::patch_agents(
-            &home,
-            &rev,
-            &yaml("roles: {builder: {order: [antigravity]}}"),
-        )
-        .unwrap();
-
-        let mut expected = yaml(&format!(
-            "schema_version: {VERSION}\nroles: {{builder: {{order: [antigravity]}}}}\n"
-        ));
-        expected["roles"][other_role.as_str()] = yaml("{}");
-        expected["roles"][other_role.as_str()]["order"] = Value::Sequence(reversed_order);
-        assert_eq!(
-            yaml(&std::fs::read_to_string(home.agents_file()).unwrap()),
-            expected
-        );
     }
 
     #[test]

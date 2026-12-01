@@ -19,7 +19,8 @@ visibility: 'public'
   (`sdlc/policy/<language>/core` and `sdlc/policy/<language>/testing` where
   the language has them). A task that makes an architectural or structural
   decision also reads `sdlc/principle/design-fundamentals` with
-  `instrukt docs get <id>` before deciding. The rendering is the
+  `instrukt docs get <id>` before deciding. A task that adds or changes a
+  pipeline also reads `sdlc/policy/ci-pipeline-conventions` first. The rendering is the
   domain's mandatory contract in one pass: its `expanded` snippets with their
   closure, its `listed` snippets as one line each, and its triggered
   procedures. Your global agent file names each published domain with that

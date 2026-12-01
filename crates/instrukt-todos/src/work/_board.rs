@@ -125,6 +125,9 @@ struct Targets {
     project: String,
     status: Value,
     needs: Value,
+    /// Whether resolving the fields created one or changed its options: the
+    /// values cards held for them may be gone.
+    repaired: bool,
 }
 
 fn field(
@@ -132,7 +135,7 @@ fn field(
     project: &str,
     fields: &[Value],
     kind: OwnedField,
-) -> Result<Value, GitHubError> {
+) -> Result<(Value, bool), GitHubError> {
     let name = kind.name();
     let existing = fields.iter().find(|f| f["name"] == name);
     let options = existing
@@ -160,17 +163,23 @@ fn field(
         }
     };
     match existing {
-        None => Ok(gh.graphql(
-            CREATE_FIELD,
-            &json!({"project":project,"name":name,"options":target}),
-        )?["createProjectV2Field"]["projectV2Field"]
-            .clone()),
-        Some(existing) if options == target => Ok(existing.clone()),
-        Some(existing) => Ok(gh.graphql(
-            UPDATE_OPTIONS,
-            &json!({"field":existing["id"],"options":target}),
-        )?["updateProjectV2Field"]["projectV2Field"]
-            .clone()),
+        None => Ok((
+            gh.graphql(
+                CREATE_FIELD,
+                &json!({"project":project,"name":name,"options":target}),
+            )?["createProjectV2Field"]["projectV2Field"]
+                .clone(),
+            true,
+        )),
+        Some(existing) if options == target => Ok((existing.clone(), false)),
+        Some(existing) => Ok((
+            gh.graphql(
+                UPDATE_OPTIONS,
+                &json!({"field":existing["id"],"options":target}),
+            )?["updateProjectV2Field"]["projectV2Field"]
+                .clone(),
+            true,
+        )),
     }
 }
 fn targets(gh: &GitHub, board: &BoardRef) -> Result<Targets, GitHubError> {
@@ -184,12 +193,13 @@ fn targets(gh: &GitHub, board: &BoardRef) -> Result<Targets, GitHubError> {
     let fields = project["fields"]["nodes"]
         .as_array()
         .ok_or_else(|| unreadable("missing project fields"))?;
-    let status = field(gh, id, fields, OwnedField::RecordStatus)?;
-    let needs = field(gh, id, fields, OwnedField::NeedsYou)?;
+    let (status, status_repaired) = field(gh, id, fields, OwnedField::RecordStatus)?;
+    let (needs, needs_repaired) = field(gh, id, fields, OwnedField::NeedsYou)?;
     Ok(Targets {
         project: id.into(),
         status,
         needs,
+        repaired: status_repaired || needs_repaired,
     })
 }
 fn option_id<'a>(field: &'a Value, name: &str) -> Result<&'a str, GitHubError> {
@@ -279,6 +289,12 @@ impl OwnedField {
             Self::NeedsYou => NEEDS_FIELD,
         }
     }
+}
+
+/// Resolve the owned fields, creating a missing one and adding missing
+/// options. Answers whether it did, which owes every card its values again.
+pub(crate) fn repair_fields(gh: &GitHub, board: &BoardRef) -> Result<bool, GitHubError> {
+    Ok(targets(gh, board)?.repaired)
 }
 
 /// Reconcile the owned fields and views, including on a board with no items.

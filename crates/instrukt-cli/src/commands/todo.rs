@@ -316,8 +316,8 @@ struct StampArgs {
     /// stamps) to the current evidence.
     #[arg(long, value_name = "STAMP", conflicts_with = "by")]
     carry_from: Option<u64>,
-    /// Who approved.
-    #[arg(long, value_name = "human|peer")]
+    /// Who approved: a human, the only approver of either gate.
+    #[arg(long, value_name = "human")]
     by: Option<ByArg>,
     /// The session the approval was stated in (`<runtime>:<id>`).
     #[arg(long, value_name = "RUNTIME:ID")]
@@ -333,8 +333,8 @@ struct StampArgs {
     /// Record a kickback and invalidate the affected plan review.
     #[arg(long, requires = "reason")]
     kickback: bool,
-    /// The reason a kickback, unresolved diagnosis, failed outcome or peer
-    /// approval records.
+    /// The reason a kickback, unresolved diagnosis or failed outcome
+    /// records.
     #[arg(long)]
     reason: Option<String>,
     /// Architecture is skipped for this reason.
@@ -461,7 +461,6 @@ enum VerificationArg {
 #[value(rename_all = "snake_case")]
 enum ByArg {
     Human,
-    Peer,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -522,6 +521,11 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         )
     {
         tracing::warn!(event="approval_attention_pending",error=%error);
+    }
+    if writes {
+        // What the command recorded is announced at once, after the approval
+        // attempt released the dispatch lock the runner delivers under.
+        instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
     }
     result
 }
@@ -941,16 +945,13 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
             forms.push(StampRequest::CarriedApproval { gate, from });
             continue;
         }
-        let by = match args.by {
-            Some(ByArg::Human) => ApprovedBy::Human,
-            Some(ByArg::Peer) => ApprovedBy::Peer,
-            None => bail!(
-                "an approval names who approved with `--by human|peer`, or carries one with `--carry-from <stamp>`"
-            ),
+        let Some(ByArg::Human) = args.by else {
+            bail!(
+                "an approval names who approved with `--by human`, or carries one with `--carry-from <stamp>`"
+            );
         };
         forms.push(StampRequest::Approval {
             gate,
-            by,
             session: args.session.clone(),
             reasoning: args.reason.clone(),
         });

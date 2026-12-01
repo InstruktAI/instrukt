@@ -95,8 +95,8 @@ All matched activations are submitted even if another submission fails. Repeated
 submission of an existing key finds its durable accepted record. A failed
 submission fails that consumer's event handling; bounded retry resubmits only
 missing acceptance, and persistent failure follows normal consumer dead-lettering.
-Durable keyed acceptance is established before the consumer's handled mark,
-settled local cursor and Redis ACK. Accepted records exist before the successful local consumer-outcome transaction; newly accepted rows may join that transaction. No runtime call is held
+Durable keyed acceptance is established before the consumer's acknowledgement
+on the stream; a repeated message finds its keyed records already accepted. No runtime call is held
 inside that write section. Successful acceptance does not claim a started agent,
 delivered event or completed domain mutation.
 

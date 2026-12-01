@@ -242,7 +242,8 @@ plan tasks against the domain specs loaded in step 1. Plans that reference
 non-existent APIs, wrong schema fields, or incorrect directory structures are
 defective — the builder will discover the error at build time, wasting a
 session. Where the plan introduces or modifies an external protocol, API
-client, auth/OAuth flow, or retry/backoff mechanism — including on a `change`
+client, auth/OAuth flow, retry/backoff mechanism, or general-purpose machinery
+an established library provides — including on a `change`
 or `bug` plan where `architecture` was skipped — verify the outward assessment
 of established SDKs/libraries and any grounded ADR declining one; hand-rolling
 or wrapping hand-rolled protocol code without that grounding is **Critical**
@@ -423,7 +424,9 @@ to pre-satisfy:
   alternative that reaches the plan's outcome through paths the system already
   has, before reading the plan's own, so the planner's framing does not set the
   baseline. A task, file, or mechanism beyond that alternative without a
-  grounded reason is an Important finding.
+  grounded reason is an Important finding. A missing size budget, or one larger
+  than that alternative without a reason per excess part, is an Important
+  finding (`sdlc/procedure/lifecycle/prepare/plan-draft`).
 - **Domain ownership** (`ownership`): map every changed rule to its domain spec
   and layer, name each cross-context contract, and reject any task that
   implements another context's rule locally. Pattern consistency in adjacent

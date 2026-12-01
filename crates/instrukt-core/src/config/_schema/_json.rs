@@ -12,18 +12,7 @@ use super::{LayerKind, Node, Rule, SHIPPED_BLUEPRINT_ENGINES, Shape, schema};
 /// project layer with: a key only the global layer may hold is absent, and
 /// every map admits exactly the keys validation admits.
 pub fn editor_schema() -> serde_json::Value {
-    let mut schema = json_node(&schema(), LayerKind::Project).unwrap_or_else(|| json!({}));
-    if let Some(object) = schema.as_object_mut() {
-        object.insert("required".to_owned(), json!(["schema_version"]));
-        let mut head = serde_json::Map::new();
-        head.insert(
-            "$schema".to_owned(),
-            json!("https://json-schema.org/draft/2020-12/schema"),
-        );
-        head.insert("title".to_owned(), json!("instrukt.yaml (project layer)"));
-        head.extend(std::mem::take(object));
-        *object = head;
-    }
+    let mut schema = layer_json_schema(LayerKind::Project);
     schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
     schema
 }
@@ -356,18 +345,22 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Members => super::super::_company::members_schema(),
         Shape::Mcp => super::super::_mcp::mcp_json_schema(layer),
         Shape::McpClients => super::super::_mcp::mcp_clients_json_schema(),
-        Shape::Issuer => super::super::_mcp::issuer_json_schema(),
         Shape::IngressUrl => json!({ "type": "string", "format": "uri" }),
         Shape::Connectors => super::super::_company::connectors_schema(),
         Shape::MachineId => json!({"type": "string", "pattern": "^[0-9a-f]{16,64}$"}),
         Shape::Port => json!({"type": "integer", "minimum": 1, "maximum": 65535}),
-        Shape::Credential | Shape::LocalRedisUrl => json!({ "type": "string" }),
-        Shape::RedisTimeout => json!({ "type": "integer", "minimum": 11 }),
-        Shape::Version => json!({ "type": "integer", "minimum": 1 }),
+        Shape::Credential => json!({ "type": "string" }),
+        Shape::NatsUrl => {
+            json!({ "type": "string", "pattern": "^nats://127\\.0\\.0\\.1:[1-9][0-9]*$" })
+        }
+        Shape::NatsClusterUrl => {
+            json!({ "type": "string", "pattern": "^nats://[^/@:]+:[1-9][0-9]*$" })
+        }
         Shape::SchemaVersion => described(
-            json_shape(Shape::Version, layer),
+            json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
             "The schema version this document is written in; `instrukt config init` writes \
-             the current one, an older document is converted and a newer one refused.",
+             the current one, an older one from the kind's baseline is converted, and one \
+             below that baseline or newer is refused.",
         ),
         Shape::CompanyName => described(
             json_shape(Shape::Slug, layer),
@@ -407,7 +400,6 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             "anyOf": [{ "const": false }, { "type": "string", "pattern": "^[A-Za-z0-9-]+/[0-9]*[1-9][0-9]*$" }],
         }),
         Shape::OnOff => json!({ "enum": ["on", "off"] }),
-        Shape::Approver => json!({ "enum": ["human", "peer"] }),
 
         Shape::Autostart => json!({
             "anyOf": [
