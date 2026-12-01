@@ -73,9 +73,9 @@ A change that needs one of these returns it to its dispatcher as an architecture
   source reads, it may bring that read forward; it never replaces the
   read, and no source is rebuilt onto webhooks.
 - No round checks an outside system for damage to what instrukt set up
-  there when it has nothing to write there. A check for such damage is
-  admitted in a pass that writes there, at the runner service's start,
-  and on a slow schedule in the home for running something at a time.
+  there. Damage is met by the write that runs into it, and a check for
+  it belongs at the runner service's start and on a slow schedule in
+  the home for running something at a time.
 
 ## Primary flows
 
@@ -117,3 +117,4 @@ listed here is reported to the dispatcher.
 | A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
 | A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
 | A computer that holds no review evidence for an eligible head reads the reviewer bot's own publications for that commit from GitHub each round, with unconditional requests. | `project/instrukt/spec/feature/work/github-apps` (Verdict publication) |
+| Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
