@@ -154,6 +154,8 @@ When one of those todos meets an attention condition
 Then that procedure's standing agent receives the condition once, with the todo and the session it concerns
 But while every todo progresses, waits on a person's approval or has released its execution
 Then no attention event is produced
+But while a todo's orchestrator has ended its turn with a role attempt of that todo still live
+Then that orchestrator receives no recovery input and no attention event is produced for it
 ```
 
 ## Known caveats
