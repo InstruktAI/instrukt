@@ -73,7 +73,10 @@ fact, as `project/instrukt/spec/feature/runner/event-consumers` owns.
 ### Local committed facts and publication recovery
 
 A finalize-ready stamp and its local event row commit in one SQLite transaction.
-A subsequent publication is separate. The existing event row retains its stable
+A subsequent publication is separate: the command that recorded the fact
+publishes this computer's unconfirmed facts right after its commit, while the
+admitted configuration enables events anywhere, so a fact reaches its readers
+without waiting for a wake. The existing event row retains its stable
 occurrence ID, target scope, publication state and confirmed coordinate. Each
 publication carries the occurrence ID as the message's identity, so the stream
 drops a repeat of it (Retention contracts) and names the message it already

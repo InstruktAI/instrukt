@@ -64,8 +64,11 @@ observed consumption. A single entry larger than that limit is set aside with a
 visible size failure in `instrukt events status` and the entries after it proceed;
 no event payload is truncated.
 No collection delay is added. In continuous `run`, durable activation acceptance
-signals the existing runner loop immediately; its normal periodic wake still
-observes runtime state when no new fact arrives. Routing performs no runtime
+signals the existing runner loop immediately, and the loop hands the pending
+input over at once with the delivery part of a wake alone (standing
+deliveries, approval attention, the input pump and their settlement), not a
+whole wake; its normal periodic wake still observes runtime state when no new
+fact arrives. Routing performs no runtime
 operation inside acceptance or its write transaction.
 
 Identity deduplication retains occurrence IDs, ingress claims and consumer handled
