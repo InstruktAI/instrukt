@@ -398,10 +398,9 @@ executor acts. Its caller receives completion or failure within its wait, or
 a durable receipt whose outcome can be read afterwards. A command can arrange
 an executor when no long-lived runner exists; it does not become a history
 writer or hold a history lock while waiting. Search, lookup and receipt reads
-are read-only. A store requiring migration or an unfinished legacy move is
-reported with the owner-maintenance door, rather than migrated by its reader.
-This writer separation follows `sdlc/policy/state-storage`; the legacy move's
-work-store steps retain their existing isolated migration contract.
+are read-only. A store requiring migration or an unfinished dialogue-selection
+migration is reported with the owner-maintenance door, rather than migrated by
+its reader. This writer separation follows `sdlc/policy/state-storage`.
 
 ### Capture confirmation
 
@@ -488,13 +487,12 @@ historical membership answer, never disappearance from the source. Unknown
 and imported human history stays. Selection, retained texts, index changes and
 reclamation progress commit together under the existing history migration
 contract; native runtime stores remain read-only. Compaction holds only the
-history unit and runs in maintenance, outside caller waits. The legacy
-state-database transfer remains the only history path using work's writer
-lock, confined to its existing move steps.
+history unit and runs in maintenance, outside caller waits. No history path
+opens the state database or uses work's writer lock.
 
 Host search obtains company-scoped locations through company's host catalog
 and uses the sidecar-free inspection primitive from the state-store
-infrastructure. It checks the stored schema and move/reclamation state before
+infrastructure. It checks the stored schema and selection/reclamation state before
 querying, performs no in-memory migration, and opens no writing history path.
 It processes companies individually under a bounded resource and caller
 budget, reporting unavailable, incompatible or over-budget stores separately.
