@@ -1,5 +1,5 @@
 ---
-description: Connect or manage the MCP services a company works with — usable both by the platform operator during onboarding and by a verified company administrator in a direct message; discover remote endpoints via the Official MCP Registry and vendor docs, probe OAuth/EMA capabilities live, inherit host-level shared OAuth clients or enable zero-click per-company OIDC issuer auth where supported, verify local ingress reachability, prove each declaration, and record the services in company knowledge.
+description: Connect or manage the MCP services a company works with — usable both by the platform operator during onboarding and by a verified company administrator in a direct message; discover remote endpoints via the Official MCP Registry and vendor docs, probe OAuth capabilities live, inherit host-level shared OAuth clients where supported, verify local ingress reachability, prove each declaration, and record the services in company knowledge.
 visibility: public
 ---
 
@@ -21,18 +21,17 @@ This procedure serves two callers without duplicating playbooks:
 
 - **The platform operator's agent** (on the host, outside a company-agent
   session) during initial company onboarding or operator maintenance, with full
-  access to `--company <name>`, global `mcp_clients`, `instrukt secrets`, and
-  `instrukt mcp issuer init`.
+  access to `--company <name>`, global `mcp_clients`, and `instrukt secrets`.
 - **The company's agent answering a verified workspace administrator in a
   direct message** (`admin=true` and `direct=true` in the platform-framed
   member envelope), scoped strictly to that company's `mcp` declarations,
-  `instrukt mcp discover`, `instrukt mcp check-ingress`, `instrukt mcp clients`
-  (read-only names/client IDs), and `instrukt mcp issuer show`. It never reads
+  `instrukt mcp discover`, `instrukt mcp check-ingress`, and
+  `instrukt mcp clients` (read-only names/client IDs). It never reads
   or writes secrets, global configuration, connectors, members, or other
   companies.
 
-Where the service lets a person sign in themselves (interactive OAuth or
-zero-click built-in OIDC issuer `jwt-bearer`), collect no login of theirs.
+Where the service lets a person sign in themselves (interactive OAuth), collect
+no login of theirs.
 
 Which services the company works with, and what for, is company knowledge and
 goes into the company's documents in its home. A server's address, how a login
@@ -75,10 +74,6 @@ repository.
    - Run `instrukt mcp discover <url> --json` against the remote URL to probe
      RFC 9728 / RFC 8414 / OIDC metadata live. Classify the server from the
      probe output:
-     - **Zero-click EMA (`ema_jwt_bearer_supported: true`):** supports
-       `sign_in.mode: issuer` using the company's built-in OIDC issuer so
-       employees need zero interactive sign-in clicks once the admin registers
-       the company's issuer URL at the service.
      - **Bucket A (`registration_supported: true`):** supports Dynamic Client
        Registration — declare `speaker_login: sign-in` with no client entry.
      - **Bucket B (`registration_supported: false`):** requires a
@@ -110,7 +105,7 @@ repository.
        service because it requires an operator-trusted identity endpoint.
 4. **Verify local callback reachability.** For any server using
    `speaker_login: sign-in`, run `instrukt mcp check-ingress --json`. This
-   validates local `ingress.url` and cluster Redis and proves end-to-end
+   validates local `ingress.url` and the cluster NATS endpoint and proves end-to-end
    external callback reachability through the real sign-in return path without
    inspecting any other computer's configuration. If it fails, report the
    local-boundary failure (operator resolves it on the host; in a company-admin
@@ -123,20 +118,15 @@ repository.
    `instrukt config get --company <name> --revision`.
 6. **Declare the server.** Choose how a person's login is obtained, in this
    order:
-   1. `speaker_login: sign-in` with `sign_in.mode: issuer` when the server
-      supports EMA (`jwt-bearer`) and the company's built-in issuer is enabled
-      (platform operator runs `instrukt mcp issuer init --company <name>` once
-      if not yet enabled; `instrukt mcp issuer show` prints the issuer URL for
-      the admin to register at the service).
-   2. `speaker_login: sign-in` (`authorization-code`) — with no client for
+   1. `speaker_login: sign-in` (`authorization-code`) — with no client for
       Bucket A (DCR), `sign_in.client_ref` (preferred, matching pinned
       `issuer`) for Bucket B, or `sign_in.client` **(platform operator only)**
       when a company-specific pre-registered client is needed (the operator
       materializes its return address before first sign-in with
       `instrukt mcp clients --company <name>`).
-   3. `speaker_login: stored` only for a service without OAuth sign-in
+   2. `speaker_login: stored` only for a service without OAuth sign-in
       **(platform operator only)**.
-   4. Open server for a server that needs no login.
+   3. Open server for a server that needs no login.
 
    **Caller patch boundaries:**
    - **Company-admin DM:** patches are allow-listed to plain YAML (no YAML
@@ -168,9 +158,6 @@ repository.
      (`Security > Access and data control > API controls > App access control`)
      so employees do not hit unverified-app or policy blocks on their one-time
      sign-in.
-   - **EMA (`sign_in.mode: issuer`) services:** give the company administrator
-     the issuer URL from `instrukt mcp issuer show` to register once as a
-     trusted issuer in the service's admin console.
 8. **Validate the home.** Run `instrukt config validate --company <name>`.
    Validation checks only this computer's own configuration and secrets; it
    never inspects another computer.
@@ -184,16 +171,14 @@ repository.
    - **Company-admin DM:** run `instrukt mcp list`. Running
      `instrukt mcp list-tools <server>` inside a DM carries the admin's own
      speaker login (starting a one-time sign-in for the admin on a
-     `speaker_login: sign-in` server, or running an automatic `issuer`
-     exchange) and proves the address and the admin's own access — never a
+     `speaker_login: sign-in` server) and proves the address and the admin's own access — never a
      company login.
 
    Call a declaration connected only on a returned catalog or proven tool call
    (`general/policy/grounding`).
 10. **Report.** Give each service with its outcome: connected, with the
     server's name and the number of tools listed; declared and awaiting a
-    person's first request (or awaiting one-time vendor admin trust/issuer
-    registration), with how that person's login is obtained; declared and
+    person's first request (or awaiting one-time vendor admin trust), with how that person's login is obtained; declared and
     unproven, with the failure as given; or not connectable, with why. In a
     company-admin DM, keep the reply in the company's words and never disclose
     host internals or secrets.

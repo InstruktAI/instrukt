@@ -291,8 +291,10 @@ work and do not bound it: they are the plan's hypotheses about how to deliver it
 Everything else the prepared artifacts settle binds the builder as they state
 it: the intent's outcomes and success criteria, scope, bounded-context
 ownership, published contracts, invariants, the risk the artifacts accepted,
-applicable quality gates, every decision the reviewed architecture makes, and
-the reviewed plan's tasks. A placement, name, or decomposition that one of these
+applicable quality gates, every decision the reviewed architecture makes, the
+reviewed plan's tasks, and the plan's size budget. A build that exceeds the
+budget records in `log` the criterion each excess part serves; an excess no
+criterion requires is removed before review. A placement, name, or decomposition that one of these
 itself decides — an ownership boundary, a layering rule, an invariant — binds as
 that decision, not as a plan detail.
 

@@ -57,9 +57,9 @@ connector checks its provider permissions before taking member questions.
 
 
 **Parts that depend on a service outside instrukt.** The conversation relay (on
-T3's conversation source), the connectors (on the provider), the event readers (on
-Redis) and history's extraction (on T3's database) and query responder (on cluster
-Redis) each retry inside themselves until their service returns, and report their
+the selected runtime adapter), the connectors (on the provider), the event readers (on
+the messaging endpoints) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on the cluster
+NATS endpoint) each retry inside themselves until their service returns, and report their
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
 is skipped and the next wake tries again; `instrukt events status` shows the last
@@ -118,7 +118,7 @@ reflection → writer. Local readers take neither lock.
 
 What each enabled module, declared source and declared connector installs is
 owned by `project/instrukt/spec/feature/runner/module-installation`. Core
-installs none, and local finalize-ready recording needs no Redis.
+installs none, and local finalize-ready recording needs no messaging endpoint.
 
 The configuration agent changes desired settings through revision-checked config
 commands, invokes `instrukt install`, and verifies `instrukt install --check`
@@ -152,7 +152,7 @@ starts the procedure that declares the flavor's `orchestrator` role (`todo-orche
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
 In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
-on configured human approval or a standing `--finalize-ready` handoff are
+on human approval or a standing `--finalize-ready` handoff are
 suppressed from re-dispatch until approval arrives or a kickback/new build resets
 the handoff. The workflow supplies eligibility and assignment facts; the runner
 does not replace workflow facts with a second state machine. A project executes
@@ -168,16 +168,18 @@ Dispatch resolves the procedure's role through `agents.yaml`, with per-task
 overrides first, under `project/instrukt/spec/feature/configuration/agent-selection`.
 Walk each ready profile's tier chain before moving to the next profile. Report
 skipped profiles/models and reasons; skip unavailable/degraded marks until
-expiry. instrukt's own starts use the last known local T3 provider snapshot, kept
-current in the background (`project/instrukt/spec/feature/runner/session-continuity`),
+expiry. instrukt's own starts use the selected runtime's local readiness snapshot, kept
+current in the background (`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`),
 to check installation, enablement, login, reported models and quota windows; a
 failed or slow refresh never refuses a start, and the runtime's own refusal at
 the start is the signal. Runner
 starts and native assignment facts carry the resolved profile, kind, provider instance, model, effort and options.
-A runner start hands them to T3's native launch with its effort translated to
+A runner start hands them to the selected runtime's native launch with its effort translated to
 the provider's native option, exactly as native delegation does; a start whose
 options the selected model does not accept is refused before creation with the
-reason (`project/instrukt/spec/feature/runner/session-continuity`). An
+reason (`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`). An
 agent-driven `t3 thread start` passes `--provider` and `--model`; effort/options
 have no flag there and remain explicit start evidence.
 A rejection proven before creation permits the next chain entry; ambiguous
@@ -193,8 +195,7 @@ instrukt event/approval delivery use that same selection.
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
 worktree. A repository todo starts with `t3 thread start <project> - --worktree
 origin/main --branch <slug>/work --title <key>` (continuing from
-`origin/<slug>/work` on another computer, or from a legacy `<slug>/prepare`
-branch during upgrade). Creation refuses an existing local `<slug>/work` branch.
+`origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
 Recorded native placement is verified before binding. `kind: task` creates no
 git worktree.
 
@@ -301,6 +302,8 @@ And the developer inspecting runner status sees the updated admission outcome, t
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runtime/t3](../runtime/t3.md)
 - [project/instrukt/spec/feature/runner/session-continuity](session-continuity.md)
 - [project/instrukt/spec/feature/runner/task-timing](task-timing.md)
 - [project/instrukt/spec/feature/workflow/delivery-cycle](../workflow/delivery-cycle.md)

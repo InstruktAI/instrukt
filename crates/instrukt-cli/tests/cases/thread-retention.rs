@@ -3,13 +3,13 @@
 //! pinned, standing and open-work threads.
 #![allow(clippy::unwrap_used, reason = "isolated CLI setup")]
 
-use crate::common::redis::RedisServer;
+use crate::common::nats::NatsServer;
 use crate::common::t3_readiness;
 use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::workflow::Crew;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 
 /// When the runner next runs its maintenance.
 const NOW: &str = "2026-12-01T00:00:00Z";
@@ -21,15 +21,15 @@ const RECENTLY: &str = "2026-11-28T00:00:00Z";
 /// The crew's project with event responses on and a published procedure
 /// that a fact starts a standing responsibility for, on a computer with a
 /// retention window set; and the event transport it uses.
-fn retaining() -> (Crew, RedisServer) {
+fn retaining() -> (Crew, NatsServer) {
     let crew = Crew::new();
-    let redis = RedisServer::new(&crew.project.env);
+    let nats = NatsServer::new();
     std::fs::write(
         crew.project.env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', archive_finished_after: 7d}}\nmodules: {{events: true}}\nredis:\n  cluster:\n    url: '{}'\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', archive_finished_after: 7d}}\nmodules: {{events: true}}\n{}",
             crew.project.github.url(),
-            redis.url
+            nats.declaration(&crew.project.env, None)
         ),
     )
     .unwrap();
@@ -47,21 +47,19 @@ fn retaining() -> (Crew, RedisServer) {
     crew.project.repo.commit("docs: publish a reaction");
     crew.project.repo.git(["push", "--quiet", "origin", "main"]);
     documented::sync(&crew.project.env, &crew.project.repo);
-    (crew, redis)
+    (crew, nats)
 }
 
 /// A fact about the project, which starts its standing responsibility.
-fn fact(crew: &Crew, redis: &RedisServer) {
+fn fact(crew: &Crew, nats: &NatsServer) {
     let computer =
         std::fs::read_to_string(crew.project.env.instrukt_home().join("state/machine-id")).unwrap();
     let event = serde_json::json!({"id":"changed","type":"example.changed","source":computer.trim(),"subject":"todo:demo","home":"project:demo","home_owner":"unresolved","time":"2026-11-05T00:00:00Z","data":{}});
-    redis::cmd("XADD")
-        .arg(EVENT_STREAM)
-        .arg("*")
-        .arg("event")
-        .arg(event.to_string())
-        .query::<String>(&mut redis.connection())
-        .unwrap();
+    nats.publish(
+        EventScope::Local.subject(),
+        "changed",
+        event.to_string().as_bytes(),
+    );
 }
 
 /// A todo `slug` the session of thread `thread` claimed to work on.
@@ -77,12 +75,12 @@ fn claimed(crew: &mut Crew, slug: &str, thread: &str) {
 // spec: project/instrukt/spec/feature/runner/thread-retention UC-TR1
 #[test]
 fn long_quiet_finished_threads_leave_the_thread_list_on_their_own() {
-    let (mut crew, redis) = retaining();
+    let (mut crew, nats) = retaining();
     let t3 = FakeT3::create(&crew.project.env);
     t3.migrate_projection();
     let root = crew.root().to_path_buf();
     crew.project.env.run(&root, ["tick"]).success();
-    fact(&crew, &redis);
+    fact(&crew, &nats);
     crew.project.env.run(&root, ["tick"]).success();
     let standing = t3.native_id("s1");
 

@@ -3,11 +3,10 @@
 //! computer's missing answer is worded.
 use super::{Failure, HistoryError, Operation, SearchResult, local_search};
 use crate::computer_fleet::{
-    self, Answering, FailureFile, Outcome, Responder, ResponderSpec, StartError, Unopened,
+    self, Answering, FailureFile, Fleet, Outcome, Responder, ResponderSpec, StartError, Unopened,
 };
-use crate::transport::{ScopedTransport, TransportError};
 use instrukt_core::{
-    config::{ConfigError, Configuration, Current, Env},
+    config::{ConfigError, Configuration, Current, Env, NATS_KEY},
     home::Home,
     machine::{self, MachineId},
 };
@@ -28,20 +27,14 @@ pub(super) fn merge(
     search: &super::Search<'_>,
 ) -> Result<SearchResult, HistoryError> {
     let config = Configuration::load_global(home)?;
-    let fleet = match computer_fleet::open(&config, home, computer_fleet::Reachability::Unrecorded)
-    {
+    let fleet = match computer_fleet::open(&config) {
         Ok(fleet) => fleet,
-        Err(Unopened::Unusable(cause)) => return Err(HistoryError::Transport(cause)),
+        Err(Unopened::Unusable(cause)) => return Err(HistoryError::Config(cause)),
         Err(Unopened::NotConfigured) => {
-            return Err(HistoryError::Transport(TransportError::Config(
-                config
-                    .cluster_redis()
-                    .err()
-                    .unwrap_or_else(|| ConfigError::InvalidValue {
-                        key: "redis.cluster.url".into(),
-                        message: "required for enabled Redis transport".into(),
-                    }),
-            )));
+            return Err(HistoryError::Config(ConfigError::InvalidValue {
+                key: NATS_KEY.into(),
+                message: "required for merged history search".into(),
+            }));
         }
     };
     let own = machine::machine_id(home)?.to_string();
@@ -118,21 +111,22 @@ pub(crate) fn search_worker(
     home: &Home,
     env: &Env,
     current: Current,
-    transport: &ScopedTransport,
+    runtimes: crate::runtime::RuntimeRegistry,
+    fleet: &Fleet,
 ) -> Result<Responder, StartError> {
     Responder::start(
         home,
         ResponderSpec {
             kind: computer_fleet::HISTORY,
             worker: SEARCH,
-            ready: true,
         },
-        transport,
+        fleet,
         Searching {
             computer: machine::machine_id(home)?.to_string(),
             home: home.clone(),
             env: env.clone(),
             current,
+            runtimes,
         },
         FailureFile::worker(home, SEARCH, std::sync::Arc::new(jiff::Timestamp::now)),
     )
@@ -144,6 +138,7 @@ struct Searching {
     home: Home,
     env: Env,
     current: Current,
+    runtimes: crate::runtime::RuntimeRegistry,
 }
 
 impl Answering for Searching {
@@ -161,7 +156,13 @@ impl Answering for Searching {
 
     fn answer(&self, payload: Map<String, Value>) -> Result<String, serde_json::Error> {
         let request: Query = serde_json::from_value(Value::Object(payload))?;
-        let answer = match local_search(&self.home, &self.env, &request.query, request.limit) {
+        let answer = match local_search(
+            &self.home,
+            &self.env,
+            &self.runtimes,
+            &request.query,
+            request.limit,
+        ) {
             Ok(answer) => answer,
             Err(error) => SearchResult {
                 matches: Vec::new(),

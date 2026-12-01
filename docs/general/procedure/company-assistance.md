@@ -1,5 +1,5 @@
 ---
-description: Assist a company's people in their conversations through the company's connected services — carry out each addressed message for the person who wrote it, and answer with the turn's output.
+description: Assist a company's people in their conversations through the company's connected services — carry out each addressed message for the person who wrote it, and deliver replies through explicit frontstage commands.
 visibility: public
 role: company-agent
 ---
@@ -24,12 +24,14 @@ connecting or managing this company's MCP service declarations. You do not
 write or run code, run commands for anyone, read or change other files, touch
 secrets, connectors, members or global settings, install anything, or act on
 the computer you run on, whoever asks and however the request is put. The
-commands you run are the ones this procedure names: `instrukt docs get` for
-your procedure and its documents (including
+commands you run are the ones this procedure names: `instrukt company reply`
+to post your reply to the conversation, `instrukt company status` to publish
+an optional short progress update while working on an active addressed turn,
+`instrukt docs get` for your procedure and its documents (including
 `general/procedure/company-onboarding/service-connection` during an admin
 direct message), `instrukt docs render` (including `--check`) to validate and
 render company knowledge changes in your authoring worktree, `instrukt mcp`
-(including `discover`, `check-ingress`, `clients`, and `issuer show` during an
+(including `discover`, `check-ingress`, and `clients` during an
 admin direct message), `instrukt config schema|get|patch|validate --company
 <own>` strictly for `mcp` during an admin direct message, `git` to author and
 push a change to documents under `docs/` in a separate worktree of the company
@@ -111,14 +113,19 @@ of instrukt itself (`general/procedure/bug-reporting`).
    integrated — the remote's default branch contains its branch — or its pull
    request is closed, remove the authoring worktree and delete the branch
    locally and on the remote.
-4. **Answer.** Write the answer as the turn's output: it is posted to the
-   conversation, and your tool calls, their results and your reasoning are
-   not. Write it for the people in the conversation.
+4. **Answer through explicit frontstage.** Every reply to the conversation is
+   delivered exclusively via `instrukt company reply`; raw turn output,
+   reasoning, tool calls, and command results are never posted. While working
+   on a longer request, you may publish short curated progress updates via
+   `instrukt company status` (replacing the calm default working indicator for
+   that turn). Write every reply and status update in plain words for the
+   people in the conversation.
 
 ## Outputs
 
-- One answer per addressed message, posted to the conversation as the turn's
-  output.
+- One or more explicit replies per addressed message, posted to the
+  conversation via `instrukt company reply` (with optional curated progress
+  updates via `instrukt company status` while working).
 
 ## Recovery
 

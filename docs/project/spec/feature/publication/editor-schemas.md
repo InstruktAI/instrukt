@@ -21,7 +21,7 @@ names a home path.
 | File | Schema in `.instrukt/schemas/` | Generated from |
 | --- | --- | --- |
 | `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
-| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the domain position's index type: `description`, which the schema requires and admits only as a text, `expanded`, `listed` |
+| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the docs-owned domain-index model, including the domain-only `skill` field of `project/instrukt/spec/feature/docs/position-index` |
 | `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
 | `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
@@ -51,7 +51,7 @@ of the home changes no committed file.
 - The configuration type includes direct project `webhooks.<domain>`
   declarations with required current and optional previous secret references,
   native/GitHub/generic HMAC verification and exclusive event-name sources.
-  Project editor schemas reject global-only Redis and ingress keys; source
+  Project editor schemas reject global-only NATS and ingress keys; source
   domains, verification/name-source constraints and reference shapes match configuration validation. Runtime ingress
   secret resolution remains a validation operation, not secret data in a schema.
 - The schemas are a pure function of the installed binary: the same instrukt

@@ -143,11 +143,7 @@ pub struct PickupCandidate {
 }
 
 /// The profile a task prefers, set with `--agent <name> [--tier …]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentPreference {
-    pub agent: instrukt_core::ids::ProfileName,
-    pub tier: Option<Tier>,
-}
+pub use instrukt_core::config::AgentPreference;
 
 pub use instrukt_core::config::Tier;
 
@@ -800,6 +796,10 @@ pub struct Assignment {
     /// Whether the todo waits on a person (a hold, or an approval gate
     /// that waits for a human), as work decides it.
     pub waits_on_person: bool,
+    /// Whether a role attempt of the todo is live: a workspace or child
+    /// attempt neither released nor declared not started. The claim
+    /// holder's own driver or task binding is not one.
+    pub role_attempt_live: bool,
 }
 
 /// Reading workflow's derived state for dispatch.
@@ -919,6 +919,8 @@ pub trait EvaluationAnswers: Send + Sync {
 /// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
+    /// Compiled runtime adapters registered at the CLI composition root.
+    pub runtimes: crate::runtime::RuntimeRegistry,
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,
     /// Work's answers for automatic review, wired whether or not a
     /// project's todos module is on.
@@ -969,15 +971,14 @@ pub trait CompanyPorts: Send + Sync {
     /// the runner at its start. `wake` tells the relay a message arrived;
     /// `supervise` tells the run loop a connection thread ended.
     fn start(&self, start: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError>;
-    /// One pass of conversation work beside links: finished turns read into
-    /// answers and posted, the next message delivered. Before
-    /// [`CompanyPorts::start`] it does nothing.
+    /// One pass of conversation work beside links: explicit replies ingested
+    /// and posted, active turns reconciled, and the next message delivered.
+    /// Before [`CompanyPorts::start`] it does nothing.
     fn relay(
         &self,
         home: &instrukt_core::home::Home,
         admitted: &instrukt_core::config::Admitted,
-        source: &dyn crate::runtime::conversations::ConversationSource,
-        adapter: &dyn crate::runtime::RuntimeAdapter,
+        adapter: Arc<dyn crate::runtime::RuntimeAdapter>,
         pass: CompanyRelayPass,
     ) -> Result<(), CompanyError>;
     /// Whether conversation work is outstanding.

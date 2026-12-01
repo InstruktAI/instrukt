@@ -316,7 +316,7 @@ fn publisher(env: &TestEnv, name: &str, domain: &str, files: &[(&str, &str)]) ->
     let repo = env.git_repo(name);
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 1\nproject: {name}\n"),
+        &format!("schema_version: 6\nproject: {name}\n"),
     );
     repo.write(
         &format!("{}/policy/rules.md", common::position_dir(domain)),
@@ -370,6 +370,10 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     repo.write("docs/general/policy/always.md", &policy("Always"));
     repo.write("docs/domain/free/policy/free.md", &policy("Free"));
     repo.write("docs/domain/ops/policy/ops.md", &policy("Ops"));
+    repo.write(
+        "docs/domain/company-base/policy/rules.md",
+        &policy("Company rules"),
+    );
     repo.write(
         "docs/domain/project/policy/reserved.md",
         &policy("Reserved"),

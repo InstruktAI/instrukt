@@ -30,7 +30,13 @@ branch prefixed with the change's Commitizen type and never a todo's branch.
    documentation you write ahead for a todo. Work ad hoc in a one-off worktree
    from the freshly fetched canonical branch, on a branch prefixed with the
    change's Commitizen type and never a todo's branch
-   (`general/policy/commits`).
+   (`general/policy/commits`). Prepare or reuse that isolated checkout through
+   the configured operation below, supplying the project, branch, fetched base
+   and continuing task. Confirm its repository, branch and head in the runtime's
+   returned working context before authoring.
+
+   <!-- @config: runtime.prepare_workspace -->
+
 2. **Author and verify.** Make the change there and run the checks the
    repository's own instructions name, `instrukt docs validate` for snippets
    included.

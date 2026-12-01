@@ -271,15 +271,6 @@ pub struct OAuthMcpOptions {
     pub expected_client: Option<(String, String)>,
 }
 
-/// One verified EMA `jwt-bearer` assertion observed by [`FakeOAuthMcp`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObservedJwtBearer {
-    pub iss: String,
-    pub email: String,
-    pub jti: String,
-    pub resource: String,
-}
-
 #[derive(Debug, Clone)]
 struct IssuedCode {
     email: String,
@@ -296,7 +287,6 @@ struct OAuthState {
     revoked_tokens: std::collections::BTreeSet<String>,
     revoked_refresh_tokens: Vec<String>,
     revocations: Vec<(String, String)>,
-    jwt_bearers: Vec<ObservedJwtBearer>,
     auth_code_exchanges: usize,
     refresh_exchanges: usize,
     userinfo_calls: usize,
@@ -311,8 +301,7 @@ struct OAuthState {
 }
 
 /// Real loopback HTTP server implementing RFC 9728 PRM, RFC 8414 / OIDC
-/// metadata, JWKS, authorization-code + PKCE S256 + OIDC `id_token`,
-/// EMA `jwt-bearer` verification against the real ingress JWKS, and
+/// metadata, JWKS, authorization-code + PKCE S256 + OIDC `id_token`, and
 /// Bearer-protected Streamable HTTP MCP.
 pub struct FakeOAuthMcp {
     pub base_url: String,
@@ -364,7 +353,6 @@ impl FakeOAuthMcp {
             revoked_tokens: std::collections::BTreeSet::new(),
             revoked_refresh_tokens: Vec::new(),
             revocations: Vec::new(),
-            jwt_bearers: Vec::new(),
             auth_code_exchanges: 0,
             refresh_exchanges: 0,
             userinfo_calls: 0,
@@ -724,53 +712,6 @@ impl FakeOAuthMcp {
                             continue;
                         }
 
-                        if grant == "urn:ietf:params:oauth:grant-type:jwt-bearer" {
-                            let assertion = params.get("assertion").cloned().unwrap_or_default();
-                            let resource = params.get("resource").cloned().unwrap_or_default();
-                            match verify_ema_assertion(&assertion, &base, &mcp) {
-                                Ok(obs) => {
-                                    let access_token = {
-                                        let mut s = state.lock().unwrap();
-                                        s.next_token_id += 1;
-                                        let tok =
-                                            format!("ema-token-{}-{}", s.next_token_id, obs.email);
-                                        s.tokens.insert(tok.clone(), obs.email.clone());
-                                        s.jwt_bearers.push(ObservedJwtBearer { resource, ..obs });
-                                        tok
-                                    };
-                                    let resp = json!({
-                                        "token_type": "Bearer",
-                                        "access_token": access_token,
-                                        "expires_in": 3600,
-                                        "scope": params.get("scope").cloned().unwrap_or_default(),
-                                    })
-                                    .to_string();
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(resp).with_header(
-                                                hdr("Content-Type", "application/json"),
-                                            ),
-                                        )
-                                        .unwrap();
-                                }
-                                Err(err) => {
-                                    let resp = json!({"error": format!("invalid_grant: {err}")})
-                                        .to_string();
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(resp)
-                                                .with_status_code(400)
-                                                .with_header(hdr(
-                                                    "Content-Type",
-                                                    "application/json",
-                                                )),
-                                        )
-                                        .unwrap();
-                                }
-                            }
-                            continue;
-                        }
-
                         request
                             .respond(
                                 tiny_http::Response::from_string(
@@ -924,10 +865,6 @@ impl FakeOAuthMcp {
         }
     }
 
-    pub fn observed_jwt_bearers(&self) -> Vec<ObservedJwtBearer> {
-        self.state.lock().unwrap().jwt_bearers.clone()
-    }
-
     pub fn auth_code_exchanges(&self) -> usize {
         self.state.lock().unwrap().auth_code_exchanges
     }
@@ -975,117 +912,6 @@ impl FakeOAuthMcp {
     pub fn revoked_refresh_tokens(&self) -> Vec<String> {
         self.state.lock().unwrap().revoked_refresh_tokens.clone()
     }
-}
-
-fn verify_ema_assertion(
-    assertion: &str,
-    expected_aud: &str,
-    expected_resource: &str,
-) -> Result<ObservedJwtBearer, String> {
-    use base64::Engine as _;
-
-    let header = jsonwebtoken::decode_header(assertion).map_err(|e| e.to_string())?;
-    let parts: Vec<&str> = assertion.split('.').collect();
-    if parts.len() != 3 {
-        return Err("assertion is not a JWT".into());
-    }
-    let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .map_err(|e| e.to_string())?;
-    let unverified: Value = serde_json::from_slice(&payload_bytes).map_err(|e| e.to_string())?;
-    let iss = unverified["iss"]
-        .as_str()
-        .ok_or_else(|| "missing iss".to_owned())?
-        .to_owned();
-
-    // Fetch real discovery + JWKS from the company's ingress endpoint!
-    let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
-        connect_timeout: Duration::from_secs(5),
-        request_timeout: Duration::from_secs(5),
-        follow_redirects: false,
-        ..Default::default()
-    })
-    .map_err(|e| format!("http client: {e}"))?;
-    let disc_url = format!(
-        "{}/.well-known/openid-configuration",
-        iss.trim_end_matches('/')
-    );
-    let expected_iss = iss.clone();
-    let (disc_text, jwks_text) = instrukt_outside::runtime::block_on(async move {
-        let disc_resp = client
-            .get(&disc_url)
-            .send()
-            .await
-            .map_err(|e| format!("disc GET {disc_url}: {e}"))?;
-        if disc_resp.status().as_u16() != 200 {
-            return Err(format!(
-                "discovery returned {}",
-                disc_resp.status().as_u16()
-            ));
-        }
-        let disc_text = disc_resp
-            .text()
-            .await
-            .map_err(|e| format!("disc body: {e}"))?;
-        let disc: Value =
-            serde_json::from_str(&disc_text).map_err(|e| format!("disc json: {e}"))?;
-        if disc["issuer"].as_str() != Some(expected_iss.as_str()) {
-            return Err("discovery issuer mismatch".into());
-        }
-        let jwks_uri = disc["jwks_uri"].as_str().ok_or("missing jwks_uri")?;
-        let jwks_resp = client
-            .get(jwks_uri)
-            .send()
-            .await
-            .map_err(|e| format!("jwks GET {jwks_uri}: {e}"))?;
-        if jwks_resp.status().as_u16() != 200 {
-            return Err(format!("jwks returned {}", jwks_resp.status().as_u16()));
-        }
-        let jwks_text = jwks_resp
-            .text()
-            .await
-            .map_err(|e| format!("jwks body: {e}"))?;
-        Ok::<_, String>((disc_text, jwks_text))
-    })
-    .map_err(|e| format!("runtime: {e}"))??;
-    let _ = disc_text;
-    let jwks: jsonwebtoken::jwk::JwkSet =
-        serde_json::from_str(&jwks_text).map_err(|e| format!("jwks json: {e}"))?;
-    let jwk = header
-        .kid
-        .as_deref()
-        .and_then(|kid| jwks.find(kid))
-        .or_else(|| jwks.keys.first())
-        .ok_or("no matching JWK")?;
-    let key = jsonwebtoken::DecodingKey::from_jwk(jwk).map_err(|e| e.to_string())?;
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256);
-    validation.set_issuer(&[iss.as_str()]);
-    validation.set_audience(&[expected_aud]);
-    let verified = jsonwebtoken::decode::<Value>(assertion, &key, &validation)
-        .map_err(|e| format!("JWT signature/claims failed: {e}"))?
-        .claims;
-    let iat = verified["iat"].as_i64().ok_or("missing iat")?;
-    let exp = verified["exp"].as_i64().ok_or("missing exp")?;
-    if exp - iat > 300 || exp <= iat {
-        return Err("ID-JAG lifetime exceeds 5 minutes".into());
-    }
-    if verified["resource"].as_str() != Some(expected_resource) {
-        return Err("resource mismatch".into());
-    }
-    let email = verified["email"]
-        .as_str()
-        .ok_or("missing email")?
-        .to_owned();
-    if verified["sub"].as_str() != Some(email.as_str()) {
-        return Err("sub/email mismatch".into());
-    }
-    let jti = verified["jti"].as_str().ok_or("missing jti")?.to_owned();
-    Ok(ObservedJwtBearer {
-        iss,
-        email,
-        jti,
-        resource: expected_resource.to_owned(),
-    })
 }
 
 impl Drop for FakeOAuthMcp {

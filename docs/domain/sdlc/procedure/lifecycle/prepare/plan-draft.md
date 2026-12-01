@@ -47,8 +47,8 @@ one todo is the scope-and-size gate's decision
    `change` has no PRD by design; `input` is its intent. Every kind retains
    `input`, including a change with a seeded `implementation-plan`; the seed
    is a technical hypothesis rather than an alternate intent authority.
-   A feature PRD has current independent review and the configured human or
-   peer approval before this phase. Preparation-entry comparison against a
+   A feature PRD has current independent review and the human's approval
+   before this phase. Preparation-entry comparison against a
    human originating conversation applies to `input`, not to a derived
    requirements or plan artifact (`sdlc/policy/todo-creation-discipline`).
 
@@ -65,7 +65,7 @@ Apply these configured action values to the identified assignment and session.
 
 Use `instrukt <command> -h` for individual commands.
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 ### 1. Read and ground
 
@@ -288,8 +288,8 @@ Before drafting the tasks in a project that opts into tests, reserve every
 feature-spec scenario the plan will bind so concurrent work does not bind
 the same scenario. Read the
 current scenario inventory on main and in `<slug>/work` for each feature spec the plan touches — the
-live scenarios via `instrukt docs get <id>`, and any pending claims via
-`instrukt docs index --target <slug>` and `instrukt docs get <id> --target <slug>`.
+live scenarios by reading each spec, and any pending claims via
+`instrukt docs index --target <slug>` and each spec's `--target <slug>` view.
 
 Run `instrukt specs coverage` to inspect the inventory and existing bindings.
 For every proposed binding, run
@@ -343,8 +343,8 @@ worktree predating a recently landed bootstrap or substrate extension:
   (`docs/project/spec/verification-substrate.md` and
   `docs/project/spec/verification-substrate.*.md`, including working-tree edits
   or companions in `<slug>/work`, per `general/procedure/doc-snippet-authoring`).
-  When matched, read `{slug}`'s candidate view via
-  `instrukt docs get project/<project>/spec/verification-substrate --target {slug}`;
+  When matched, read `{slug}`'s candidate view of
+  `project/<project>/spec/verification-substrate` (with `--target {slug}`);
   when `{slug}` retires Layer 1 via an empty sibling companion (rendered with an
   empty body) or removes it, treat Layer 1 as absent for `{slug}`, report that
   absence explicitly in the plan, and assess surfaces against the generic
@@ -368,8 +368,8 @@ worktree predating a recently landed bootstrap or substrate extension:
   commit in `log`, and release the attempt with `--role-complete` before
   returning without a plan. The orchestrator retries once publication catches
   up. Once publication is
-  current for that path, read the delivered fill via
-  `instrukt docs get project/<project>/spec/verification-substrate` (without
+  current for that path, read the delivered fill
+  `project/<project>/spec/verification-substrate` (without
   `--target`); only when unlisted on current published canonical docs and absent
   from `{slug}`, report the missing fill in the plan and assess surfaces against
   the generic archetype matrix:
@@ -599,6 +599,12 @@ omitted — silence is not coverage.
   reaches the same outcome through the system's existing paths
   (`sdlc/policy/substrate-anchoring`): name that alternative, and give a reason
   for every task, file, or mechanism the plan carries beyond it.
+- The plan states its **size budget**, derived from that smallest alternative:
+  the net production lines it expects, and every new durable state, storage
+  file and dependency, each tied to the criterion it serves; how the builder
+  decomposes those lines stays the builder's. Test lines are budgeted separately, against the use cases the plan
+  binds. The budget binds the build
+  (`sdlc/policy/preparation-artifact-quality`).
 
 A plan that does not tick every lane will produce review findings that cost more
 to fix than they cost to prevent. Ticking a lane never means adding work: for a

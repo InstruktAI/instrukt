@@ -33,11 +33,11 @@ pub fn caller_lookup(
     ctx: &Ctx,
 ) -> anyhow::Result<Option<Arc<dyn instrukt_core::interfaces::CallerIdentityLookup>>> {
     let inspection = ctx.home.for_inspection();
+    let process_env = instrukt_core::config::Env::from_process();
     let config = instrukt_core::config::Configuration::load_global(&inspection)?;
     match config.runner_runtime() {
         Ok(runtime) => {
-            let adapter: Arc<dyn instrukt_runner::runtime::RuntimeAdapter> =
-                Arc::from(instrukt_runner::runtime::adapter(runtime));
+            let adapter = crate::runtimes::adapter(runtime.name(), &process_env)?;
             let caller: Arc<dyn instrukt_core::interfaces::CallerIdentityLookup> = adapter;
             Ok(Some(caller))
         }
@@ -56,9 +56,9 @@ pub fn configured_runtimes(
 ) -> anyhow::Result<Option<Arc<dyn instrukt_core::interfaces::ConfiguredAgentRuntimes>>> {
     let config = instrukt_core::config::Configuration::load_global(&ctx.home)?;
     match config.runner_runtime() {
-        Ok(runtime) => Ok(Some(Arc::new(ConfiguredRuntimes(Arc::from(
-            instrukt_runner::runtime::adapter(runtime),
-        ))))),
+        Ok(runtime) => Ok(Some(Arc::new(ConfiguredRuntimes(
+            crate::runtimes::adapter(runtime.name(), &instrukt_core::config::Env::from_process())?,
+        )))),
         Err(error) => {
             tracing::debug!(event = "configured_runtimes_unavailable", error = %error);
             Ok(None)
@@ -78,7 +78,7 @@ impl instrukt_core::interfaces::ConfiguredAgentRuntimes for ConfiguredRuntimes {
         match self.0.configured_agent_runtimes(home, env) {
             Ok(instances) => instrukt_core::interfaces::Answer::Reported(instances),
             Err(error) => instrukt_core::interfaces::Answer::Unreachable {
-                runtime: self.0.runtime().name().to_owned(),
+                runtime: self.0.runtime_name().to_owned(),
                 cause: error.to_string(),
             },
         }
@@ -110,7 +110,7 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         configured_runtimes: None,
         proposal_recording: Some(Arc::new(instrukt_company::proposals::Recording::new(
             ctx.clock.shared(),
-            Arc::new(instrukt_runner::runtime::adapter),
+            crate::runtimes::registry(),
         ))),
     })
 }
@@ -136,10 +136,10 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// The work and workflow implementations the runner dispatches todos
 /// through. The runner decides per project whether `modules.todos` is on;
 /// an empty slot means the implementation is not available in this build.
-#[allow(dead_code, reason = "consumed by the runner commands in wave 3")]
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
     Ok(RunnerWiring {
+        runtimes: crate::runtimes::registry(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
         work: _work::ports(ctx)?,
@@ -160,7 +160,6 @@ pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts
 
 /// Work's command contract, for `instrukt todo work`'s deliberate
 /// pickup claim (workflow) and for work's own commands.
-#[allow(dead_code, reason = "consumed by the todo commands in wave 3")]
 pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
     _work::ports(ctx)
 }
@@ -180,16 +179,11 @@ pub fn head_verdicts(ctx: &Ctx) -> Arc<dyn instrukt_runner::interfaces::HeadVerd
 }
 
 /// Work's evidence read contract, for workflow's fact provider.
-#[allow(dead_code, reason = "consumed by the todo commands in wave 3")]
 pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
     _work::evidence(ctx)
 }
 
 /// The runner's event log, for work's finalize-ready stamp.
-#[allow(
-    dead_code,
-    reason = "consumed by `todo stamp --finalize-ready` in wave 3"
-)]
 pub fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
     _runner::event_log(ctx)
 }

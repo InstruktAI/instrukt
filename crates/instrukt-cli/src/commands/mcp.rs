@@ -1,4 +1,4 @@
-//! `instrukt mcp list|list-tools|call|clients|discover|check-ingress|issuer|sign-out`:
+//! `instrukt mcp list|list-tools|call|clients|discover|check-ingress|sign-out`:
 //! an agent reaches the MCP servers its scope declares, each call carrying the
 //! login the rules select.
 use std::process::ExitCode;
@@ -54,16 +54,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Verify local `ingress.url` and cluster Redis reachability through the real
+    /// Verify local `ingress.url` and cluster NATS endpoint reachability through the real
     /// sign-in return path without inspecting any other computer's configuration.
     CheckIngress {
         #[arg(long)]
         json: bool,
-    },
-    /// Manage a company's built-in lightweight OIDC issuer (`sign_in.mode: issuer`).
-    Issuer {
-        #[command(subcommand)]
-        command: IssuerCommand,
     },
     /// Remove a speaker's signed-in login(s) and cancel open sign-ins.
     SignOut {
@@ -72,27 +67,6 @@ enum Command {
         /// Local operator only (outside any session): email address to sign out.
         #[arg(long)]
         email: Option<String>,
-    },
-}
-
-#[derive(Debug, clap::Subcommand)]
-enum IssuerCommand {
-    /// Local operator only: initialize or rotate a company's ES256 OIDC issuer key
-    /// and publish its public discovery/JWKS metadata to cluster Redis.
-    Init {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Local operator only: idempotently republish derived public discovery/JWKS
-    /// metadata from `company_issuers` to cluster Redis without rotating keys.
-    Publish {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Show a company's built-in OIDC issuer URL and JWKS URL.
-    Show {
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -216,76 +190,12 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out.json(&report)?;
             } else {
                 ctx.out.line(&format!(
-                    "ingress reachable: {} (cluster Redis ok, sign-in return probe verified)",
+                    "ingress reachable: {} (cluster NATS endpoint ok, sign-in return probe verified)",
                     report.ingress_url
                 ))?;
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Issuer { command } => match command {
-            IssuerCommand::Init { json } => {
-                if caller.session.is_some() {
-                    anyhow::bail!(
-                        "issuer init refused: `instrukt mcp issuer init` is for the local operator outside any session"
-                    );
-                }
-                let company = asked.ok_or_else(|| {
-                    anyhow::anyhow!("`instrukt mcp issuer init` requires `--company <name>`")
-                })?;
-                let info = mcp::init_company_issuer(&ctx.home, &company, Timestamp::now())?;
-                if json {
-                    ctx.out.json(&info)?;
-                } else {
-                    ctx.out.line(&format!("company: {}", info.company))?;
-                    ctx.out.line(&format!("issuer_url: {}", info.issuer_url))?;
-                    ctx.out.line(&format!("jwks_url: {}", info.jwks_url))?;
-                }
-                Ok(ExitCode::SUCCESS)
-            }
-            IssuerCommand::Publish { json } => {
-                if caller.session.is_some() {
-                    anyhow::bail!(
-                        "issuer publish refused: `instrukt mcp issuer publish` is for the local operator outside any session"
-                    );
-                }
-                let published = mcp::republish_company_issuers(&ctx.home, asked.as_ref())?;
-                if json {
-                    ctx.out.json(&published)?;
-                } else if published.is_empty() {
-                    ctx.out.line("No enabled company OIDC issuer to publish.")?;
-                } else {
-                    for info in &published {
-                        ctx.out.line(&format!(
-                            "{}: issuer_url={} jwks_url={}",
-                            info.company, info.issuer_url, info.jwks_url
-                        ))?;
-                    }
-                }
-                Ok(ExitCode::SUCCESS)
-            }
-            IssuerCommand::Show { json } => {
-                let is_session = require_operator_or_admin_dm(ctx, &caller, asked.as_ref())?;
-                let company = if is_session {
-                    caller.company.clone().ok_or_else(|| {
-                        anyhow::anyhow!("company-agent session has no company binding")
-                    })?
-                } else {
-                    asked.ok_or_else(|| {
-                        anyhow::anyhow!("`instrukt mcp issuer show` requires `--company <name>`")
-                    })?
-                };
-                let info = mcp::show_company_issuer(&ctx.home, &company)?;
-                if json {
-                    ctx.out.json(&info)?;
-                } else {
-                    ctx.out.line(&format!("company: {}", info.company))?;
-                    ctx.out.line(&format!("issuer_url: {}", info.issuer_url))?;
-                    ctx.out.line(&format!("jwks_url: {}", info.jwks_url))?;
-                    ctx.out.line(&format!("enabled: {}", info.enabled))?;
-                }
-                Ok(ExitCode::SUCCESS)
-            }
-        },
         Command::SignOut { name, email } => {
             let server = name.as_deref().map(ProjectSlug::parse).transpose()?;
             if caller.session.is_some() {
@@ -419,8 +329,8 @@ fn with_sign_in_retry<T>(
     Ok((scrub, outcome))
 }
 
-/// For management read/probe verbs (`clients`, `discover`, `check-ingress`,
-/// `issuer show`), allow the local operator outside any session, or a verified
+/// For management read/probe verbs (`clients`, `discover`, `check-ingress`),
+/// allow the local operator outside any session, or a verified
 /// workspace administrator in a company-agent direct message. Returns `true`
 /// when invoked from a company-agent session.
 fn require_operator_or_admin_dm(
@@ -449,9 +359,11 @@ fn require_operator_or_admin_dm(
         }
         .into());
     }
+    let env = wiring::environment(ctx)?;
     let runtime = Configuration::load_global(&ctx.home.for_inspection())?.runner_runtime()?;
-    let adapter = instrukt_runner::runtime::adapter(runtime);
-    let speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())?
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
+    let speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
+        .map_err(map_speaker_error)?
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "refused: this command requires a verified workspace administrator speaking in a direct message, or the local operator outside any session"
@@ -493,10 +405,23 @@ fn speak(ctx: &Ctx, caller: &Caller, view: &mut View) -> anyhow::Result<()> {
     let (Some(session), Some(_)) = (&caller.session, &caller.company) else {
         return Ok(());
     };
+    let env = wiring::environment(ctx)?;
     let runtime = Configuration::load_global(&ctx.home.for_inspection())?.runner_runtime()?;
-    let adapter = instrukt_runner::runtime::adapter(runtime);
-    view.speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())?;
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
+    view.speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
+        .map_err(map_speaker_error)?;
     Ok(())
+}
+
+fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> McpError {
+    match error {
+        instrukt_company::conversations::SpeakerError::Unbound { company } => {
+            McpError::Unbound { company }
+        }
+        other => McpError::Turn {
+            cause: other.to_string(),
+        },
+    }
 }
 
 /// One completion record per catalog or tool operation, naming no value.

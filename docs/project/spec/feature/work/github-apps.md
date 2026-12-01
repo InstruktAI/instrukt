@@ -30,7 +30,7 @@ the GitHub boundary verifies the configured actor against GitHub.
 The actual recorded session role selects `roles.<role>.github_app` in
 `~/.instrukt/agents.yaml`. Work recorded under a retired split orchestrator role
 (`prepare-orchestrator`, `work-orchestrator`) selects the current mapping of
-`todo-orchestrator`, the role agents migration replaces the split entries with.
+`todo-orchestrator`, which stands for both split roles.
 An omitted mapping uses `github.project_app`, including an unknown role resolved
 through `default`. No per-task model override,
 command argument or profile order selects the GitHub actor. Background issue,
@@ -108,8 +108,10 @@ command-wide. What a failure stops depends on the operation it interrupts:
   stops the command's remaining GitHub requests; a local failure keeps the
   todo's remaining reflection in that pass pending with the cause, and the pass
   continues with the next todo.
-- Board setup at the start of reflection: when it cannot obtain the board
-  account's credential or the board, board updates stay pending with the cause;
+- Board setup at the start of a reflection pass that touches the board
+  (`project/instrukt/spec/feature/work/github-record`): when it cannot obtain
+  the board account's credential or the board, board updates stay pending with
+  the cause;
   a rate limit stops the command's remaining GitHub requests, and any other
   cause leaves the rest of reflection running.
 - A todo's board update: its failure is kept for that update's own retry; a

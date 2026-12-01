@@ -21,7 +21,7 @@ work passes through the record.
 
 `--since <date>` selects the history range. `--out <path>` selects the HTML
 destination, defaulting to the current project’s
-`.instrukt/scratchpad/eval/index.html`. With no recorded work, the report says
+`.instrukt/eval/index.html`. With no recorded work, the report says
 so.
 
 One report covers every project known to the publication state of each
@@ -87,8 +87,8 @@ A report covers the whole fleet unless computers are named: every computer
 on the runner's fleet membership record (`project/instrukt/spec/domain/runner`)
 and this one. Naming computers narrows the report to exactly the named ones;
 this computer is in a narrowed report only when it is named. With nothing
-named, on a computer with no cluster connection configured, the report covers
-only this computer and needs no cluster Redis; when the cluster store cannot
+named, on a computer with no cluster NATS endpoint configured, the report covers
+only this computer and needs no cluster endpoint; when the cluster endpoint cannot
 be reached at report time, the report covers only this computer and carries
 the limitation that the fleet could not be reached. With computers named, the
 report covers them in both cases. The report is never refused for either
@@ -97,10 +97,10 @@ its windows in time order and a restored eval set a window of its own.
 
 Requests and answers travel through the runner's bounded fleet query
 (`project/instrukt/spec/domain/runner`), which returns each covered computer's
-answer or what it observed instead. A computer answers over the cluster connection it already has, from
+answer or what it observed instead. A computer answers over the cluster endpoint it already has, from
 its own work record and publication state, applying the requested range,
 whether or not history is switched on there; a covered computer without a
-cluster connection of its own does not answer.
+cluster endpoint of its own does not answer.
 For each project it counts its outcomes per eval set and model across all of
 its stamps under that eval set, counting each todo, review and findings report
 once per eval set. Its answer holds only the project slugs, eval sets and
