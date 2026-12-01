@@ -315,7 +315,7 @@ impl<'w> ReflectionSession<'w> {
                 Some((board, repaired))
                     if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
                 {
-                    let needs_you = self.needs_you(&reflected.record)?;
+                    let needs_you = Self::needs_you(&reflected.record);
                     (*repaired || _reflect::card_owed(&reflected, board, needs_you))
                         .then_some((board, needs_you))
                 }
@@ -376,25 +376,15 @@ impl<'w> ReflectionSession<'w> {
     }
 
     /// Whether a todo's card shows `Needs you`. A todo shown as held already
-    /// needs you: its record is not projected and no approver is resolved
-    /// for it.
-    fn needs_you(&self, record: &super::_model::TodoRecord) -> Result<bool, WorkError> {
-        Ok(super::_ports::waits_on_person(
-            super::_envelope::record_status(record),
-            || {
-                Ok::<_, instrukt_core::config::ConfigError>(
-                    crate::workflow::waiting_for_human_approval(
-                        &super::_ports::to_evidence(record.clone(), Vec::new()),
-                        self.session
-                            .config
-                            .approver(instrukt_core::config::ApprovalGate::Prd)?,
-                        self.session
-                            .config
-                            .approver(instrukt_core::config::ApprovalGate::Task)?,
-                    ),
-                )
-            },
-        )?)
+    /// needs you: its record is not projected for approval.
+    fn needs_you(record: &super::_model::TodoRecord) -> bool {
+        let Ok(needs) =
+            super::_ports::waits_on_person(super::_envelope::record_status(record), || {
+                Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
+                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+                ))
+            });
+        needs
     }
 
     /// Each stored todo that has a card, or is about to get one with its
@@ -403,7 +393,7 @@ impl<'w> ReflectionSession<'w> {
         let mut wanted = Vec::new();
         for item in self.session.store.items()? {
             if item.reflection.issue.is_some() || item.reflection.pending {
-                let needs_you = self.needs_you(&item.record)?;
+                let needs_you = Self::needs_you(&item.record);
                 wanted.push((item, needs_you));
             }
         }

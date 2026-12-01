@@ -1698,13 +1698,6 @@ fn marked_needs_you(project: &Project, number: u64) -> bool {
         .into_iter()
         .any(|(field, value)| field == "Needs you" && value == "Yes")
 }
-fn approvals_config(project: &Project, prd: &str, task: &str) {
-    let file = project.repo.path().join("instrukt.yaml");
-    let mut layer: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    layer["approvals"] = serde_yaml_ng::from_str(&format!("prd: {prd}\ntask: {task}")).unwrap();
-    std::fs::write(file, serde_yaml_ng::to_string(&layer).unwrap()).unwrap();
-}
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
@@ -1837,7 +1830,6 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
     project.ok(["update", "person-wait", "--release"]);
     project.tick();
     assert!(!marked_needs_you(&project, 1));
-    approvals_config(&project, "peer", "human");
     project.ok([
         "artifacts",
         "write",
@@ -1845,9 +1837,6 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "prd",
         "The intended outcome.",
     ]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 1));
-    approvals_config(&project, "human", "human");
     project.tick();
     assert!(!marked_needs_you(&project, 1));
     project.ok([
@@ -1944,9 +1933,6 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
     ]);
     project.tick();
     assert!(marked_needs_you(&project, 1));
-    approvals_config(&project, "peer", "human");
-    project.tick();
-    assert!(!marked_needs_you(&project, 1));
     project.create(
         "task-person-wait",
         "task",
@@ -1961,9 +1947,6 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
     ]);
     project.tick();
     assert!(marked_needs_you(&project, 2));
-    approvals_config(&project, "peer", "peer");
-    project.tick();
-    assert!(!marked_needs_you(&project, 2));
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5

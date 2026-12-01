@@ -152,7 +152,7 @@ starts the procedure that declares the flavor's `orchestrator` role (`todo-orche
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
 In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
-on configured human approval or a standing `--finalize-ready` handoff are
+on human approval or a standing `--finalize-ready` handoff are
 suppressed from re-dispatch until approval arrives or a kickback/new build resets
 the handoff. The workflow supplies eligibility and assignment facts; the runner
 does not replace workflow facts with a second state machine. A project executes

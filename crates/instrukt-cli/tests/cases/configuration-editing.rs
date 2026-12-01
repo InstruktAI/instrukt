@@ -103,11 +103,11 @@ fn a_patch_from_the_current_revision_changes_only_what_it_names() {
     let third = revision(&env, repo.path());
     env.instrukt(repo.path())
         .args(["config", "patch", "--revision", &third])
-        .write_stdin("approvals:\n  prd: peer\n")
+        .write_stdin("github:\n  approvers: [maintainer]\n")
         .assert()
         .success();
-    let approvals: Value = serde_yaml_ng::from_str("{prd: peer}").unwrap();
-    assert_eq!(layer(&repo)["approvals"], approvals);
+    let approvers: Value = serde_yaml_ng::from_str("[maintainer]").unwrap();
+    assert_eq!(layer(&repo)["github"]["approvers"], approvers);
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -142,7 +142,10 @@ fn of_two_patches_from_one_revision_exactly_one_lands() {
                             "--revision",
                             read,
                             "--yaml",
-                            &format!("approvals:\n  {}: peer\n", ["prd", "task"][i]),
+                            [
+                                "github:\n  approvers: [maintainer]\n",
+                                "github:\n  repository: acme/demo\n",
+                            ][i],
                         ])
                         .output()
                         .expect("instrukt runs")
@@ -154,8 +157,8 @@ fn of_two_patches_from_one_revision_exactly_one_lands() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert_eq!(outcomes.iter().filter(|ok| **ok).count(), 1, "{outcomes:?}");
-    let approvals = layer(&repo)["approvals"].as_mapping().map(|m| m.len());
-    assert_eq!(approvals, Some(1), "only the winning patch is stored");
+    let github = layer(&repo)["github"].as_mapping().map(|m| m.len());
+    assert_eq!(github, Some(1), "only the winning patch is stored");
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1

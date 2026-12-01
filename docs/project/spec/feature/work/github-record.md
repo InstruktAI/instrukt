@@ -112,13 +112,12 @@ withdrawn). Its owned cockpit views are:
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its record status is held, or a current approval gate waits
-for a human under `approvals.prd` or `approvals.task`. A PRD reaches that
+for a human. A PRD reaches that
 moment only after its current independent review approves its current target
 and report; drafting, revision and review work remain unmarked. Evidence or
 review invalidation returns the work to agents and clears the marker unless
-another person wait remains. Peer-only approval gates
-do not set it. Satisfying the gate, releasing the hold, or changing the gate to
-peer approval clears the marker when no other human wait remains. The marker
+another person wait remains. Satisfying the gate or releasing the hold clears
+the marker when no other human wait remains. The marker
 is output, never an inbound command or a workflow fact.
 
 The board is a display of the records: instrukt does not read back or write
@@ -382,9 +381,9 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   And the Needs you field has only the red Yes option with its documented description
   When an unheld todo is drafting, being revised or awaiting independent review
   Then its Needs you marker is absent
-  When a todo is held or has reached its current human approval gate under the project's approvals configuration
+  When a todo is held or has reached its current human approval gate
   Then its Needs you marker is set
-  When that wait ends or only a peer approval is outstanding
+  When that wait ends
   Then the marker is cleared unless another human wait remains
   When an owned cockpit field or view is missing or its options, layout, filter or column field drift
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
