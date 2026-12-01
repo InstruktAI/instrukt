@@ -1461,6 +1461,8 @@ fn missing_board_is_set_up_automatically_and_reused() {
         .github
         .remove_project_field("acme", 2, "Record status");
     project.github.clear_project_items("acme", 2);
+    // Drift is repaired by the next pass that writes a card.
+    project.ok(["update", "cockpit", "--hold", "--reason", "waiting"]);
     project.tick();
     assert_eq!(project.github.project_items("acme", 2).len(), 1);
     assert_eq!(project.github.project_fields("acme", 2).len(), 3);
@@ -1576,6 +1578,107 @@ fn cockpit_views(project: &Project) -> Vec<Value> {
     views
 }
 
+const SETTLED: [&str; 3] = ["nested-lists", "parser-depth", "renderer"];
+
+/// The todos of [`SETTLED`] reflected and settled on board `acme/1`, with
+/// the node id of each one's issue, in that order.
+fn settled_on_board() -> (Project, Vec<String>) {
+    let project = Project::new();
+    for slug in SETTLED {
+        project.create(slug, "change", INTENT);
+    }
+    project.tick();
+    let nodes = SETTLED
+        .iter()
+        .map(|slug| {
+            let number = (1..=3)
+                .find(|n| project.github.issue(REPOSITORY, *n).unwrap()["title"] == *slug)
+                .unwrap();
+            issue_node(&project, number)
+        })
+        .collect();
+    (project, nodes)
+}
+
+/// The requests of one `instrukt tick` that touch the project board: its
+/// credential, and every board query or mutation.
+fn board_calls_of_a_tick(project: &Project) -> Vec<String> {
+    let before = project.github.requests().len();
+    project.tick();
+    project
+        .github
+        .requests()
+        .split_off(before)
+        .into_iter()
+        .filter(|r| r.body.contains("rojectV2") || r.body.contains("organization_projects"))
+        .map(|r| format!("{} {} {}", r.method, r.path, r.body))
+        .collect()
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR5
+#[test]
+fn a_tick_in_which_no_record_changed_makes_no_board_call() {
+    let (project, _) = settled_on_board();
+    assert_eq!(board_calls_of_a_tick(&project), Vec::<String>::new());
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR9
+#[test]
+fn a_card_moved_by_hand_stays_until_the_record_changes_it() {
+    let (project, nodes) = settled_on_board();
+    project
+        .github
+        .move_card("acme", 1, &nodes[0], "Record status", "iceboxed");
+    project.tick();
+    assert_eq!(record_status_on_board(&project, &nodes[0]), "iceboxed");
+
+    project.ok(["update", SETTLED[0], "--hold", "--reason", "waiting"]);
+    project.tick();
+    assert_eq!(
+        record_status_on_board(&project, &nodes[0]),
+        "held",
+        "the record's next change writes the card again"
+    );
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR5
+#[test]
+fn a_pass_that_owes_a_card_repairs_a_removed_owned_field_and_writes_every_card() {
+    let (project, nodes) = settled_on_board();
+    project
+        .github
+        .remove_project_field("acme", 1, "Record status");
+    project.tick();
+    assert!(
+        !valued_fields(&project, "acme", 1).contains("Record status"),
+        "a pass that owes no card leaves the drift for the next one that does"
+    );
+
+    project.ok(["update", SETTLED[2], "--hold", "--reason", "waiting"]);
+    project.tick();
+    let shown: Vec<String> = nodes
+        .iter()
+        .map(|node| record_status_on_board(&project, node))
+        .collect();
+    assert_eq!(shown, ["active", "active", "held"]);
+}
+
+/// The `Record status` board `acme/1` shows on the card of issue node `node`.
+fn record_status_on_board(project: &Project, node: &str) -> String {
+    project
+        .github
+        .project_items("acme", 1)
+        .into_iter()
+        .find(|(content, _)| content == node)
+        .and_then(|(_, values)| {
+            values
+                .into_iter()
+                .find(|(field, _)| field == "Record status")
+        })
+        .map(|(_, option)| option)
+        .unwrap_or_default()
+}
+
 fn marked_needs_you(project: &Project, number: u64) -> bool {
     let node = issue_node(project, number);
     project
@@ -1686,6 +1789,8 @@ fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreat
         "Needs you",
         &serde_json::json!({"layout":"board","filter":"is:closed"}),
     );
+    // Drift is repaired by the next pass that writes a card.
+    project.ok(["update", "repair-cockpit", "--hold", "--reason", "waiting"]);
     project.tick();
     assert_eq!(project.github.project_views("acme", 1), views);
     let restored = project
@@ -1697,6 +1802,7 @@ fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreat
     assert_eq!(restored, field);
     project.github.remove_project_field("acme", 1, "Needs you");
     project.github.remove_project_view("acme", 1, "Needs you");
+    project.ok(["update", "repair-cockpit", "--release"]);
     project.tick();
     assert_eq!(cockpit_views(&project), expected);
 }
@@ -1930,6 +2036,14 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
     project.create("reflected-cockpit", "bug", "Keep cockpit failures visible.");
     project.tick();
     project.github.remove_project_view("acme", 1, "Board");
+    // Drift is repaired by the next pass that writes a card.
+    project.ok([
+        "update",
+        "reflected-cockpit",
+        "--hold",
+        "--reason",
+        "waiting",
+    ]);
     project.github.respond_once(
         "POST",
         "/orgs/acme/projectsV2/1/views",

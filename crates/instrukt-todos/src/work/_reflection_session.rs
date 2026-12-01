@@ -208,6 +208,7 @@ impl<'w> ReflectionSession<'w> {
         let (board, board_error) = if self.down_reason().is_some() {
             (None, None)
         } else {
+            let wanted = self.wanted_cards()?;
             let board_result = (|| {
                 // A board the developer names in the project layer leads; otherwise
                 // the one this computer recorded. Setup reconciles either with
@@ -220,6 +221,20 @@ impl<'w> ReflectionSession<'w> {
                 let Some(Remote::Client { gh, down: None }) = self.remote.as_ref() else {
                     return Ok(None);
                 };
+                // The board is a display: a pass that owes no card leaves it
+                // untouched once its board is recorded.
+                let unrecorded = recorded.is_none()
+                    || configured.as_ref().is_some_and(|named| {
+                        recorded.as_deref() != Some(named.to_string().as_str())
+                    });
+                if let Some(known) = &known
+                    && !unrecorded
+                    && !wanted
+                        .iter()
+                        .any(|(item, needs_you)| _reflect::card_owed(item, known, *needs_you))
+                {
+                    return Ok(None);
+                }
                 let account = gh.for_role(None, github::Operation::Board);
                 let board = super::_board::setup(&account, gh, known.as_ref())?;
                 // The reference is the machine's record: reflection never writes
@@ -229,8 +244,14 @@ impl<'w> ReflectionSession<'w> {
                 {
                     self.session.store.record_board(&board.to_string())?;
                 }
-                super::_board::configure(&account, &board)?;
-                Ok(Some(board))
+                let repaired = super::_board::configure(&account, &board)?;
+                // A named board is recorded once its setup succeeded.
+                if configured.as_ref() == Some(&board)
+                    && recorded.as_deref() != Some(&board.to_string())
+                {
+                    self.session.store.record_board(&board.to_string())?;
+                }
+                Ok(Some((board, repaired)))
             })();
             match board_result {
                 Ok(board) => (board, None),
@@ -260,42 +281,33 @@ impl<'w> ReflectionSession<'w> {
             if let Some(issue) = reflected.reflection.issue {
                 self.post_replies(issue, id.as_str(), &lock)?;
             }
+            // The card is written only when owed: a repair of the owned fields
+            // owes every card.
+            let card = match &board {
+                Some((board, repaired))
+                    if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
+                {
+                    let needs_you = self.needs_you(&reflected.record)?;
+                    (*repaired || _reflect::card_owed(&reflected, board, needs_you))
+                        .then_some((board, needs_you))
+                }
+                _ => None,
+            };
             let owed = reflected.reflection.pending
                 || _reflect::pull_request_owed(&reflected)
-                || (board.is_some() && reflected.reflection.issue.is_some());
+                || card.is_some();
             if owed {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
                 } else {
-                    // A todo shown as held already needs you: its record is not
-                    // projected and no approver is resolved for it.
-                    let needs_you = super::_ports::waits_on_person(
-                        super::_envelope::record_status(&reflected.record),
-                        || {
-                            Ok::<_, instrukt_core::config::ConfigError>(
-                                crate::workflow::waiting_for_human_approval(
-                                    &super::_ports::to_evidence(
-                                        reflected.record.clone(),
-                                        Vec::new(),
-                                    ),
-                                    self.session
-                                        .config
-                                        .approver(instrukt_core::config::ApprovalGate::Prd)?,
-                                    self.session
-                                        .config
-                                        .approver(instrukt_core::config::ApprovalGate::Task)?,
-                                ),
-                            )
-                        },
-                    )?;
                     let result = match self.remote.as_ref() {
                         Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
                             gh,
                             &mut reflected,
                             &self.session.project.root,
                             &self.session.base,
-                            board.as_ref(),
-                            needs_you,
+                            card.map(|(board, _)| board),
+                            card.is_some_and(|(_, needs_you)| needs_you),
                         )),
                         _ => None,
                     };
@@ -331,6 +343,41 @@ impl<'w> ReflectionSession<'w> {
         }
         drop(lock);
         Ok(())
+    }
+
+    /// Whether a todo's card shows `Needs you`. A todo shown as held already
+    /// needs you: its record is not projected and no approver is resolved
+    /// for it.
+    fn needs_you(&self, record: &super::_model::TodoRecord) -> Result<bool, WorkError> {
+        Ok(super::_ports::waits_on_person(
+            super::_envelope::record_status(record),
+            || {
+                Ok::<_, instrukt_core::config::ConfigError>(
+                    crate::workflow::waiting_for_human_approval(
+                        &super::_ports::to_evidence(record.clone(), Vec::new()),
+                        self.session
+                            .config
+                            .approver(instrukt_core::config::ApprovalGate::Prd)?,
+                        self.session
+                            .config
+                            .approver(instrukt_core::config::ApprovalGate::Task)?,
+                    ),
+                )
+            },
+        )?)
+    }
+
+    /// Each stored todo that has a card, or is about to get one with its
+    /// issue, with whether that card shows `Needs you`.
+    fn wanted_cards(&self) -> Result<Vec<(super::_store::LocalItem, bool)>, WorkError> {
+        let mut wanted = Vec::new();
+        for item in self.session.store.items()? {
+            if item.reflection.issue.is_some() || item.reflection.pending {
+                let needs_you = self.needs_you(&item.record)?;
+                wanted.push((item, needs_you));
+            }
+        }
+        Ok(wanted)
     }
 
     /// Publishes the work branch of each repository todo still owed it
