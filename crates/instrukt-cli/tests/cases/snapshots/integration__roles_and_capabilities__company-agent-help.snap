@@ -33,6 +33,7 @@ Commands:
   run        Run the runner until stopped
   tick       One runner wake-up, as the OS scheduler invokes it
   ticks      Scheduled tick status
+  fleet      Read the live fleet membership record and capability-removal readiness
   sessions   Inspect active and settled native runtime threads
   install    Converge/check machine backup timer and module infrastructure across adopted projects;
              repair with the same command
