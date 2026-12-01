@@ -1,14 +1,22 @@
-//! Sidecar-free SQLite inspection. A stable main/WAL image is reconstructed in
-//! memory through the last checksum-valid commit, then opened by SQLite itself.
-//! Only a process that has not opened the store through SQLite copies it: in
-//! one that has, closing the copy's descriptors would release the locks its
-//! connections hold, so the store is read through SQLite there
-//! ([`crate::fsx::outside_sqlite`]).
+//! Sidecar-free SQLite inspection, within the subset of SQLite's file format
+//! `project/instrukt/spec/feature/work/state-database` declares: a database
+//! file that is empty or starts with a valid header, a write-ahead log that is
+//! empty or framed and checksummed, a rollback journal that is absent or all
+//! zero; everything else is refused with the retry door. A store's version
+//! is read from the header and the log's frames, one frame at a time; an
+//! image of the store is reconstructed in memory through the last committed
+//! frame and opened by SQLite itself. Both are read inside one stability,
+//! journal and lock-probe loop. Only a process that has not opened the store
+//! through SQLite reads its files: in one that has, closing their descriptors
+//! would release the locks its connections hold, so the store is read
+//! through SQLite there ([`crate::fsx::outside_sqlite`]).
 //! WAL framing/checksums: https://www.sqlite.org/fileformat2.html#walformat
 use super::{Connection, StoreError};
 use backon::{BlockingRetryable, BlockingSleeper, ExponentialBuilder};
 use rustix::io::Errno;
 use rustix::process::{Flock, FlockOffsetType, FlockType, fcntl_getlk};
+use std::cell::RefCell;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -145,25 +153,52 @@ fn open_memory_connection(store: &'static str, path: &Path) -> Result<Connection
         .map_err(&sql)?;
     Ok(conn)
 }
-fn acquire_image(
-    store: &'static str,
-    path: &Path,
-    backoff: ExponentialBuilder,
-    sleeper: impl BlockingSleeper,
-    mut read_file: impl FnMut(SnapshotFile) -> Result<Vec<u8>, StoreError>,
+/// One observation of a store's files.
+trait Observation {
+    /// The rollback journal's bytes.
+    fn journal(&self) -> &[u8];
+    /// Whether no file holds anything: a store not created yet.
+    fn is_empty(&self) -> bool;
+}
+
+/// The whole files, for an image of the store.
+struct Files {
+    main: Vec<u8>,
+    wal: Vec<u8>,
+    journal: Vec<u8>,
+}
+
+impl Observation for Files {
+    fn journal(&self) -> &[u8] {
+        &self.journal
+    }
+    fn is_empty(&self) -> bool {
+        self.main.is_empty() && self.wal.is_empty() && self.journal.is_empty()
+    }
+}
+
+/// Observes the store's files until a re-check (`still`) finds them as
+/// observed, waits out a
+/// rollback journal while its writer holds the database's lock, refuses an
+/// orphaned one, and hands the settled observation to `finish`; a failure
+/// there is retried while a writer holds a lock, or once otherwise. `None`
+/// is a store not created yet. The first pair names the store and its
+/// file; the second is the backoff and the sleeper it waits with.
+fn acquire<O: Observation, T>(
+    (store, path): (&'static str, &Path),
+    (backoff, sleeper): (ExponentialBuilder, impl BlockingSleeper),
+    mut observe: impl FnMut() -> Result<O, StoreError>,
+    mut still: impl FnMut(&O) -> Result<bool, StoreError>,
+    mut read_journal: impl FnMut() -> Result<Vec<u8>, StoreError>,
     mut probe_lock: impl FnMut(LockTarget) -> Result<LockProbe, StoreError>,
-) -> Result<SnapshotImage, StoreError> {
+    mut finish: impl FnMut(O) -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
     let mut invalid_retries: u8 = 0;
-    let attempt = || -> Result<SnapshotImage, AttemptError> {
+    let attempt = || -> Result<Option<T>, AttemptError> {
         let mut ticket_3883_retried = false;
         loop {
-            let main = read_file(SnapshotFile::Main).map_err(AttemptError::Terminal)?;
-            let wal = read_file(SnapshotFile::Wal).map_err(AttemptError::Terminal)?;
-            let rollback = read_file(SnapshotFile::Journal).map_err(AttemptError::Terminal)?;
-            if main != read_file(SnapshotFile::Main).map_err(AttemptError::Terminal)?
-                || wal != read_file(SnapshotFile::Wal).map_err(AttemptError::Terminal)?
-                || rollback != read_file(SnapshotFile::Journal).map_err(AttemptError::Terminal)?
-            {
+            let first = observe().map_err(AttemptError::Terminal)?;
+            if !still(&first).map_err(AttemptError::Terminal)? {
                 invalid_retries = 0;
                 return Err(AttemptError::Retryable(StoreError::invalid(
                     store,
@@ -171,7 +206,7 @@ fn acquire_image(
                     STATE_CHANGED_MESSAGE,
                 )));
             }
-            if has_nonzero(&rollback) {
+            if has_nonzero(first.journal()) {
                 invalid_retries = 0;
                 match probe_lock(LockTarget::Main).map_err(AttemptError::Terminal)? {
                     LockProbe::ActiveWriter | LockProbe::Missing => {
@@ -186,9 +221,8 @@ fn acquire_image(
                         // and release its lock between our read and `F_GETLK`, or a
                         // new writer may start a fresh journal. Re-check `-journal`
                         // before concluding an orphaned hot journal.
-                        let recheck =
-                            read_file(SnapshotFile::Journal).map_err(AttemptError::Terminal)?;
-                        if !has_nonzero(&recheck) || recheck != rollback {
+                        let recheck = read_journal().map_err(AttemptError::Terminal)?;
+                        if !has_nonzero(&recheck) || recheck != first.journal() {
                             if !ticket_3883_retried {
                                 ticket_3883_retried = true;
                                 continue;
@@ -207,11 +241,11 @@ fn acquire_image(
                     }
                 }
             }
-            if main.is_empty() && wal.is_empty() && rollback.is_empty() {
-                return Ok(SnapshotImage::Empty);
+            if first.is_empty() {
+                return Ok(None);
             }
-            match fold(store, path, main, &wal) {
-                Ok(image) => return Ok(SnapshotImage::Bytes(image)),
+            match finish(first) {
+                Ok(value) => return Ok(Some(value)),
                 Err(err) => {
                     let main_active = matches!(
                         probe_lock(LockTarget::Main).map_err(AttemptError::Terminal)?,
@@ -243,6 +277,270 @@ fn acquire_image(
         .call()
         .map_err(AttemptError::into_inner)
 }
+
+/// A stable image of the store, read through `read_file`.
+fn acquire_image(
+    store: &'static str,
+    path: &Path,
+    backoff: ExponentialBuilder,
+    sleeper: impl BlockingSleeper,
+    read_file: impl FnMut(SnapshotFile) -> Result<Vec<u8>, StoreError>,
+    probe_lock: impl FnMut(LockTarget) -> Result<LockProbe, StoreError>,
+) -> Result<SnapshotImage, StoreError> {
+    let read_file = RefCell::new(read_file);
+    let read = |file| (read_file.borrow_mut())(file);
+    let image = acquire(
+        (store, path),
+        (backoff, sleeper),
+        || {
+            Ok(Files {
+                main: read(SnapshotFile::Main)?,
+                wal: read(SnapshotFile::Wal)?,
+                journal: read(SnapshotFile::Journal)?,
+            })
+        },
+        // Re-read in the same order, stopping at the first file that changed.
+        |files| {
+            Ok(read(SnapshotFile::Main)? == files.main
+                && read(SnapshotFile::Wal)? == files.wal
+                && read(SnapshotFile::Journal)? == files.journal)
+        },
+        || read(SnapshotFile::Journal),
+        probe_lock,
+        |files| fold(store, path, files.main, &files.wal),
+    )?;
+    Ok(image.map_or(SnapshotImage::Empty, SnapshotImage::Bytes))
+}
+
+/// What the files hold of a store's version: page 1's header from the
+/// database file, the version in the log's last committed image of page 1
+/// (`Err` for a log outside the subset), the log's length and the journal.
+#[derive(PartialEq)]
+struct VersionFiles {
+    header: Vec<u8>,
+    wal_length: u64,
+    logged: Result<Option<u32>, ()>,
+    journal: Vec<u8>,
+}
+
+impl Observation for VersionFiles {
+    fn journal(&self) -> &[u8] {
+        &self.journal
+    }
+    fn is_empty(&self) -> bool {
+        self.header.is_empty() && self.wal_length == 0 && self.journal.is_empty()
+    }
+}
+
+/// The schema version of the store at `path`; `None` when this process has
+/// opened it through SQLite and reads it live instead. Neither file is held
+/// in memory: the header, then the log one frame at a time.
+pub(super) fn user_version(store: &'static str, path: &Path) -> Result<Option<u32>, StoreError> {
+    crate::fsx::outside_sqlite(path, || read_version(store, path)).transpose()
+}
+
+fn read_version(store: &'static str, path: &Path) -> Result<u32, StoreError> {
+    let wal_path = sidecar(path, "-wal");
+    let shm_path = sidecar(path, "-shm");
+    let journal = sidecar(path, "-journal");
+    let version = acquire(
+        (store, path),
+        (snapshot_backoff(), std::thread::sleep),
+        || observe_version(store, path, &wal_path, &journal),
+        |files| Ok(observe_version(store, path, &wal_path, &journal)? == *files),
+        || bytes(store, &journal),
+        |target| probe(store, path, &shm_path, target),
+        |files| settled_version(store, path, &files),
+    )?;
+    Ok(version.unwrap_or(0))
+}
+
+fn observe_version(
+    store: &'static str,
+    path: &Path,
+    wal_path: &Path,
+    journal: &Path,
+) -> Result<VersionFiles, StoreError> {
+    let failed =
+        |at: &Path, error: std::io::Error| StoreError::invalid(store, at, error.to_string());
+    let mut header = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            file.take(100)
+                .read_to_end(&mut header)
+                .map_err(|error| failed(path, error))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed(path, error)),
+    }
+    let (wal_length, logged) = match std::fs::File::open(wal_path) {
+        Ok(file) => {
+            let length = file
+                .metadata()
+                .map_err(|error| failed(wal_path, error))?
+                .len();
+            let logged = match logged_version(std::io::BufReader::new(file)) {
+                Ok(version) => Ok(version),
+                Err(WalkError::Invalid) => Err(()),
+                Err(WalkError::Io(error)) => return Err(failed(wal_path, error)),
+            };
+            (length, logged)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, Ok(None)),
+        Err(error) => return Err(failed(wal_path, error)),
+    };
+    Ok(VersionFiles {
+        header,
+        wal_length,
+        logged,
+        journal: bytes(store, journal)?,
+    })
+}
+
+/// The version in the log's last committed image of page 1, if any.
+fn logged_version(wal: impl std::io::Read) -> Result<Option<u32>, WalkError> {
+    let (mut pending, mut committed) = (None, None);
+    walk_wal(wal, |frame| {
+        if frame.page == 1 {
+            pending = Some(be(&frame.data[USER_VERSION..]));
+        }
+        if frame.commit != 0
+            && let Some(version) = pending.take()
+        {
+            committed = Some(version);
+        }
+        Ok(())
+    })?;
+    Ok(committed)
+}
+
+/// Offset of `user_version` in page 1, which begins with the database header.
+const USER_VERSION: usize = 60;
+
+fn settled_version(
+    store: &'static str,
+    path: &Path,
+    files: &VersionFiles,
+) -> Result<u32, StoreError> {
+    let invalid = || StoreError::invalid(store, path, INVALID_SNAPSHOT_MESSAGE);
+    let logged = files.logged.map_err(|()| invalid())?;
+    if files.header.len() < 100 || &files.header[..16] != b"SQLite format 3\0" {
+        return Err(invalid());
+    }
+    Ok(logged.unwrap_or_else(|| be(&files.header[USER_VERSION..])))
+}
+
+fn probe(
+    store: &'static str,
+    path: &Path,
+    shm_path: &Path,
+    target: LockTarget,
+) -> Result<LockProbe, StoreError> {
+    match target {
+        LockTarget::Main => probe_write_lock(store, path, SQLITE_LOCK_START, SQLITE_LOCK_LEN),
+        LockTarget::Shm => probe_write_lock(
+            store,
+            shm_path,
+            SQLITE_SHM_WRITE_LOCK_START,
+            SQLITE_SHM_WRITE_LOCK_LEN,
+        ),
+    }
+}
+
+/// One frame of a write-ahead log that [`walk_wal`] counted.
+struct Frame<'a> {
+    page: u32,
+    /// The database's size in pages after this commit frame; `0` for a
+    /// frame that commits nothing.
+    commit: u32,
+    data: &'a [u8],
+}
+
+/// Why a walk of a write-ahead log stopped short.
+enum WalkError {
+    /// The log is outside the declared subset.
+    Invalid,
+    /// Reading it failed otherwise than by its end.
+    Io(std::io::Error),
+}
+
+/// How much of a buffer one read filled.
+enum Filled {
+    Nothing,
+    Part,
+    All,
+}
+
+fn fill(reader: &mut impl std::io::Read, buffer: &mut [u8]) -> Result<Filled, WalkError> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => {
+                return Ok(if filled == 0 {
+                    Filled::Nothing
+                } else {
+                    Filled::Part
+                });
+            }
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(WalkError::Io(error)),
+        }
+    }
+    Ok(Filled::All)
+}
+
+/// Walks the write-ahead log read from `wal` with one frame buffer: an empty
+/// log has no frames; otherwise its header must carry a known magic, format
+/// version `3007000`, a power-of-two page size from 512 to 65536 and a valid
+/// checksum. Frames then count in order while their salts match the header's
+/// and their checksums chain; the first that does not, or the end of the log,
+/// ends the walk. Any other read error is returned.
+fn walk_wal(
+    mut wal: impl std::io::Read,
+    mut each: impl FnMut(Frame<'_>) -> Result<(), WalkError>,
+) -> Result<(), WalkError> {
+    let mut header = [0u8; 32];
+    match fill(&mut wal, &mut header)? {
+        Filled::Nothing => return Ok(()),
+        Filled::Part => return Err(WalkError::Invalid),
+        Filled::All => {}
+    }
+    let magic = be(&header);
+    if !matches!(magic, 0x377f0682 | 0x377f0683) || be(&header[4..]) != 3_007_000 {
+        return Err(WalkError::Invalid);
+    }
+    let big = magic & 1 != 0;
+    let size = be(&header[8..]) as usize;
+    if !(512..=65536).contains(&size) || !size.is_power_of_two() {
+        return Err(WalkError::Invalid);
+    }
+    let mut sum = checksum(&header[..24], big, (0, 0));
+    if sum != (be(&header[24..]), be(&header[28..])) {
+        return Err(WalkError::Invalid);
+    }
+    let mut frame = vec![0u8; size + 24];
+    loop {
+        match fill(&mut wal, &mut frame)? {
+            Filled::Nothing | Filled::Part => return Ok(()),
+            Filled::All => {}
+        }
+        if frame[8..16] != header[16..24] || be(&frame) == 0 {
+            return Ok(());
+        }
+        let next = checksum(&frame[24..], big, checksum(&frame[..8], big, sum));
+        if next != (be(&frame[16..]), be(&frame[20..])) {
+            return Ok(());
+        }
+        sum = next;
+        each(Frame {
+            page: be(&frame),
+            commit: be(&frame[4..]),
+            data: &frame[24..],
+        })?;
+    }
+}
+
 /// The store at `path` as an in-memory image; `None` when this process has
 /// opened it through SQLite and reads it live instead.
 pub(super) fn read(store: &'static str, path: &Path) -> Result<Option<Connection>, StoreError> {
@@ -262,15 +560,7 @@ fn copy(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
             SnapshotFile::Wal => bytes(store, &wal_path),
             SnapshotFile::Journal => bytes(store, &journal),
         },
-        |target| match target {
-            LockTarget::Main => probe_write_lock(store, path, SQLITE_LOCK_START, SQLITE_LOCK_LEN),
-            LockTarget::Shm => probe_write_lock(
-                store,
-                &shm_path,
-                SQLITE_SHM_WRITE_LOCK_START,
-                SQLITE_SHM_WRITE_LOCK_LEN,
-            ),
-        },
+        |target| probe(store, path, &shm_path, target),
     )?;
     let mut conn = open_memory_connection(store, path)?;
     if let SnapshotImage::Bytes(image) = image {
@@ -311,53 +601,28 @@ fn fold(
     if main.len() < 100 || &main[..16] != b"SQLite format 3\0" {
         return Err(invalid());
     }
-    if !wal.is_empty() {
-        if wal.len() < 32 {
-            return Err(invalid());
-        }
-        let magic = be(wal);
-        if !matches!(magic, 0x377f0682 | 0x377f0683) || be(&wal[4..]) != 3_007_000 {
-            return Err(invalid());
-        }
-        let big = magic & 1 != 0;
-        let size = be(&wal[8..]) as usize;
-        if !(512..=65536).contains(&size) || !size.is_power_of_two() {
-            return Err(invalid());
-        }
-        let mut sum = checksum(&wal[..24], big, (0, 0));
-        if sum != (be(&wal[24..]), be(&wal[28..])) {
-            return Err(invalid());
-        }
-        let mut pending = Vec::new();
-        for frame in wal[32..].chunks_exact(size + 24) {
-            if frame[8..16] != wal[16..24] {
-                break;
+    let mut pending: Vec<(usize, Vec<u8>)> = Vec::new();
+    let walked = walk_wal(wal, |frame| {
+        pending.push((frame.page as usize, frame.data.to_vec()));
+        let pages = frame.commit as usize;
+        if pages != 0 {
+            let size = frame.data.len();
+            let length = pages.checked_mul(size).ok_or(WalkError::Invalid)?;
+            if length > main.len().saturating_add(wal.len()) {
+                return Err(WalkError::Invalid);
             }
-            let pg = be(frame) as usize;
-            if pg == 0 {
-                break;
-            }
-            let next = checksum(&frame[24..], big, checksum(&frame[..8], big, sum));
-            if next != (be(&frame[16..]), be(&frame[20..])) {
-                break;
-            }
-            sum = next;
-            pending.push((pg, &frame[24..]));
-            let pages = be(&frame[4..]) as usize;
-            if pages != 0 {
-                let length = pages.checked_mul(size).ok_or_else(invalid)?;
-                if length > main.len().saturating_add(wal.len()) {
-                    return Err(invalid());
-                }
-                main.resize(length, 0);
-                for (pg, data) in pending.drain(..) {
-                    if pg <= pages {
-                        let offset = (pg - 1).checked_mul(size).ok_or_else(invalid)?;
-                        main[offset..offset + size].copy_from_slice(data);
-                    }
+            main.resize(length, 0);
+            for (pg, data) in pending.drain(..) {
+                if pg <= pages {
+                    let offset = (pg - 1).checked_mul(size).ok_or(WalkError::Invalid)?;
+                    main[offset..offset + size].copy_from_slice(&data);
                 }
             }
         }
+        Ok(())
+    });
+    if walked.is_err() {
+        return Err(invalid());
     }
     if main.len() < 100 {
         return Err(invalid());
@@ -567,5 +832,140 @@ mod tests {
             sleeps,
             vec![Duration::from_millis(2), Duration::from_millis(4)]
         );
+    }
+
+    mod version {
+        use super::super::{WalkError, checksum, logged_version, read_version, sidecar};
+        use crate::state_db::StoreError;
+        use std::path::Path;
+
+        const PAGE: usize = 512;
+
+        /// A database file whose page 1 records `version`.
+        fn database(version: u32) -> Vec<u8> {
+            let mut page = vec![0u8; PAGE];
+            page[..16].copy_from_slice(b"SQLite format 3\0");
+            page[60..64].copy_from_slice(&version.to_be_bytes());
+            page
+        }
+
+        /// A big-endian write-ahead log of `frames`: (page, commit size,
+        /// page data), its checksums chained.
+        fn wal(format: u32, frames: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend(0x377f_0683_u32.to_be_bytes());
+            out.extend(format.to_be_bytes());
+            out.extend((PAGE as u32).to_be_bytes());
+            out.extend(0_u32.to_be_bytes());
+            out.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+            let mut sum = checksum(&out[..24], true, (0, 0));
+            out.extend(sum.0.to_be_bytes());
+            out.extend(sum.1.to_be_bytes());
+            for (page, commit, data) in frames {
+                let mut header = Vec::new();
+                header.extend(page.to_be_bytes());
+                header.extend(commit.to_be_bytes());
+                sum = checksum(data, true, checksum(&header, true, sum));
+                out.extend(&header);
+                out.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+                out.extend(sum.0.to_be_bytes());
+                out.extend(sum.1.to_be_bytes());
+                out.extend(data);
+            }
+            out
+        }
+
+        fn store(dir: &Path, main: &[u8], log: Option<&[u8]>) -> std::path::PathBuf {
+            let path = dir.join("store.db");
+            std::fs::write(&path, main).unwrap();
+            if let Some(log) = log {
+                std::fs::write(sidecar(&path, "-wal"), log).unwrap();
+            }
+            path
+        }
+
+        fn version_of(main: &[u8], log: Option<&[u8]>) -> Result<u32, StoreError> {
+            let dir = tempfile::tempdir().unwrap();
+            read_version("store", &store(dir.path(), main, log))
+        }
+
+        #[test]
+        fn a_version_committed_only_to_the_log_is_read_from_it() {
+            let log = wal(3_007_000, &[(1, 1, database(7))]);
+            assert_eq!(version_of(&database(3), Some(&log)).unwrap(), 7);
+        }
+
+        #[test]
+        fn an_uncommitted_frame_spilled_to_the_log_leaves_the_header_version() {
+            let log = wal(3_007_000, &[(1, 0, database(7))]);
+            assert_eq!(version_of(&database(3), Some(&log)).unwrap(), 3);
+        }
+
+        #[test]
+        fn after_a_rolled_back_frame_the_next_commit_carries_the_version() {
+            let log = wal(
+                3_007_000,
+                &[
+                    (1, 0, database(5)),
+                    (1, 1, database(7)),
+                    (1, 0, database(9)),
+                ],
+            );
+            assert_eq!(version_of(&database(3), Some(&log)).unwrap(), 7);
+        }
+
+        #[test]
+        fn a_database_without_the_sqlite_magic_is_refused() {
+            let mut main = database(3);
+            main[..16].copy_from_slice(b"not a database!!");
+            assert!(matches!(
+                version_of(&main, None),
+                Err(StoreError::Invalid { .. })
+            ));
+        }
+
+        #[test]
+        fn a_log_of_an_unknown_format_version_is_refused() {
+            let log = wal(3_007_001, &[(1, 1, database(7))]);
+            assert!(matches!(
+                version_of(&database(3), Some(&log)),
+                Err(StoreError::Invalid { .. })
+            ));
+        }
+
+        #[test]
+        fn a_log_header_with_a_bad_checksum_is_refused() {
+            let mut log = wal(3_007_000, &[(1, 1, database(7))]);
+            log[31] ^= 0xff;
+            assert!(matches!(
+                version_of(&database(3), Some(&log)),
+                Err(StoreError::Invalid { .. })
+            ));
+        }
+
+        /// A log that fails with `kind` after its header.
+        struct Failing {
+            header: std::io::Cursor<Vec<u8>>,
+            kind: std::io::ErrorKind,
+        }
+
+        impl std::io::Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.header.read(buf)? {
+                    0 => Err(std::io::Error::from(self.kind)),
+                    read => Ok(read),
+                }
+            }
+        }
+
+        #[test]
+        fn a_read_error_other_than_the_end_of_the_log_is_propagated() {
+            let header = wal(3_007_000, &[])[..32].to_vec();
+            let failing = Failing {
+                header: std::io::Cursor::new(header),
+                kind: std::io::ErrorKind::PermissionDenied,
+            };
+            assert!(matches!(logged_version(failing), Err(WalkError::Io(_))));
+        }
     }
 }

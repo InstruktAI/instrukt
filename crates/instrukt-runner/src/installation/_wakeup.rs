@@ -105,12 +105,14 @@ fn decide(
 }
 
 /// Inspects whether a runner wake-up serves this computer without writing
-/// state or recording projects (`home.for_inspection()`).
+/// state or recording projects (the diagnostic opening).
 pub fn runner_wakeup(
     request: &Request<'_>,
     now: Timestamp,
 ) -> Result<RunnerWakeup, InstallationError> {
-    let home = request.home.for_inspection();
+    let home = request
+        .home
+        .opened(instrukt_core::home::Opening::Diagnostic);
     let inspection = Request {
         home: &home,
         wake: WakeUp {

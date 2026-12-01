@@ -19,6 +19,9 @@ pub enum ConnectionState {
     Connected,
     Failed,
     Stopped,
+    /// A connector a running runner hosts, while the state database that
+    /// records its connection cannot be read. Never recorded.
+    Unavailable,
 }
 impl ConnectionState {
     pub(super) fn as_str(self) -> &'static str {
@@ -27,6 +30,7 @@ impl ConnectionState {
             Self::Connected => "connected",
             Self::Failed => "failed",
             Self::Stopped => "stopped",
+            Self::Unavailable => "unavailable",
         }
     }
     pub(super) fn parse(text: &str) -> Option<Self> {
@@ -84,7 +88,15 @@ pub struct Status {
     /// Why the finished-turn relay serving conversations is not running.
     pub relay_failure: Option<String>,
     pub connectors: Vec<ConnectorStatus>,
-    pub conversations: Vec<ConversationStatus>,
+    /// The conversations with pending work or failures; `None` while the
+    /// state database that records them cannot be read.
+    pub conversations: Option<Vec<ConversationStatus>>,
+    /// Why the state database cannot be read, while it cannot: the
+    /// conversations, the failures and a hosted connector's connection
+    /// state are then unavailable
+    /// (`project/instrukt/spec/feature/company/conversations`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_database: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missed_messages: Vec<read_back::Missed>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -105,6 +117,9 @@ pub fn status(home: &Home) -> Result<Status, ConversationError> {
 pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationError> {
     let state = RunnerState::new(home);
     let hosted = instrukt_runner::runner::hosted(home);
+    if let Some(finding) = unreadable(&state)? {
+        return unavailable(home, &hosted, finding, now);
+    }
     let mut connectors = state
         .read(|conn, path| {
             let mut q = conn
@@ -226,7 +241,61 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
     Ok(Status {
         relay_failure,
         connectors,
-        conversations,
+        conversations: Some(conversations),
+        state_database: None,
+        missed_messages: read_back::missed(home, now)?,
+        read_back_failures: read_back::failures(home)?,
+        read_back_channel_gaps: read_back::channel_gaps(home, now)?,
+    })
+}
+
+/// Why the state database cannot be read for status: its schema is one this
+/// build does not read (older, below its baseline, or newer). `None` when it
+/// reads.
+fn unreadable(state: &RunnerState) -> Result<Option<String>, ConversationError> {
+    match state.read(|_, _| Ok(())) {
+        Ok(_) => Ok(None),
+        Err(StateError::Db(
+            error @ (instrukt_core::state_db::StateDbError::Behind { .. }
+            | instrukt_core::state_db::StateDbError::Older { .. }
+            | instrukt_core::state_db::StateDbError::Newer { .. }),
+        )) => Ok(Some(error.to_string())),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Status while the state database cannot be read: a connector a running
+/// runner hosts has its connection state unavailable, one none hosts stays
+/// stopped, the conversations and the failures are unavailable, and what
+/// the read-back store answers is shown.
+fn unavailable(
+    home: &Home,
+    hosted: &[(String, String)],
+    finding: String,
+    now: Timestamp,
+) -> Result<Status, ConversationError> {
+    let mut connectors = demand(home)?
+        .into_iter()
+        .map(|(company, declared)| {
+            let live = hosted.contains(&(company.to_string(), declared.key.clone()));
+            ConnectorStatus {
+                company: company.to_string(),
+                connector: declared.key,
+                state: if live {
+                    ConnectionState::Unavailable
+                } else {
+                    ConnectionState::Stopped
+                },
+                failure: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    connectors.sort_by(|a, b| (&a.company, &a.connector).cmp(&(&b.company, &b.connector)));
+    Ok(Status {
+        relay_failure: None,
+        connectors,
+        conversations: None,
+        state_database: Some(finding),
         missed_messages: read_back::missed(home, now)?,
         read_back_failures: read_back::failures(home)?,
         read_back_channel_gaps: read_back::channel_gaps(home, now)?,

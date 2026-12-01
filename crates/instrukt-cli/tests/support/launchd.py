@@ -11,6 +11,8 @@ import sys
 import time
 from typing import TypedDict, cast
 
+from home_versions import HomeVersions, home_versions
+
 
 class Definition(TypedDict, total=False):
     Label: str
@@ -33,6 +35,7 @@ class Reply(TypedDict, total=False):
     definition: Definition
     custody: int
     starts: int
+    launches: list[HomeVersions]
     queued: bool
     jobs: list[JobRow]
 
@@ -68,6 +71,12 @@ class Job:
     held: bool = False
     # How many times its process was launched.
     starts: int = 0
+
+
+
+# What the home held at each launch of each label, kept across unloading
+# and loading its definition again.
+LAUNCHES: dict[str, list[HomeVersions]] = {}
 
 
 def rpc(address: str, args: list[str]) -> Reply:
@@ -112,6 +121,8 @@ def launch(job: Job) -> None:
     definition = job.override or job.definition
     job.override = None  # launchctl debug applies to the next invocation only.
     job.starts += 1
+    LAUNCHES.setdefault(definition["Label"], []).append(
+        home_versions(definition.get("EnvironmentVariables", {})))
     pid = os.fork()
     if pid == 0:
         listener = job.listener
@@ -251,6 +262,7 @@ def serve(address: str) -> None:
                     elif operation == Operation.INSPECT:
                         job = jobs[args[-1]]
                         result.update(pid=job.pid, definition=job.definition, custody=job.custody, starts=job.starts,
+                            launches=LAUNCHES.get(args[-1], []),
                             queued=bool(job.listener and select.select([job.listener], [], [], 0)[0]))
                     connection.sendall(json.dumps(result).encode() + b"\n")
         finally:

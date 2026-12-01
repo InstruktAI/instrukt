@@ -277,8 +277,8 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
 #[test]
 fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     // The machine's layer an earlier instrukt wrote at its baseline schema:
-    // reads see it converted while the file waits for a writing command,
-    // which brings it to the current schema with every setting kept.
+    // validation reads it converted and names the upgrade boundary, which
+    // brings it to the current schema with every setting kept.
     let env = TestEnv::new();
     let global = "schema_version: 8\nrunner: {runtime: t3}\nticks: 'off'\nmodules:\n  blueprint: true\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n";
     write_global(&env, global);
@@ -290,10 +290,9 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 8 inspected as 9; file migrates on the next writing command");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 8 inspected as 9; `instrukt install` converts it");
 
-    env.run(repo.path(), ["config", "init", "--global"])
-        .success();
+    env.upgrade().success();
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     let machine: serde_yaml_ng::Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
@@ -310,6 +309,10 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
         @"Settle it the machine's way."
     );
+    // A tick reads the converted configuration as before: with both of its
+    // modules off it names that, not the schema.
+    let tick = env.run(repo.path(), ["tick"]).failure();
+    insta::assert_snapshot!(stderr(&env, &tick), @"instrukt: `instrukt tick` serves the todos and events modules, and both are off; switch on `modules.todos` or `modules.events`");
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();
     env.run(repo.path(), ["config", "validate"]).success();

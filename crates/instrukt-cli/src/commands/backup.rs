@@ -23,6 +23,10 @@ pub enum BackupCommand {
     /// List offsite backup generations for this machine, newest first.
     List,
     /// Download, decrypt, verify every restored SQLite database and restore a backup generation.
+    ///
+    /// Restoring into the live home then backs up and migrates whatever it
+    /// restored that is older than this build, as `instrukt install` does; an
+    /// alternate target keeps the archived schemas as they were.
     Restore(RestoreArgs),
 }
 
@@ -59,7 +63,7 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let env = crate::wiring::environment(ctx)?;
             // `instrukt_runner::backup::run` validates global backup admission
             // before acquiring `state/backup.lock` or writing any files.
-            let writing_home = ctx.home.for_writing();
+            let writing_home = ctx.home.opened(instrukt_core::home::Opening::Write);
             let report = instrukt_runner::backup::run(&writing_home, &env, ctx.clock.now())?;
             ctx.out.line(&format!(
                 "published {} ({} bytes; pruned: {}, orphans deleted: {}, uploads aborted: {})",
@@ -109,7 +113,10 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 identity,
                 yes: restore_args.yes,
             };
-            let report = instrukt_runner::backup::restore(&ctx.home, &options)?;
+            let report = instrukt_runner::backup::restore(&ctx.home, &options, &|home| {
+                crate::wiring::module_stores(home)
+                    .map_err(instrukt_runner::backup::BackupError::ModuleStores)
+            })?;
             ctx.out.line(&format!(
                 "restored {} into {} ({} files, {} SQLite databases verified)",
                 report.generation,

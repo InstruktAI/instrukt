@@ -280,7 +280,7 @@ mod tests {
 
     fn configure_home(with_secrets: bool) -> (tempfile::TempDir, Home) {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         let recipient = age::x25519::Identity::generate().to_public().to_string();
         let yaml = [
             format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),

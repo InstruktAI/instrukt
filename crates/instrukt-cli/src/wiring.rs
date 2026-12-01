@@ -32,7 +32,8 @@ use crate::context::Ctx;
 pub fn caller_lookup(
     ctx: &Ctx,
 ) -> anyhow::Result<Option<Arc<dyn instrukt_core::interfaces::CallerIdentityLookup>>> {
-    let inspection = ctx.home.for_inspection();
+    // Read as caller resolution reads it (`authorization::caller_identity`).
+    let inspection = ctx.home.opened(instrukt_core::home::Opening::Diagnostic);
     let process_env = instrukt_core::config::Env::from_process();
     let config = instrukt_core::config::Configuration::load_global(&inspection)?;
     match config.runner_runtime() {
@@ -152,6 +153,19 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
 
 /// The company the runner hosts, built with the binary's connector
 /// registry.
+/// The SQLite stores of the contexts outside the runner — review evidence,
+/// review publication, each company's knowledge proposals and the company
+/// replies outbox — as each declares them: the one list the upgrade boundary,
+/// install and restore alike, backs up and migrates with the runner's own.
+pub fn module_stores(
+    home: &instrukt_core::home::Home,
+) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
+    let mut stores = instrukt_todos::work::review::stores(home);
+    stores.extend(instrukt_company::proposals::stores(home)?);
+    stores.push(instrukt_company::conversations::replies_store(home));
+    Ok(stores)
+}
+
 pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts> {
     std::sync::Arc::new(instrukt_company::conversations::Ports::new(
         crate::connectors::builders(),

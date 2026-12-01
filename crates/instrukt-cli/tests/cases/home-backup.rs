@@ -566,13 +566,32 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     fx.env.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
     let home = fx.env.instrukt_home();
 
+    // The backed-up home is one an earlier release left behind: its state
+    // database is at the baseline.
+    let db = home.join("state/instrukt.db");
+    for suffix in ["", "-wal", "-shm"] {
+        let path = home.join(format!("state/instrukt.db{suffix}"));
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
     {
-        let conn = Connection::open(home.join("state/instrukt.db")).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v45.sql"
+        ))
+        .unwrap();
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; CREATE TABLE items(name TEXT); INSERT INTO items VALUES ('golden');",
+            "PRAGMA user_version=45; PRAGMA journal_mode=WAL; CREATE TABLE items(name TEXT); INSERT INTO items VALUES ('golden');",
         )
         .unwrap();
     }
+    let user_version = |path: &std::path::Path| -> u32 {
+        Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
     fx.env.run(fx.env.home(), ["backup", "run"]).success();
 
     std::fs::write(
@@ -713,6 +732,8 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
             )
             .success();
         assert!(alt_dir.join("secrets.env").exists());
+        // The alternate directory keeps the archived schema as it was.
+        assert_eq!(user_version(&alt_dir.join("state/instrukt.db")), 45);
         assert!(
             std::fs::read_to_string(home.join("secrets.env"))
                 .unwrap()
@@ -766,7 +787,16 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
             .contains("EXTRA=mutated")
     );
     assert!(!wal_path.exists());
-    let conn = Connection::open(home.join("state/instrukt.db")).unwrap();
+    // What the restore brought back was backed up as found and migrated
+    // before the restore finished.
+    assert_eq!(user_version(&db), instrukt_core::state_db::schema_version());
+    let taken = std::fs::read_dir(home.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(user_version(&taken[0].join("state/instrukt.db")), 45);
+    let conn = Connection::open(&db).unwrap();
     let row: String = conn
         .query_row("SELECT name FROM items", [], |r| r.get(0))
         .unwrap();

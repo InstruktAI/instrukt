@@ -175,7 +175,7 @@ pub fn list_host_clients(
     read_only: bool,
     now: Timestamp,
 ) -> Result<Vec<HostClientView>, McpError> {
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let declared = global.mcp_clients()?;
     let ingress_url = global.ingress_url()?;
@@ -226,7 +226,7 @@ pub fn list_company_clients(
     read_only: bool,
     now: Timestamp,
 ) -> Result<Vec<HostClientView>, McpError> {
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let ingress_url = global.ingress_url()?;
     let company_cfg = Configuration::load_company(&inspection, company)?;
@@ -299,7 +299,7 @@ pub(crate) fn ensure_host_client_registration(
         })
         .transpose()?;
 
-    if let Some(read) = StateRead::open(&home.for_inspection())?
+    if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
         && let Some(row) = query_host_row(read.conn(), read.path(), name.as_str())?
     {
         let desired_addr = return_address_for(ingress_url, &row.return_id);
@@ -382,7 +382,7 @@ pub(crate) fn ensure_company_client_registration(
         .map(|r| resolve_secret_from(home, &source, r).map(|v| sha256_hex(v.as_bytes())))
         .transpose()?;
 
-    if let Some(read) = StateRead::open(&home.for_inspection())?
+    if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
         && let Some(row) =
             query_company_row(read.conn(), read.path(), company.as_str(), server.as_str())?
         && row.client_id == client_id
@@ -629,7 +629,7 @@ pub fn server_registration_hint(
     let Some(sign_in) = server.sign_in.as_ref() else {
         return Ok(None);
     };
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let ingress_url = global.ingress_url()?;
     let Some(db) = StateRead::open(&inspection)? else {

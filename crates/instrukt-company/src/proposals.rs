@@ -12,6 +12,17 @@
 //! no text.
 
 mod _store;
+
+/// Each company home's knowledge-proposal store under `home`, as this
+/// context declares them to the upgrade boundary.
+pub fn stores(
+    home: &Home,
+) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
+    Ok(instrukt_core::config::company_homes(home)?
+        .into_iter()
+        .map(|(name, _)| _store::store(home, &name))
+        .collect())
+}
 #[cfg(test)]
 mod tests;
 
@@ -195,7 +206,7 @@ impl Recording {
         if !instrukt_core::publication::is_company_repository(root).map_err(|e| other(&e))? {
             return Ok(());
         }
-        let inspection = home.for_inspection();
+        let inspection = home.clone();
         let global = Configuration::load_global(&inspection).map_err(|e| other(&e))?;
         let Some(session) = global.caller(env).map_err(|e| other(&e))? else {
             return Ok(());

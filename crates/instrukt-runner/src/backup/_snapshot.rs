@@ -509,7 +509,7 @@ mod tests {
 
     fn make_home() -> (tempfile::TempDir, Home) {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
         (dir, home)
     }
@@ -544,7 +544,7 @@ mod tests {
         let home_root = root2.path().join(".instrukt");
         std::fs::create_dir_all(&home_root).unwrap();
         std::os::unix::fs::symlink(external_state.path(), home_root.join("state")).unwrap();
-        let home2 = Home::at_user_home(root2.path().to_path_buf()).for_writing();
+        let home2 = Home::at_user_home(root2.path().to_path_buf());
         let plan = collect(&home2).unwrap();
         assert!(plan.entries.iter().any(|e| matches!(
             e,

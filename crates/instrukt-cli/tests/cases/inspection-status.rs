@@ -39,24 +39,14 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
-        .success();
+        .failure();
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(!report["notices"].as_array().unwrap().is_empty());
+    assert!(!report["findings"].as_array().unwrap().is_empty());
     let report = status(&env, env.home());
     assert_eq!(report["machine"]["schema_version"], 8);
-    env.run(env.home(), ["config", "get", "--global", "--json"])
-        .success();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert!(!env.instrukt_home().join("locks").exists());
     assert!(!env.instrukt_home().join("agents.yaml").exists());
-    env.run(env.home(), ["config", "init", "--global"])
-        .success();
-    let current: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    assert_eq!(
-        current["schema_version"].as_u64(),
-        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
-    );
 }
 // spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS3
 #[test]
@@ -205,41 +195,17 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn revision_from_old_inspection_is_accepted_by_the_next_atomic_writing_command() {
+fn an_older_machine_configuration_is_refused_by_initialization_and_left_as_found() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
     let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
-    let revision = env
-        .run(env.home(), ["config", "get", "--global", "--revision"])
-        .success();
-    let revision = String::from_utf8_lossy(&revision.get_output().stdout)
-        .trim()
-        .to_owned();
+    let refused = env
+        .run(env.home(), ["config", "init", "--global"])
+        .failure();
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 9; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-    env.run(
-        env.home(),
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            &revision,
-            "--yaml",
-            "ticks: on",
-        ],
-    )
-    .success();
-    let value: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(
-        value["schema_version"].as_u64(),
-        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
-    );
-    insta::assert_json_snapshot!(value["ticks"].as_str(), @r#"
-"on"
-"#);
 }
 
 fn filesystem(
@@ -441,4 +407,60 @@ fn status_reports_local_backup_standing_without_network_or_mutation() {
     );
     assert!(broken_json["machine"].is_object());
     assert!(broken_json["runtime"].is_object());
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV27
+#[test]
+fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_database_cannot_be_read()
+ {
+    use crate::fixtures::conversing::{Company, company_home, slack_settings, wait};
+    use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
+    let mut c = Company::new("");
+    c.run();
+    wait("the hosted connector's connection", || {
+        c.slack.connections() == 1
+    });
+    // A connector declared while the runner runs is one no running runner
+    // hosts.
+    company_home(
+        &c.env,
+        "charlie",
+        APP_TOKEN,
+        BOT_TOKEN,
+        &slack_settings("{}", ""),
+    );
+    // The state database is one an earlier release left behind.
+    let db = c.env.instrukt_home().join("state/instrukt.db");
+    instrukt_core::state_db::rusqlite::Connection::open(&db)
+        .unwrap()
+        .pragma_update(
+            None,
+            "user_version",
+            instrukt_core::state_db::schema_version() - 1,
+        )
+        .unwrap();
+    let conversations = serde_json::to_string_pretty(&c.status()["conversations"])
+        .unwrap()
+        .replace(db.to_str().unwrap(), "[DB]");
+    insta::assert_snapshot!(conversations, @r#"
+{
+  "relay_failure": null,
+  "connectors": [
+    {
+      "company": "acme",
+      "connector": "slack",
+      "state": "unavailable",
+      "failure": null
+    },
+    {
+      "company": "charlie",
+      "connector": "slack",
+      "state": "stopped",
+      "failure": null
+    }
+  ],
+  "conversations": null,
+  "state_database": "the state database at [DB] is at schema version 46, older than the 47 this instrukt requires; migrate it with `instrukt install`"
+}
+"#);
 }
