@@ -130,8 +130,9 @@ re-creates an owned field or option, which owes every card.
 Reflection touches the board only in a pass that owes a card, or when no board
 is recorded or the board named in the project layer differs from the recorded
 one. Such a pass runs setup first and then writes the owed cards; a pass that
-owes none makes no board request. A card moved, removed or archived by hand
-stays as it is until the record next changes that card.
+owes none makes no board request. A setup failure is kept only on the cards
+that pass owed. A card moved, removed or archived by hand stays as it is until
+the record next changes that card.
 
 Setup creates missing fields and views and repairs owned layout, filter,
 column-field and option drift. Repeated setup reuses matching resources.
