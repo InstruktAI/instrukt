@@ -158,10 +158,7 @@ fn members(
         ))?;
     }
     if record.unidentified > 0 {
-        ctx.out.line(&format!(
-            "{} entries name no computer identity",
-            record.unidentified
-        ))?;
+        ctx.out.line(&unidentified(record.unidentified))?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -174,9 +171,7 @@ fn blocked(blocking: &Blocking) -> String {
         Blocking::StoreUnreachable => "the cluster store cannot be reached".to_owned(),
         Blocking::StoreRefused => "the cluster store refused the read".to_owned(),
         Blocking::EmptyView => "the fleet membership record holds no identified member".to_owned(),
-        Blocking::Unidentified { entries } => {
-            format!("{entries} entries name no computer identity")
-        }
+        Blocking::Unidentified { entries } => unidentified(*entries),
         Blocking::LastSeenUnknown { computer } => {
             format!("{computer}: last seen at an unknown time")
         }
@@ -189,5 +184,13 @@ fn blocked(blocking: &Blocking) -> String {
         Blocking::CapabilityMissing { computer } => {
             format!("{computer}: the capability is not advertised")
         }
+    }
+}
+
+fn unidentified(entries: usize) -> String {
+    if entries == 1 {
+        "1 entry names no computer identity".to_owned()
+    } else {
+        format!("{entries} entries name no computer identity")
     }
 }

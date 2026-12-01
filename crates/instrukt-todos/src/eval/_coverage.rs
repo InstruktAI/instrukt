@@ -68,9 +68,11 @@ fn reason(outcome: &Outcome) -> String {
                     outdated: OutdatedSide::Local,
                     local,
                     peer,
-                } => format!("this computer is outdated, on fleet protocol {local} to its {peer}"),
+                } => format!(
+                    "this computer is outdated (fleet protocol {local}, the computer's {peer})"
+                ),
                 CompatibilityRefusal::Protocol { local, peer, .. } => {
-                    format!("it is outdated, on fleet protocol {peer} to this computer's {local}")
+                    format!("it is outdated (fleet protocol {peer}, this computer's {local})")
                 }
                 CompatibilityRefusal::MissingCapability { missing } => format!(
                     "it is outdated, lacking the required capabilities {}",
