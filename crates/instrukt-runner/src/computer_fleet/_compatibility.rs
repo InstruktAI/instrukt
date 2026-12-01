@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// refuse each other's coordinated requests.
 pub const LOCAL_PROTOCOL_VERSION: u32 = 1;
 
+/// The protocol of a request in the flat form and of a member advertising
+/// nothing: every build before advertisement speaks it.
+pub(crate) const BASELINE_PROTOCOL_VERSION: u32 = 1;
+
 /// The capabilities this build supports and advertises.
 pub const LOCAL_CAPABILITIES: [&str; 3] = [
     "fleet.events.open-envelope",
@@ -21,6 +25,23 @@ pub const LOCAL_CAPABILITIES: [&str; 3] = [
 pub(crate) const MAX_ENTRY_BYTES: usize = 16 * 1024;
 /// The most capabilities a member may advertise.
 pub(crate) const MAX_ADVERTISED: usize = 128;
+/// The most capabilities a request may require or a refusal name missing.
+pub(crate) const MAX_REQUIRED: usize = 64;
+
+/// The key a structured request's envelope travels under.
+pub(crate) const ENVELOPE: &str = "instrukt_fleet_envelope";
+/// The key a refusal travels under in a reply.
+pub(crate) const REFUSAL: &str = "instrukt_fleet_refusal";
+/// The form of a refusal this build writes and reads.
+const REFUSAL_FORM: u32 = 1;
+
+/// A refusal's summary when the request's protocol is not this build's.
+pub const PROTOCOL_REFUSED: &str =
+    "the responding computer does not speak the fleet wire protocol the request uses";
+/// A refusal's summary when the request requires a capability this build
+/// lacks.
+pub const CAPABILITY_REFUSED: &str =
+    "the responding computer lacks a capability the request requires";
 
 /// Whether `value` is 1 to `max` bytes, each `allowed`.
 fn bounded(value: &str, max: usize, allowed: impl Fn(u8) -> bool) -> bool {
@@ -120,5 +141,68 @@ impl Default for Advertisement {
                 .map(|capability| Capability((*capability).to_owned()))
                 .collect(),
         }
+    }
+}
+
+/// Whether this build supports `capability`.
+pub(crate) fn supported(capability: &Capability) -> bool {
+    LOCAL_CAPABILITIES.contains(&capability.as_str())
+}
+
+/// Why a responder refused a request it could read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RefusalKind {
+    ProtocolIncompatible,
+    MissingCapability,
+}
+
+/// A refusal as it travels, under [`REFUSAL`] in the reply. Its diagnostic
+/// is one of this build's fixed summaries; the cause in detail stays in the
+/// refusing computer's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WireRefusal {
+    pub version: u32,
+    pub kind: RefusalKind,
+    pub responder_protocol_version: u32,
+    #[serde(default)]
+    pub requested_protocol_version: Option<u32>,
+    #[serde(default)]
+    pub missing_capabilities: Vec<Capability>,
+    pub diagnostic: String,
+}
+
+impl WireRefusal {
+    /// This build's refusal of a request on protocol `requested`.
+    pub(crate) fn protocol(requested: u32) -> Self {
+        Self::of(RefusalKind::ProtocolIncompatible, requested, Vec::new())
+    }
+
+    /// This build's refusal of a request on protocol `requested` requiring
+    /// `missing`, which it lacks.
+    pub(crate) fn missing(requested: u32, missing: Vec<Capability>) -> Self {
+        Self::of(RefusalKind::MissingCapability, requested, missing)
+    }
+
+    fn of(kind: RefusalKind, requested: u32, missing: Vec<Capability>) -> Self {
+        Self {
+            version: REFUSAL_FORM,
+            kind,
+            responder_protocol_version: LOCAL_PROTOCOL_VERSION,
+            requested_protocol_version: Some(requested),
+            missing_capabilities: missing,
+            diagnostic: match kind {
+                RefusalKind::ProtocolIncompatible => PROTOCOL_REFUSED,
+                RefusalKind::MissingCapability => CAPABILITY_REFUSED,
+            }
+            .to_owned(),
+        }
+    }
+
+    /// The reply body carrying this refusal.
+    pub(crate) fn body(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let mut body = serde_json::Map::new();
+        body.insert(REFUSAL.to_owned(), serde_json::to_value(self)?);
+        serde_json::to_vec(&body)
     }
 }
