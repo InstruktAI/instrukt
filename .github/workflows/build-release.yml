@@ -55,6 +55,9 @@ jobs:
         env:
           # crates/instrukt-cli/build.rs compiles it into instrukt --version.
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
+          # Marks a CI release build, the only build that may use a live
+          # instrukt home; both channels compile through this one step.
+          INSTRUKT_RELEASE_BUILD: "1"
         run: cargo build --release --locked --bin instrukt --target ${{ matrix.target }}
       - name: package
         env:
