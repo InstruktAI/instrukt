@@ -185,7 +185,6 @@ enum Shape {
     Apps,
     Str,
     OnOff,
-    Approver,
     Autostart,
     WatchList,
     StrList,
@@ -244,13 +243,6 @@ fn schema() -> Node {
                 ("apps", Leaf(GlobalOnly, Shape::Apps)),
                 ("project_app", Leaf(GlobalOnly, Shape::Str)),
                 ("org", Leaf(GlobalOnly, Shape::OwningOrganisation)),
-            ]),
-        ),
-        (
-            "approvals",
-            map(vec![
-                ("prd", Leaf(ProjectOnly, Shape::Approver)),
-                ("task", Leaf(ProjectOnly, Shape::Approver)),
             ]),
         ),
         (
@@ -604,11 +596,6 @@ fn check_shape(
                 out.push(invalid("expected `on` or `off`"));
             }
         }
-        Shape::Approver => {
-            if !matches!(value.as_str(), Some("human" | "peer")) {
-                out.push(invalid("expected `human` or `peer`"));
-            }
-        }
 
         Shape::Identity => match value.as_str() {
             Some(text) if is_identity_template(text) => {}
@@ -828,8 +815,6 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
         }
         LayerKind::Project => {
             insert_at(&mut root, &["board"], Value::Bool(false));
-            insert_at(&mut root, &["approvals", "prd"], text("human"));
-            insert_at(&mut root, &["approvals", "task"], text("human"));
             insert_at(&mut root, &["workflow", "domain"], text("sdlc"));
             insert_at(
                 &mut root,
@@ -876,7 +861,7 @@ mod tests {
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         requires: [todos]\n\
-        board: acme/7\ngithub: {approvers: [me]}\napprovals: {prd: peer, task: human}\n\
+        board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {build: true}}\n";
     const BOTH: &str = "schema_version: 9\nmodules: {blueprint: true, todos: false, events: true}\n\
@@ -1299,7 +1284,7 @@ mod tests {
             &yaml(&format!("schema_version: 1\n{PROJECT_ONLY}")),
             LayerKind::Global,
         );
-        assert_eq!(findings.len(), 8, "{findings:?}");
+        assert_eq!(findings.len(), 6, "{findings:?}");
         assert!(
             findings
                 .iter()

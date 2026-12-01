@@ -157,38 +157,24 @@ fn dispatch_admitted(
     Ok(())
 }
 
-/// Invariant 3: enforce configured `approvals.prd` before implementation or
+/// Invariant 3: enforce human PRD approval before implementation or
 /// finalization for features and any todo carrying a `prd` artifact.
-pub(super) fn require_prd_approval(
-    record: &TodoRecord,
-    approver: instrukt_core::config::Approver,
-) -> Result<(), WorkError> {
+pub(super) fn require_prd_approval(record: &TodoRecord) -> Result<(), WorkError> {
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
-    if !crate::workflow::prd_approval_satisfied(&evidence, approver) {
-        let by = match approver {
-            instrukt_core::config::Approver::Human => "human",
-            instrukt_core::config::Approver::Peer => "peer",
-        };
+    if !crate::workflow::prd_approval_satisfied(&evidence) {
         return Err(WorkError::refused(format!(
-            "PRD approval is required before implementation or finalization; record it with `instrukt todo stamp {} --prd-approved --by {by}`",
+            "PRD approval is required before implementation or finalization; record it with `instrukt todo stamp {} --prd-approved --by human`",
             record.slug
         )));
     }
     Ok(())
 }
-/// Invariant 3: enforce configured `approvals.task` before executing a task firing.
-pub(super) fn require_task_approval(
-    record: &TodoRecord,
-    approver: instrukt_core::config::Approver,
-) -> Result<(), WorkError> {
+/// Invariant 3: enforce human task-plan approval before executing a task firing.
+pub(super) fn require_task_approval(record: &TodoRecord) -> Result<(), WorkError> {
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
-    if !crate::workflow::task_approval_satisfied(&evidence, approver) {
-        let by = match approver {
-            instrukt_core::config::Approver::Human => "human",
-            instrukt_core::config::Approver::Peer => "peer",
-        };
+    if !crate::workflow::task_approval_satisfied(&evidence) {
         return Err(WorkError::refused(format!(
-            "task approval is required before starting a task firing; record it with `instrukt todo stamp {} --task-approved --by {by}`",
+            "task approval is required before starting a task firing; record it with `instrukt todo stamp {} --task-approved --by human`",
             record.slug
         )));
     }
@@ -838,14 +824,13 @@ pub(super) fn readiness(
     record: &TodoRecord,
     cwd: &Path,
     root: &Path,
-    prd_approver: instrukt_core::config::Approver,
 ) -> Result<CommitSha, WorkError> {
     if record.bindings.iter().any(Binding::is_open_role_attempt) {
         return Err(WorkError::refused(
             "outstanding workspace attempt blocks readiness",
         ));
     }
-    require_prd_approval(record, prd_approver)?;
+    require_prd_approval(record)?;
     let (binding, path) = record
         .bindings
         .iter()

@@ -405,7 +405,8 @@ pub enum ApprovalGate {
     Task,
 }
 
-/// Whether a human or a peer approved (`--by human|peer`).
+/// Who approved: a human (`--by human`). `Peer` is read from approvals
+/// recorded before approvals became a human's alone; it satisfies no gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovedBy {
@@ -493,7 +494,7 @@ pub enum StampFact {
         target: CommitSha,
         report: ContentDigest,
     },
-    /// `--prd-approved` / `--task-approved --by human|peer`. A carried
+    /// `--prd-approved` / `--task-approved --by human`. A carried
     /// approval retains its earlier source in the envelope and names the
     /// target it was carried from.
     Approval {
@@ -501,7 +502,7 @@ pub enum StampFact {
         by: ApprovedBy,
         target: ContentDigest,
         carried_from: Option<ContentDigest>,
-        /// A peer approval's reasoning.
+        /// An earlier peer approval's reasoning.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
     },

@@ -52,24 +52,6 @@ expression: "String::from_utf8(bytes).unwrap()"
       },
       "additionalProperties": false
     },
-    "approvals": {
-      "type": "object",
-      "properties": {
-        "prd": {
-          "enum": [
-            "human",
-            "peer"
-          ]
-        },
-        "task": {
-          "enum": [
-            "human",
-            "peer"
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
     "workflow": {
       "type": "object",
       "properties": {

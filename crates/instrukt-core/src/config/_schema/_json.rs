@@ -400,7 +400,6 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             "anyOf": [{ "const": false }, { "type": "string", "pattern": "^[A-Za-z0-9-]+/[0-9]*[1-9][0-9]*$" }],
         }),
         Shape::OnOff => json!({ "enum": ["on", "off"] }),
-        Shape::Approver => json!({ "enum": ["human", "peer"] }),
 
         Shape::Autostart => json!({
             "anyOf": [
