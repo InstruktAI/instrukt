@@ -291,10 +291,14 @@ impl OwnedField {
     }
 }
 
+/// Resolve the owned fields, creating a missing one and adding missing
+/// options. Answers whether it did, which owes every card its values again.
+pub(crate) fn repair_fields(gh: &GitHub, board: &BoardRef) -> Result<bool, GitHubError> {
+    Ok(targets(gh, board)?.repaired)
+}
+
 /// Reconcile the owned fields and views, including on a board with no items.
-/// Answers whether an owned field was created or its options changed, which
-/// owes every card its values again.
-pub(crate) fn configure(gh: &GitHub, board: &BoardRef) -> Result<bool, GitHubError> {
+pub(crate) fn configure(gh: &GitHub, board: &BoardRef) -> Result<(), GitHubError> {
     let targets = targets(gh, board)?;
     let mut views = Vec::new();
     let mut after = Value::Null;
@@ -356,7 +360,7 @@ pub(crate) fn configure(gh: &GitHub, board: &BoardRef) -> Result<bool, GitHubErr
             gh.graphql(DELETE_VIEW, &json!({"view":duplicate_id}))?;
         }
     }
-    Ok(targets.repaired)
+    Ok(())
 }
 
 /// Reflect record status and the derived person-wait marker on one issue.
