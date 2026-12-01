@@ -225,16 +225,15 @@ preferences; configuration edits do not rewrite an assignment's recorded role,
 todo, home or placement.
 
 <!-- planned:live-home-build-identity-and-migration-boundary -->
-A home an earlier release left behind changes none of this. The upgrade
-boundary (`instrukt install` and `instrukt backup restore`,
-`project/instrukt/spec/feature/runner/module-installation`) resolves its
-caller's assignment from the older state as found
-(`project/instrukt/spec/feature/work/state-database`), reads the machine's
-configuration converted in memory, and admits or refuses the caller by that
-assignment's grants and the company-session rule, as on a current home,
-before it backs anything up or migrates anything. Role-aware help that cannot
-read the caller's assignment because the home is behind shows the unscoped
-help, which admits nothing.
+A home an earlier release left behind changes none of this. Every command
+resolves its caller's assignment from the older state as found
+(`project/instrukt/spec/feature/work/state-database`) and reads the machine's
+configuration for it converted in memory, migrating nothing; admission and
+role-aware help then apply that assignment's grants as on a current home.
+What the admitted command does with the older home is its own contract. The
+upgrade boundary (`instrukt install` and `instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`) admits or refuses
+its caller this way before it backs anything up or migrates anything.
 <!-- /planned:live-home-build-identity-and-migration-boundary -->
 
 ### Shipped bundles and role entries
@@ -367,6 +366,8 @@ Then it is refused by its grants, as on a current home, and nothing is backed up
 And the refusal does not direct it to run instrukt install
 When a focused agent whose role holds installation-write runs instrukt install
 Then it is admitted, as on a current home
+When a focused agent asks for help or runs instrukt config validate
+Then its help lists only what its own role permits, and the validation is admitted by that role's grants, as on a current home
 But when a session whose assignment names a company runs instrukt backup restore
 Then it is refused naming the operator's door, and nothing is restored or migrated
 ```

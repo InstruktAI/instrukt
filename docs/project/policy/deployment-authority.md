@@ -8,9 +8,10 @@ description: Release binaries come from CI release automation; local work runs b
 
 <!-- planned-change:live-home-build-identity-and-migration-boundary -->
 - Release binaries come from CI release automation.
-- Local runs and verification use builds of the checkout through
-  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`, never the live home or
-  the installed binary.
+- Local runs and verification of the checkout's code use builds of the
+  checkout through `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`; a
+  build of the checkout never targets the live home or replaces the installed
+  binary.
 - A machine's installed binary changes by running the installer, then
   `instrukt install`
   (`project/instrukt/spec/feature/runner/module-installation`). Work in this

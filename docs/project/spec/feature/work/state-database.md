@@ -219,21 +219,23 @@ adapter; an actor as JSON text, one of
 - A database below the baseline is refused for reading and writing; the
   refusal names the file and its version.
 - A database at or above the baseline and older than the current version is
-  refused for reading and writing, before a writer waits for the writer lock;
-  nothing in it or beside it changes, and the refusal names both versions and
-  directs to `instrukt install`. Readers take no lock, permit queries only and
-  never migrate, on disk or in memory.
+  refused for reading and writing, before a writer waits for the writer lock,
+  except for the caller resolution below; nothing in it or beside it changes,
+  and the refusal names both versions and directs to `instrukt install`.
+  Readers take no lock, permit queries only and never migrate, on disk or in
+  memory.
 - Migrating such a database belongs to the upgrade boundary alone:
   `instrukt install`, and `instrukt backup restore` into the live home
   (`project/instrukt/spec/feature/runner/module-installation`, which owns the
   backup taken first). Each pending migration runs in its own transaction
   under the writer lock and sets `user_version` in that same transaction.
-- The upgrade boundary reads its caller's recorded assignment from such a
-  database as found, before it backs anything up or migrates anything
+- Every command resolves its caller's recorded assignment from such a
+  database as found, before it does anything else
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`):
-  through SQLite, permitting queries only, taking no lock, copying nothing and
-  migrating nothing. Assignment resolution reads only what every version from
-  the baseline on holds unchanged.
+  with the store access its command reads stores with, permitting queries
+  only, taking no lock and migrating nothing, on disk or in memory.
+  Assignment resolution reads only what every version from the baseline on
+  holds unchanged.
 - A database whose version is newer than the running instrukt knows is
   refused for reading and writing; the refusal names both versions and prints
   the command that installs the current instrukt.
