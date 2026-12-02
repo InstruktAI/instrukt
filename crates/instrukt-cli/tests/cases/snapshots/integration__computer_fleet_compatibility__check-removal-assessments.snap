@@ -1,0 +1,89 @@
+---
+source: crates/instrukt-cli/tests/cases/computer-fleet-compatibility.rs
+assertion_line: 300
+expression: assessments
+---
+no member wrote yet: exit Some(1)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": false,
+  "blocking": [
+    {
+      "reason": "empty_view"
+    }
+  ]
+}
+
+every member advertises it: exit Some(0)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": true,
+  "blocking": []
+}
+
+a member advertises nothing: exit Some(1)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": false,
+  "blocking": [
+    {
+      "reason": "metadata_absent",
+      "computer": "dddddddddddddddd"
+    }
+  ]
+}
+
+a member on a higher version lacks it: exit Some(1)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": false,
+  "blocking": [
+    {
+      "reason": "capability_missing",
+      "computer": "dddddddddddddddd"
+    }
+  ]
+}
+
+an entry names no computer: exit Some(1)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": false,
+  "blocking": [
+    {
+      "reason": "unidentified",
+      "entries": 1
+    }
+  ]
+}
+
+an entry is unreadable: exit Some(1)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": false,
+  "blocking": [
+    {
+      "reason": "unidentified",
+      "entries": 1
+    },
+    {
+      "reason": "last_seen_unknown",
+      "computer": "eeeeeeeeeeeeeeee"
+    },
+    {
+      "reason": "metadata_unreadable",
+      "computer": "eeeeeeeeeeeeeeee"
+    }
+  ]
+}
+
+the store cannot be reached: exit Some(1)
+{
+  "capability": "fleet.membership.metadata",
+  "safe": false,
+  "blocking": [
+    {
+      "reason": "store_unreachable"
+    }
+  ]
+}
