@@ -30,7 +30,7 @@ importing one isolated company container remains owned by
 
 | Command | Contract |
 | --- | --- |
-| `instrukt backup run` | Convert any legacy company home settings forward through configuration, snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
+| `instrukt backup run` | Snapshot irreplaceable home state consistently, compress and encrypt client-side, publish through staged verification into this machine's namespace, prune excess generations for this machine, and record local bookkeeping. |
 | `instrukt backup list` | List backup generations in the configured bucket for this machine, newest first, distinguishing validated from unvalidated generations. |
 | `instrukt backup restore [--from <key>] [--machine <id>] [--into <dir>] [--identity <path>] [--yes]` | Download, decrypt, safely extract, verify every restored SQLite database, and restore a backup generation under overwrite, disk-headroom, and live-home guards. |
 
@@ -54,7 +54,7 @@ regenerable, ephemeral, and git-governed trees.
 | Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including the work/runner state database, retained history, review stores, requested-review store, connector read-back store, and any future stores added there). |
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
 | Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
-| Company home local state | Under `companies/<name>/`, after `configuration`'s owned-shape forward conversion brings any pre-migration settings document to `company.yaml` (`project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). |
+| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). |
 
 Excluded unconditionally from every snapshot:
 
@@ -63,7 +63,7 @@ Excluded unconditionally from every snapshot:
 - published and rendered documentation rebuilt by sync (`docs/`, `rendered/`,
   `state/index.yaml`, `state/publication/`);
 - regenerable and ephemeral state (`state/blueprint/`, `state/configuration/`,
-  `state/installation/`, `state/hook-runs/`, `state/redis/`,
+  `state/installation/`, `state/hook-runs/`, `state/redis/`, `state/nats/`,
   `state/consumer-locks/`, `state/company-turn-status/`,
   `state/runner-hosts.json`, `state/backup-state.json`,
   `state/backup-staleness-notified.json`, `state/.backup-staging-*`,

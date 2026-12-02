@@ -52,12 +52,11 @@ meaning and the writes of the conversation tables.
 
 
 
-- **Runner background worker failures, wake-loop state, and Redis reachability stay outside it:**
+- **Runner background worker failures and wake-loop state stay outside it:**
   per-worker failure files live under `state/runner-workers/` (beside
-  `state/computer-fleet.json`), wake-loop state files live in
-  `state/runner-skipped-wake.json` and `state/runner-admission.json`, and
-  per-Redis reachability lives in `state/redis-reachability.db` under
-  `state/redis-reachability.lock`, each isolated from `state/writer.lock`
+  `state/computer-fleet.json`) and wake-loop state files live in
+  `state/runner-skipped-wake.json` and `state/runner-admission.json`, each
+  isolated from `state/writer.lock`
   (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
@@ -119,7 +118,7 @@ meaning and the writes of the conversation tables.
   all: a todo with its new stamp and revision, a finalize-ready stamp with
   its `workflow.finalized` event, a todo's status, hold or attempt change
   with the fleet-attention events it leads to, a dependency or group change across several
-  todos, a delivery's outcome with its handled marks and cursor.
+  todos, a reaction's keyed activations.
 - A committed transaction survives a process crash and a power loss
   (`synchronous = FULL`). An interrupted transaction leaves nothing of itself
   behind.
@@ -169,6 +168,14 @@ adapter; an actor as JSON text, one of
   transaction. Opening older owned state for reading first performs that same
   locked migration, then opens a current-schema reader. Current-schema reads
   do not migrate or take the writer lock.
+- The schema starts from a baseline version, owned by the state database's
+  schema declaration: a database not created yet is created at the baseline
+  in one transaction. Version numbers continue from the baseline; each
+  later version is one migration.
+- A database below the baseline is refused for reading and writing; the
+  refusal names the file and its version. A status command reports it as a
+  finding while still reporting independently readable sections, and changes
+  nothing on disk.
 - A database whose version is newer than the running instrukt knows is
   refused for writing; the refusal names both versions and prints the command
   that installs the current instrukt. A status command reads an older database
@@ -187,153 +194,6 @@ adapter; an actor as JSON text, one of
 - A process that has opened the database through SQLite, such as the runner,
   reads it through SQLite from then on, also where a status or documentation
   read takes the in-memory image elsewhere.
-
-
-Version 2 preserves version-1 session bindings while introducing role attempts. Their placement and assignment stay explicitly unknown when the older record supplied no such facts; no native key or successful completion is inferred. Record-envelope schema 2 carries the native attempt evidence and role output bindings.
-
-Version 13 canonicalizes retained native assignments with an omitted dispatcher
-to explicit unknown evidence. Its admission semantics are owned by
-`project/instrukt/spec/feature/runner/session-continuity`.
-
-Version 18 gives each addressed message its sender's connector identity, name
-and email address. A message stored before it keeps the member key it was
-recorded with as its `sender_name` and has no `sender` and no `sender_email`:
-it is delivered as it was admitted, and a tool call during its turn finds no
-login of the speaker's own. No identity or address is derived for it.
-
-Version 20 records when the post of each answer piece was begun
-(`conversation_answers.attempted_at`). Pieces stored before it have none: an
-outstanding one is posted as before, and a posted one keeps its `posted_at`.
-
-Version 21 gives each addressed message its admission time, its no-work
-interval, the newest message the agent has written in its turn and when that
-turn ended (`conversation_messages.admitted_at`, `unavailable_since`,
-`turn_update`, `turn_ended_at`).
-Messages stored before it have none of them: none has an interval open, and
-the relay-wide failure counts for one from that failure's start.
-
-Version 32 removes the history tables (`history_conversations`, `history_fts`,
-`history_projection_records`, `history_source_positions` and `history_sources`)
-when none of them holds a row, so a database created at the current schema
-holds none. Tables that hold rows stay until the history store has copied them
-(`project/instrukt/spec/feature/runner/history`); it then drops them in one
-transaction and has this database reclaim the freed space, in one hold of the
-writer lock. Nothing but that move invokes reclaiming. A database past version
-31 is refused by earlier builds, so no earlier build writes history here once
-the move has begun, and the history store creates a missing database at the
-current schema for the same reason.
-
-Reclaiming rewrites the database without its free pages and then runs one
-checkpoint; it is not a transaction, and the writer lock is held across both.
-The rewrite commits to the write-ahead log: from then on the database holds no
-free pages, while the database file keeps its length until a checkpoint has
-applied every committed change to it. The checkpoint that follows the rewrite
-does that and shortens the file, unless another connection is then reading a
-snapshot taken before the rewrite; it does not wait for that reader. Where
-such a reader prevents it, the file shortens at the next checkpoint that
-reaches the end of the log, which SQLite runs after a commit once the log
-passes its automatic threshold and when the last connection to the database
-closes. Reclaiming does not truncate the log file `-wal`, which keeps its
-length and is reused by later writes.
-
-Persisted runtime requests and manual standing reservations enter domain code
-with a required captured title. Migration fills a missing or null title with
-the request's original key and preserves supplied titles. It covers unresolved
-starts, bound requests, current and retired standing assignments, and manual
-reservations. Native driver placement evidence likewise retains its captured
-title; earlier placements recover it from retained title evidence, including
-verified runtime bindings, or from their recorded role and original phase branch.
-An omitted placement title does not establish a key-only native title.
-
-Version 34 evolves the conversation tables for named company connectors:
-`connected_conversations` adds `role` (default `'company-agent'`),
-`session_scope` (default `'conversation'`), and nullable `opening_conversation`;
-`conversation_messages` adds nullable `conversation_display`; and
-`conversation_refusals` widens its `reason` check constraint to admit
-`'not_admin'` alongside `'not_own'` and `'unavailable'`, preserving all
-existing rows verbatim.
-
-Version 36 rewrites a stored Antigravity manual standing reservation that
-holds `thinking_level` to carry it as T3's `thought_level`.
-
-Version 37 adds `withdrawal_intents` (Work tables), the durable intent of a
-withdrawal whose working resources are being released. It starts empty.
-
-Version 40 ends the shared remote record. It drops `listing_copies` and the
-reflection columns that tracked a record copy on GitHub (`record_comment`,
-`conflicted`), and adds the issue read positions, the published work-branch
-head with why its publication is outstanding, and the kept refusals to
-`reflections`. It replaces the count of
-reflected build reviews with the reviewed verdicts themselves: the first
-`reviews_reflected` build-verdict stamps, in record order, are recorded as
-reviewed. It gives `inbound_commands` the command's time; a command recorded
-before it has none, and its reply, while still pending, is reconciled once
-against the whole conversation. A todo marked conflicted keeps its local
-record and its pending reflection, which reflects it as recorded. Copies of
-other computers' todos are dropped; every local item and all its rows are
-kept.
-
-Version 38 adds lookups of `session_bindings` by `worktree` and by `branch`,
-of `todos` by `branch`, and of `holds` and `github_label_actions` by todo, so
-the todos a computer's worktrees and work branches name, and their records,
-are read without reading the rest of the record
-(`project/instrukt/spec/feature/runner/worktree-reclamation`). It changes no
-table, column or row.
-
-
-Version 41 retires `runner_workers` and `redis_reachability` once their data
-has left the state database (`project/instrukt/spec/domain/runner`, Runner
-background state). Each table is dropped immediately when it holds no rows;
-while either holds active rows, it stays in place until the runner moves those
-rows into `state/runner-workers/` or `state/redis-reachability.db` and drops
-the table. Active failure text, `since` times and last observed reachability
-are therefore preserved across upgrades, and read-only inspection of an older
-database keeps active worker rows visible without modifying the database on
-disk. Every work, runner and conversation row in the remaining tables is kept.
-
-Version 42 adds `review_asks` (Runner tables), the runner's record of each ask
-to a held integration candidate's authoring session. It starts empty.
-
-Version 43 retires `runner_skipped_wake` and `runner_admission` once their rows
-have left the state database (`project/instrukt/spec/domain/runner`, Runner
-background state). Each table is dropped immediately when it holds no row; while
-either holds a row, it stays in place until the runner moves its row into
-`state/runner-skipped-wake.json` or `state/runner-admission.json` and drops both
-tables. Recorded skipped-wake and admission state are therefore preserved across
-upgrades, and read-only inspection of an older database keeps them visible
-without modifying the database on disk. Every work, runner, and conversation row
-in the remaining tables is kept.
-
-Version 44 adds `agent_execution_capacity` (Agent capacity), initially empty.
-Snapshot-derived and manual restrictions remain in their existing tables.
-
-Version 45 ensures the execution-capacity table exists for databases created
-by the prepared frontstage schema, preserving any retained capacity rows, and
-moves company conversations to unconditional explicit frontstage and
-live turn correlation:
-
-- `connected_conversations` drops `reply_mode`, `source_identity`, and
-  `position_json`, and adds `needs_explicit_rollover` (`INTEGER NOT NULL DEFAULT 0`).
-  Existing rows with `reply_mode = 'turn_output'` and either
-  `session IS NOT NULL` or a matching `runtime_bindings` row for the same
-  `semantic_key` are marked `needs_explicit_rollover = 1` for demand-driven
-  one-time explicit-frontstage successor rollover (present-idle rollover or
-  terminal-presence `Absent`/`Archived` succession); unstarted
-  `reply_mode = 'turn_output'` rows with `session IS NULL`, no matching
-  `runtime_bindings` row, and `request IS NOT NULL` clear cached `request`,
-  `opening`, and `opening_conversation` so their first start builds a fresh
-  explicit-frontstage opening brief.
-- `conversation_messages` drops `turn_update`, adds nullable `observed_run_id`,
-  `turn_started_at`, and `terminal_error_queued_at`, and backfills
-  `dispatch_command_id` for existing `state = 'sent'` opening rows whose
-  `dispatch_command_id IS NULL` from `runtime_bindings.start_key` (joined on
-  `semantic_key`, `session`, non-null `start_key`, and
-  `conversation = COALESCE(opening_conversation, conversation)` with
-  `message = opening`).
-- `conversation_answers` adds nullable `source_message` linking explicit reply
-  and terminal error pieces back to their originating `conversation_messages.message`.
-
-
 
 ### Work tables
 
@@ -487,7 +347,8 @@ requests (rate limiting). Key: `project`.
 
 **`project_boards`** — per project, the GitHub project board
 (`<owner>/<number>`) reflection set up or found when the project layer names
-none (`project/instrukt/spec/feature/work/github-record`). Key: `project`.
+none, or the named board once its setup has succeeded
+(`project/instrukt/spec/feature/work/github-record`). Key: `project`.
 
 
 **`withdrawal_intents`** — a withdrawal of a local item whose working
@@ -699,58 +560,37 @@ this computer to a todo's status, hold or attempts
 
 **History** — retained history is not stored in this database. It lives in the
 history store owned by `project/instrukt/spec/feature/runner/history`, which
-survives source removal and is never reflected to GitHub or stored centrally in
-Redis. History tables an earlier build left here with rows stay only until that
-store has moved them (version 32).
+survives source removal and is never reflected to GitHub or stored centrally.
 
-**`events`** — the local event log, oldest first. `seq` is a monotone local
-position, never a transport or occurrence identity. Rows hold the stable event
-`id`, `type`, full canonical envelope including opaque `data`, `logged_at` and
-optional project association derived from explicit origin. Platform and unknown
-origins require no project value. Locally emitted rows additionally hold their
-producer occurrence key, target publication scope, pending/confirmed publication
-state and last failure. Transport coordinates identify endpoint/database, stream
-and entry ID; one occurrence can have multiple transport coordinates. Observed
-records are distinct from local publication obligations and are not republished.
-Confirmed publication records acceptance only, not reaction completion.
+**`events`** — the local event log, oldest first, and the one local record of
+an event. `seq` is a monotone local position, never a transport or occurrence
+identity. Rows hold the stable event `id`, `type`, full canonical envelope
+including opaque `data`, `logged_at` and optional project association derived
+from explicit origin. Platform and unknown origins require no project value.
+Locally emitted rows, dead-letter announcements and recorded losses among them,
+additionally hold their producer occurrence key, target publication scope,
+pending/confirmed publication state and last failure; each round publishes
+every pending row again with its occurrence ID as the message identity.
+Observed records are distinct from local publication obligations and are not
+republished. Confirmed publication records acceptance only, not reaction
+completion.
 
-**`consumer_sources`** — per logical consumer, each Redis source it reads and
-whether its group was prepared. `state` is `active`, `retiring` (a former source
-being drained), `retired`, or `abandoned`: a former source no longer in the
-configuration, whose pending events stay unread in that Redis and whose
-`prepared` fact is kept, so configuring it again drains its own group
-(`project/instrukt/spec/feature/runner/event-transport`).
+**`event_coordinates`** — the transport coordinates of a logged event: the
+endpoint's server, the stream and the stream sequence. One occurrence can have
+several.
 
-**`consumer_cursors`** — settled local accounting partitioned by logical consumer
-and transport source. It records contiguous settled progress and its associated
-transport coordinate. It neither substitutes for nor advances a Redis group's
-position. A higher observed entry alone cannot move a cursor past unsettled work.
+**Delivery bookkeeping** — `consumer_sources`, `consumer_cursors`,
+`handled_events`, `consumer_outcomes`, `event_attempts` and `event_parking` are
+dropped by version 47: the stream holds each reader's position, attempts and
+repeat protection, and dead letters are held by the dead-letter streams
+(`project/instrukt/spec/feature/runner/event-consumers`). The migration refuses
+while `event_attempts` or `event_parking` hold rows, naming each count: those are
+retries and parkings still in progress, drained by the build that wrote them
+before the switch.
 
-**`handled_events`** — occurrence protection keyed by `(consumer, event_id)` on
-this computer, with `handled_at` and an optional local sequence reference. Two
-stream entries carrying one ID share the mark. Successful local reaction outcome,
-handled mark and settled cursor commit together before Redis ACK. Seven-day
-retention is distinct from the local log and stream retention.
-
-A parked outcome is distinct from a successful handled mark. Retry and parking
-stage recovery retain enough identity to recognize completed stages after a
-crash; no later event settles past unfinished parking. Raw malformed entries
-remain diagnosable at the transport boundary.
-
-**`consumer_outcomes`** — parked coordinates and their `announced` confirmation
-remain after durable settlement. The announcement is attempted once afterwards;
-only a successful append response followed by a state transaction sets the
-boolean. Failure or interruption leaves a conservative unannounced count and
-never creates replay work. Migration retires the open-announcement index and
-announcement source, receipt, payload and abandonment metadata, preserving base
-parking coordinates, outcomes, cursors, failures and confirmation booleans. The
-same normalization applies to in-progress parking records before consumption.
-Old open announcements get no final replay. The former recovery cursor is inert.
-
-
-**Worker failures and Redis reachability** — retired from this database in
-version 41 once moved to `state/runner-workers/` and
-`state/redis-reachability.db` outside `state/writer.lock`
+**Worker failures and the reachability record** — retired from this database in
+version 41: worker failures moved to `state/runner-workers/` outside
+`state/writer.lock`, and no reachability record is kept
 (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
@@ -767,15 +607,17 @@ about in that project's latest held-candidate derivation
 candidate's authors). The tick's review pass writes it and removes it on the
 first derivation that leaves no session unanswered or finds no held candidate.
 
-Redis itself owns stream payloads, group pending entries, transport progress,
-source-scoped ingress claims and dead letters. These are not alternate work
-records or database tables. Redis and SQLite have no shared transaction.
+The event streams own message payloads, readers' pending messages and
+positions, ingress claims and dead letters
+(`project/instrukt/spec/feature/runner/event-transport`). These are not
+alternate work records or database tables. The streams and SQLite have no
+shared transaction.
 
 **`procedure_activations`** — durable acceptance keyed by `(event_id, procedure,
 exact_home)`, where home includes kind and slug or platform. Retains immutable
 event, accepted identity/attendance/delivery declaration, procedure-read references,
 acceptance state and visible failure/outcome. A duplicate key returns its existing
-acceptance. Submission failures leave the consumer unsettled; accepted rows precede the final consumer-outcome, handled-mark and cursor transaction before Redis ACK. Later runtime handover and entry consumption are separate boundaries under
+acceptance. Submission failures leave the message unacknowledged; accepted rows precede its acknowledgement. Later runtime handover and entry consumption are separate boundaries under
 `project/instrukt/spec/feature/runner/procedure-event-delivery`.
 
 **`procedure_responsibilities`** — continuing procedure/home[/subject] assignments.
@@ -911,14 +753,7 @@ status or recorded cause.
 | `return_address` | The return address the client was registered with. |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
-**`company_issuers`** — durable identity of each company's built-in OIDC issuer. Key: `company`.
-
-| Column | Meaning |
-| --- | --- |
-| `company` | The company home name. |
-| `issuer_id` | Stable 32-character lowercase hexadecimal identifier from 128 random bits, forming `<ingress.url>/hooks/inbound/issuers/<issuer_id>`. Generated once and retained across restarts. |
-| `public_jwks_json` | Public ES256 JWK Set JSON matching the private signing key stored in the company home's `secrets.env`. Never contains private key material. Authoritative source for rebuilding the derived discovery and JWKS documents in cluster Redis (republished idempotently without key rotation on ingress receiver startup, on `ingress.url` change, or via `instrukt mcp issuer publish`; rebuild cost is one Redis write per enabled company). |
-| `updated_at` | RFC 3339 UTC timestamp when the public key set was last updated. |
+**`company_issuers`** — dropped by version 46.
 
 **`mcp_generations`** — Key: `(company, person, server)`. Column:
 `generation`, raised by every removal of that person's login or open sign-ins
@@ -930,7 +765,7 @@ for that server.
 | --- | --- |
 | `resource` | The server's `url` the login was issued for. |
 | `subject` | The OpenID Connect `sub` recorded at sign-in; `NULL` with a declared identity request. |
-| `return_id` | For `authorization-code` logins, the registration it was issued to (`mcp_registrations.return_id`, naming its authorization server and client). For `sign_in.mode: issuer` logins, the sentinel `issuer:<issuer_id>` tying the cached token to the company's active `company_issuers.issuer_id` (no `mcp_registrations` row). |
+| `return_id` | The registration it was issued to (`mcp_registrations.return_id`, naming its authorization server and client). |
 | `access_token`, `expires_at` | The access token and when it runs out; `expires_at` is `NULL` when the server gave no lifetime, which means unknown. |
 | `checked` | `1` once who the access token identifies as has been confirmed; `0` while a renewed access token waits for that check, during which it is not used. |
 | `refresh_token` | The refresh token; `NULL` when the server issued none. |
@@ -1294,9 +1129,9 @@ observations are replaced in place. A kept refusal goes when GitHub accepts
 another request to its target, and otherwise with its todo's rows. Key-lock rows are reused with
 ownership cleared on release; they are not event history. Runtime bindings
 remain as identity caches, including completed occurrences and standalone runs.
-Local events and settled cursors are retained as operational accounting. Redis
-stream retention separately bounds replay; occurrence duplicate marks expire
-after seven days. Local history does not backfill a newly created Redis group.
+Local events are retained as operational accounting. Stream retention
+separately bounds replay (`project/instrukt/spec/feature/runner/event-transport`).
+Local history does not backfill a newly created reader.
 Conversation bindings, addressed messages, answer pieces and refusal receipts
 are kept with their text, captured context and framed input after delivery and
 posting; a `failure` cause is the only value cleared, when its operation
@@ -1340,8 +1175,7 @@ But a link to an individual database file or sidecar is refused with the directo
 ```gherkin
 Given the computer has a state database from another release
 When the operator inspects status
-Then older state is read with its retained records and no disk changes
-And newer state is reported with the installer command while configuration is still shown
+Then newer state is reported with the installer command while configuration is still shown
 And a write against newer state is refused with the installer command
 ```
 
@@ -1373,7 +1207,7 @@ And the database passes its integrity check
 
 - UC-SD1 is retired: reading the database directly is not a feature; agents use instrukt's commands. Its id is not reused.
 
-- The local event log grows with activity; retaining it does not extend Redis replay or occurrence duplicate protection.
+- The local event log grows with activity; retaining it does not extend stream replay or repeat dropping.
 - A signed-in login and its refresh token lie in this database for as long
   as the login is kept; any process of the same operating-system user can
   read them.

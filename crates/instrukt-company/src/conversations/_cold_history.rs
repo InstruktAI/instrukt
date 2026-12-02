@@ -147,6 +147,13 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ConversationError> {
     }
 }
 
+/// The company a home's settings document names: its `company` key, a
+/// valid name.
+fn company_identity(settings: &[u8]) -> Option<ProjectSlug> {
+    let document: serde_yaml_ng::Value = serde_yaml_ng::from_slice(settings).ok()?;
+    ProjectSlug::parse(document.get("company")?.as_str()?).ok()
+}
+
 pub(super) fn scope(home: &Home) -> Result<HistoryScope, ConversationError> {
     let parent = home
         .root()
@@ -154,16 +161,14 @@ pub(super) fn scope(home: &Home) -> Result<HistoryScope, ConversationError> {
         .ok_or_else(|| ConversationError::Refused("history home has no parent".into()))?;
     let settings = read_optional(&parent.join(config::COMPANY_DOCUMENT))?;
     if let Some(settings) = settings {
-        return match config::classify_root(Some(&settings)) {
-            RootDocument::CompanySettings(company) => Ok(HistoryScope::Company(company)),
-            _ => Err(ConversationError::Refused(
-                "company history settings have no valid identity".into(),
-            )),
-        };
+        return company_identity(&settings)
+            .map(HistoryScope::Company)
+            .ok_or_else(|| {
+                ConversationError::Refused("company history settings have no valid identity".into())
+            });
     }
     let project = read_optional(&parent.join(config::CONFIG_FILE_NAME))?;
     match config::classify_root(project.as_deref()) {
-        RootDocument::CompanySettings(company) => Ok(HistoryScope::Company(company)),
         RootDocument::ProjectLayer {
             company_repository: true,
             ..

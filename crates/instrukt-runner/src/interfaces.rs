@@ -796,6 +796,10 @@ pub struct Assignment {
     /// Whether the todo waits on a person (a hold, or an approval gate
     /// that waits for a human), as work decides it.
     pub waits_on_person: bool,
+    /// Whether a role attempt of the todo is live: a workspace or child
+    /// attempt neither released nor declared not started. The claim
+    /// holder's own driver or task binding is not one.
+    pub role_attempt_live: bool,
 }
 
 /// Reading workflow's derived state for dispatch.

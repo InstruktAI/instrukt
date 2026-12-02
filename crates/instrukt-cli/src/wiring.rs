@@ -136,7 +136,6 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// The work and workflow implementations the runner dispatches todos
 /// through. The runner decides per project whether `modules.todos` is on;
 /// an empty slot means the implementation is not available in this build.
-#[allow(dead_code, reason = "consumed by the runner commands in wave 3")]
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
     Ok(RunnerWiring {
@@ -162,7 +161,6 @@ pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts
 
 /// Work's command contract, for `instrukt todo work`'s deliberate
 /// pickup claim (workflow) and for work's own commands.
-#[allow(dead_code, reason = "consumed by the todo commands in wave 3")]
 pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
     _work::ports(ctx)
 }
@@ -182,16 +180,11 @@ pub fn head_verdicts(ctx: &Ctx) -> Arc<dyn instrukt_runner::interfaces::HeadVerd
 }
 
 /// Work's evidence read contract, for workflow's fact provider.
-#[allow(dead_code, reason = "consumed by the todo commands in wave 3")]
 pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
     _work::evidence(ctx)
 }
 
 /// The runner's event log, for work's finalize-ready stamp.
-#[allow(
-    dead_code,
-    reason = "consumed by `todo stamp --finalize-ready` in wave 3"
-)]
 pub fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
     _runner::event_log(ctx)
 }

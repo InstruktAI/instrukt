@@ -51,7 +51,7 @@ of the home changes no committed file.
 - The configuration type includes direct project `webhooks.<domain>`
   declarations with required current and optional previous secret references,
   native/GitHub/generic HMAC verification and exclusive event-name sources.
-  Project editor schemas reject global-only Redis and ingress keys; source
+  Project editor schemas reject global-only NATS and ingress keys; source
   domains, verification/name-source constraints and reference shapes match configuration validation. Runtime ingress
   secret resolution remains a validation operation, not secret data in a schema.
 - The schemas are a pure function of the installed binary: the same instrukt

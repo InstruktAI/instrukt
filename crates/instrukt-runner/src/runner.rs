@@ -31,7 +31,7 @@ use crate::sources;
 use crate::standing;
 use crate::state::{RunnerState, StateError};
 use crate::ticks;
-use crate::transport::{EventScope, ScopedTransport, TransportError};
+use crate::transport::{EventScope, EventTransport, TransportError};
 
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
@@ -231,7 +231,6 @@ pub fn tick(
     let current = Current::new(candidate.generation);
     instrukt_core::config::serve(cx.home, &current);
     let admitted = current.get();
-    reconcile_background_state(cx.home, &admitted);
     // The computer fleet's step runs before the dispatch gate is tried, so a
     // tick that finds it taken still keeps its membership entry and answers
     // waiting evaluation requests within their life.
@@ -495,13 +494,15 @@ pub fn run(
         // Evaluate local home backup staleness under the runner lock on every
         // wake independently of RuntimeInvocation::acquire.
         crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, woke_at);
-        reconcile_background_state(cx.home, &admitted);
         if let Some(readiness) = &readiness {
             readiness.wake();
         }
         // An event platform holds the transport it was prepared on: a
         // generation admitting other transport settings prepares it again.
-        let transport_settings = admitted.global().get(Some("redis"), cx.env).ok();
+        let transport_settings = admitted
+            .global()
+            .get(Some(instrukt_core::config::NATS_KEY), cx.env)
+            .ok();
         if platform.is_some() && (handover_pending || platform_transport != transport_settings) {
             handover_pending = true;
             if readers
@@ -584,6 +585,7 @@ pub fn run(
         // an activation wake-up, or a supervised worker's end.
         enum WaitEvent {
             Wake,
+            Deliver,
             Supervise,
             RetryRelay,
             ClockCheck,
@@ -616,7 +618,7 @@ pub fn run(
                             None => std::future::pending().await,
                         }
                     }, if wakeups_open => match woken {
-                        Some(()) => WaitEvent::Wake,
+                        Some(()) => WaitEvent::Deliver,
                         None => {
                             wakeups_open = false;
                             WaitEvent::ClockCheck
@@ -632,6 +634,19 @@ pub fn run(
             });
             match event {
                 WaitEvent::Wake => break,
+                // An accepted activation is handed over at once; the round
+                // waits for its minute.
+                // A held dispatch lock leaves it to the round: the loop never
+                // waits on it here.
+                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home) {
+                    Ok(Some(invocation)) => {
+                        if let Err(error) = deliver(cx, &state, clock(), &invocation) {
+                            tracing::error!(event = "runner_delivery_failed", %error);
+                        }
+                    }
+                    Ok(None) => tracing::debug!(event = "runner_delivery_deferred"),
+                    Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
+                },
                 WaitEvent::Supervise => {
                     supervise_relay(&mut relay);
                     if let Some(connections) = &mut connections {
@@ -751,35 +766,9 @@ fn retain(
 }
 
 struct EventPlatform {
-    transport: ScopedTransport,
+    transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
     wakeups: tokio::sync::mpsc::Receiver<()>,
-}
-
-/// Reconciles isolated runner background state for the current admitted
-/// generation: completes any pending legacy table transfers out of the state
-/// database and prunes unconfigured Redis reachability rows.
-fn reconcile_background_state(home: &Home, admitted: &Admitted) {
-    if let Err(error) = crate::state::ensure_workers_migrated(home) {
-        tracing::warn!(event = "runner_workers_migration_failed", %error);
-    }
-    if let Err(error) = crate::state::ensure_wake_loop_migrated(home) {
-        tracing::warn!(event = "runner_wake_loop_migration_failed", %error);
-    }
-    if let Err(error) = crate::transport::ensure_reachability_migrated(home) {
-        tracing::warn!(event = "redis_reachability_migration_failed", %error);
-    }
-    match crate::transport::configured_source_identities(admitted.global()) {
-        Ok(active) => {
-            let refs: Vec<&str> = active.iter().map(String::as_str).collect();
-            if let Err(error) = crate::transport::retire_unconfigured_reachability(home, &refs) {
-                tracing::warn!(event = "redis_reachability_retirement_failed", %error);
-            }
-        }
-        Err(error) => {
-            tracing::warn!(event = "redis_reachability_retirement_skipped", %error);
-        }
-    }
 }
 
 /// The event platform of an admitted generation: none while no event
@@ -793,12 +782,12 @@ fn event_platform(
     if !admitted.module_anywhere(Module::Events)? {
         return Ok(None);
     }
-    let transport = ScopedTransport::from_config(admitted.global(), cx.env, state)?;
+    let transport = Arc::new(EventTransport::from_config(admitted.global())?);
     let computer = instrukt_core::machine::machine_id(cx.home)?;
     let (wakeup, wakeups) = tokio::sync::mpsc::channel(1);
     let runtime = ConsumerRuntime::new(
         state.clone(),
-        transport.clone(),
+        Arc::clone(&transport),
         computer.as_str(),
         vec![consumers::activation_consumer(cx.home, state, wakeup)?],
     )?;
@@ -879,27 +868,38 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
+    deliver(cx, state, now, invocation)?;
+    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    Ok(())
+}
+
+/// The delivery part of a wake: hands what is pending to its sessions and
+/// settles what they took. The run loop also runs it alone when an
+/// activation is accepted (`procedure-event-delivery`).
+fn deliver(
+    cx: &RunnerContext<'_>,
+    state: &RunnerState,
+    now: Timestamp,
+    invocation: &crate::keyed::RuntimeInvocation,
+) -> Result<(), RunnerError> {
     if let Err(error) = standing::deliver_pending(invocation, cx.env, &cx.wiring.runtimes, now) {
         tracing::warn!(event="standing_delivery_failed",error=%error);
     }
-    {
-        let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
-        let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
-        if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
-            tracing::warn!(event="approval_attention_failed",error=%error);
-        }
-        let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
-        if let Err(error) = crate::inputs::pump_all(invocation, adapter.as_ref(), work, now) {
-            tracing::warn!(event="pending_input_failed",error=%error);
-        }
-        if let Err(error) = crate::_attention::settle_approvals(state) {
-            tracing::warn!(event="approval_settlement_failed",error=%error);
-        }
-        if let Err(error) = standing::settle(state, now) {
-            tracing::warn!(event="standing_settlement_failed",error=%error);
-        }
+    let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
+    let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
+    if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
+        tracing::warn!(event="approval_attention_failed",error=%error);
     }
-    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
+    if let Err(error) = crate::inputs::pump_all(invocation, adapter.as_ref(), work, now) {
+        tracing::warn!(event="pending_input_failed",error=%error);
+    }
+    if let Err(error) = crate::_attention::settle_approvals(state) {
+        tracing::warn!(event="approval_settlement_failed",error=%error);
+    }
+    if let Err(error) = standing::settle(state, now) {
+        tracing::warn!(event="standing_settlement_failed",error=%error);
+    }
     Ok(())
 }
 

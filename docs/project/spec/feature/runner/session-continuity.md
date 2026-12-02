@@ -361,11 +361,15 @@ transfer of that claim ends the execution at the first observation that sees
 it, after which the former session receives no recovery send and raises no
 anomaly. While the todo waits on a person
 (`project/instrukt/spec/feature/work/github-record`), the session owes no
-evidence and an ended turn receives no recovery send and raises no anomaly. For
-a todo offered for pickup, the offer itself shows no session holds the claim.
-An observation that reads workflow's current assignment
-(`project/instrukt/spec/domain/workflow`) takes the claim holder and person
-wait from that one assignment and acts on what it read.
+evidence and an ended turn receives no recovery send and raises no anomaly.
+While the work record shows a live role attempt of the todo, a workspace or
+child attempt neither released nor declared not started, the claim holder owes
+no evidence, and an ended turn receives no recovery send and raises no anomaly.
+For a todo offered for pickup, the offer itself shows no session holds the
+claim. An observation that reads workflow's current assignment
+(`project/instrukt/spec/domain/workflow`) takes the claim holder, the person
+wait and the live role attempt from that one assignment and acts on what it
+read.
 
 For every other runner-owned execution, a present session ending `input-ready`
 without workflow advancement receives one recovery send; a repeated ending

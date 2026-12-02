@@ -434,9 +434,7 @@ A person's interval is the earliest among their unanswered messages. Each
 connector evaluates notice eligibility from instrukt-owned durable state and
 the clock alone at least once per intake interval while an admitted message of
 its company has no posted reply. A provider read for one member leaves the
-eligibility evaluation and other members' reads free to proceed. A retained
-message without a provider sender still has status and cannot produce an
-addressed notice.
+eligibility evaluation and other members' reads free to proceed.
 
 **The one notice** is one best-effort attempt per person and conversation
 outage, using that person's effective no-work interval above. Admission and a
@@ -622,15 +620,11 @@ And the member sees the unavailable status while delivery is blocked
 And the member can continue asking questions after the answer is delivered
 ```
 
-### UC-CV17: Keep serving conversations after an upgrade
+### UC-CV17: Keep serving conversations after an upgrade (retired)
 
-```gherkin
-Given an operator upgrades a runner that stopped while an answer was being delivered
-When the operator resumes serving the conversation
-Then confirmed pieces remain confirmed
-And retained unconfirmed pieces are retried until posting succeeds, including attempts without a provider id
-And members can continue asking questions and receiving answers
-```
+Retired: every store starts from its baseline, so no upgrade crosses stored
+shapes; resuming an interrupted delivery is UC-CV16 and keeping confirmed
+pieces confirmed is UC-CV14; this id is not reused.
 
 ### UC-CV18: Keep asking questions after unsuccessful work
 

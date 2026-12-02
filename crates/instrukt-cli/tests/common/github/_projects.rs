@@ -331,6 +331,26 @@ impl FakeGitHub {
             .collect()
     }
 
+    /// Moves the card of issue node `content` to `option` of `field`, as a
+    /// person dragging it on the board does.
+    pub fn move_card(&self, owner: &str, number: u64, content: &str, field: &str, option: &str) {
+        let mut state = self.lock();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.owner == owner && p.number == number)
+            .unwrap();
+        let field = project.fields.iter().find(|f| f.name == field).unwrap();
+        let option = field.options.iter().find(|o| o.name == option).unwrap();
+        let (field, option) = (field.id.clone(), option.id.clone());
+        let item = project
+            .items
+            .iter_mut()
+            .find(|i| i.content == content)
+            .unwrap();
+        item.values.insert(field, option);
+    }
+
     /// A project's items: the issue node id each shows, and each set field
     /// as (field name, option name).
     pub fn project_items(&self, owner: &str, number: u64) -> Vec<(String, Vec<(String, String)>)> {

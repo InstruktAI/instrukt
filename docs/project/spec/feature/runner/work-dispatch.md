@@ -58,8 +58,8 @@ connector checks its provider permissions before taking member questions.
 
 **Parts that depend on a service outside instrukt.** The conversation relay (on
 the selected runtime adapter), the connectors (on the provider), the event readers (on
-Redis) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on cluster
-Redis) each retry inside themselves until their service returns, and report their
+the messaging endpoints) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on the cluster
+NATS endpoint) each retry inside themselves until their service returns, and report their
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
 is skipped and the next wake tries again; `instrukt events status` shows the last
@@ -118,7 +118,7 @@ reflection → writer. Local readers take neither lock.
 
 What each enabled module, declared source and declared connector installs is
 owned by `project/instrukt/spec/feature/runner/module-installation`. Core
-installs none, and local finalize-ready recording needs no Redis.
+installs none, and local finalize-ready recording needs no messaging endpoint.
 
 The configuration agent changes desired settings through revision-checked config
 commands, invokes `instrukt install`, and verifies `instrukt install --check`
@@ -152,7 +152,7 @@ starts the procedure that declares the flavor's `orchestrator` role (`todo-orche
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
 In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
-on configured human approval or a standing `--finalize-ready` handoff are
+on human approval or a standing `--finalize-ready` handoff are
 suppressed from re-dispatch until approval arrives or a kickback/new build resets
 the handoff. The workflow supplies eligibility and assignment facts; the runner
 does not replace workflow facts with a second state machine. A project executes
@@ -195,8 +195,7 @@ instrukt event/approval delivery use that same selection.
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
 worktree. A repository todo starts with `t3 thread start <project> - --worktree
 origin/main --branch <slug>/work --title <key>` (continuing from
-`origin/<slug>/work` on another computer, or from a legacy `<slug>/prepare`
-branch during upgrade). Creation refuses an existing local `<slug>/work` branch.
+`origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
 Recorded native placement is verified before binding. `kind: task` creates no
 git worktree.
 

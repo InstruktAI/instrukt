@@ -4,6 +4,8 @@ expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
 instrukt.system.event.dead_lettered v1 — A persistently failing stream entry was parked in a dead letter destination. (subject: stream_entry, delivery: occurrence)
   instrukt events schema instrukt.system.event.dead_lettered
+instrukt.system.event.lost v1 — A reader could no longer read stream messages discarded before it reached them. (subject: stream_entry, delivery: occurrence)
+  instrukt events schema instrukt.system.event.lost
 runner.attention.attempts_failing v1 — A role's attempt on a todo failed where an earlier attempt of that role on that todo already failed. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.attempts_failing
 runner.attention.execution_stalled v1 — The session holding a todo's execution claim stopped, failed or is gone and its recovery did not move the work, or no session could be started from the model order available. (subject: todo, delivery: occurrence)

@@ -46,7 +46,7 @@ A task performs external operations and may write its own working material;
 repository edits or commits belong to a repository-work kind. Preparation routing and approval requirements belong to
 `project/instrukt/spec/feature/workflow/preparation`. Creation never
 authorizes a task, even when a complete plan is supplied: the plan passes the
-configured approval gate.
+human approval gate.
 
 ### Bug reports
 

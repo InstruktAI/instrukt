@@ -53,16 +53,6 @@ pub(super) enum Place {
     Appended { list: String, record: Value },
 }
 
-impl Place {
-    /// The bytes of the record the place carries.
-    pub(super) fn record_bytes(&self) -> usize {
-        match self {
-            Self::Appended { record, .. } => record.to_string().len(),
-            Self::Nowhere | Self::Member(_) => 0,
-        }
-    }
-}
-
 /// A retained text's time in the one form it is stored in: fixed width, so
 /// that ordering the stored text orders the times.
 pub(super) struct StoredTime(String);

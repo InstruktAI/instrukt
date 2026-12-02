@@ -332,6 +332,7 @@ impl EventCatalog {
     pub fn builtin() -> Result<Self, CatalogError> {
         let mut declarations = Event::declarations();
         declarations.push(super::DeadLettered::declaration());
+        declarations.push(super::EventLost::declaration());
         Self::new(declarations)
     }
 

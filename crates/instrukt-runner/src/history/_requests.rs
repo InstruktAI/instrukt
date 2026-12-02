@@ -7,25 +7,27 @@ use instrukt_core::{
     config::Env,
     home::Home,
     state_db::{
-        Migration, Store, StoreDb, StoreLock,
+        Migration, Schema, Store, StoreDb, StoreLock,
         rusqlite::{Connection, OptionalExtension, params},
     },
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const MIGRATIONS: &[Migration] = &[
-    Migration::Sql("CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);"),
-    // A terminal receipt stays readable until its holder acknowledges it, while
-    // a later request for the same source records a new outstanding receipt.
-    Migration::Sql(
+/// Version 1, then version 2: a terminal receipt stays readable until its
+/// holder acknowledges it, while a later request for the same source records a
+/// new outstanding receipt.
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);",
+    migrations: &[Migration::Sql(
         "CREATE TABLE requests_by_receipt(receipt TEXT PRIMARY KEY,source TEXT NOT NULL);
          INSERT INTO requests_by_receipt SELECT receipt,source FROM requests;
          DROP TABLE requests;
          ALTER TABLE requests_by_receipt RENAME TO requests;
          CREATE INDEX requests_source ON requests(source);",
-    ),
-];
+    )],
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -104,7 +106,7 @@ fn store(home: &Home) -> Store {
         name: "the history extraction-request store",
         file: home.history_requests_db_file(),
         lock: StoreLock::Exclusive(home.history_requests_lock_file(), Duration::from_secs(2)),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 
@@ -361,7 +363,10 @@ mod tests {
     fn a_version_1_store_keeps_its_receipts_and_admits_a_second_one_per_source() {
         let (_dir, home) = home();
         let earlier = Store {
-            migrations: &MIGRATIONS[..1],
+            schema: Schema {
+                migrations: &[],
+                ..SCHEMA
+            },
             ..store(&home)
         };
         let first = record_request(&mut StoreDb::open(&earlier).unwrap(), "source", None).unwrap();

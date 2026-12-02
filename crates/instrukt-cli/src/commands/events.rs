@@ -260,6 +260,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &obligation,
                 ctx.clock.now(),
             )?;
+            instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
             ctx.out.line(&format!("raised {identity}"))?;
         }
         EventsCommand::Schema { r#type } => {

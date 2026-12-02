@@ -1,17 +1,12 @@
-# Global schema 1: legacy selection, archive visibility and unrelated intent.
-schema_version: 1
+# Global schema 9: an enabled archive preference beside unrelated intent.
+schema_version: 9
 runner:
   runtime: t3
   notify: 'off'
   archive_finished_after: 90d
-agents:
-  order: [claude]
-  tier: standard
 ticks: 'off'
 modules:
   blueprint: true
-  conversations: false
 runtimes:
   t3:
     finish_thread: Settle it the machine's way.
-    retire_thread: Archive it.
