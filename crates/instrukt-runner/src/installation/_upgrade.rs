@@ -86,7 +86,7 @@ pub enum MigrationError {
     #[error(transparent)]
     Configuration(#[from] config::ConfigError),
     #[error(
-        "{source}; the pre-migration backup is at {}; migrated before the failure: {}",
+        "{source}; the pre-migration backup is at {}; completed before the failure: {}",
         backup.display(),
         if completed.is_empty() { "nothing".to_owned() } else { completed.join(", ") }
     )]
@@ -288,29 +288,52 @@ fn migrate_each(
     completed: &mut Vec<String>,
 ) -> Result<(), MigrationError> {
     for (store, found, known) in &pending.stores {
-        if store.file == home.history_db_file() {
-            crate::history::migrate(home)?;
+        let migrated = if store.file == home.history_db_file() {
+            crate::history::migrate(home).map_err(MigrationError::from)
         } else {
-            drop(StoreDb::open_migrating(store)?);
+            StoreDb::open_migrating(store)
+                .map(drop)
+                .map_err(MigrationError::from)
+        };
+        if let Err(error) = migrated {
+            // Each migration commits on its own: report the ones that did.
+            match store.stored_schema() {
+                Ok(Some(reached)) if reached > *found => {
+                    completed.push(migrated_store(store, *found, reached));
+                }
+                Ok(_) => {}
+                Err(unread) => completed.push(format!(
+                    "migrated {} ({}) from schema version {found} to a version that could not be read afterwards: {unread}",
+                    store.name,
+                    store.file.display()
+                )),
+            }
+            return Err(error);
         }
-        tracing::info!(
-            event = "live_home_migrated",
-            target = store.name,
-            path = %store.file.display(),
-            from = *found,
-            to = *known,
-            "an owned store moved to this build's schema version"
-        );
-        completed.push(format!(
-            "migrated {} ({}) from schema version {found} to {known}",
-            store.name,
-            store.file.display()
-        ));
+        completed.push(migrated_store(store, *found, *known));
     }
     pending
         .configuration
         .apply(home, |document| completed.push(converted(document)))?;
     Ok(())
+}
+
+/// Records one store's committed migrations, from `from` to `to`, and
+/// renders its notice.
+fn migrated_store(store: &Store, from: u32, to: u32) -> String {
+    tracing::info!(
+        event = "live_home_migrated",
+        target = store.name,
+        path = %store.file.display(),
+        from,
+        to,
+        "an owned store's migrations committed"
+    );
+    format!(
+        "migrated {} ({}) from schema version {from} to {to}",
+        store.name,
+        store.file.display()
+    )
 }
 
 /// Records one converted configuration document and renders its notice.
