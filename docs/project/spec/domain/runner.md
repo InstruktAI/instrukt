@@ -323,8 +323,8 @@ whether a todo has reached a terminal outcome, owned by work, or the window's
 admitted value and its validation, owned by configuration
 (`project/instrukt/spec/feature/runner/thread-retention`).
 <!-- change:cold-history-and-thread-purge -->
-The runner owns retention selection and its durable deletion intents through
-`project/instrukt/spec/feature/runner/thread-retention`. It consumes runtime's
+The runner owns retention selection and the reporting of its deletion outcomes
+through `project/instrukt/spec/feature/runner/thread-retention`. It consumes runtime's
 guarded purge contract, work's protected-session answer and company's dialogue
 membership answer. History owns dialogue admission and capture confirmation.
 The pre-deletion behavioral-extraction answer is supplied through the separate
@@ -469,7 +469,7 @@ nor raw execution payloads. Its implementation can be supplied independently
 after retention's seam exists; unavailability is a runtime deferral, not a
 reverse prerequisite in the work graph.
 
-### Deletion intent and reconciliation
+### Deletion identity and native reconciliation
 
 Retention's core evaluates the complete runtime-reported loss set, using
 `project/instrukt/spec/feature/runner/thread-retention` for selection. A set
@@ -480,23 +480,30 @@ membership, capture and extraction answers, then asks runtime to revalidate
 the observed set. It holds no work, history or company transaction across that
 request. A changed set or revision returns to selection.
 
-Before the external command, retention commits its intent: fixed native
-command identity, source incarnation, root, complete affected identities and
-observed revisions, and the capture/extraction references that released it.
-The intent is not a reusable eligibility grant. Recovery reconciles that same
-command and target; a confirmed-unsubmitted retry requires current eligibility
-and the runtime's replay contract. An ambiguous result creates no replacement
-command. Absence before any recorded intent is reported as externally absent,
-not as a retention success or evidence that capture/extraction occurred.
+Retention records nothing of its own before the external command. It submits
+under the command identity runtime derives from the observed loss set
+(`project/instrukt/spec/domain/runtime`), so an unchanged observation always
+yields the same command. The runtime's own record of that command, written
+with the native effect, is the durable evidence of whether it was accepted,
+rejected or never received. Every pass derives eligibility afresh from the
+owners' current answers; an earlier observation or submission is never a
+grant. An uncertain submission is settled on a later pass from runtime state:
+a root runtime reports deleted by a retention command is that deletion; a root
+still present is selected again, and when its observation is unchanged its
+submission replays the native result instead of causing a second effect. A
+root deleted by no retention command is reported as externally absent, not as
+a retention success or evidence that capture or extraction occurred.
 
 Request acceptance, native deletion and native content-cleanup completion are
-separate states. Retention keeps an accepted or uncertain intent until runtime
-can reconcile it. A deleted tombstone with native dependency-delayed cleanup
+separate states. Before admitting new deletion, each pass reads through
+runtime the retention-issued deletions whose native cleanup has not completed
+and reports them. A deleted tombstone with native dependency-delayed cleanup
 is deleted with cleanup pending, not reclaimed storage. Cleanup failure stays
-visible without re-deleting the thread. Finalized intents retire after their
-outcome is made available; unresolved intents never expire into permission to
-retry. The executor admits only bounded work and defers new commands when its
-outstanding-intent bound is reached.
+visible without re-deleting the thread. A root the previous pass reported with
+cleanup pending is reported completed once runtime confirms it. The executor
+admits only bounded work and defers new commands while runtime reports its
+bound of retention-issued deletions with cleanup outstanding, or cannot say
+how many there are.
 
 ### Cold maintenance state
 
@@ -509,7 +516,7 @@ company home; a host reader never migrates them.
 | --- | --- | --- | --- |
 | `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Runner history maintenance only; its own SQLite WAL unit, separate from foreground requests, retention and work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Migration removes only positively established A2A and records pending reclamation atomically; reclamation resumes under this lock. |
 | `state/history-requests.db` and `state/history-requests.lock` | Authoritative explicit extraction requests and receipt identities; loss loses an accepted request. | Foreground extraction-request commands only; a separate SQLite WAL unit. Maintenance reads requests without writing it and commits their outcomes in `history.db`. | Requests coalesce per source while outstanding; foreground commands prune requests with acknowledged terminal outcomes. Maintenance prunes orphaned outcomes after their request has retired. Neither store is an append-only request log. |
-| `state/thread-retention.db` and `state/thread-retention.lock` | Authoritative external-effect intents and reconciliation state; loss loses the distinction between accepted and unsubmitted deletion. | Retention maintenance only; a separate SQLite WAL unit. No history reader or synchronous work command writes it. | Bounded outstanding intents, reconciled before new submission, terminal records retired after outcome delivery; no age-based retirement of unresolved effects. |
+| `state/thread-retention.db` and `state/thread-retention.lock` | Derived: the last published pass outcome, from which status and cause-change reporting resume. It holds no intent, eligibility or command record; loss hides status until the next pass, can repeat an unchanged cause once and can drop one cleanup-completion notice. The lock serializes one home's passes. | Retention maintenance only; a separate SQLite WAL unit. No history reader or synchronous work command writes it. | One outcome, replaced by each pass. |
 
 Migration classification uses retained structured evidence and company's
 historical membership answer, never disappearance from the source. Unknown
@@ -729,8 +736,9 @@ dispatch without holding the runner, runtime-dispatch, work or history lock.
 The retention lock serializes maintenance for one home, including overlapping
 tick and long-lived-runner passes; it holds no foreground writer.
 
-A pass observes bounded work, reconciles outstanding commands before admitting
-new deletion and returns at its maintenance budget. Accepted native cleanup
+A pass observes bounded work, reads the retention-issued deletions runtime
+still reports with cleanup outstanding before admitting new deletion and
+returns at its maintenance budget. Accepted native cleanup
 continues under the runtime's lifecycle and is observed on later passes.
 Per-thread, project and pass deferrals and failures follow the existing
 cause-change reporting pattern; status reads the maintenance outcome

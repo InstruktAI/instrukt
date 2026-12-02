@@ -146,8 +146,9 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     delegation capability metadata).
   - Cold text source (non-live read-only text extraction for `history` only).
   - Thread retention / purge: full loss-set observation, guarded native
-    deletion and durable-command reconciliation for retention under the
-    cold-source and purge contract below.
+    deletion under a derived command identity and reconciliation from the
+    runtime's own command record, for retention under the cold-source and
+    purge contract below.
   - Multi-account provider isolation (Tier-1 shared-host BYOS isolation).
   - Remote peer-linking (Tier-2 operator and optional technical company-owner
     dual access).
@@ -172,8 +173,9 @@ names the stable revision covered by all of its pages; incremental progress
 alone is not that marker. A replaced source, changed consumed record or
 hydrated message invalidates the previous revision even when timestamps tie.
 
-The purge boundary has three operations: observe a target and its full native
-loss set, submit a guarded native deletion, and reconcile an existing command.
+The purge boundary has three operations: observe a target with its full native
+loss set or its native deletion, submit a guarded native deletion, and read
+the retention-issued deletions whose native cleanup has not completed.
 The observation contains neutral finish/activity/quiet/pin facts, project and
 parent-dependence facts, provenance, dialogue revisions and a separate opaque
 execution revision for each conversation. Execution revisions cover the
@@ -190,8 +192,12 @@ inventory is returned as an out-of-scope member, not silently omitted.
 Parent identity alone is not proof that a live parent depends on a child;
 the adapter supplies dependency evidence or an explicit unknown observation.
 
-Submission takes the caller's fixed command identity and the observed loss
-set. The adapter re-reads its native facts immediately before dispatch,
+Runtime derives the command identity from the observed loss set: a digest of
+its source incarnation, root and every member's identity with its dialogue and
+execution revisions, in a namespace reserved for retention. It is never random
+and never depends on the time of observation, so the same observation yields
+the same identity and any changed member or revision yields another.
+Submission takes that identity and the observed loss set. The adapter re-reads its native facts immediately before dispatch,
 including the set membership and content revisions, and returns changed
 without mutation when they differ. It never finishes, unsnoozes, unpins or
 cancels work to satisfy retention. Native conditional mutation, when provided,
@@ -201,13 +207,18 @@ that offers no conditional deletion.
 The result distinguishes unsupported, changed, accepted/pending, confirmed
 deleted, already absent, rejected and failed/unavailable observation. A
 confirmed deletion names the affected identities; a native tombstone or
-not-found result supplies no capture or extraction evidence. Reconciliation
-uses the retained command identity and native receipt/deletion evidence,
-separating command rejection, uncertain submission, deletion and content
-cleanup pending/completed/failed. A timeout alone is no rejection and an
-unknown read is no absence. Replay is permitted only through the native
-idempotent-command contract; an adapter lacking a conclusive reconciliation
-path leaves the intent uncertain rather than inventing success.
+not-found result supplies no capture or extraction evidence. The runtime's own
+command record, written together with the native effect, is the durable
+evidence of a submission: submitting an identity the runtime already holds
+replays its recorded acceptance or rejection without a second effect, and an
+identity it holds no record of was not received. Observing a deleted target
+reports whether a retention identity deleted it, the identities that command
+deleted, and content cleanup pending, completed or failed. The read of
+retention-issued deletions with cleanup outstanding is bounded and says when
+it is incomplete. A timeout alone is no rejection and an unknown read is no
+absence. A runtime that keeps no such command record across restarts, or does
+not replay a held identity, does not support purge; no caller-side record
+substitutes for it.
 
 Compiled declarations distinguish cold-source support and guarded purge
 support from archiving. Universal live-spine readiness keeps release and

@@ -74,8 +74,9 @@ neutral cold-source evidence and guarded purge/reconciliation to runner;
 company supplies dialogue membership and a hosted-home catalog through
 runner-declared, CLI-wired interfaces; work supplies protected native-session
 identities; configuration supplies destructive-retention admission. Runner
-owns history capture, maintenance requests and retention intents in separate
-owner-local stores. Their composition is
+owns history capture, maintenance requests and retention's last pass outcome
+in separate owner-local stores; runtime's own command record is the durable
+evidence of each retention deletion. Their composition is
 `project/instrukt/design/architecture/overview`; each participant's decisions
 remain in its domain spec under `sdlc/policy/domain-ownership`.
 
