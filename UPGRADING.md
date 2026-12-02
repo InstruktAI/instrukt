@@ -1,18 +1,17 @@
 # Upgrading instrukt
 
 ## 0.1.0
-<!-- planned:domain-skill-publication -->
 ### Unified company and domain skill publication
 
-This section applies when the delivering release activates the ordinary
-company model. Prepare a target's conversion through its own reviewed branch;
-keep its committed entrypoint, skills, catalog and previous publication until
-its ordinary sources validate. There is no automatic semantic converter.
+This release serves companies from the ordinary company model. Prepare a
+target's conversion through its own reviewed branch; keep its committed
+entrypoint, skills, catalog and previous publication until its ordinary
+sources validate. There is no automatic semantic converter.
 
 1. Pin a released instrukt containing the source and consumer capability and a
-   compatible released `InstruktAI/workflows` publisher. The source prerequisite
-   alone does not switch live company consumers. These are per-target adoption
-   steps, not a condition that every company migrate before this release ships.
+   compatible released `InstruktAI/workflows` publisher. These are per-target
+   adoption steps, not a condition that every company migrate before this
+   release ships.
 2. Convert that company's authored knowledge to ordinary project snippets,
    index and optional schema, with its committed company identity. Keep shared
    base instructions in the rendering release and preserve settings/secrets.
@@ -31,10 +30,8 @@ its ordinary sources validate. There is no automatic semantic converter.
    check/review coverage for its mechanical commits. Check the target's actual
    Actions result and generated output after integration/publication.
 
-The shared-workflows and ERPNext cutovers are separately owned repository work.
-Do not perform them through this instrukt change or treat the previous flat
-company migration section as a taxonomy conversion recipe.
-<!-- /planned:domain-skill-publication -->
+The shared-workflows and ERPNext adoption of this model is owned by those
+repositories.
 
 ### Messaging on NATS; Redis is gone
 
