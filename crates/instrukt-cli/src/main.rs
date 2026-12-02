@@ -226,9 +226,29 @@ fn run() -> ExitCode {
         _ => None,
     };
     // The diagnostic reads report what an older machine-owned document
-    // converts to; every other read refuses it instead.
-    if opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_)) {
+    // converts to; every other read refuses it instead. The reads that show
+    // the agents file report a recognised copy of earlier shipped defaults,
+    // which the next writing command removes, as on main.
+    let diagnostic = opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_));
+    let shows_agents = authorization::read_only(&matches)
+        && matches.subcommand().is_some_and(|(name, args)| {
+            name == "agents"
+                || (name == "config"
+                    && (args.subcommand_name() == Some("show")
+                        || args
+                            .subcommand_matches("get")
+                            .is_some_and(|get| get.get_flag("agents"))))
+        });
+    if diagnostic || shows_agents {
         let notice_result = (|| -> anyhow::Result<()> {
+            if shows_agents
+                && let Some(notice) = instrukt_core::config::Agents::inspection_notice(&ctx.home)?
+            {
+                eprintln!("instrukt: {notice}");
+            }
+            if !diagnostic {
+                return Ok(());
+            }
             let mut layers = vec![instrukt_core::config::Layer::Global];
             // A read naming its owning project reads that project's layer,
             // wherever the caller stands; one this computer does not record is
