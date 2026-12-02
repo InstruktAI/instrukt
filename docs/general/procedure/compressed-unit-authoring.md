@@ -27,8 +27,8 @@ byte target (`general/principle/communication-compression`).
   acting for its maintainers.
 
 ## Steps
-<!-- planned-change:domain-skill-publication -->
 
+<!-- planned-change:domain-skill-publication -->
 1. **Ask what needs a unit.** Run `instrukt docs units` in the checkout
    (`--json` for a program). Exit 0: there is nothing to compress; stop.
    Exit 3: it names each source whose unit is stale or missing — its id or
@@ -36,17 +36,17 @@ byte target (`general/principle/communication-compression`).
    renewed unit declares — and each orphaned unit. Exit 1: it also names
    findings; a finding on a unit is repaired by renewing that unit here.
    Work only on what it names, and leave every other unit byte for byte as
+   it is.
 <!-- change:domain-skill-publication -->
-
 1. **Ask what needs a unit.** Run `instrukt docs units` in the checkout
    (`--json` for a program). Exit 0: there is nothing to compress; stop.
-   Exit 3: it names each source whose unit is stale or missing — its id,
-   its file, where its unit belongs and the digest a
+   Exit 3: it names each source whose unit is stale or missing — its id, its
+   file, where its unit belongs and the digest a
    renewed unit declares — and each orphaned unit. Exit 1: it also names
    findings; a finding on a unit is repaired by renewing that unit here.
    Work only on what it names, and leave every other unit byte for byte as
-<!-- /planned-change:domain-skill-publication -->
    it is.
+<!-- /planned-change:domain-skill-publication -->
 
 2. **For a source a todo changes, ask as the todo delivers it.** When the
    source carries pending documentation of the todo you work for, run
@@ -136,19 +136,20 @@ byte target (`general/principle/communication-compression`).
 
 8. **Remove each orphaned unit** `instrukt docs units` named.
 
+<!-- planned-change:domain-skill-publication -->
 9. **Confirm and commit.** Run `instrukt docs units` again, with
-   <!-- planned-change:domain-skill-publication -->
    `--target <slug>` for step 2: the sources you renewed are no longer named
    and no finding names your units. Commit the units with the repository's
    renderings — the `pre-commit` section renders a root `AGENTS.md` from the
    commit; where no hook runs, run `instrukt docs render` first, and render a
    company's plugin as its maintainers do.
-   <!-- change:domain-skill-publication -->
+<!-- change:domain-skill-publication -->
+9. **Confirm and commit.** Run `instrukt docs units` again, with
    `--target <slug>` for step 2: the sources you renewed are no longer named
    and no finding names your units. Commit the units with the repository's
    renderings — the `pre-commit` section renders a root `AGENTS.md` from the
    commit; where no hook runs, run `instrukt docs render` first.
-   <!-- /planned-change:domain-skill-publication -->
+<!-- /planned-change:domain-skill-publication -->
 
 10. **Check runtime budgets after committing lossless units.** Run
     `instrukt docs budget` separately after the units and their renderings are
