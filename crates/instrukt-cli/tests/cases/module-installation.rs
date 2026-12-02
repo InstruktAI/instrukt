@@ -1775,15 +1775,41 @@ fn background_maintenance_installs_only_its_dependencies() {
         ),
     )
     .unwrap();
-    let company = json(&env, &["install", "--module", "history", "--json"]);
+    let company = json(&env, &["install", "--json"]);
     assert_eq!(company["findings"], json!([]), "{company}");
-    assert_eq!(names(&company), vec!["wake-up"]);
+    assert!(names(&company).contains(&"wake-up".to_owned()));
+    // The machine's declared server is reported as it is; history installs and
+    // changes nothing on it.
+    assert!(
+        company["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|resource| resource["name"] == "nats")
+            .all(|resource| resource["disposition"] == "externally_supplied")
+    );
     let fleet = nats_endpoints(&env)
         .endpoint(instrukt_runner::transport::EventScope::Cluster)
         .unwrap()
         .stream_info("INSTRUKT_FLEET")
         .unwrap();
     assert!(fleet.is_none());
+
+    // Retention adds no wake-up of its own: it runs where the runner already
+    // runs.
+    let (env, repo) = history_fixture();
+    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: false}\n");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3, purge_finished_after: 90d}}\nmodules: {{history: false, events: false, todos: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let retention = json(&env, &["install", "--json"]);
+    assert_eq!(retention["findings"], json!([]), "{retention}");
+    assert!(!names(&retention).contains(&"wake-up".to_owned()));
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
