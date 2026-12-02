@@ -249,7 +249,9 @@ adapter; an actor as JSON text, one of
   the installer command, and one below the baseline naming its file and
   version, while still reporting the sections other stores answer. None of
   them takes the writer lock or changes the database, WAL or shared-memory
-  files.
+  files. `instrukt ticks status`, a diagnostic read of the machine's
+  configuration (`project/instrukt/spec/feature/configuration/owned-files`),
+  reports no store: it refuses an older database as every other read does.
 - Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
   and `docs schema`, with their caller's admission, the todo-existence lookup
   and a `--target` lookup — take no writer lock and leave the database and its

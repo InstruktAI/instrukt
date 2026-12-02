@@ -702,6 +702,7 @@ record under `project/instrukt/spec/feature/runner/computer-fleet-compatibility`
 evaluating all blocking conditions in one pass without consulting version
 strings.
 
+<!-- planned-change:live-home-build-identity-and-migration-boundary -->
 Operators and agents inspect live fleet membership through
 `instrukt fleet members [--json]` and evaluate capability-removal readiness
 through `instrukt fleet check-removal <capability> [--json]`. Both are strict
@@ -722,6 +723,36 @@ blocking conditions (including an unconfigured, unusable, unreachable, or
 refusing cluster store) with no trailing `instrukt:` stderr line, exiting `0`
 when removal is safe and `1` when unsafe, with invalid capability syntax
 rejected as a usage error (`project/instrukt/design/architecture/overview`).
+<!-- change:live-home-build-identity-and-migration-boundary -->
+Operators and agents inspect live fleet membership through
+`instrukt fleet members [--json]` and evaluate capability-removal readiness
+through `instrukt fleet check-removal <capability> [--json]`. Both are strict
+read-only inspection commands: they take no local lock, create no state or
+identity file, need no enabled events module, and read the fleet membership
+record over the configured cluster NATS endpoint with this computer's key,
+needing no permission beyond what installation checks for the fleet query
+(`project/instrukt/spec/feature/runner/module-installation`). They are
+admitted as machine-wide installation reads before any project-layer
+configuration load
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+`instrukt fleet members` writes its membership report (including per-member
+degraded or unidentified entries) and exits `0` once the record is read, and
+fails with one `instrukt:` stderr line and exit status `1` when no cluster
+NATS endpoint is configured or usable or when the store is unreachable or
+refuses the read; `instrukt fleet check-removal` writes its assessment and any
+blocking conditions (including an unconfigured, unusable, unreachable, or
+refusing cluster store) with no trailing `instrukt:` stderr line, exiting `0`
+when removal is safe and `1` when unsafe, with invalid capability syntax
+rejected as a usage error (`project/instrukt/design/architecture/overview`).
+On a home whose machine-owned configuration an earlier release left behind,
+both are ordinary reads
+(`project/instrukt/spec/feature/configuration/owned-files`): each refuses
+before reading the record, with one `instrukt:` stderr line naming the file,
+its version and the `instrukt install` door, and exit status `1`. That
+refusal is not about the cluster store: `instrukt fleet members` does not
+present it as an unusable endpoint, and `instrukt fleet check-removal` writes
+no assessment and reports no blocking condition for it.
+<!-- /planned-change:live-home-build-identity-and-migration-boundary -->
 
 A responder or membership write that cannot reach the cluster store retries:
 `instrukt run`'s responder in its own thread, and `instrukt tick` at its next

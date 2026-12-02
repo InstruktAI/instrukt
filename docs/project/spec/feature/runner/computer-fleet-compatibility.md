@@ -151,6 +151,18 @@ And when both peers share a compatible protocol version and required capabilitie
 Then the peer's safe failure diagnostic is preserved without claiming either side is outdated
 ```
 
+<!-- planned:live-home-build-identity-and-migration-boundary -->
+### UC-CFC5: Fleet reads on a home an earlier release left behind direct to instrukt install
+
+```gherkin
+Given an operator's computer whose machine configuration an earlier release left behind
+When the operator checks whether a capability can be removed, as text or as JSON
+Then the check refuses naming the configuration file, its version and instrukt install, reports no removal verdict or blocking condition, and leaves the home as found
+When the operator lists the fleet members
+Then the listing refuses naming the configuration file, its version and instrukt install, without presenting the cluster endpoint as unusable
+```
+<!-- /planned:live-home-build-identity-and-migration-boundary -->
+
 ## Known caveats
 
 - An offline computer remains on the fleet membership record
