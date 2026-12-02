@@ -379,6 +379,26 @@ And the agent reads that domain on demand again
 Then every baseline source is held in prose and no legend appears
 ```
 
+<!-- planned:domain-skill-publication -->
+### UC-CU7: An operator's company skill carries its knowledge compressed under the company's own compression decision
+
+```gherkin
+Given an operator keeps a company's knowledge in its repository, and the company's skill carries the release's company base before it
+And the base's position and the company's index each include their baseline sources in compression scope
+And one base source and one company source have current compressed units, while another company source's unit is stale
+When the company's skill is rendered
+Then the main file holds each source with a current unit as that unit, and the unit points to the source's full prose in a file inside the skill
+And the source whose unit is stale is held in prose
+And the notation's legend appears once before the first unit
+When the base's position turns compression off while the company's index still includes its baseline
+And the company's skill is rendered again
+Then the base sources are held in prose and the company source with a current unit stays compressed
+When the company's index turns compression off
+And the company's skill is rendered again
+Then every base and company source is held in prose and no legend appears
+```
+<!-- /planned:domain-skill-publication -->
+
 ## Known caveats
 
 - instrukt decides whether a unit is current and structurally admissible,
