@@ -101,9 +101,10 @@ continue to defer deletion. Acceptance, deletion and content cleanup are
 reported separately; database-file shrinkage can lag native cleanup.
 
 To contain an issue, set destructive retention off; this prevents new deletion
-commands but does not undo accepted native effects. Preserve unresolved
-retention intents for reconciliation with the same command identities. A
-rollback to an older binary can require restoring the consistent pre-upgrade
+commands but does not undo accepted native effects. Instrukt keeps no local
+record of its deletion commands: T3's own command record holds each one, and
+later retention passes read accepted deletions and their cleanup from the
+runtime. A rollback to an older binary can require restoring the consistent pre-upgrade
 Instrukt backup: older builds may refuse forward-migrated stores. Do not run
 the old writer against the new stores or overwrite them while maintenance is
 active. Native deletion is irreversible through Instrukt; restoring cold text
