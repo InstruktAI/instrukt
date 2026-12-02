@@ -920,8 +920,8 @@ pub struct RenderPlan {
     /// holds.
     pub writes: Vec<PlannedFile>,
     /// Each `AGENTS.md` that is instrukt's rendering and is no longer
-    /// rendered — any below the root, and the root's where no entry index
-    /// exists — relative to the repository root.
+    /// rendered, relative to the repository root: any below the root, and
+    /// the root's only as `render_tree` decides.
     pub removals: Vec<PathBuf>,
     /// What leaves a file as it is, each naming its file.
     pub findings: Vec<RenderFinding>,
@@ -1042,9 +1042,12 @@ pub(super) fn project_without_index() -> Notice {
 /// its ordinary `docs/project/index.yaml`
 /// (`project/instrukt/spec/feature/publication/agent-entrypoints`, Company
 /// home entrypoint); no root document renders nothing. Every `AGENTS.md`
-/// below the root that is instrukt's rendering is removed; the root's is
-/// removed only where the project index is absent, and left as it is where
-/// the index reports a finding or is linked. A company's root rendering is
+/// below the root that is instrukt's rendering is removed. The root's is
+/// removed only where the project layer declares no company repository and
+/// its project index is absent, or where there is no root document and no
+/// `docs/index.yaml`; it is left as it is where the index reports a finding
+/// or is linked, and an unreadable root document is a finding that renders
+/// and removes nothing. A company's root rendering is
 /// never removed for an absent project index: an unready company source is
 /// not absence, and neither is a root-less company home whose entry index is
 /// still `docs/index.yaml`.

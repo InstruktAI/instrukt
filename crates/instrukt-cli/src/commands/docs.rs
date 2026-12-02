@@ -72,10 +72,14 @@ enum DocsCommand {
     /// alike — and what the working tree holds, nothing else: no home,
     /// publication or configuration is read, so a fresh clone and the binary
     /// are enough. Writes the rendering when it differs, removes each
-    /// `AGENTS.md` instrukt rendered that is no longer rendered (any below
-    /// the root, and the root's where no entry index exists), and prints one
-    /// line per file changed, then each finding and each notice. A finding
-    /// leaves its file as it is and fails the run. Stages nothing.
+    /// `AGENTS.md` instrukt rendered that is no longer rendered — any below
+    /// the root, and the root's only where the project layer declares no
+    /// company repository and `docs/project/index.yaml` is absent, or where
+    /// there is no root `instrukt.yaml` and no `docs/index.yaml` — and prints
+    /// one line per file changed, then each finding and each notice. An
+    /// unreadable root `instrukt.yaml` is a finding that renders and removes
+    /// nothing. A finding leaves its file as it is and fails the run. Stages
+    /// nothing.
     ///
     /// With `--check`, writes nothing: prints the root file when it differs
     /// from its rendering or is missing, each rendering no longer rendered
