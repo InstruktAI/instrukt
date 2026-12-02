@@ -29,9 +29,10 @@ ledger. The ledger and write commands expose three integrity checks.
    current `review-findings` digest, plus a disposition admitting handoff
    of that SHA with the current `verification-findings` digest. It records
    the commit and appends `workflow.finalized` atomically.
-3. **Human-owned approval gates.** A feature or todo with a PRD checks
-   `approvals.prd` at build start and finalize readiness. Task firing checks
-   `approvals.task`. Both checks bind the current artifact digest.
+3. **Human-owned approval gates.** A feature or todo with a PRD checks for a
+   human PRD approval at build start and finalize readiness. Task firing
+   checks for a human task-plan approval. Both checks bind the current
+   artifact digest.
 
 ### Live verification disposition
 
@@ -44,8 +45,7 @@ in `project/instrukt/spec/feature/work/stamps`.
 ### Single workspace, cleanup & in-flight legacy migration
 
 Repository todos use `<slug>/work`. Placement uses the published todo branch,
-otherwise it can carry forward an unintegrated legacy `<slug>/prepare` head
-or start from the published default branch. A retained legacy work driver
+otherwise it starts from the published default branch. A retained legacy work driver
 binding on `<slug>/work` remains resolvable. A recorded delivery makes its
 clean, merged workspace and branch eligible for reclamation. Attempt records
 remain readable.

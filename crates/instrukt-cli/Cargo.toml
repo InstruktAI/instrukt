@@ -46,6 +46,8 @@ serde_yaml_ng.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+async-nats.workspace = true
+futures-util.workspace = true
 age.workspace = true
 tar.workspace = true
 zstd.workspace = true
@@ -53,6 +55,7 @@ base64.workspace = true
 rustix.workspace = true
 nix.workspace = true
 jsonwebtoken.workspace = true
+nkeys.workspace = true
 pem.workspace = true
 ring.workspace = true
 url.workspace = true
@@ -61,10 +64,8 @@ hmac.workspace = true
 sha2.workspace = true
 hex.workspace = true
 form_urlencoded.workspace = true
-redis.workspace = true
 assert_cmd.workspace = true
 insta.workspace = true
-predicates.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 tempfile.workspace = true

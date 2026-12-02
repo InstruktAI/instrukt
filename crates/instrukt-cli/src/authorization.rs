@@ -104,8 +104,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         [
             "mcp",
             "list" | "list-tools" | "call" | "clients" | "discover" | "check-ingress" | "sign-out",
-        ]
-        | ["mcp", "issuer", "init" | "publish" | "show"] => McpAccess,
+        ] => McpAccess,
         ["is-safe"] => SafetyCheck,
         ["ticks", "status"] | ["backup", "list"] => InstallationRead,
         ["install"] | ["backup", "run" | "restore"] => InstallationWrite,
@@ -250,7 +249,6 @@ pub fn read_only(matches: &ArgMatches) -> bool {
                 "mcp",
                 "list" | "list-tools" | "call" | "discover" | "check-ingress"
             ]
-            | ["mcp", "issuer", "show"]
             | [
                 "blueprint",
                 "status" | "query" | "path" | "explain" | "affected"

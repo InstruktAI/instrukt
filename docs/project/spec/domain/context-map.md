@@ -46,7 +46,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
 | blueprint | blueprint | Switchable; uses core repository information and a graph engine |
 | todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
-| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no Redis; uses runtime's non-live `ColdTextSource` for extraction; merged search independently demands cluster Redis, with no events dependency |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, with no events dependency |
 | events | runner's event sources and standing-agent dispatch; runtime | Independently switchable; runtime adapter required; shares the single runner process |
 | conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
 | screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
@@ -237,7 +237,7 @@ Home backup adds these crossings; its contract is
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) and company-home settings forward conversion (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/company-homes`) |
+| configuration → runner | Customer / Supplier | Admitted global `backup` settings (withheld alone when invalid so other capabilities run unchanged) (`project/instrukt/spec/feature/configuration/layered-configuration`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free home backup standing query (standing, last backup timestamp, last published generation, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
 Living workspaces add these crossings; their contract is
@@ -320,6 +320,7 @@ repository consumes it only through the generation activation contract.
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
+- `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
 
 ## Ubiquitous language
 

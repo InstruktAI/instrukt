@@ -6,6 +6,7 @@ use instrukt_core::ids::SessionRef;
 use instrukt_core::process::{Limit, Look};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::Timestamp;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,16 +21,15 @@ pub use _wake::{
     NotWoken, WakeOutcome, WakeTarget, WakeTargetLookup, check_wake, wake, wake_target,
 };
 
+/// The ASCII bytes `encode` escapes: all but letters, digits and `-_.~`.
+pub(crate) const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 pub fn encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    utf8_percent_encode(value, ENCODED).to_string()
 }
 pub fn request_id() -> Result<String, SessionsError> {
     instrukt_core::machine::random_hex(16)
@@ -1686,7 +1686,35 @@ fn conversation_assignment_prefix(brief: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::conversation_assignment_prefix;
+    use super::{conversation_assignment_prefix, encode};
+
+    /// The encoder this one replaced, kept as the oracle for its output.
+    fn hand_written(value: &str) -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                out.push(char::from(byte));
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn encoding_is_byte_identical_to_the_hand_written_encoder() {
+        let ascii: String = (0u8..=127).map(char::from).collect();
+        let each: Vec<String> = ascii.chars().map(String::from).collect();
+        for value in each.iter().map(String::as_str).chain([
+            ascii.as_str(),
+            "",
+            "é/ü ✓ 😀",
+            "a b/c:d%e",
+            "~-_.",
+        ]) {
+            assert_eq!(encode(value), hand_written(value), "{value:?}");
+        }
+    }
 
     #[test]
     fn plain_conversation_assignment_ignores_legacy_close_tag_in_member_text() {

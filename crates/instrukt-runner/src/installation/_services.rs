@@ -26,7 +26,7 @@ pub(super) struct Definition {
     /// when it is withdrawn.
     pub files: BTreeMap<PathBuf, String>,
     /// Files written with the definition and kept when it is withdrawn: the
-    /// private Redis's configuration and ACL.
+    /// local NATS server's configuration.
     pub kept: BTreeMap<PathBuf, String>,
     pub(super) probe: Option<(u16, String)>,
 }
@@ -345,7 +345,6 @@ pub(super) fn report_unknown(request: &Request<'_>, report: &mut Report) -> anyh
         ResourceKind::WakeUp,
         ResourceKind::BackupTimer,
         ResourceKind::Runner,
-        ResourceKind::Redis,
         ResourceKind::Receiver,
     ] {
         // A crontab line names its home itself; only a manager's report of a
@@ -405,15 +404,13 @@ fn discover_under(
             ResourceKind::WakeUp => vec![tick(&request)],
             ResourceKind::BackupTimer => vec![super::_backup::identity(&request)],
             ResourceKind::Runner => vec![runner(&request)],
-            ResourceKind::Redis => vec![native(&request, "redis", &[], None)],
+            ResourceKind::Nats => vec![native(&request, NATS, &[], None)],
             ResourceKind::Receiver => receiver_ports(&request)?
                 .into_iter()
                 .map(|port| receiver_unit(&request, port))
                 .collect(),
             // A runtime project is no service of any scheduler.
-            ResourceKind::LocalRedis | ResourceKind::Graphify | ResourceKind::RuntimeProject => {
-                vec![]
-            }
+            ResourceKind::Graphify | ResourceKind::RuntimeProject => vec![],
         };
         for candidate in candidates {
             if candidate.present()? {
@@ -614,7 +611,7 @@ pub(super) fn reconcile(
     } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
         crate::install::register_crontab_line(None, marker(&desired.unit), &desired.unit)?;
     } else {
-        // A changed Redis, runner, or backup timer registration reloads so
+        // A changed NATS server, runner, or backup timer registration reloads so
         // the written configuration is the one active.
         if active {
             stop(desired)?;
@@ -904,7 +901,6 @@ pub(super) fn withdraw_legacy(
         ResourceKind::WakeUp,
         ResourceKind::BackupTimer,
         ResourceKind::Runner,
-        ResourceKind::Redis,
         ResourceKind::Receiver,
     ] {
         for definition in discover_named(&legacy, kind)? {
@@ -1274,7 +1270,7 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
         } else if name == RUNNER {
             ResourceKind::Runner
         } else {
-            ResourceKind::Redis
+            ResourceKind::Nats
         },
         unit,
         scheduler: request.scheduler,
@@ -1288,6 +1284,10 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
 /// launchd, `instrukt-runner.service` under systemd, with the home's suffix
 /// for a home other than `~/.instrukt`.
 const RUNNER: &str = "runner";
+
+/// The local NATS server's name in its unit: `ai.instrukt.nats` under
+/// launchd, `instrukt-nats.service` under systemd, with the home's suffix.
+const NATS: &str = "nats";
 
 /// The seconds between two starts of a runner service that exited.
 const RETRY_SECONDS: u32 = 5;
@@ -1381,12 +1381,14 @@ pub(super) fn runner(request: &Request<'_>) -> Definition {
     )
 }
 
-pub(super) fn redis(request: &Request<'_>, executable: &Path, config: &Path) -> Definition {
+/// The local NATS server running `executable` with `config`.
+pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> Definition {
     native(
         request,
-        "redis",
+        NATS,
         &[
             executable.display().to_string(),
+            "-c".into(),
             config.display().to_string(),
         ],
         None,

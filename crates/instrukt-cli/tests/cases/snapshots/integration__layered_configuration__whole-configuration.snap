@@ -35,9 +35,6 @@ runtimes:
 schema_version: 6
 agents: {}
 board: false
-approvals:
-  prd: human
-  task: human
 workflow:
   domain: sdlc
 ci:

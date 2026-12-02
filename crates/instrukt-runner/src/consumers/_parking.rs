@@ -1,131 +1,66 @@
-//! Restart-recognizable Redis parking stages followed by ACK and local settlement.
-
-use std::time::Duration;
+//! Dead letters: a message whose attempts ran out is set aside in its
+//! endpoint's dead-letter stream, once per reader and message, and announced
+//! as a recorded fact the publication round publishes until accepted
+//! (`project/instrukt/spec/feature/runner/event-consumers`, Ordered failure
+//! and dead letters).
 
 use jiff::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::_reader::{RawFields, Reader};
-use super::_store::{self, Attempt, Settlement};
-use super::{ConsumerError, SettledOutcome};
-use crate::events::{
-    DeadLettered, EmissionContext, EventEnvelope, EventHomeOwner, EventRef, ReferenceKind,
-};
-use crate::state;
-use crate::transport::{
-    DEAD_LETTER_STREAM, EVENT_STREAM, EventScope, STREAM_MAXLEN, TransportCoordinate,
-};
+use super::_reader::{Exhausted, Reader};
+use super::ConsumerError;
+use crate::events::{DeadLettered, EventRef, ReferenceKind};
+use crate::transport::{EventScope, EventTransport, NatsClient, TransportError, nats};
 
 impl Reader<'_> {
     pub fn park(
         &self,
-        coordinate: &TransportCoordinate,
-        seq: Option<u64>,
-        raw: &RawFields,
-        event: Option<&EventEnvelope>,
-        attempt: &Attempt,
+        client: &NatsClient,
+        exhausted: &Exhausted<'_>,
         now: Timestamp,
     ) -> Result<(), ConsumerError> {
-        let receipt = format!(
-            "instrukt:events:parking:{}",
-            crate::events::occurrence_id(&[
-                &self.group,
-                &coordinate.source,
-                &coordinate.stream,
-                &coordinate.entry_id
-            ])
-        );
-        let original = event
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|e| state::invalid(&std::path::PathBuf::new(), e))?
-            .unwrap_or_else(|| json!({"raw_fields": raw}));
+        let coordinate = self.coordinate(exhausted.sequence);
+        // A message the stream no longer holds is recorded unavailable.
+        let original = match (exhausted.event, exhausted.payload) {
+            (Some(event), _) => serde_json::to_value(event)
+                .map_err(|error| crate::state::invalid(&std::path::PathBuf::new(), error))?,
+            (None, Some(payload)) => json!({"raw_payload": payload}),
+            (None, None) => Value::Null,
+        };
         let record = json!({
-            "consumer": self.consumer.name, "consumer_id": self.identity, "source": coordinate.source,
+            "consumer": self.consumer.name, "consumer_id": self.durable(), "source": coordinate.source,
             "original_stream": coordinate.stream, "original_entry_id": coordinate.entry_id,
-            "original_envelope": original, "attempt_count": attempt.attempts,
-            "first_attempt_at": attempt.first_attempt_at, "last_attempt_at": attempt.last_attempt_at,
-            "failure": attempt.failure,
-        }).to_string();
-        // GET validates the receipt key before append. Recording only after XADD
-        // avoids the source's claim-before-append false-success failure.
-        let persist = redis::Script::new(
-            r#"
-            local prior = redis.call('GET', KEYS[2])
-            if prior then return prior end
-            local id = redis.call('XADD', KEYS[1], '*', 'record', ARGV[1])
-            redis.call('SET', KEYS[2], id)
-            return id
-        "#,
+            "original_envelope": original, "attempt_count": exhausted.attempts,
+            "first_attempt_at": exhausted.first_attempt_at, "last_attempt_at": now.to_string(),
+            "failure": exhausted.failure,
+        });
+        // One record per reader and message, however many times it is parked.
+        let identity = format!(
+            "park:{}:{}:{}",
+            coordinate.stream,
+            self.durable(),
+            exhausted.sequence
         );
-        let dead_letter_id: String = self.endpoint.run(|conn| {
-            persist
-                .key(DEAD_LETTER_STREAM)
-                .key(&receipt)
-                .arg(&record)
-                .invoke(conn)
-        })?;
-        let outcome = SettledOutcome::Parked {
-            destination: DEAD_LETTER_STREAM.into(),
-            entry_id: dead_letter_id,
-            announced: false,
-        };
-        let settlement = Settlement {
-            consumer: &self.consumer.name,
-            coordinate,
-            seq,
-            event_id: None,
-            outcome: &outcome,
-            now,
-        };
-        _store::parking_ready(&self.runtime.state, &settlement)?;
-        self.ack(coordinate)?;
-        _store::finish_parking(&self.runtime.state, &settlement)?;
-        if event.is_some_and(|event| event.event_type == DeadLettered::declaration().name) {
-            tracing::warn!(event = "dead_letter_announcement_parked", consumer = %self.consumer.name, "parking a failed announcement without recursively announcing it");
-        } else {
-            let result = self
-                .announcement(coordinate, event, attempt, now)
-                .and_then(|encoded| {
-                    self.runtime
-                        .transport
-                        .endpoint(EventScope::Local)
-                        .run_best_effort(ANNOUNCEMENT_TIMEOUT, |connection| {
-                            redis::cmd("XADD")
-                                .arg(EVENT_STREAM)
-                                .arg("MAXLEN")
-                                .arg("~")
-                                .arg(STREAM_MAXLEN)
-                                .arg("*")
-                                .arg("event")
-                                .arg(&encoded)
-                                .query::<String>(connection)
-                                .map(drop)
-                        })
-                        .map_err(|error| error.to_string())?;
-                    _store::mark_announced(&self.runtime.state, &self.consumer.name, coordinate)
-                        .map_err(|error| error.to_string())
-                });
-            if let Err(error) = result {
-                tracing::warn!(event = "dead_letter_unannounced", consumer = %self.consumer.name, entry = %coordinate.entry_id, %error);
-            }
+        let parked = client
+            .publish(
+                self.scope.dead_letter_subject(),
+                nats::message_id(&identity),
+                record.to_string().into_bytes(),
+            )
+            .map_err(TransportError::from)?;
+        if exhausted
+            .event
+            .is_some_and(|event| event.event_type == DeadLettered::declaration().name)
+        {
+            tracing::warn!(event = "dead_letter_announcement_parked", consumer = %self.consumer.name, "parking a failed announcement without announcing it again");
+            return Ok(());
         }
-        Ok(())
-    }
-
-    fn announcement(
-        &self,
-        coordinate: &TransportCoordinate,
-        event: Option<&EventEnvelope>,
-        attempt: &Attempt,
-        now: Timestamp,
-    ) -> Result<String, String> {
         let facts = DeadLettered {
-            attempt_count: attempt.attempts.to_string(),
+            attempt_count: exhausted.attempts.to_string(),
             consumer: self.consumer.name.clone(),
-            consumer_id: self.group.clone(),
-            dlq_destination: DEAD_LETTER_STREAM.into(),
-            failing_stage: attempt
+            consumer_id: self.durable(),
+            dlq_destination: self.scope.dead_letters().into(),
+            failing_stage: exhausted
                 .failure
                 .split(':')
                 .next()
@@ -134,15 +69,13 @@ impl Reader<'_> {
             original_entry_id: coordinate.entry_id.clone(),
             original_stream: coordinate.stream.clone(),
         };
+        let invalid = |error: &dyn std::fmt::Display| {
+            crate::state::invalid(&std::path::PathBuf::new(), error.to_string())
+        };
         let mut announcement = facts
-            .envelope(&EmissionContext {
-                source: self.runtime.computer.clone(),
-                time: now,
-                project_owner: EventHomeOwner::None,
-                caller_session: None,
-            })
-            .map_err(|error| error.to_string())?;
-        // Independent Redis streams may use the same entry ID.
+            .envelope(&self.context(now))
+            .map_err(|error| invalid(&error))?;
+        // Streams of different servers may use the same sequence.
         announcement.subject = EventRef::new(
             ReferenceKind::StreamEntry,
             &format!(
@@ -150,17 +83,58 @@ impl Reader<'_> {
                 coordinate.source, coordinate.stream, coordinate.entry_id
             ),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| invalid(&error))?;
         announcement.id = crate::events::occurrence_id(&[
             "instrukt.system.event.dead_lettered",
             &coordinate.source,
-            &self.group,
+            &self.durable(),
             &coordinate.stream,
             &coordinate.entry_id,
         ]);
-        announcement.causationid = event.map(|e| e.id.clone());
-        announcement.encode().map_err(|error| error.to_string())
+        announcement.causationid = exhausted.event.map(|event| event.id.clone());
+        crate::event_log::record(&self.runtime.state, &announcement, EventScope::Local, now)?;
+        tracing::warn!(event = "consumer_entry_parked", consumer = %self.consumer.name, entry_id = %coordinate.entry_id, dead_letter = parked.sequence);
+        Ok(())
     }
 }
 
-const ANNOUNCEMENT_TIMEOUT: Duration = Duration::from_millis(250);
+/// Every record in `scope`'s dead-letter stream, oldest first, with its
+/// dead-letter identity and its server.
+pub(super) fn read(transport: &EventTransport, scope: EventScope) -> anyhow::Result<Vec<Value>> {
+    let client = transport.endpoint(scope)?;
+    let Some(info) = client.stream_info(scope.dead_letters())? else {
+        return Ok(Vec::new());
+    };
+    let mut letters = Vec::new();
+    if info.state.messages == 0 {
+        return Ok(letters);
+    }
+    for sequence in info.state.first_sequence..=info.state.last_sequence {
+        let Some(message) = client.message(scope.dead_letters(), sequence)? else {
+            continue;
+        };
+        let record: Value = serde_json::from_slice(&message.payload).map_err(|error| {
+            anyhow::anyhow!("invalid retained dead-letter record at {sequence}: {error}")
+        })?;
+        let mut facts = serde_json::Map::new();
+        for field in [
+            "consumer",
+            "consumer_id",
+            "source",
+            "original_stream",
+            "original_entry_id",
+            "attempt_count",
+            "first_attempt_at",
+            "last_attempt_at",
+            "failure",
+        ] {
+            if let Some(value) = record.get(field) {
+                facts.insert(field.into(), value.clone());
+            }
+        }
+        facts.insert("dead_letter_id".into(), sequence.to_string().into());
+        facts.insert("transport_source".into(), transport.source(scope).into());
+        letters.push(Value::Object(facts));
+    }
+    Ok(letters)
+}

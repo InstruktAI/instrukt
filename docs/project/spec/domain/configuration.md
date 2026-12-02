@@ -110,7 +110,7 @@ be absent outside that runtime and does not change runtime selection.
   and role-reference configuration; machine-local protected secrets and owned-file migration;
   company homes, their settings documents and their own protected secrets
   (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
-  symlink confinement across company settings resolution and forward conversion;
+  symlink confinement across company settings resolution;
   a company home's `connectors:` map and its validation against the connector
   declarations the binary carries, which the CLI installs once when it starts,
   before any configuration is read (a document read without them finds no
@@ -171,9 +171,8 @@ Adding a company extends this boundary
   checked where it is written and again where a company is added; the
   repository name `company-<name>`; whether the home is created with its
   repository, checked out by contract or refused; the identity generation
-  takes; the content of the skeleton's project layer and ignore lines; the
-  project layer's `company_repository` declaration; and the conversion of a
-  home's settings document to `company.yaml`.
+  takes; the content of the skeleton's project layer and ignore lines; and
+  the project layer's `company_repository` declaration.
 - **Owns** (company identity) — the company identity a company repository's
   project layer declares, its keys' grammar, its finding against the events
   module, and the operation that reads it from a project-layer document,
@@ -274,14 +273,7 @@ JSON.
   - References in its settings resolve only from its own secrets file.
   - An email address is listed by at most one of its members.
   - It combines with no layer and names no project.
-  - It holds one settings document. A root `instrukt.yaml` that declares
-    `company` is that document under its earlier name and is converted to
-    `company.yaml` with every setting it holds; a home holding both is a
-    finding naming both, and neither is changed.
-  - The conversion first makes sure the home's ignore file ignores
-    `company.yaml`, then moves the document in one atomic step under its
-    write lock, so an interrupted conversion leaves the earlier document or
-    the converted one, never both.
+  - It holds one settings document, `company.yaml`.
   - Each document has its own write lock: the settings document and the
     project layer beside it in the same folder never wait on each other.
   - Its settings document, secrets file, `projects/` and local state are
@@ -429,12 +421,9 @@ This context emits no events.
 
 - **Runner (home backup)** — customer / supplier: configuration supplies the
   computer's admitted global `backup` declaration (withholding only home backup
-  when the loaded global layer carries `backup` findings), validates backup
+  when the loaded global layer carries `backup` findings) and validates backup
   configuration at entry
-  (`project/instrukt/spec/feature/configuration/layered-configuration`), and
-  supplies company-home settings resolution and forward conversion
-  (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
-  symlink confinement across company settings documents before conversion.
+  (`project/instrukt/spec/feature/configuration/layered-configuration`).
 
 - **Workspace** — customer / supplier: configuration supplies the invoking
   repository's declared project slug for implicit default project scope

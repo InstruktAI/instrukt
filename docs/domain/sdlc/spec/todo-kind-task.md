@@ -7,16 +7,14 @@ description: 'Canonical definition of the `task` todo kind — the non-SDLC, sid
 ## What it is
 
 `task` is one of the four canonical todo kinds. It is the non-SDLC,
-side-effect-only kind: a durable `task-plan` authorized through the configured human-or-peer gate that performs
+side-effect-only kind: a durable `task-plan` authorized by a human that performs
 operations against the outside world. It never enters the SDLC — no PRD,
 architecture, implementation-plan, or reviewer verdict — and is drafted by
-`sdlc/procedure/lifecycle/task/prepare-task`, authorized by the configured human or peer, and executed by `sdlc/procedure/lifecycle/task/run-task`.
+`sdlc/procedure/lifecycle/task/prepare-task`, authorized by a human, and executed by `sdlc/procedure/lifecycle/task/run-task`.
 
 Every task carries an `input` artifact recording the requested outcome. The
 task plan derives from that input; authorization binds the plan and retains
-whether a human or peer approved. A peer applies the same task-authorization
-checks and escalates human-owned decisions under
-`sdlc/procedure/lifecycle/task/prepare-task`.
+who approved.
 
 ## Canonical fields
 
@@ -35,7 +33,7 @@ checks and escalates human-owned decisions under
 
 ## Known caveats
 
-- `sdlc/procedure/lifecycle/task/prepare-task` is the only remaining check before the configured authorization gate,
+- `sdlc/procedure/lifecycle/task/prepare-task` is the only remaining check before the human's authorization,
   and independently verifies this boundary before drafting a `task-plan`.
 
 - `task` carries no exemption from the general minimal duplicate-check every

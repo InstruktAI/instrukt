@@ -3,11 +3,10 @@
 //! computer's missing answer is worded.
 use super::{Failure, HistoryError, Operation, SearchResult, local_search};
 use crate::computer_fleet::{
-    self, Answering, FailureFile, Outcome, Responder, ResponderSpec, StartError, Unopened,
+    self, Answering, FailureFile, Fleet, Outcome, Responder, ResponderSpec, StartError, Unopened,
 };
-use crate::transport::{ScopedTransport, TransportError};
 use instrukt_core::{
-    config::{ConfigError, Configuration, Current},
+    config::{ConfigError, Configuration, Current, NATS_KEY},
     home::Home,
     machine::{self, MachineId},
 };
@@ -24,20 +23,14 @@ struct Query {
 
 pub(super) fn merge(home: &Home, search: &super::Search<'_>) -> Result<SearchResult, HistoryError> {
     let config = Configuration::load_global(home)?;
-    let fleet = match computer_fleet::open(&config, home, computer_fleet::Reachability::Unrecorded)
-    {
+    let fleet = match computer_fleet::open(&config) {
         Ok(fleet) => fleet,
-        Err(Unopened::Unusable(cause)) => return Err(HistoryError::Transport(cause)),
+        Err(Unopened::Unusable(cause)) => return Err(HistoryError::Config(cause)),
         Err(Unopened::NotConfigured) => {
-            return Err(HistoryError::Transport(TransportError::Config(
-                config
-                    .cluster_redis()
-                    .err()
-                    .unwrap_or_else(|| ConfigError::InvalidValue {
-                        key: "redis.cluster.url".into(),
-                        message: "required for enabled Redis transport".into(),
-                    }),
-            )));
+            return Err(HistoryError::Config(ConfigError::InvalidValue {
+                key: NATS_KEY.into(),
+                message: "required for merged history search".into(),
+            }));
         }
     };
     let own = machine::existing_machine_id(home)?
@@ -117,7 +110,7 @@ pub(crate) fn search_worker(
     home: &Home,
     current: Current,
     company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
-    transport: &ScopedTransport,
+    fleet: &Fleet,
     clock: std::sync::Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
 ) -> Result<Responder, StartError> {
     Responder::start(
@@ -125,9 +118,8 @@ pub(crate) fn search_worker(
         ResponderSpec {
             kind: computer_fleet::HISTORY,
             worker: SEARCH,
-            ready: true,
         },
-        transport,
+        fleet,
         Searching {
             computer: machine::machine_id(home)?.to_string(),
             home: home.clone(),

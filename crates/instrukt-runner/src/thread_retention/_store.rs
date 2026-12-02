@@ -5,16 +5,18 @@ use instrukt_core::{
     home::Home,
     ids::SessionRef,
     state_db::{
-        Migration, Store, StoreDb, StoreLock,
+        Schema, Store, StoreDb, StoreLock,
         rusqlite::{OptionalExtension, params},
     },
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const MIGRATIONS: &[Migration] = &[Migration::Sql(
-    "CREATE TABLE intents(command_id TEXT PRIMARY KEY,root TEXT NOT NULL UNIQUE,command TEXT NOT NULL,evidence TEXT NOT NULL,state TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);",
-)];
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: "CREATE TABLE intents(command_id TEXT PRIMARY KEY,root TEXT NOT NULL UNIQUE,command TEXT NOT NULL,evidence TEXT NOT NULL,state TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);",
+    migrations: &[],
+};
 const MAX_INTENT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +53,7 @@ fn descriptor(home: &Home) -> Store {
         name: "the thread-retention store",
         file: home.thread_retention_db_file(),
         lock: StoreLock::Exclusive(home.thread_retention_lock_file(), Duration::from_secs(2)),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 

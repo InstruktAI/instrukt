@@ -127,14 +127,14 @@ and stamps; workflow owns authorization and derived workflow state.
   company's standing integrator is woken to integrate that exact head.
 
 **Computer fleet**
-: The computers that share one cluster Redis, each named by its instrukt
+: The computers that share one cluster NATS endpoint, each named by its instrukt
   computer identity. The identity belongs to an instrukt home, so two homes on
   one machine are two computers of the computer fleet. It is not a project's
   fleet, its active todos and the sessions working them, which fleet attention
   concerns (`project/instrukt/spec/feature/runner/fleet-attention`).
 
 **Fleet membership record**
-: The computer fleet's one record of its members in cluster Redis: per member,
+: The computer fleet's one record of its members on the cluster NATS endpoint: per member,
   its computer identity and when it was last seen.
 
 **Fleet member**
@@ -143,7 +143,7 @@ and stamps; workflow owns authorization and derived workflow state.
   member while it is offline.
 
 **Fleet query**
-: The runner's bounded request/reply over cluster Redis between computers of
+: The runner's bounded request/reply over the cluster NATS endpoint between computers of
   the computer fleet: one request to each computer asked, all answers awaited
   together under one deadline, and for every computer asked either its answer
   or why there is none.
@@ -170,7 +170,7 @@ and stamps; workflow owns authorization and derived workflow state.
   company context's facts; agents' access to declared MCP servers (which
   declarations a caller sees and the login a call carries), people's sign-ins
   to them and the logins kept from them; the meaning and writes of its tables
-  in the state database (the event log, consumer cursors and handled marks,
+  in the state database (the event log,
   request validators, watched-ref observations, executions, authoritative
   object bindings and generation history, pending delivery targets and per-key
   locks, held task failures and the last wake-up, MCP client registrations,
@@ -187,10 +187,8 @@ and stamps; workflow owns authorization and derived workflow state.
   (`project/instrukt/spec/feature/runner/home-backup`,
   `project/instrukt/spec/feature/runner/module-installation`); the runner's
   per-worker failure files (`state/runner-workers/` and
-  `state/computer-fleet.json`), its wake-loop state files
-  (`state/runner-skipped-wake.json` and `state/runner-admission.json`), and its
-  per-Redis reachability store (`state/redis-reachability.db` and
-  `state/redis-reachability.lock`).
+  `state/computer-fleet.json`) and its wake-loop state files
+  (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
 
 - **Does not own:** The vendor-neutral runtime adapter boundary, concrete
   runtime adapters, runtime capability declarations, and T3 wire/compatibility
@@ -306,8 +304,7 @@ instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
 from company's single-company container export and import
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/company/company-containers`). It does not own
-global `backup` configuration schema, entry validation, or company-home
-settings resolution and forward conversion (configuration), workspace lifecycle
+global `backup` configuration schema or entry validation (configuration), workspace lifecycle
 or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
 `instrukt status` rendering (publication).
 
@@ -612,18 +609,18 @@ project is checked out.
 A project-local subscribed procedure reaches only that project's origin.
 
 `instrukt run` hosts independent event readers. `instrukt tick` gives each a
-bounded pending-then-new drain, retaining Redis groups between invocations.
-A scheduled-only computer reacts to retained instrukt events on its next wake,
-within stream retention.
-One consumer's slow handler or unavailable Redis does not block unrelated readers
-or local work. SQLite writer-lock ownership is limited to local write sections;
-network waits and reactions run outside it.
+bounded pending-then-new drain, retaining durable readers on the server between
+invocations. A scheduled-only computer reacts to retained instrukt events on its
+next wake, within stream retention.
+One consumer's slow handler or unreachable endpoint does not block unrelated
+readers or local work. SQLite writer-lock ownership is limited to local write
+sections; network waits and reactions run outside it.
 
-A1's local event log and local settled cursors remain. Redis owns transport
-positions and bounded replay; SQLite occurrence marks protect a logical consumer
-against the same event ID for seven days. Existing local event rows retain
-retryable publication status and coordinates so a committed fact is published
-later with its original ID. This supplies no separate outbox/inbox service and
+A1's local event log remains the one local record. NATS JetStream owns delivery
+bookkeeping: positions, bounded replay, attempts, dropping a repeated event ID
+for seven days, and setting aside what keeps failing. Existing local event rows
+retain retryable publication status and coordinates so a committed fact is
+published later with its original ID. This supplies no separate outbox/inbox service and
 no accepted ingress buffering during a cluster outage.
 
 ### Mechanical canonical checkout maintenance
@@ -717,20 +714,23 @@ session or independent daemon. Periodic history demand is owned by
 ### Fleet query and membership
 
 The fleet query carries a request of one query kind to each computer a consumer
-asks, over the cluster connection configured on the asking computer, and waits
-for all their answers together. A consumer asks with a deadline of at most 120
-seconds; the wait ends when every computer asked has answered or the deadline
-passes, whichever comes first. For the evaluation kind, the connection that
-carries the wait does not time out before the deadline, whatever the cluster
-connection's own timeout. Each kind travels on its own per-computer queue, so
+asks, over the cluster NATS endpoint configured on the asking computer
+(`project/instrukt/spec/feature/runner/module-installation`, Local NATS
+server), and waits for all their answers together. A consumer asks with a
+deadline of at most 120 seconds; the wait ends when every computer asked has
+answered or the deadline passes, whichever comes first, and no timeout of the
+connection ends it sooner. Each kind travels on its own per-computer queue, so
 a computer meets only the requests of the kinds it answers, and a build that
-does not know a kind never takes one of its requests. A request lives 120
-seconds; a computer that finds it expired leaves it unanswered. Each request
-names a reply place of its own, random and of the kind's form, and a computer
-answers only to such a place; a request it cannot read, of a form it does not
-know or naming another place is left unanswered and logged on that computer.
-Cluster Redis holds requests and answers for their lifetime and keeps nothing
-of a kind's data beyond it.
+does not know a kind never takes one of its requests. A request waits on the
+cluster endpoint until its computer takes it, also when that computer is not
+running when it is sent, and lives 120 seconds; a computer that finds it
+expired leaves it unanswered. Each request names a reply place of its own,
+random and of the kind's form, and a computer answers only to such a place; a
+request it cannot read, of a form it does not know or naming another place is
+left unanswered and logged on that computer. The cluster endpoint holds a
+request until it is taken or its lifetime ends and never stores an answer: an
+answer reaches only a consumer waiting at its reply place. Nothing of a kind's
+data is kept beyond that.
 
 A query that cannot start tells its consumer so, for the whole query and
 before any computer is asked: no cluster connection is configured on the
@@ -763,7 +763,7 @@ answer:
   it through the evaluation-answer interface and returns it as work gave it.
   Answering writes no report.
 
-Every runner invocation on a computer with a cluster connection configured
+Every runner invocation on a computer with a cluster NATS endpoint configured
 keeps that computer's entry on the fleet membership record: `instrukt tick`
 on each invocation that is not refused for a running `instrukt run`, and
 `instrukt run` when its evaluation responder starts and at least once a minute
@@ -793,25 +793,20 @@ readers take no lock. It is current state the runner owns for this home, and
 losing it costs nothing: the next attempt records the failure again.
 
 
-The evaluation kind's uses of the cluster store — `instrukt run`'s evaluation
+The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
 responder, `instrukt tick`'s fleet step, membership writes and the evaluation
 report's asking — write nothing into the state database: the transport they
 use keeps no reachability record, and whether the store can be reached
-shows in `state/computer-fleet.json` instead. The one exception is an answer read from a
+shows in their failure files instead: `state/computer-fleet.json`, and the
+history responder's under the runner's workers. The one exception is an answer read from a
 state database older than this build's schema, which first brings it to the
 current schema once under the writer lock, as every read of an older database
 does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
 never wait on, or hold, the writer lock that work commands wait on
-(`sdlc/policy/state-storage`, Write isolation). Background event transport,
-inbound webhook relay and the history-search responder keep each logical Redis's
-one reachability record in `state/redis-reachability.db`, outside the state
-database and its writer lock, logging loss and return once per transition
-(`project/instrukt/spec/feature/runner/event-transport`); interactive paths
-(`instrukt history search`, `instrukt mcp`, `instrukt install`, `instrukt eval`
-and synchronous OAuth/OIDC callbacks) record no reachability so they never
-contend on `state/redis-reachability.lock`.
-Whether the cluster user permits the fleet query is checked where the
-connection enters, at installation
+(`sdlc/policy/state-storage`, Write isolation). Events, the fleet query,
+history and sign-in returns reach NATS.
+Whether the cluster endpoint serves the fleet query for this computer's key
+is checked where the connection enters, at installation
 (`project/instrukt/spec/feature/runner/module-installation`).
 
 
@@ -822,11 +817,11 @@ The fleet membership record is durable state (`sdlc/policy/state-storage`):
 | Nature | Authoritative: the only record of which computers have been fleet members and when each was last seen. |
 | Owner | The runner; each computer's runner writes its own entry and no other. |
 | Loss cost | A member running `instrukt run` writes its entry again within a minute; a member that only ticks writes it again at its next tick, whenever its scheduling runs it. A member that is not running is missing from reports covering the whole computer fleet until it runs again. No evaluation data, stated intent or external effect is lost. |
-| Medium | One hash in cluster Redis, the only store the computer fleet shares, one field per member; each write sets one field in one command. |
-| Write isolation | Writers set separate fields and wait on no one; the record shares the cluster store with requests and answers but no key. |
+| Medium | One key-value bucket on the cluster NATS endpoint, the only store the computer fleet shares, one key per member and only its latest value kept; each write sets one key in one operation. |
+| Write isolation | Writers set separate keys and wait on no one; the record shares the cluster endpoint with requests but no subject. |
 | Scope | The cluster. |
-| Durability | As the cluster store persists its data: instrukt's own Redis persists it, an operator-supplied one as its operator configures. |
-| Bound and retirement | One entry of a few dozen bytes per computer identity that ever ran a runner with a cluster connection; a re-created identity adds an entry. Entries are not retired. |
+| Durability | As the cluster NATS server persists its JetStream store on disk. |
+| Bound and retirement | One entry of a few dozen bytes per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
 
 ### Home backup and guarded restore
 
@@ -839,11 +834,8 @@ and plain upload framing, never routed through `instrukt-outside`
 
 - **Snapshot confinement and streaming staging:** `instrukt backup run`
   serializes on `state/backup.lock` without taking `state/writer.lock` or
-  `state/runner.lock`. Before snapshot collection, runner delegates company
-  settings resolution and forward conversion to configuration (which enforces
-  symlink confinement on its own company documents,
-  `project/instrukt/spec/domain/configuration`). Runner confines its own backup
-  roots and post-conversion snapshot inputs, pruning excluded trees before
+  `state/runner.lock`. Runner confines its own backup roots and snapshot
+  inputs, company homes' `company.yaml` among them, pruning excluded trees before
   descent (including regenerable `companies/<name>/.instrukt/schemas/`,
   `state/.backup-staging-*`, `state/.backup-restore-staging-*`,
   `state/.backup-restore-rollback-*`, and local backup bookkeeping files) and
@@ -933,10 +925,9 @@ destination swaps (`project/instrukt/spec/domain/workspace`).
 ### Runner background state
 
 
-Background worker failure files, the run loop's wake-loop state files, and the
-per-Redis reachability store live outside the state database so no interactive
-command ever waits behind background writers on `state/writer.lock` or
-`state/redis-reachability.lock` (`sdlc/policy/state-storage`).
+Background worker failure files and the run loop's wake-loop state files live
+outside the state database so no interactive command ever waits behind
+background writers on `state/writer.lock` (`sdlc/policy/state-storage`).
 
 
 Each failing worker outside `computer-fleet` (`history-extraction`,
@@ -948,14 +939,12 @@ and renamed over it with symlink refusal, preserving `since` across updates and
 removed on recovery, shutdown or feature disable. `instrukt events status` reads
 `state/runner-workers/` alongside `state/computer-fleet.json` without taking any
 lock, skipping concurrent removals (`NotFound`) and surfacing any unreadable
-`.json` file as a worker failure rather than health. Existing rows left in an
-older state database's `runner_workers` table move forward into
-`state/runner-workers/` preserving their original failure text and `since`
-before the table is dropped, and read-only inspection of an older database
-keeps those active rows visible without writing to disk
-(`project/instrukt/spec/feature/work/state-database`). Deferred consumer source
-transitions synchronize handover timeout recording and post-commit clearing per
-`project/instrukt/spec/feature/runner/event-transport`.
+`.json` file as a worker failure rather than health. When an admitted
+generation changes the `nats` settings, a hosted runner replaces its event
+readers: it waits up to one second for the previous readers to stop, records
+"waiting for previous readers to stop" as the runner's consumer-transition
+worker failure while they have not, and keeps other wake-up work running until a
+later wake replaces them.
 
 | Aspect | Declaration |
 | --- | --- |
@@ -963,41 +952,10 @@ transitions synchronize handover timeout recording and post-commit clearing per
 | Owner | The runner; each worker owns its own file (`state/runner-workers/<id>.json` or `state/computer-fleet.json`). |
 | Loss cost | Nothing beyond resetting `since`: the next failing pass records the failure again; no work, intent or external effect is lost. |
 | Medium | One atomic JSON state file per worker under `state/runner-workers/` (and `state/computer-fleet.json`), written via temp-file + fsync + rename. |
-| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access), and consumer source transitions serialize under their per-consumer status lock; readers take no lock; none acquires `state/writer.lock` outside the one-time legacy table removal. |
+| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access); readers take no lock; none acquires `state/writer.lock`. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
-
-Background Redis writers (`instrukt run`, `instrukt tick` and `instrukt webhooks
-serve`'s inbound webhook relay) keep each logical Redis source's last observed
-reachability in `state/redis-reachability.db` (SQLite, WAL mode), keyed by the
-endpoint identity digest, with `state/redis-reachability.lock` as its exclusive
-write-isolation unit. Steady-state commands perform a lock-free WAL read and
-return immediately when reachability is unchanged. On a transition or missing
-row, background writers serialize on `state/redis-reachability.lock`, re-read
-under the lock, upsert the row and emit `redis_reachable` or
-`redis_unreachable` once. Interactive paths (`instrukt history search`,
-`instrukt eval`, `instrukt mcp`, `instrukt install` and synchronous OAuth/OIDC
-ingress callbacks) use unrecorded transport and never write this store or wait
-on its lock. Existing rows left in an older state database's
-`redis_reachability` table move forward into `state/redis-reachability.db`
-before the legacy table is dropped, preserving transition continuity across
-upgrade (`project/instrukt/spec/feature/work/state-database`). On each runner
-wake or tick, entries for endpoints no longer in the admitted Redis
-configuration are retired while preserving every configured endpoint's
-transition state.
-
-| Aspect | Declaration |
-| --- | --- |
-| Nature | External bookkeeping: last observed reachability of a logical Redis endpoint for once-per-transition logging (`project/instrukt/spec/feature/runner/event-transport`). |
-| Owner | The runner's transport `Endpoint`. |
-| Loss cost | At most one repeated `redis_reachable` or `redis_unreachable` log entry on the next background Redis command; no work, event, cursor or external effect is lost. |
-| Medium | Dedicated SQLite store (`state/redis-reachability.db`, WAL mode) with exclusive advisory lock (`state/redis-reachability.lock`), matching its multi-process background writers (`instrukt run`/`tick` and webhook ingress relay). |
-| Write isolation | Background writers only serialize on `state/redis-reachability.lock` on transitions and retirement; steady-state reads take no lock and perform no write; interactive commands never write or lock it; `state/writer.lock` is never acquired outside the one-time legacy table removal. |
-| Scope | One home (`~/.instrukt`). |
-| Durability | Persisted across restarts and invocations (`instrukt run`, `instrukt tick`, `instrukt webhooks serve`) so repeated passes do not repeat transition logs. |
-| Bound and retirement | Bounded by the currently configured logical Redis endpoints (typically 1–2 rows; 0 when unconfigured), transiently plus any superseded endpoint until the next runner wake or tick retires unconfigured rows while keeping current endpoints' transition state. |
-
 
 The run loop keeps its last skipped wake in `state/runner-skipped-wake.json`
 (`{at, cause}`) and its last configuration admission outcome in
@@ -1007,12 +965,7 @@ over it with symlink refusal; the next non-skipped wake removes
 `state/runner-skipped-wake.json` with symlink refusal (treating absence as a
 no-op). `instrukt events status` reads both files without taking any lock or
 creating files, refusing symbolic links and surfacing unreadable or corrupt
-files as errors rather than healthy state. Existing rows left in an older state
-database's `runner_skipped_wake` and `runner_admission` tables move forward
-into `state/runner-skipped-wake.json` and `state/runner-admission.json` without
-overwriting newer files before both legacy tables are dropped, and read-only
-inspection of an older database keeps those legacy rows visible without writing
-to disk (`project/instrukt/spec/feature/work/state-database`).
+files as errors rather than healthy state.
 
 `state/runner-skipped-wake.json` is durable operational state
 (`sdlc/policy/state-storage`):
@@ -1023,7 +976,7 @@ to disk (`project/instrukt/spec/feature/work/state-database`).
 | Owner | The runner (`instrukt run`'s main wake loop). |
 | Loss cost | Losing it hides the last skipped wake in `instrukt events status` until the next skipped wake; the next non-skipped wake removes it anyway. No work, intent, or external effect is lost. |
 | Medium | One bounded atomic JSON state file (`state/runner-skipped-wake.json`, `< 1 KiB`), written whole via temp-file + fsync + rename with symlink refusal. |
-| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired outside the one-time legacy table removal. |
+| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across wakes and restarts until the next non-skipped wake clears it. |
 | Bound and retirement | Absent while wakes succeed; at most one ~200-byte file while the latest wake was skipped, removed on the next non-skipped wake; excluded from home backups. |
@@ -1037,7 +990,7 @@ to disk (`project/instrukt/spec/feature/work/state-database`).
 | Owner | The runner (`instrukt run`'s main wake loop). |
 | Loss cost | Losing it leaves `admission.runner` null in `instrukt events status` until the next runner wake overwrites it. No work, intent, configuration generation, or external effect is lost. |
 | Medium | One bounded atomic JSON state file (`state/runner-admission.json`, `< 256 B`), written whole via temp-file + fsync + rename with symlink refusal. |
-| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired outside the one-time legacy table removal. |
+| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across wakes and restarts until overwritten on the next startup or wake admission. |
 | Bound and retirement | At most one ~100-byte file, overwritten in place on startup and every wake; never grows; excluded from home backups. |
@@ -1132,6 +1085,11 @@ For `instrukt.system.event.dead_lettered`, subject is the failing stream entry,
 origin is none, and data declares string fields `attempt_count`, `consumer`,
 `consumer_id`, `dlq_destination`, `failing_stage`, `original_entry_id` and
 `original_stream`. It reports a parked act, not a failing lifecycle state.
+
+For `instrukt.system.event.lost`, subject is the stream range a reader could no
+longer read, origin is none, and data declares string fields `consumer`,
+`stream`, `first_lost` and `last_lost`: the stream sequences discarded before
+the reader reached them. It reports a recorded loss, not a handled event.
 No signal/correlation or runtime-lifecycle producer is added by this declaration.
 
 ### Domain events consumed
@@ -1141,9 +1099,9 @@ No signal/correlation or runtime-lifecycle producer is added by this declaration
 | `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
 
 The local event log preserves source facts and retryable publication with stable
-occurrence IDs. Scoped Redis groups own transport progress; settled SQLite
-cursors retain local accounting. A consumer's occurrence mark commits with its
-accepted outcome before ACK. Replay and duplicate protection are bounded, and
+occurrence IDs. Each consumer's durable reader on the stream owns its progress;
+a reaction's accepted outcome comes before its acknowledgement. Replay and
+duplicate protection are bounded, and
 handlers reconcile their subject against current state. Runtime session observations supply the five
 semantic states; they do not expand the first-build event vocabulary or replace
 record-backed completion.
@@ -1154,7 +1112,8 @@ The source events above concern a watched ref, a main revision or an
 integrate candidate in their project origin. The event declarations define
 their typed subjects (`project/instrukt/spec/feature/runner/event-envelope`).
 `instrukt.system.event.dead_lettered` concerns the failing stream entry and
-has no origin, as declared in Canonical fields.
+`instrukt.system.event.lost` the lost stream range; neither has an origin, as
+declared in Canonical fields.
 
 The `runner.attention.*` events concern a todo in its project origin; a
 condition between todos names the others, and a raise its raising session, as
@@ -1333,8 +1292,7 @@ runner or into another supplier.
 <!-- /planned-change:cold-history-and-thread-purge -->
 
 For home backup, configuration supplies admitted global `backup` settings
-(withheld alone when invalid) and company-home settings forward conversion,
-runner's S3-compatible storage adapter forms an anti-corruption layer over
+(withheld alone when invalid), runner's S3-compatible storage adapter forms an anti-corruption layer over
 provider-neutral S3 APIs, and runner supplies publication's `instrukt status`
 with the local-only, lock-free `HomeBackupStanding` query behind an interface
 core declares and the CLI wires (`project/instrukt/spec/domain/context-map`).

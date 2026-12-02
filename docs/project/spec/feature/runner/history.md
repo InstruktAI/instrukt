@@ -130,18 +130,21 @@ the runner works from its admitted configuration).
 History extraction remains independently keyed by source identity and keeps its
 retained archives; company conversations do not consume `ColdTextSource`.
 
-Local extraction, lookup and search require no Redis. Installation
-counts enabled history independently as demand for cluster Redis for merged
-search, without local event consumers, minute wake-up or receiver demand.
-History never requires `modules.events`.
+Local extraction, lookup and search require no NATS. Installation counts
+enabled history independently as demand for the local NATS server, whose
+cluster endpoint merged search uses
+(`project/instrukt/spec/feature/runner/module-installation`), without local
+event consumers, minute wake-up or receiver demand. History never requires
+`modules.events`.
 
 Merged search is the history kind of the runner's fleet query
 (`project/instrukt/spec/domain/runner`): it reuses the existing configured
-cluster transport and explicitly named instrukt computer identities, and
+cluster NATS endpoint and explicitly named instrukt computer identities, and
 never consults the fleet membership record. A remote answer requires a
 running, history-enabled participant. The computer hosting a history store
-remains distinct from original source-computer provenance. Redis transports
-bounded queries and answers and holds no central durable archive.
+remains distinct from original source-computer provenance. The cluster
+endpoint carries bounded queries and answers and holds no central durable
+archive.
 
 Failed catch-up and unavailable participants remain explicit in the result.
 Successful retained matches still return, with unsuccessful completion status
@@ -168,14 +171,11 @@ log.
 The history lock `state/history.lock` is the store's write-isolation unit
 (`sdlc/policy/state-storage`). Every history write runs while its process holds
 it: a catch-up section, bringing a store of an earlier schema version
-forward, reclaiming the space that freed, or moving earlier
-history in. A reader of a store that is at the current schema version and
-records the move complete takes no lock. A reader that finds an earlier schema
-version, or the move not recorded complete, takes the write path, and with it
-the lock, before it reads. Work's writes never wait on the history lock. Once
-the store records that earlier history has been moved in, no history read or
-write opens the state database or takes its writer lock. Moving earlier
-history in is the only history operation that does, as described below.
+forward, or reclaiming the space that freed. A reader of a store that is at
+the current schema version takes no lock. A reader that finds an earlier
+schema version takes the write path, and with it the lock, before it reads.
+Work's writes never wait on the history lock. No history read or write opens
+the state database or takes its writer lock.
 
 | Table | Holds | Nature and loss cost |
 | --- | --- | --- |
@@ -183,7 +183,7 @@ history in is the only history operation that does, as described below.
 | `history_messages` | one row per retained text of a conversation: its native id, role, text, creation and update times, its place in the conversation's document and, for a runtime message, the source's record of the message without that text | authoritative for the same reason |
 | `history_fts` | the full-text index over each retained conversation's title and the text of its messages, one entry per conversation | derived from `history_conversations` and `history_messages` and written with them; rebuilt on this computer from the retained rows, without any source |
 | `history_source_positions` | each runtime source's opaque committed position; history does not interpret adapter cursor fields | external bookkeeping; losing it reads the whole source again |
-| `history_sources` | rows earlier builds wrote: the progress of each import they performed, and a position the runtime source kept here before `history_source_positions` held it. Apart from moving them in from the state database, no history operation reads or writes them | external bookkeeping; losing it loses nothing a history operation reads |
+| `history_sources` | rows earlier builds wrote: the progress of each import they performed, and a position the runtime source kept here before `history_source_positions` held it. No history operation reads or writes them | external bookkeeping; losing it loses nothing a history operation reads |
 
 Each retained text is stored once, in its row of `history_messages`: the
 member of the conversation's document it was taken from no longer holds it,
@@ -213,8 +213,7 @@ A conversation's row, its messages and its index entry commit in the
 transaction that commits the source position that delivered them. A message
 whose conversation the store has not retained and whose batch does not carry
 that conversation's own record fails its batch, which commits nothing. The
-store also records how far moving earlier history in has progressed and whether
-space a migration freed is still to be reclaimed.
+store also records whether space a migration freed is still to be reclaimed.
 
 A store at an earlier schema version is brought to the current one in place
 when it is opened for writing, in one transaction under the history lock,
@@ -263,58 +262,20 @@ conversation survives with its messages and, for an imported conversation,
 its document and the texts it is searched by; the migration removes only what
 the rules above take out of the store, which history no longer retains.
 Reclaiming follows the
-migration under the same hold of the history lock: the rewrite and checkpoint
-`project/instrukt/spec/feature/work/state-database` describes for the state
-database, applied to this store, and recorded done once the rewrite has
-committed. A store opened for writing while reclaiming is still recorded
+migration under the same hold of the history lock, and is recorded done once
+its rewrite has committed. It rewrites the store without its free pages and
+then runs one checkpoint; it is not a transaction. The rewrite commits to the
+write-ahead log: from then on the store holds no free pages, while its file
+keeps its length until a checkpoint has applied every committed change to it.
+The checkpoint that follows the rewrite does that and shortens the file,
+unless another connection is then reading a snapshot taken before the
+rewrite; it does not wait for that reader. Where such a reader prevents it,
+the file shortens at the next checkpoint that reaches the end of the log,
+which SQLite runs after a commit once the log passes its automatic threshold
+and when the last connection to the store closes. Reclaiming does not
+truncate the log file `-wal`, which keeps its length and is reused by later
+writes. A store opened for writing while reclaiming is still recorded
 pending reclaims before anything else is written.
-
-Earlier builds kept history in the state database. Opening the history store
-for writing completes the move of that history before anything else is
-written, and a reader that finds the move not recorded complete takes that path
-before it reads. The move holds the history lock throughout and proceeds by
-what the state database holds:
-
-- **No state database exists.** It is created at its current schema, which
-  holds no history tables and which earlier builds refuse to open, and the move
-  is recorded complete.
-- **The state database is at its current schema and holds no history tables.**
-  The move is recorded complete without taking the writer lock.
-- **The state database holds history tables.** An older database is first
-  brought to its current schema under the writer lock, which earlier builds
-  then refuse to open. The retained rows are copied and then removed.
-
-Copying reads the state database without the writer lock. Each retained
-conversation is written with its key in the store's current shape, by the rule
-the store's own migration applies to a conversation of an earlier schema
-version, in batches bounded in conversations and in retained text, each
-committed with its progress; a copy that stops continues after its last
-committed batch. Run, subagent and turn-item records are not copied. Rows of
-`history_source_positions` and `history_sources` are written unchanged in the
-transaction that records the copy finished and the removal pending. The
-full-text index is not copied: each batch writes the index entries of its
-conversations. A store whose copy an earlier schema version left unfinished
-starts the copy again from the first conversation: its migration removes the
-conversations copied so far, every one of which the state database still
-holds.
-
-Rows of `history_sources` moved from the state database keep the values they
-held there; no history operation reads them.
-
-Removal starts only after that record is committed. In one hold of the writer
-lock, one state-database transaction drops the history tables still present
-and the state database then reclaims the freed space
-(`project/instrukt/spec/feature/work/state-database`). The move is recorded
-complete once that database has been rewritten without the freed pages. A move
-that stops after the copy finished continues with removal and reclamation
-whether or not the tables are already gone, so space freed by a drop is
-reclaimed even when the process stopped between the two. Every conversation
-the state database retained reaches the store with its messages and, for an
-imported conversation, its document and the texts it is searched by; the move
-leaves behind only what the store's migration rules take out, which history
-no longer retains. While history
-is off nothing moves, and the rows stay in the state database until history is
-switched on.
 
 Search and lookup read what the store holds of a conversation: its source
 identity, native id, archive aliases, title, texts and document. Neither needs
@@ -392,15 +353,11 @@ And the search changes no company's store and needs no shared company search bus
   store is still at its earlier version, so every history operation takes the
   write path and fails visibly when its wait ends, a search included. While
   reclamation runs the store is current, and a reader takes no lock when the
-  store is current and also records moving earlier history in complete: then
-  a document lookup and a search's own read succeed, an extraction fails
-  visibly when its wait ends, and a search returns what the store
-  retains with its catch-up reported failed. A store whose move from the state
-  database is not yet complete keeps every reader on the write path, so a
-  document lookup and a search's read wait on the history lock and fail
-  visibly when that wait ends, as an extraction does. The runner's extraction
-  records each failure and retries. Operations started after both complete
-  succeed.
+  store is current: then a document lookup and a search's own read succeed,
+  an extraction fails visibly when its wait ends, and a search returns what
+  the store retains with its catch-up reported failed. The runner's
+  extraction records each failure and retries. Operations started after both
+  complete succeed.
 - The first catch-up after a store is brought forward reads again every
   conversation the source still holds whose stored fingerprint covered more
   than its own record and its messages, one conversation per committed batch,
@@ -421,33 +378,6 @@ And the search changes no company's store and needs no shared company search bus
 - This contract introduces neither the held central-service design nor Postgres.
 - The history store grows with every conversation its sources held. Nothing
   retires a retained conversation: outliving its source is the store's purpose.
-- Moving earlier history out of the state database holds the history lock from
-  its start until it is recorded complete. It holds the writer lock while it
-  creates a missing state database or brings an older one to its current
-  schema, and again, in one hold, while it drops the copied tables and the
-  freed space is reclaimed. Each lock bounds only how long another process
-  waits to acquire it, 30 seconds for the history lock and 60 for the writer
-  lock; it does not bound the move, whose copying takes as long as the retained
-  history needs, whose removal grows with the space freed and whose reclamation
-  grows with the data that remains. Meanwhile an extraction or a
-  document lookup fails visibly when its wait ends, the runner's extraction
-  records the failure and retries, and a work command that waits out the writer
-  lock fails with its lock timeout. The move continues, and operations started
-  after it completes succeed.
-- A search waits for the history lock twice while another process moves earlier
-  history, once for its catch-up and once for its read. It answers in full when
-  the move ends during the first wait, answers with the retained matches and a
-  catch-up failure when the move ends during the second, and otherwise fails
-  when the second wait ends. A computer asked by a merged search answers in the
-  same three ways, its failure travelling as its answer, and a computer whose
-  own catch-up performs the move answers when the move ends. The requester
-  shows the answer that arrives before its deadline, 10 seconds by default and
-  at most 120, and reports a computer whose answer has not arrived by then as
-  not having answered before the deadline.
-- The move is complete once the state database has been rewritten without the
-  freed pages. When the database file itself shortens is that database's rule
-  (`project/instrukt/spec/feature/work/state-database`) and can come after the
-  move is complete; the move does not return to it.
 - A turn whose commit becomes readable after the read its notification
   triggered is read at a later repeated read. The source asks for one no later
   than its longest delay after the previous request. When a reader acts on it
