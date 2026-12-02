@@ -135,7 +135,9 @@ and stamps; workflow owns authorization and derived workflow state.
 
 **Fleet membership record**
 : The computer fleet's one record of its members on the cluster NATS endpoint: per member,
-  its computer identity and when it was last seen.
+  its computer identity, when it was last seen, and its advertised compatibility
+  metadata (running version, release channel, wire protocol version, and
+  supported capability set).
 
 **Fleet member**
 : A computer of the computer fleet whose runner, `instrukt run` or
@@ -152,6 +154,27 @@ and stamps; workflow owns authorization and derived workflow state.
 : One consumer's requests and answers on the fleet query, travelling apart from
   every other kind's: merged history search, and the evaluation report's
   computer answers.
+
+**Wire protocol version**
+: The positive integer identifying the runner's shared cluster wire protocol
+  series for fleet queries and compatibility negotiation. Changes within a
+  series are additive; a non-additive change increments the version and fails
+  closed across the boundary.
+
+**Fleet capability**
+: A bounded, opaque identifier advertised by a fleet member to declare support
+  for a shared wire behavior. Optional capabilities are safe for unaware peers
+  to ignore; required coordination capabilities must be mutually supported and
+  otherwise fail closed.
+
+**Compatibility refusal**
+: The runner's fail-closed fleet query outcome when peers sit on incompatible
+  wire protocol versions, a target peer lacks a required coordination
+  capability, or a target peer's compatibility metadata is unreadable for a
+  capability-gated interaction. Where protocol versions or missing capabilities
+  establish which side is behind, the refusal names the outdated side (local
+  computer or remote peer) and carries only safe, non-sensitive diagnostic
+  context.
 
 ## Ownership boundary
 
@@ -209,7 +232,8 @@ and stamps; workflow owns authorization and derived workflow state.
   operational `instrukt sessions list` surface,
   `instrukt history extract|search|show`,
   `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-out`,
-  `instrukt review start`, `instrukt backup run|list|restore`, the local-only
+  `instrukt review start`, `instrukt backup run|list|restore`,
+  `instrukt fleet members`, `instrukt fleet check-removal`, the local-only
   home backup standing query (core-declared, CLI-wired for publication), the
   sign-in return path, and wake-up, runner-service, and daily home backup timer
   registration by `instrukt install`; instrukt-owned start semantic-key
@@ -257,20 +281,28 @@ contract work calls inside its record transactions, and the raise through
 stays with its owner: work passes the facts of its own record changes, and the
 runner decides which of them are conditions and appends their events.
 
-The runner also owns the fleet query and the fleet membership record: how a
+The runner also owns the fleet query, the fleet membership record, and
+cross-version fleet compatibility on the cluster NATS endpoint
+(`project/instrukt/spec/feature/runner/computer-fleet-compatibility`): how a
 request reaches each computer asked and its answer comes back, the deadline,
-what the query observes when a computer has no answer, the responders and the
-tick drain that carry each query kind's requests on the computers that kind's
-owner says answer, and who is on the record and when each member was last seen
-(Fleet query and membership, below). Its published contracts there are the
-fleet query and the membership read it offers its in-process consumers, and the
-evaluation-answer interface it declares for work, implemented by work and wired
-by the CLI. It does not own what a kind's requests and answers mean, which
-computers answer a kind, or how a consumer words a missing answer: for merged
-history search these are history's
-(`project/instrukt/spec/feature/runner/history`), and for the evaluation
-report, with which computers a report covers and how their answers pool,
-work's (`project/instrukt/spec/feature/work/eval-report`).
+what the query observes when a computer has no answer or refuses on wire
+incompatibility, the responders and the tick drain that carry each query kind's
+requests on the computers that kind's owner says answer, who is on the record
+with each member's last-seen time and advertised compatibility metadata, and
+whether live advertised fleet capabilities permit retiring a shared wire
+compatibility behavior (Fleet query and membership, below). Its published
+contracts there are `instrukt fleet members`, `instrukt fleet check-removal`,
+the fleet query, membership read, and capability-removal evaluation it offers
+its in-process consumers, and the evaluation-answer interface it declares for
+work, implemented by work and wired by the CLI. It does not own release channel
+vocabulary or machine channel configuration (owned by configuration and
+distribution), what a kind's requests, payload format versions, and answers
+mean, which computers answer a kind, or how a consumer words a missing or
+refused answer on its own surface: for merged history search these are
+history's (`project/instrukt/spec/feature/runner/history`), and for the
+evaluation report — including its kind-local answer format version, covered
+computers, and pooling — work's
+(`project/instrukt/spec/feature/work/eval-report`).
 
 
 The runner also owns worktree reclamation: that and when the disk todo
@@ -563,11 +595,47 @@ cluster endpoint until its computer takes it, also when that computer is not
 running when it is sent, and lives 120 seconds; a computer that finds it
 expired leaves it unanswered. Each request names a reply place of its own,
 random and of the kind's form, and a computer answers only to such a place; a
-request it cannot read, of a form it does not know or naming another place is
-left unanswered and logged on that computer. The cluster endpoint holds a
-request until it is taken or its lifetime ends and never stores an answer: an
-answer reaches only a consumer waiting at its reply place. Nothing of a kind's
-data is kept beyond that.
+request it cannot read, of a form it does not know, whose compatibility header
+is malformed or naming another place is left unanswered and logged on that
+computer. Expiry and reply-place validation come before any compatibility
+check and before anything is sent to the reply place. The cluster endpoint
+holds a request until it is taken or its lifetime ends and never stores an
+answer: an answer reaches only a consumer waiting at its reply place. Nothing
+of a kind's data is kept beyond that.
+
+Within wire protocol version 1, a request that requires no coordination
+capability travels in the flat baseline request form, which needs no membership
+lookup for a query kind that does not consult the membership record; readers
+ignore unfamiliar optional fields and optional capabilities
+(`sdlc/policy/backward-compatibility-hygiene`). A request at another wire
+protocol version, or one requiring a coordination capability, travels in a
+structured compatibility form whose reply place, expiry, compatibility header
+and kind payload all sit inside it, none of them at the flat form's top level.
+The compatibility header travels in the request body; the request's transport
+headers carry none of it. When a compatibility-aware responder takes an
+unexpired request naming a valid reply place whose wire protocol version
+differs from its own (a flat baseline request included, once its own version
+is later than 1) or that requires a capability this computer does not support,
+it refuses fail closed before the kind's handler runs, sends a bounded,
+non-sensitive runner compatibility refusal to that reply place, and logs the
+detailed diagnostics on that computer.
+
+For capability-gated queries, and for consumers that supply a live membership
+view, the runner evaluates known peer compatibility before a request is sent;
+a runner compatibility refusal arriving at a reply place is decoded at the
+fleet query boundary before kind decoding, while ordinary failure answers from
+compatible peers pass through unchanged
+(`project/instrukt/spec/feature/runner/computer-fleet-compatibility`). A
+capability-gated query targeting a peer whose compatibility metadata is
+unreadable fails closed without attributing either side as outdated. All
+peer-supplied wire strings are length- and character-bounded at decode time,
+and cross-peer refusal diagnostics remain strictly non-sensitive
+(`sdlc/policy/security-awareness`).
+
+Every computer that writes brings the fleet query's request stream and the
+membership record's bucket on the cluster endpoint to its own configuration of
+them, so that configuration is a shared wire surface like the request and
+entry forms: within a wire protocol version it does not change.
 
 A query that cannot start tells its consumer so, for the whole query and
 before any computer is asked: no cluster connection is configured on the
@@ -580,6 +648,12 @@ the query observed instead:
   while it was sent.
 - **The store failed while the answer was awaited.**
 - **No answer before the wait ended.**
+- **Incompatible protocol or missing required capability:** the runner refused
+  the interaction fail closed, carrying the safe diagnostic context and, where
+  protocol versions or missing capabilities determine it, whether the local
+  computer or the remote peer is outdated (and any missing required
+  capabilities); an unreadable peer compatibility entry fails closed without
+  attributing either side as outdated.
 
 The asking computer is never asked through the store: a consumer that covers it
 reads its own part locally. Reading an answer is the consumer's, and so is the
@@ -604,12 +678,50 @@ Every runner invocation on a computer with a cluster NATS endpoint configured
 keeps that computer's entry on the fleet membership record: `instrukt tick`
 on each invocation that is not refused for a running `instrukt run`, and
 `instrukt run` when its evaluation responder starts and at least once a minute
-while it runs. A computer writes only its own entry. A member that stops
-running stays on the record with when it was last seen; nothing removes an
-entry. A consumer reads the whole record. An entry that names no computer
-identity, or whose last-seen time cannot be read, is returned as such and
-never fails the read. A read tells the store being unreachable apart from the
-store refusing the read.
+while it runs. A computer writes only its own entry, recording its last-seen
+time alongside its running version, advertised release channel (`stable` when
+no explicit machine channel is supplied), wire protocol version and code-owned
+supported capability set. A member that stops running stays on the record
+with its last written entry; nothing removes an entry. A consumer reads the
+whole record. Reading it only reads: it creates and changes nothing on the
+cluster endpoint, neither the request stream, the bucket nor a durable
+consumer, and a record whose bucket does not exist yet reads as empty.
+Decoding degrades per member and never fails the read of other members: an
+entry naming no computer identity is counted as unidentified; last-seen time
+decodes as a timestamp or unknown; compatibility metadata decodes
+independently as advertised (preserving peer channel and unfamiliar capability
+identifiers opaquely within safe string bounds and ignoring unfamiliar
+fields), legacy-absent (when the entry carries none of the compatibility
+fields), or unreadable (when the entry is malformed or any compatibility field
+is invalid, incomplete, or out of bounds, never collapsing into
+legacy-absent). A read tells the store being unreachable apart from the store
+refusing the read.
+
+Live capability-removal readiness is derived on read from the fleet membership
+record under `project/instrukt/spec/feature/runner/computer-fleet-compatibility`,
+evaluating all blocking conditions in one pass without consulting version
+strings.
+
+Operators and agents inspect live fleet membership through
+`instrukt fleet members [--json]` and evaluate capability-removal readiness
+through `instrukt fleet check-removal <capability> [--json]`. Both are strict
+read-only inspection commands: they take no local lock, create no state or
+identity file, need no enabled events module, and read the fleet membership
+record over the configured cluster NATS endpoint with this computer's key,
+needing no permission beyond what installation checks for the fleet query
+(`project/instrukt/spec/feature/runner/module-installation`). They are
+admitted as machine-wide installation reads before any project-layer
+configuration load
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+`instrukt fleet members` writes its membership report (including per-member
+degraded or unidentified entries) and exits `0` once the record is read, and
+fails with one `instrukt:` stderr line and exit status `1` when no cluster
+NATS endpoint is configured or usable or when the store is unreachable or
+refuses the read; `instrukt fleet check-removal` writes its assessment and any
+blocking conditions (including an unconfigured, unusable, unreachable, or
+refusing cluster store) with no trailing `instrukt:` stderr line, exiting `0`
+when removal is safe and `1` when unsafe, with invalid capability syntax
+rejected as a usage error (`project/instrukt/design/architecture/overview`).
 
 A responder or membership write that cannot reach the cluster store retries:
 `instrukt run`'s responder in its own thread, and `instrukt tick` at its next
@@ -632,8 +744,9 @@ losing it costs nothing: the next attempt records the failure again.
 
 <!-- planned-change:live-home-build-identity-and-migration-boundary -->
 The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
-responder, `instrukt tick`'s fleet step, membership writes and the evaluation
-report's asking — write nothing into the state database: the transport they
+responder, `instrukt tick`'s fleet step, membership writes, the evaluation
+report's asking and `instrukt fleet`'s membership reads — write nothing into
+the state database: the transport they
 use keeps no reachability record, and whether the store can be reached
 shows in their failure files instead: `state/computer-fleet.json`, and the
 history responder's under the runner's workers. The one exception is an answer read from a
@@ -668,14 +781,14 @@ The fleet membership record is durable state (`sdlc/policy/state-storage`):
 
 | Aspect | Declaration |
 | --- | --- |
-| Nature | Authoritative: the only record of which computers have been fleet members and when each was last seen. |
+| Nature | Authoritative: the only record of which computers have been fleet members, when each was last seen, and each member's last advertised compatibility metadata (running version, release channel, wire protocol version, and supported capability set). |
 | Owner | The runner; each computer's runner writes its own entry and no other. |
-| Loss cost | A member running `instrukt run` writes its entry again within a minute; a member that only ticks writes it again at its next tick, whenever its scheduling runs it. A member that is not running is missing from reports covering the whole computer fleet until it runs again. No evaluation data, stated intent or external effect is lost. |
+| Loss cost | A member running `instrukt run` writes its entry (last-seen time and compatibility metadata) again within a minute; a member that only ticks writes it again at its next tick, whenever its scheduling runs it. A member that is not running is missing from reports covering the whole computer fleet and from capability-removal checks until it runs again; an empty record keeps removal unsafe. No evaluation data, stated intent or external effect is lost. |
 | Medium | One key-value bucket on the cluster NATS endpoint, the only store the computer fleet shares, one key per member and only its latest value kept; each write sets one key in one operation. |
-| Write isolation | Writers set separate keys and wait on no one; the record shares the cluster endpoint with requests but no subject. |
+| Write isolation | Writers set separate keys and wait on no one; readers create and change nothing on the endpoint; the record shares the cluster endpoint with requests but no subject. |
 | Scope | The cluster. |
 | Durability | As the cluster NATS server persists its JetStream store on disk. |
-| Bound and retirement | One entry of a few dozen bytes per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
+| Bound and retirement | One bounded entry (a few hundred bytes, capped at decode) per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
 
 ### Home backup and guarded restore
 
@@ -1024,6 +1137,8 @@ related references.
 
 - **Home backup** — [project/instrukt/spec/feature/runner/home-backup](../feature/runner/home-backup.md)
   — encrypted nightly offsite backup and guarded restore of an instrukt home to provider-neutral S3-compatible object storage.
+- **Computer fleet compatibility** — [project/instrukt/spec/feature/runner/computer-fleet-compatibility](../feature/runner/computer-fleet-compatibility.md)
+  — cross-version cluster interoperability across skewed channels: peer compatibility advertisement, tolerant additive wire evolution, live capability-gated retirement, and fail-closed breaking protocol boundaries.
 
 ## Governing designs and decisions
 

@@ -10,6 +10,7 @@ pub mod config;
 pub mod docs;
 pub mod eval;
 pub mod events;
+pub mod fleet;
 pub mod history;
 pub mod is_safe;
 pub mod mcp;

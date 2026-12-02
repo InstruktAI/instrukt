@@ -360,6 +360,11 @@ contract without executing its operation: what the command, each flag and
 each setting it touches is for, and when to choose it. `instrukt -h` lists the
 commands. Docs name `-h`.
 
+`instrukt --version` prints `instrukt <version>`; a binary built for the `edge`
+release prints its edge build identity instead
+(`project/instrukt/spec/domain/distribution`). The build receives that commit
+from the release workflow, and a malformed commit fails the build.
+
 A command that fails ends with one readable line on stderr, `instrukt: `
 and then what failed, where, and what to run when there is a door; it is
 printed once and the exit status is non-zero. An error's causes follow it
@@ -374,8 +379,10 @@ in the mode it was asked for, text or JSON.
 A command whose job is to report findings keeps its report as its output
 and adds no line: its exit status says there are findings. `config
 validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
-`docs plugin --validate`, `docs units`, `docs budget`, `install --check` and
-`specs coverage --check` exit 1 with findings; `docs units` exits 3 when it
+`docs plugin --validate`, `docs units`, `docs budget`, `install --check`,
+`specs coverage --check` and `fleet check-removal` exit 1 with findings (for
+`fleet check-removal`, whenever removal is unsafe, including an unconfigured,
+unusable, unreachable or refusing cluster store); `docs units` exits 3 when it
 names only stale, missing or orphaned compressed units, and 0 when there is
 nothing to compress; `docs budget` is read-only, repository-local, untraced,
 and mapped to `docs-read`, exiting 0 when every checked capped runtime
@@ -383,7 +390,11 @@ entrypoint fits within its declared cap (or none apply) and no finding is
 reported, and 1 when any finding or cap overrun is reported; `status` exits 0
 whatever its
 report says once every part was read, and 1 when a part could not be read
-(`project/instrukt/spec/feature/publication/instrukt-status`); `specs reserve`
+(`project/instrukt/spec/feature/publication/instrukt-status`); `fleet members`
+exits 0 once the membership record is read (including per-member degraded or
+unidentified entries) and fails with one `instrukt:` stderr line and exit
+status 1 when the cluster store cannot be used or read
+(`project/instrukt/spec/domain/runner`); `specs reserve`
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
 exits 1 when the todo cannot be claimed or its factual ledger cannot be
 rendered, and its output says why.
@@ -406,7 +417,7 @@ the command-line parser's own text and exit status 2.
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
 | OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
 | Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
-| GitHub Releases | distribution | per tag: an archive per target, `SHA256SUMS` and `install.sh` |
+| GitHub Releases | distribution | per `stable` tag, and on the rolling `edge` prerelease that is never the latest release: an archive per target, `SHA256SUMS` and `install.sh`; `edge` is refreshed from a green `main` commit, once GitHub Actions reports both its Linux checks and the macOS suite passed (`project/instrukt/spec/domain/distribution`) |
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
 | Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
 
@@ -458,20 +469,21 @@ the command-line parser's own text and exit status 2.
 
 ```mermaid
 flowchart LR
-  A["install instrukt"] --> B[install.sh: platform, download, SHA256SUMS, --version check]
-  B --> C[instrukt in the install directory]
-  C --> D[npx skills add InstruktAI/instrukt@vX.Y.Z --skill instrukt -g]
-  D --> E[next session, any agent CLI: cockpit skill]
-  E --> F[cockpit: instrukt status, then the interview]
+  A["install instrukt (stable | edge | --version)"] --> B["install.sh: allowlist, platform, SHA256SUMS, layout, --version identity check"]
+  B --> C["atomic rename to instrukt in install directory"]
+  C -- "stable / pinned" --> D["npx skills add InstruktAI/instrukt@vX.Y.Z --skill instrukt -g"]
+  D --> E["next session, any agent CLI: cockpit skill"]
+  E --> F["cockpit: instrukt status, then the interview"]
 ```
 
-The release installer is the one way the binary is installed or upgraded,
-from any agent or none: it writes only `instrukt` into the install directory
-(`$INSTRUKT_INSTALL_DIR`, else `$XDG_BIN_HOME`, else `~/.local/bin`) and
-touches no profile, home or agent setting. The skill carries no binary and
-upgrades none on its own; a skill and a binary of the same release share one
-version. Everything set up afterwards goes through the CLI into the
-configuration layers, never into the skill
+The release installer is the one way the binary is installed or updated, from
+either channel, from any agent or none: it writes only `instrukt` into the
+install directory and touches no profile, home or agent setting, and an `edge`
+install's next steps name no SemVer skill release
+(`project/instrukt/spec/feature/distribution/release-installer`). The skill
+carries no binary and upgrades none on its own; a `stable` skill and binary of
+the same release share one version. Everything set up afterwards goes through
+the CLI into the configuration layers, never into the skill
 (`project/instrukt/spec/domain/distribution`).
 
 ### Publish

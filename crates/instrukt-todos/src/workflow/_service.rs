@@ -26,7 +26,7 @@ use crate::evidence::{TodoEvidence, TodoStatus, WorkEvidence};
 use super::_flavor::{Flavor, FlavorError};
 use super::_observe::{ObservationError, observe};
 use super::_provider::{
-    PrerequisiteStanding, TodoLedger, derive_ledger, finalize_handoff_pending,
+    PrerequisiteStanding, TodoLedger, derive_ledger, finalize_handoff_pending, live_role_attempt,
     progress_fingerprint, standings, task_approval_satisfied, waiting_for_human_approval,
 };
 
@@ -330,6 +330,7 @@ impl WorkflowAssignments for Workflow {
             return Ok(None);
         }
         let state = progress_fingerprint(&evidence, &observed);
+        let role_attempt_live = evidence.bindings.iter().any(live_role_attempt);
         if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
             return Ok(Some(Assignment {
                 lane: Lane::TaskRun,
@@ -337,6 +338,7 @@ impl WorkflowAssignments for Workflow {
                 state,
                 holder: published.holder,
                 waits_on_person: published.waits_on_person,
+                role_attempt_live,
             }));
         }
         Ok(Some(Assignment {
@@ -345,6 +347,7 @@ impl WorkflowAssignments for Workflow {
             state,
             holder: published.holder,
             waits_on_person: published.waits_on_person,
+            role_attempt_live,
         }))
     }
 }

@@ -14,6 +14,9 @@
 //!   observation sends no recovery input and reports no stopped execution;
 //!   a `Gone` session with an eligible keyed assignment still takes the
 //!   succession below, which is decided first;
+//! - a role attempt of the todo is live: the session waits for the helper
+//!   it started, whose ending reaches it through the runtime, and is left
+//!   alone as in a person wait;
 //! - the session is `running` or `needs-input`: it is working or waiting
 //!   in its own thread;
 //! - its status cannot be observed: retried next tick, never an anomaly;
@@ -84,6 +87,8 @@ pub struct Look {
     pub progressed: bool,
     /// The todo waits on a person, as workflow's assignment relays it.
     pub waits_on_person: bool,
+    /// A role attempt of the todo is live, as workflow's assignment states.
+    pub role_attempt_live: bool,
     /// The recovery input sent for the current state ended without being
     /// confirmed.
     pub unconfirmed: bool,
@@ -92,14 +97,15 @@ pub struct Look {
 }
 
 /// The step for `execution` after the tick read `look`: progress first;
-/// then a todo waiting on a person is left alone, whatever its thread
-/// shows or an earlier recovery input became; then an unconfirmed
-/// recovery input is reported; then the session's state decides.
+/// then a todo waiting on a person or on a live role attempt is left
+/// alone, whatever its thread shows or an earlier recovery input became;
+/// then an unconfirmed recovery input is reported; then the session's state
+/// decides.
 pub fn step(execution: &Execution, look: &Look) -> Step {
     if look.progressed {
         return Step::Progressed;
     }
-    if look.waits_on_person {
+    if look.waits_on_person || look.role_attempt_live {
         return Step::Wait;
     }
     if look.unconfirmed && !execution.anomaly_raised {
@@ -534,10 +540,11 @@ impl<'a> Executions<'a> {
             }
             let recovery_id = format!("recovery:{}:{}", execution.session, execution.state);
             // The recovery input's outcome is read only where it can decide
-            // the step: progress and a person wait come first, and an
-            // execution already reported is not reported again.
+            // the step: progress, a person wait and a live role attempt come
+            // first, and an execution already reported is not reported again.
             let unconfirmed = !progressed
                 && !assignment.waits_on_person
+                && !assignment.role_attempt_live
                 && !execution.anomaly_raised
                 && matches!(
                     crate::inputs::outcome(self.state, &execution.session, &recovery_id)?,
@@ -548,6 +555,7 @@ impl<'a> Executions<'a> {
             let look = Look {
                 progressed,
                 waits_on_person: assignment.waits_on_person,
+                role_attempt_live: assignment.role_attempt_live,
                 unconfirmed,
                 observed,
             };
@@ -682,11 +690,13 @@ mod tests {
         }
     }
 
-    /// A look with no progress, no person wait and no unconfirmed input.
+    /// A look with no progress, no person wait, no live role attempt and no
+    /// unconfirmed input.
     fn seen(observed: Observation) -> Look {
         Look {
             progressed: false,
             waits_on_person: false,
+            role_attempt_live: false,
             unconfirmed: false,
             observed,
         }
@@ -726,6 +736,16 @@ mod tests {
         };
         assert_eq!(step(&execution(false, false), &waiting), Step::Wait);
         assert_eq!(step(&execution(true, false), &waiting), Step::Wait);
+    }
+
+    #[test]
+    fn an_ended_session_whose_role_attempt_is_live_is_left_alone() {
+        let helped = Look {
+            role_attempt_live: true,
+            ..seen(Observation::State(SessionState::InputReady))
+        };
+        assert_eq!(step(&execution(false, false), &helped), Step::Wait);
+        assert_eq!(step(&execution(true, false), &helped), Step::Wait);
     }
 
     #[test]

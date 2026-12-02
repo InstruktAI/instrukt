@@ -1,0 +1,57 @@
+---
+source: crates/instrukt-cli/tests/cases/computer-fleet-compatibility.rs
+assertion_line: 197
+expression: json
+---
+{
+  "members": [
+    {
+      "computer": "aaaaaaaaaaaaaaaa",
+      "this": true,
+      "last_seen": "2030-01-15T09:00:00Z",
+      "compatibility": {
+        "state": "advertised",
+        "version": "[VERSION]",
+        "channel": "stable",
+        "protocol_version": 1,
+        "capabilities": [
+          "fleet.events.open-envelope",
+          "fleet.membership.metadata",
+          "fleet.query.negotiation"
+        ]
+      }
+    },
+    {
+      "computer": "bbbbbbbbbbbbbbbb",
+      "this": false,
+      "last_seen": "2030-01-15T08:00:00Z",
+      "compatibility": {
+        "state": "absent"
+      }
+    },
+    {
+      "computer": "cccccccccccccccc",
+      "this": false,
+      "last_seen": "2030-01-15T08:00:00Z",
+      "compatibility": {
+        "state": "advertised",
+        "version": "9.0.0-edge.1",
+        "channel": "edge",
+        "protocol_version": 1,
+        "capabilities": [
+          "fleet.membership.metadata",
+          "fleet.later:x"
+        ]
+      }
+    },
+    {
+      "computer": "dddddddddddddddd",
+      "this": false,
+      "last_seen": null,
+      "compatibility": {
+        "state": "unreadable"
+      }
+    }
+  ],
+  "unidentified": 1
+}
