@@ -49,8 +49,6 @@ pub(super) struct Demand {
     pub history: Vec<String>,
     /// History demand that also serves merged search: operator scope only.
     pub history_search: Vec<String>,
-    /// Owner maintenance that needs only the periodic wake-up.
-    pub maintenance: Vec<String>,
     pub sources: Vec<SourceDemand>,
     /// Company homes declaring a connector while conversations are on, as
     /// `company:<name>`: they demand the runner service.
@@ -106,7 +104,6 @@ impl Demand {
         let mut names = self.todos.clone();
         names.extend(self.events.clone());
         names.extend(self.history.clone());
-        names.extend(self.maintenance.clone());
         names.sort();
         names.dedup();
         names
@@ -125,7 +122,6 @@ pub(super) fn read(
         events: vec![],
         history: vec![],
         history_search: vec![],
-        maintenance: vec![],
         sources: vec![],
         conversations: vec![],
         sign_in: vec![],
@@ -152,15 +148,6 @@ pub(super) fn read(
             _ => "machine".into(),
         };
         demand.history.push(label);
-    }
-    // A refused generation admits no retention window; its findings are
-    // reported by admission itself, not as missing installation demand.
-    if instrukt_core::config::Admitted::load(home)
-        .ok()
-        .and_then(|candidate| candidate.generation.thread_retention())
-        .is_some()
-    {
-        demand.maintenance.push("retention".into());
     }
     let current = instrukt_core::git::worktree_root(cwd)?;
     let current_project = current
