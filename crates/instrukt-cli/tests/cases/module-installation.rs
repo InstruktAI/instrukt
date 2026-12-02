@@ -272,7 +272,10 @@ fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     local.stop();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: 9\nrunner: {{runtime: t3}}\n{declaration}"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let config = std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap();
@@ -1798,7 +1801,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
         .success();
     let full = env
         .run(env.home(), ["install", "--check", "--json"])
-        .success();
+        .failure();
     let result: serde_json::Value = serde_json::from_slice(&full.get_output().stdout).unwrap();
     assert_eq!(result["findings"].as_array().unwrap().len(), 1);
     insta::assert_json_snapshot!(result["findings"], @r#"
@@ -2560,6 +2563,9 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
             "runner: {runtime: t3}".to_owned(),
+            // The backup timer alone: history's periodic maintenance and its
+            // messaging stay out of this machine's demand.
+            "modules: {history: false}".to_owned(),
             "backup:".to_owned(),
             "  endpoint: https://s3.example.test".to_owned(),
             "  region: auto".to_owned(),
@@ -2653,7 +2659,7 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
     std::fs::write(
         &global_path,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
