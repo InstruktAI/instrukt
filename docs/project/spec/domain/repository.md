@@ -354,7 +354,6 @@ source findings preserve prior instructions and publication. Preparing those
 sources is its repository's reviewed operational change
 (`project/instrukt/spec/feature/configuration/company-homes`).
 <!-- /planned:domain-skill-publication -->
-
 ### Domain events emitted
 
 None. Hook runs start other contexts' commands directly.

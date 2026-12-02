@@ -92,6 +92,7 @@ can promote to Tier 2 (isolated container) under
 - **An existing home is never overwritten.** Where the home folder exists,
   adding the company is refused, naming the folder; nothing in it, and nothing
   on GitHub, is changed.
+
 <!-- planned-change:domain-skill-publication -->
 - **One skeleton.** The repository is created holding the company skeleton:
   the home's committed project layer and the ignore file of this spec (The
@@ -326,6 +327,7 @@ Then the home's settings, its secrets, its other checkouts and instrukt's local 
 When a commit tracks the secrets file anyway
 Then validating the company reports the file
 ```
+
 <!-- planned-change:domain-skill-publication -->
 ### UC-CH5: Add a company whose home is generated the same as every other
 
@@ -379,6 +381,7 @@ And nothing of the repository on GitHub is changed
 ```
 <!-- /planned-change:domain-skill-publication -->
 ## Known caveats
+
 <!-- planned-change:domain-skill-publication -->
 - A company home publishes no documentation of its own. An agent working
   there starts with the global agent files, the home's rendered `AGENTS.md`

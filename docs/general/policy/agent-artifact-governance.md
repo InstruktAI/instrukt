@@ -8,6 +8,7 @@ visibility: 'public'
 ## Rules
 
 - Authored sources and generated output never share a location. A directory that is written by the platform is not also read as input.
+
 <!-- planned-change:domain-skill-publication -->
 - A repository has at most one generated instruction file: the `AGENTS.md` at its root, rendered from the repository's entry `index.yaml` — `docs/project/index.yaml` in a project, `docs/index.yaml` in a company home. It is committed with the repository, rendered at each commit from the repository's committed content alone, and opens with a line naming it as generated and where a change goes. That file is instrukt's own: each rendering writes it whole, whatever it held. No `AGENTS.md` below the root is generated. One there, or one at the root of a repository without its entry index, is removed only while its first line is exactly a line instrukt writes, or wrote when it rendered from a master.
 <!-- change:domain-skill-publication -->

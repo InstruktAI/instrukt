@@ -4,6 +4,7 @@ description: Publication — a project publishes its general, domain and project
 # Publication — Spec
 
 ## What it is
+
 <!-- planned-change:domain-skill-publication -->
 The publication context turns a project's committed documentation into what
 agents on this computer read. `instrukt sync` publishes the project the caller
@@ -453,8 +454,8 @@ means what its source means.
 : An immutable repository-scoped result containing findings or the complete
   owned writes/removals and one catalog update for all enabled bodies and
   present opted-out domains. Planning writes nothing.
-<!-- /planned:domain-skill-publication -->
 
+<!-- /planned:domain-skill-publication -->
 **Docs lock**
 :  The home-wide lock under which every write to the home's publication
    happens, so syncs of different projects never interleave.
@@ -467,6 +468,7 @@ means what its source means.
   `project/instrukt/spec/feature/publication/company-plugin`.
 
 ## Ownership boundary
+
 <!-- planned-change:domain-skill-publication -->
 - **Owns** — reading a project's committed main for publication; the
   published-commit and checkout-path record and convergence; the ownership
@@ -564,7 +566,6 @@ means what its source means.
   command adapter in `crates/instrukt-cli/`.
 <!-- /planned-change:domain-skill-publication -->
 
-
 The release-source boundary also belongs to publication: it owns the
 company-base inventory and authored usage metadata and exposes
 `CompanyBaseSource`. Docs owns the ordinary source/index types it returns;
@@ -572,6 +573,7 @@ distribution packages the binary that carries it. The release value's model
 is defined under Canonical fields.
 
 Rendering a company's knowledge at integration extends this boundary:
+
 <!-- planned-change:domain-skill-publication -->
 - **Owns** — the one operation that renders a tree's agent material: a
   function of the tree and the rendering instrukt release that writes into
@@ -787,7 +789,6 @@ database, past-writes manifest or source-version store is created. CI serializes
 repository output writers through job concurrency and ordinary non-force git
 push; a changed branch requires a fresh source view and recomputation.
 <!-- /planned:domain-skill-publication -->
-
 ### Aggregates
 
 #### Company-base source (release value)
@@ -995,6 +996,7 @@ consumer contract; they are not company-base content.
   commit, or written by `instrukt docs render`, including a repository's CI
   workflow; removed with its entry index
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+
 <!-- planned-change:domain-skill-publication -->
 #### Company plugin (aggregate)
 
@@ -1167,7 +1169,6 @@ company-only parser, selection or passage path exists. Publication has no local
 base reader or fallback. Per-target source findings preserve existing committed/generated/
 published outputs under their ordinary owner contracts.
 <!-- /planned:domain-skill-publication -->
-
 ### Domain events emitted
 
 None. A sync's outcome is its exit status, its output and the state it
@@ -1187,7 +1188,6 @@ This context emits no events.
 <!-- planned:domain-skill-publication -->
 - **domain-plugin** — `project/instrukt/spec/feature/publication/domain-plugin` — an operator publishes selected domain knowledge as a standalone skill with generic configured text and manages its catalog entry and opt-out cleanup alongside other skills.
 <!-- /planned:domain-skill-publication -->
-
 - **project-publication** — `project/instrukt/spec/feature/publication/project-publication` — a project's committed positions reach the agents on this computer, side by side with other projects' docs, without either taking the other's.
 - **agent-entrypoints** — `project/instrukt/spec/feature/publication/agent-entrypoints` — a repository's committed `AGENTS.md` gives any agent that checks it out what the project selected, a company home's gives the company's own knowledge, and the `docs/general/` owner gives every configured agent runtime a rendered global file, written whole over whatever the destination held.
 - **eval-fingerprint** — `project/instrukt/spec/feature/publication/eval-fingerprint` — every publishing sync leaves a digest of the evaluated doctrine for stamps to carry.
@@ -1205,6 +1205,7 @@ This context emits no events.
   its own part from committed state.
 
 ## Context map position
+
 <!-- planned-change:domain-skill-publication -->
 - **docs** — Customer / Supplier, both ways. Docs supplies the snippet model,
   the `index.yaml` and `schema.yaml` model and validation publication renders

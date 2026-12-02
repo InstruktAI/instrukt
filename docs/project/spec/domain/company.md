@@ -218,7 +218,6 @@ person.
   local branch, remote-tracking branch or worktree's `HEAD` holds it. A commit
   not yet pushed therefore stays current for as long as a branch or worktree
   carries it.
-
 <!-- planned:domain-skill-publication -->
 ### Knowledge source classification
 

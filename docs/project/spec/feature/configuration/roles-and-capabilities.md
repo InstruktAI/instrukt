@@ -322,6 +322,7 @@ Hiding help grants nothing. Neither operation changes role grants, company
 speaker admission, assignment scope or source ownership
 (`project/instrukt/spec/domain/configuration`).
 <!-- /planned:domain-skill-publication -->
+
 ## Use cases
 
 ### UC-RCAP1: Delegate focused work with an inspectable command scope

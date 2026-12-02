@@ -389,7 +389,6 @@ its completeness is intelligence-reviewed
 (`general/principle/intelligence-boundaries`). Local reference and read-time
 interpolation contracts continue outside standalone admission.
 <!-- /planned:domain-skill-publication -->
-
 ### Domain events emitted
 
 None. This context emits no events.

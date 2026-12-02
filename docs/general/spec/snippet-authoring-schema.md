@@ -109,6 +109,7 @@ Company-owned knowledge follows the ordinary project position above: taxonomy,
 path-derived identities, its index and optional schema. There is no separate
 company snippet or index grammar.
 <!-- /planned:domain-skill-publication -->
+
 ### `schema.yaml` and section shape
 
 The seven types, their required and optional sections, and the generic rules

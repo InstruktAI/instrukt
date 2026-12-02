@@ -226,6 +226,7 @@ Listing and reading the published corpus and index belong to
 `project/instrukt/spec/feature/docs/progressive-retrieval`.
 
 ## Use cases
+
 <!-- planned-change:domain-skill-publication -->
 ### UC-PUB1: A developer publishes committed docs on their computer
 

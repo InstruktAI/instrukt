@@ -264,7 +264,6 @@ machine settings. Publication receives the declared company identity or
 project/repository-owner metadata and its findings; remotes, folders and process
 state supply no identity.
 <!-- /planned:domain-skill-publication -->
-
 ### Aggregates
 
 #### Company home (aggregate)

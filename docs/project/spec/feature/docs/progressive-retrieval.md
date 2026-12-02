@@ -231,6 +231,7 @@ commit publication last published for it, `index` and `get` print a warning
 naming both commits alongside their normal output. They publish nothing.
 
 ## Use cases
+
 ### UC-DR1: An agent loads the documentation a task needs
 
 ```gherkin

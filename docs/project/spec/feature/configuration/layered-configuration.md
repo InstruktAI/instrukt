@@ -606,6 +606,7 @@ value set covers that vocabulary; its isolated resolver and missing-key
 behavior are `project/instrukt/spec/feature/configuration/interpolation`.
 It creates no user configuration key, layer or runtime-selection fallback.
 <!-- /planned:domain-skill-publication -->
+
 ## Use cases
 
 ### UC-CL1: A developer overrides a machine default for one project

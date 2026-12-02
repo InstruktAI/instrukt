@@ -192,6 +192,7 @@ A `no_ci` result identifies the exact candidate and the absence of CI
 evidence. Local verification outcomes apply to the commit tested.
 
 ### A company home's candidate
+
 <!-- planned-change:domain-skill-publication -->
 Every candidate of a company home carries the repository's agent material,
 the home's rendered `AGENTS.md`
@@ -289,6 +290,7 @@ or automatic hold. Mechanical synchronization and new phase-base fetching add
 no red-main hold and do not interpret the event as a second gate.
 
 ## Use cases
+
 <!-- planned-change:domain-skill-publication -->
 ### UC-IG1: A developer's integrator learns each candidate's own verification result
 
