@@ -124,6 +124,9 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 report.restored_files,
                 report.verified_databases,
             ))?;
+            for notice in &report.notices {
+                ctx.out.line(&format!("notice: {notice}"))?;
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

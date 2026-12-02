@@ -58,6 +58,9 @@ pub struct RestoreReport {
     pub live_home: bool,
     pub restored_files: usize,
     pub verified_databases: usize,
+    /// The upgrade boundary's notices on a live-home restore: the backup it
+    /// took and each completed migration.
+    pub notices: Vec<String>,
 }
 
 struct StagedFile {
@@ -289,15 +292,14 @@ fn restore_with_storage(
     // 14. The upgrade boundary on what the restore brought back into the
     //     live home, under the runner, installation and backup locks; an
     //     alternate target keeps the archived schemas as they were.
+    let mut notices = Vec::new();
     if let Some(locks) = live_locks.as_mut() {
         locks.enter_upgrade(&final_dest, &final_state);
         let stores = module_stores(home)?;
-        let upgraded =
+        notices =
             crate::installation::_upgrade::migrate_restored(home, &stores, jiff::Timestamp::now())
-                .map_err(|error| BackupError::Upgrade(Box::new(error)))?;
-        for notice in &upgraded.notices {
-            tracing::info!(event = "restore_upgraded", %notice);
-        }
+                .map_err(|error| BackupError::Upgrade(Box::new(error)))?
+                .notices;
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -318,6 +320,7 @@ fn restore_with_storage(
         live_home,
         restored_files: planned_swaps.len(),
         verified_databases,
+        notices,
     })
 }
 
