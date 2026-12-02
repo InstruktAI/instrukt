@@ -11,7 +11,14 @@
 //! history`) and the evaluation report's (`project/instrukt/spec/feature/
 //! work/eval-report`). The name keeps it apart from fleet attention's fleet,
 //! a project's active todos and their sessions.
+//!
+//! Computers on different versions share it as the steady state
+//! (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`):
+//! each advertises its version, channel, wire protocol and capabilities on
+//! the membership record, and a capability's retirement is decided from
+//! what every member advertises.
 
+mod _compatibility;
 mod _evaluation;
 mod _failure;
 mod _members;
@@ -21,8 +28,18 @@ mod _responder;
 pub(crate) use _evaluation::{EvaluationHost, tick_step};
 pub(crate) use _failure::{FailureFile, status as failure_status};
 
-pub use _members::{LastSeen, Member, Members, MembersUnread};
+pub use _compatibility::{
+    Advertisement, CAPABILITY_REFUSED, Capability, ChannelToken, LOCAL_CAPABILITIES,
+    LOCAL_PROTOCOL_VERSION, PROTOCOL_REFUSED, VersionString,
+};
+pub use _members::{
+    Blocking, Compatibility, LastSeen, Member, Members, MembersUnread, RemovalAssessment,
+    RemovalView, evaluate_removal,
+};
 
 pub(crate) use _query::HISTORY;
-pub use _query::{AskError, EVALUATION, Fleet, Kind, MAX_DEADLINE, Outcome, Unopened, open};
+pub use _query::{
+    AskError, CompatibilityRefusal, EVALUATION, Fleet, Kind, MAX_DEADLINE, Outcome, OutdatedSide,
+    QueryOptions, QueryRequirements, Unopened, open,
+};
 pub(crate) use _responder::{Answering, Responder, ResponderSpec, StartError};

@@ -3,7 +3,8 @@
 //! computer's missing answer is worded.
 use super::{Failure, HistoryError, Operation, SearchResult, local_search};
 use crate::computer_fleet::{
-    self, Answering, FailureFile, Fleet, Outcome, Responder, ResponderSpec, StartError, Unopened,
+    self, Answering, CompatibilityRefusal, FailureFile, Fleet, Outcome, OutdatedSide, Responder,
+    ResponderSpec, StartError, Unopened,
 };
 use instrukt_core::{
     config::{ConfigError, Configuration, Current, Env, NATS_KEY},
@@ -97,9 +98,39 @@ pub(super) fn merge(
             Outcome::NoAnswer => result.failures.push(unanswered(
                 "computer did not answer before the search deadline".into(),
             )),
+            Outcome::Incompatible(refusal) => result.failures.push(unanswered(refused(&refusal))),
         }
     }
     Ok(result)
+}
+
+/// A search refused as wire-incompatible, worded from the refusal's own
+/// fields alone.
+fn refused(refusal: &CompatibilityRefusal) -> String {
+    let why = match refusal {
+        CompatibilityRefusal::Protocol {
+            outdated: OutdatedSide::Local,
+            local,
+            peer,
+        } => format!(
+            "this computer is outdated: it speaks fleet protocol {local}, the remote computer {peer}"
+        ),
+        CompatibilityRefusal::Protocol { local, peer, .. } => format!(
+            "the remote computer is outdated: it speaks fleet protocol {peer}, this computer {local}"
+        ),
+        CompatibilityRefusal::MissingCapability { missing } => format!(
+            "the remote computer is outdated: it lacks the required capabilities {}",
+            missing
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        CompatibilityRefusal::UnreadablePeerMetadata => {
+            "the remote computer's compatibility metadata cannot be read".to_owned()
+        }
+    };
+    format!("search refused as wire-incompatible: {why}")
 }
 
 /// The worker's name in its failure file and `instrukt events status`.

@@ -164,6 +164,13 @@ not permission for an upstream module to depend on its consumer.
 | configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
 <!-- /planned-change:domain-skill-publication -->
 
+Two-channel release distribution adds one crossing from the CLI composition root
+(`project/instrukt/spec/domain/distribution`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| CLI binary (`instrukt-cli`) → distribution | Published language | `instrukt --version`, the version or edge build identity the installer compares with the release |
+
 Automatic review adds these crossings; their composition is the review gate in
 `project/instrukt/design/architecture/overview`.
 
