@@ -228,7 +228,7 @@ fn run() -> ExitCode {
     // The diagnostic reads report what an older machine-owned document
     // converts to; every other read refuses it instead. The reads that show
     // the agents file report a recognised copy of earlier shipped defaults,
-    // which the next writing command removes, as on main.
+    // which the next writing command removes.
     let diagnostic = opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_));
     let shows_agents = authorization::read_only(&matches)
         && matches.subcommand().is_some_and(|(name, args)| {
