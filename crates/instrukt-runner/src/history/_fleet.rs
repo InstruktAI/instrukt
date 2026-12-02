@@ -193,7 +193,14 @@ impl Answering for Searching {
     fn answer(&self, payload: Map<String, Value>) -> Result<String, serde_json::Error> {
         let request: Query = serde_json::from_value(Value::Object(payload))?;
         let answer = match local_search(&self.home, &request.query, request.limit) {
-            Ok(answer) => answer,
+            // To the requester this whole answer is a remote search; older
+            // members know no other operation.
+            Ok(mut answer) => {
+                for failure in &mut answer.failures {
+                    failure.operation = Operation::RemoteSearch;
+                }
+                answer
+            }
             Err(error) => SearchResult {
                 matches: Vec::new(),
                 failures: vec![Failure {
@@ -208,5 +215,30 @@ impl Answering for Searching {
             },
         };
         serde_json::to_string(&answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Operation, SearchResult};
+
+    #[test]
+    fn answers_from_older_and_newer_members_are_read_with_their_matches() {
+        let answer: SearchResult = serde_json::from_value(serde_json::json!({
+            "matches": [],
+            "failures": [
+                {"computer": "older", "operation": "catch_up", "detail": "caught up partly"},
+                {"computer": "newer", "operation": "a_future_operation", "detail": "later", "since": "2027"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            answer
+                .failures
+                .iter()
+                .map(|failure| failure.operation)
+                .collect::<Vec<_>>(),
+            vec![Operation::CatchUp, Operation::Other]
+        );
     }
 }
