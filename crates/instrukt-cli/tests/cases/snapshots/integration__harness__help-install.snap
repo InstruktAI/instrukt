@@ -6,9 +6,9 @@ Converge/check machine backup timer and module infrastructure across adopted pro
 the same command.
 
 It is also the upgrade of a home an earlier release left behind: owned stores and machine
-configuration older than this build, which every other command refuses, are backed up under the
-home's `backups/` and then migrated, and only then is a registered runner service restarted onto the
-migrated home.
+configuration older than this build, which every other command refuses and the diagnostic reads
+report, are backed up under the home's `backups/` and then migrated, and only then is a registered
+runner service restarted onto the migrated home.
 
 Usage: instrukt install [OPTIONS]
 

@@ -99,9 +99,9 @@ enum Command {
     ///
     /// It is also the upgrade of a home an earlier release left behind: owned
     /// stores and machine configuration older than this build, which every
-    /// other command refuses, are backed up under the home's `backups/` and
-    /// then migrated, and only then is a registered runner service restarted
-    /// onto the migrated home.
+    /// other command refuses and the diagnostic reads report, are backed up
+    /// under the home's `backups/` and then migrated, and only then is a
+    /// registered runner service restarted onto the migrated home.
     Install(runner::InstallArgs),
     /// Encrypted offsite backup, generation listing and guarded restore of this instrukt home.
     Backup(backup::BackupArgs),
