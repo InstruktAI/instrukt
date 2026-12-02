@@ -513,7 +513,11 @@ sequence; this renderer performs no semantic corpus conversion.
 <!-- /planned-change:domain-skill-publication -->
 ## See Also
 
+<!-- planned-change:domain-skill-publication -->
+- [project/instrukt/spec/feature/publication/agent-entrypoints](agent-entrypoints.md) — the company index, the company's documents, their findings and the company passage.
+<!-- change:domain-skill-publication -->
 - [project/instrukt/spec/feature/publication/agent-entrypoints](agent-entrypoints.md) — committed root entrypoint rendering and its source selection.
+<!-- /planned-change:domain-skill-publication -->
 - [project/instrukt/spec/feature/configuration/company-homes](../configuration/company-homes.md) — the company's home and its key.
 - [project/instrukt/spec/domain/publication](../../domain/publication.md) — the publication context.
 - Claude's formats and update rule, from its vendor: plugin catalogs https://code.claude.com/docs/en/plugin-marketplaces; plugin manifests and versions https://code.claude.com/docs/en/plugins-reference; skills https://code.claude.com/docs/en/skills.

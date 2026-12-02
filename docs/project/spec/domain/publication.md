@@ -48,6 +48,7 @@ several entries share one root; and its version is the one a client compares.
 Whatever stands at the
 repository's root in a place that format reads other components from is part
 of the plugin as Claude loads it.
+
 Every entrypoint rendering — the global agent files, a repository's root
 `AGENTS.md` and a company plugin's skill — and every domain read (`instrukt
 docs get --domain <x>`) applies publication's per-position compression scope
@@ -164,6 +165,7 @@ means what its source means.
 **Retraction**
 :  Removal of what a project published before and no longer owns.
 <!-- planned-change:domain-skill-publication -->
+
 **Entry index**
 :  The `index.yaml` a committed entrypoint is rendered from:
    `docs/project/index.yaml` in a project, `docs/index.yaml` in a company
@@ -181,7 +183,9 @@ means what its source means.
    admits no configured value. Producing a company plugin from the company
    index is a rendering too: the same selection, held as the files of the
    plugin.
+
 <!-- change:domain-skill-publication -->
+
 **Entry index**
 : The ordinary project index selecting a repository's root instructions,
   including company-owned project knowledge in a company repository.
@@ -190,6 +194,7 @@ means what its source means.
 : A planned instruction output from owner-supplied source selection,
   representation decisions, authored framing and output-specific locations.
   Entrypoint and skill surfaces retain their own configured-value contracts.
+
 <!-- /planned-change:domain-skill-publication -->
 **Committed entrypoint**
 :  The `AGENTS.md` at the root of a repository that holds its entry index, a
@@ -198,6 +203,7 @@ means what its source means.
    repository's committed content and the rendering instrukt release only. A
    repository has at most one.
 <!-- planned-change:domain-skill-publication -->
+
 **Company plugin**
 :  The Claude plugin a company's repository carries: the company's skill in
    `skills/<key>/` at the repository's root, `<key>` being the company's key,
@@ -219,7 +225,9 @@ means what its source means.
 :  A company document's `visibility`: `internal` or `public`. Not the
    `visibility` of a snippet, which is docs'
    (`project/instrukt/spec/domain/docs`).
+
 <!-- change:domain-skill-publication -->
+
 **Company plugin**
 : The company's CI-delivered standalone skill and its root catalog entry,
   assembled by the shared skill routine from the declared base/project body.
@@ -232,6 +240,7 @@ means what its source means.
 : One named plugin definition; publication changes only its managed values
   for a body it owns. Company identity changes no ordinary snippet visibility
   rule.
+
 <!-- /planned-change:domain-skill-publication -->
 **Configured agent runtime**
 :  An agent runtime the selected runtime adapter reports as configured and
@@ -264,6 +273,7 @@ means what its source means.
    (`project/instrukt/spec/feature/publication/compressed-units`). A unit is
    no snippet and no company document. instrukt reads units and never writes
    one.
+
 **Place for units**
 :  `docs/_compressed/` in every repository that holds documentation, a unit
    standing at its source's path relative to `docs/`:
@@ -283,6 +293,7 @@ means what its source means.
    digest it was written from and the model that wrote it
    (`project/instrukt/spec/feature/publication/compressed-units`). A unit is
    no snippet. instrukt reads units and never writes one.
+
 **Place for units**
 :  `docs/_compressed/` in every repository that owns ordinary sources, at
    each source's path relative to `docs/`. Company project units use ordinary
@@ -325,6 +336,7 @@ means what its source means.
    position and release-base composition follow the skill/entrypoint contracts.
 <!-- /planned-change:domain-skill-publication -->
 <!-- planned-change:domain-skill-publication -->
+
 **Source**
 :  An in-scope source of a repository: any snippet selected by its own
    documentation position's compression scope (`docs/general/index.yaml`,
@@ -338,7 +350,9 @@ means what its source means.
    a company document's body after its frontmatter, required reads included,
    the same way. Nothing the computer supplies enters it, so it depends on
    the source's bytes alone.
+
 <!-- change:domain-skill-publication -->
+
 **Source**
 : A delivered ordinary snippet with its owning position, canonical identity,
   current-contract body and source provenance. Compression inventory
@@ -348,6 +362,7 @@ means what its source means.
 **Delivered prose**
 : The docs-owned current-contract body with normalized line endings, prior to
   output transformations or configured-value substitution.
+
 <!-- /planned-change:domain-skill-publication -->
 **Source digest**
 :  The SHA-256 of a source's delivered prose, in lowercase hexadecimal. A
@@ -360,6 +375,7 @@ means what its source means.
    with a finding stands in for nothing in a reader that acts on that
    finding; Unit findings lists which readers act on which findings.
 <!-- planned-change:domain-skill-publication -->
+
 **Unit framing**
 :  How a rendering holds a unit where it would hold its source: one heading
    naming the source's canonical id, or a company document's path, at the
@@ -368,6 +384,7 @@ means what its source means.
    plugin's main file, a line under that heading names the plugin file that
    carries the document's prose. Framing reads nothing of the unit's prose.
 <!-- change:domain-skill-publication -->
+
 **Unit framing**
 :  How a rendering holds a unit where it would hold its source: one heading
    naming the source's canonical id at the level the source's own title takes
@@ -376,6 +393,7 @@ means what its source means.
    through the final output map. Framing reads nothing of the unit's prose.
 <!-- /planned-change:domain-skill-publication -->
 <!-- planned-change:domain-skill-publication -->
+
 **Legend**
 :  One fixed passage of the release explaining the units' notation. A
    rendering that holds at least one unit carries it once, in visible text,
@@ -386,12 +404,15 @@ means what its source means.
    contract holds at least one unit. A rendering that holds none carries none.
    Publication owns the legend text; docs' section rendering carries no legend
    of its own.
+
 <!-- change:domain-skill-publication -->
+
 **Legend**
 : The authored Notation region of publication's common reading asset, inserted
   by the final assembler according to the unit-framing contract. Existing
   global-copy and domain-read framing and the once-if-unit rule remain the
   compressed-units contract; company framing uses the final prose map.
+
 <!-- /planned-change:domain-skill-publication -->
 **Runtime entrypoint budget check**
 :  The separate read-only offline CLI check (`instrukt docs budget [--json]`)

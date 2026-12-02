@@ -287,6 +287,7 @@ The legacy
 company adapter selects expanded company documents and their required reads
 without a compression setting on `docs/index.yaml`, retaining each document's
 own path below the units folder.
+
 A unit's frontmatter carries exactly `source_sha256`, the digest
 `instrukt docs units` names for its source, and `model`, its authoring model.
 Its body follows `general/spec/agent-shorthand`. No index names a unit;

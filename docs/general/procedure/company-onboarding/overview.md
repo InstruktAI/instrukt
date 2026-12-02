@@ -209,6 +209,7 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree. Where the head cannot be integrated yet, keep the reviewed
    worktree and report it as open in step 10. The proof of step 9 runs on the
    home once it holds the knowledge.
+
    The integrator renders the company's skill with its catalog entry, and the
    `AGENTS.md`, into every candidate it promotes, under the company identity
    the home's committed `instrukt.yaml` declares with `company_name`; nothing

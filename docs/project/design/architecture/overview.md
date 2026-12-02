@@ -355,6 +355,9 @@ report says once every part was read, and 1 when a part could not be read
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
 exits 1 when the todo cannot be claimed or its factual ledger cannot be
 rendered, and its output says why.
+Nothing on the terminal is a program's debug rendering of a value: durations
+are whole seconds, kinds and verdicts their plain names. Usage errors keep
+the command-line parser's own text and exit status 2.
 <!-- change:domain-skill-publication -->
 A command that fails ends with one readable line on stderr, `instrukt: `
 and then what failed, where, and what to run when there is a door; it is
@@ -381,11 +384,10 @@ report says once every part was read, and 1 when a part could not be read
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
 exits 1 when the todo cannot be claimed or its factual ledger cannot be
 rendered, and its output says why.
-<!-- /planned-change:domain-skill-publication -->
-
 Nothing on the terminal is a program's debug rendering of a value: durations
 are whole seconds, kinds and verdicts their plain names. Usage errors keep
 the command-line parser's own text and exit status 2.
+<!-- /planned-change:domain-skill-publication -->
 
 ### External surfaces
 

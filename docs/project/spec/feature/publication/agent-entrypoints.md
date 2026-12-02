@@ -217,10 +217,12 @@ same content with the same instrukt release write the same bytes.
 - **One file, at the root.** No `AGENTS.md` below the repository's root is
   rendered. One there that is instrukt's rendering is removed; any other is
   left as it is. A root `AGENTS.md` that is instrukt's rendering is removed
-  only where the repository holds no entry index, and never in a company's
-  repository or in a tree with no root `instrukt.yaml` that holds a
-  `docs/index.yaml`. Where the entry index
-  exists and rendering it reports a finding, the root file is left as it
+  in two cases only: where the root `instrukt.yaml` is a project layer that
+  declares no company repository and `docs/project/index.yaml` is absent, and
+  where the repository has no root `instrukt.yaml` and holds no
+  `docs/index.yaml`, whatever else `docs/` holds. A root `instrukt.yaml` that
+  cannot be read leaves it as it is. Where the entry index exists and
+  rendering it reports a finding, the root file is left as it
   is, as a finding leaves every file. Where the entry index is, or lies
   behind, a symbolic link, nothing is read through it: that is a finding
   naming the index, and the root file is left as it is. The pre-commit

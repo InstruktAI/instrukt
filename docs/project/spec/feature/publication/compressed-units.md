@@ -293,6 +293,7 @@ verdict on whether a unit is current.
 A company's knowledge is not published
 (`project/instrukt/spec/feature/configuration/company-homes`); its units carry
 their own source digests in its repository.
+
 Which units the eval fingerprint covers is
 `project/instrukt/spec/feature/publication/eval-fingerprint`'s.
 <!-- change:domain-skill-publication -->
