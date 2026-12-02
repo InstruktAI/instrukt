@@ -338,7 +338,7 @@ fn owner(tree: &Committed, body: &StandaloneBody) -> Result<Owner, SkillFinding>
             domain: body.domain().clone(),
             description: body.index().description.clone().unwrap_or_default(),
         }),
-        StandaloneBody::Company { .. } => {
+        StandaloneBody::Company(_) => {
             let identity =
                 company_identity(tree.file(CONFIG_FILE_NAME)).map_err(SkillFinding::Identity)?;
             let base = company_base_source().map_err(|error| SkillFinding::Release {
@@ -407,22 +407,19 @@ impl Locations {
 }
 
 /// The reference file of `document` inside the skill: its path within its
-/// domain for a domain skill; qualified by `company-base` or the project slug
-/// inside a company skill, so equal relative paths stay distinct.
+/// domain for a domain skill; qualified by the base's domain or the project
+/// slug inside a company skill, so equal relative paths stay distinct.
 fn reference_place(body: &StandaloneBody, document: &StandaloneDocument) -> String {
     let dir = format!("{}/", document.position.dir());
     let path = document.path.to_string_lossy();
     let within = path.strip_prefix(&dir).unwrap_or(&path);
-    match (body, &document.position) {
-        (StandaloneBody::Domain(_), _) => format!("{REFERENCES}/{within}"),
-        (StandaloneBody::Company { slug, .. }, Position::Project) => {
-            format!("{REFERENCES}/project/{slug}/{within}")
+    match body {
+        StandaloneBody::Domain(_) => format!("{REFERENCES}/{within}"),
+        StandaloneBody::Company(company) if document.position == Position::Project => {
+            format!("{REFERENCES}/project/{}/{within}", company.slug())
         }
-        (StandaloneBody::Company { .. }, position) => {
-            let name = position
-                .domain()
-                .map_or_else(|| "general".to_owned(), |domain| domain.to_string());
-            format!("{REFERENCES}/{name}/{within}")
+        StandaloneBody::Company(company) => {
+            format!("{REFERENCES}/{}/{within}", company.base().domain())
         }
     }
 }
@@ -639,10 +636,11 @@ fn units(
     body: &StandaloneBody,
     selection: &StandaloneSelection,
 ) -> Result<BTreeMap<SnippetId, Unit>, Vec<SkillFinding>> {
-    let StandaloneBody::Company { project, slug, .. } = body else {
+    let StandaloneBody::Company(company) = body else {
         return Ok(BTreeMap::new());
     };
-    if project.index.compression() == crate::publication::CompressionScope::Off {
+    let slug = company.slug();
+    if company.project().index.compression() == crate::publication::CompressionScope::Off {
         return Ok(BTreeMap::new());
     }
     let base_units = company_base_source()

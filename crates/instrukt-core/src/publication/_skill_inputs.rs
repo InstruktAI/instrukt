@@ -6,9 +6,9 @@ use super::_source::Committed;
 use super::{PublicationError, company_base_source};
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::docs::{
-    DomainBody, Finding, FindingCode, Position, SourceFile, StandaloneBody, StandalonePosition,
+    CompanyBody, DomainBody, Finding, FindingCode, Position, SourceFile, StandaloneBody,
 };
-use crate::ids::{DomainName, ProjectSlug};
+use crate::ids::DomainName;
 
 /// Complete enabled bodies and present opt-outs from one repository view.
 #[derive(Debug, Default)]
@@ -47,7 +47,9 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
         match parts(tree, &position).and_then(|(index, schema, sources)| {
             DomainBody::parse(domain.clone(), index, schema, sources)
         }) {
-            Ok(body) if body.index().skill => inputs.bodies.push(StandaloneBody::Domain(body)),
+            Ok(body) if body.index().skill => {
+                inputs.bodies.push(StandaloneBody::Domain(Box::new(body)))
+            }
             Ok(_) => inputs.disabled.push(domain),
             Err(found) => inputs.findings.extend(found),
         }
@@ -62,27 +64,22 @@ pub(super) fn from_tree(tree: &Committed) -> Result<SkillInputs, PublicationErro
                 file: super::_company_base::ROOT.into(),
                 reason: error.to_string(),
             })?;
-            let base = StandalonePosition::parse(
-                base.position().clone(),
-                None,
+            let base = DomainBody::parse(
+                base.domain().clone(),
                 Some(base.index_text()),
                 None,
                 base.sources().to_vec(),
             )
-            .map(|mut position| {
-                position.schema = base.schema().cloned();
-                position
+            .map(|body| body.with_schema(base.schema().cloned()));
+            let company = base.and_then(|base| {
+                let (index, schema, sources) = parts(tree, &Position::Project)?;
+                CompanyBody::parse(base, slug, index, schema, sources)
             });
-            match (base, layer(tree, Position::Project, Some(&slug))) {
-                (Ok(base), Ok(project)) => inputs.bodies.push(StandaloneBody::Company {
-                    base,
-                    project: Box::new(project),
-                    slug,
-                }),
-                (base, project) => {
-                    inputs.findings.extend(base.err().unwrap_or_default());
-                    inputs.findings.extend(project.err().unwrap_or_default());
-                }
+            match company {
+                Ok(company) => inputs
+                    .bodies
+                    .push(StandaloneBody::Company(Box::new(company))),
+                Err(found) => inputs.findings.extend(found),
             }
         }
         RootDocument::Unreadable(reason) => inputs.findings.push(Finding::new(
@@ -132,15 +129,4 @@ fn parts<'t>(tree: &'t Committed, position: &Position) -> Result<Parts<'t>, Vec<
         .filter(|s| s.path.starts_with(&prefix))
         .collect();
     Ok((index, schema, sources))
-}
-
-/// The ordinary layer of `position` the view holds, `project` owning a
-/// project position's identities.
-fn layer(
-    tree: &Committed,
-    position: Position,
-    project: Option<&ProjectSlug>,
-) -> Result<StandalonePosition, Vec<Finding>> {
-    let (index, schema, sources) = parts(tree, &position)?;
-    StandalonePosition::parse(position, project, index, schema, sources)
 }
