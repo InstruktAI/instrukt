@@ -153,8 +153,9 @@ command installs.
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/check-release-version.sh`, `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
-  `scripts/publish-edge-release.sh`, `scripts/release-targets.sh`,
-  `scripts/workspace-version.sh`, `scripts/install.sh`, `skills/instrukt/`.
+  `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
+  `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
+  `scripts/install.sh`, `skills/instrukt/`.
 <!-- /planned-change:edge-release-channel -->
 
 ## Canonical fields
