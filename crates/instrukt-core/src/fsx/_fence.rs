@@ -95,17 +95,37 @@ struct FencedRoot {
 /// A write the fence refused.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "write refused at the fence: {} resolves to {}, under {} which {}",
+    "write refused at the fence: {} {} {}, under {} which {}",
     path.display(),
+    reach,
     target.display(),
     root.display(),
     origin
 )]
 pub struct Refusal {
     path: PathBuf,
+    reach: Reach,
     target: PathBuf,
     root: PathBuf,
     origin: RootSource,
+}
+
+/// How a refused write reaches the fenced file it would change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Its path resolves there.
+    Resolves,
+    /// It is another hard link to that file.
+    Links,
+}
+
+impl std::fmt::Display for Reach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Resolves => "resolves to",
+            Self::Links => "is a hard link to",
+        })
+    }
 }
 
 /// The fence's record could not be opened, so nothing is run.
@@ -265,6 +285,7 @@ pub fn admit(path: &Path) -> io::Result<()> {
             return Err(refuse(
                 fence,
                 path,
+                Reach::Resolves,
                 &target.resolved.path,
                 root.name,
                 *origin,
@@ -272,6 +293,76 @@ pub fn admit(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Admits a write that changes the file at `path` in place, as [`admit`]
+/// admits it, and refuses it when that file is another hard link to a fenced
+/// file. A write that replaces the entry instead, by a rename, leaves the
+/// fenced file as it was and needs only [`admit`].
+pub fn admit_in_place(path: &Path) -> io::Result<()> {
+    admit(path)?;
+    let Some(fence) = FENCE.get() else {
+        return Ok(());
+    };
+    match linked_into(&fence.roots, &absolute(path)) {
+        Some((target, root)) => Err(refuse(
+            fence,
+            path,
+            Reach::Links,
+            &target,
+            &root.path,
+            root.origin,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A fenced file that `path` is another hard link to, and the root it lies
+/// under. A hard link reaches a fenced file through a path that resolves
+/// elsewhere, so only the file's identity shows it: a regular file with more
+/// than one link, which is rare, is looked for under each root on its own
+/// device.
+fn linked_into<'a>(roots: &'a [FencedRoot], path: &Path) -> Option<(PathBuf, &'a FencedRoot)> {
+    let file = std::fs::metadata(path).ok()?;
+    if !file.is_file() || file.nlink() < 2 {
+        return None;
+    }
+    roots.iter().find_map(|root| {
+        same_file_under(&root.path, file.dev(), file.ino()).map(|found| (found, root))
+    })
+}
+
+/// The file under `root` (or `root` itself) with this device and inode,
+/// found without following links beneath `root`. A directory that cannot be
+/// listed is passed over: the fenced roots are the user's own home.
+fn same_file_under(root: &Path, dev: u64, ino: u64) -> Option<PathBuf> {
+    let top = std::fs::metadata(root).ok()?;
+    if top.dev() != dev {
+        return None;
+    }
+    if top.is_file() {
+        return (top.ino() == ino).then(|| root.to_path_buf());
+    }
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.dev() != dev {
+                continue;
+            }
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else if meta.is_file() && meta.ino() == ino {
+                return Some(entry.path());
+            }
+        }
+    }
+    None
 }
 
 /// The places a write to `absolute` changes: the entry itself (what a
@@ -314,10 +405,18 @@ pub(crate) fn path_under(candidate: &Path, root: &Path) -> bool {
         .any(|place| root.holds(&mut Target::new(place)))
 }
 
-fn refuse(fence: &Fence, path: &Path, target: &Path, root: &Path, origin: RootSource) -> io::Error {
+fn refuse(
+    fence: &Fence,
+    path: &Path,
+    reach: Reach,
+    target: &Path,
+    root: &Path,
+    origin: RootSource,
+) -> io::Error {
     REFUSED.store(true, Ordering::SeqCst);
     let refusal = Refusal {
         path: path.to_path_buf(),
+        reach,
         target: target.to_path_buf(),
         root: root.to_path_buf(),
         origin,
@@ -776,6 +875,31 @@ mod tests {
             path: PathBuf::from(path),
             existing,
         }
+    }
+
+    #[test]
+    fn a_hard_link_to_a_fenced_file_is_found_under_its_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(scratch.path()).unwrap();
+        let live = base.join("live");
+        std::fs::create_dir_all(live.join("state")).unwrap();
+        std::fs::write(live.join("state/instrukt.db"), b"live").unwrap();
+        std::fs::create_dir_all(base.join("isolated/state")).unwrap();
+        let linked = base.join("isolated/state/instrukt.db");
+        std::fs::hard_link(live.join("state/instrukt.db"), &linked).unwrap();
+        std::fs::write(base.join("isolated/own.db"), b"own").unwrap();
+        let roots = [FencedRoot {
+            path: live.clone(),
+            origin: RootSource::DevBuild,
+        }];
+
+        let (found, root) = linked_into(&roots, &linked).unwrap();
+        assert_eq!(found, live.join("state/instrukt.db"));
+        assert_eq!(root.path, live);
+        // A file with one link, or linked only outside the roots, is not.
+        assert!(linked_into(&roots, &base.join("isolated/own.db")).is_none());
+        std::fs::hard_link(base.join("isolated/own.db"), base.join("isolated/twin.db")).unwrap();
+        assert!(linked_into(&roots, &base.join("isolated/own.db")).is_none());
     }
 
     #[test]
