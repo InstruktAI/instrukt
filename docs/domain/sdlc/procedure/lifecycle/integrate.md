@@ -210,21 +210,26 @@ native PR-watch instructions when a PR supplies that verification, and yield
 to native or runner completion delivery. Reconcile either wake against the
 same candidate. Missing, incomplete or mismatched results leave main unchanged.
 
+<!-- planned-change:domain-skill-publication -->
 Without CI, the runner wakes this session through `runner.ci_completed` with
 the result `no_ci` for the exact candidate. Read the project's documented test
 command and run it in the integration worktree against that exact candidate.
 A missing documented check or failing command supplies no admission.
-<!-- planned-change:domain-skill-publication -->
 In a
 company home, `instrukt docs render --plugin --check` passing on the exact
 candidate is that local admission evidence.
-<!-- change:domain-skill-publication -->
-In a
-company home, ordinary docs validation and `instrukt docs render --check` on
-the exact candidate supply the entrypoint-only local admission evidence.
-<!-- /planned-change:domain-skill-publication -->
  This is the local gate;
 builders, reviewers and the evaluator add no suite execution of their own.
+<!-- change:domain-skill-publication -->
+Without CI, the runner wakes this session through `runner.ci_completed` with
+the result `no_ci` for the exact candidate. Read the project's documented test
+command and run it in the integration worktree against that exact candidate.
+A missing documented check or failing command supplies no admission.
+In a
+company home, ordinary docs validation and `instrukt docs render --check` on
+the exact candidate supply the entrypoint-only local admission evidence. This is the local gate;
+builders, reviewers and the evaluator add no suite execution of their own.
+<!-- /planned-change:domain-skill-publication -->
 
 - **Green:** fast-forward main to exactly the verified candidate and push it.
   Create no additional merge commit during promotion. Confirm the remote main

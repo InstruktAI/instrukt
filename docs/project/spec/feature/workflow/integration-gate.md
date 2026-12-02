@@ -208,9 +208,12 @@ differs from what its knowledge renders, holds no admission: it stays
 unpromoted and its failure stays with the integrator under the remediation
 routes above. For a company home without CI, `instrukt docs render --plugin
 --check` passing on the exact candidate is the local admission evidence.
+The commit that carries the rendering is covered by reproduction (Review
+coverage of a candidate) and owes no review of its own, as a mechanical change
+owes none (`general/policy/commits`).
 <!-- change:domain-skill-publication -->
 A company candidate's source model, entrypoint rendering and reproduction use
-the same activated company model supplied by publication
+the ordinary company model supplied by publication
 (`project/instrukt/spec/feature/publication/domain-plugin`).
 
 Every company candidate carries the root `AGENTS.md` rendered only from its
@@ -227,10 +230,10 @@ rendering evidence. Existing exact-head independent review and candidate gates
 remain in force. Proposal admission is still the company context's answer
 (`project/instrukt/spec/domain/company`), including its explicit root rendered
 entrypoint case; changing company source format adds no proposal authority.
-<!-- /planned-change:domain-skill-publication -->
 The commit that carries the rendering is covered by reproduction (Review
 coverage of a candidate) and owes no review of its own, as a mechanical change
 owes none (`general/policy/commits`).
+<!-- /planned-change:domain-skill-publication -->
 
 ### Recovery of a red canonical branch
 

@@ -244,8 +244,8 @@ Company repositories use the ordinary project position for validation,
 discovery and reads. Company identity supplies no snippet/index/schema
 exemption. Publication supplies the embedded base as ordinary source values only
 when docs checks the declared CI company-skill target. Local project publication
-and read-time interpolation retain their ordinary contracts. The obsolete flat
-company index is no alternate input; source findings preserve prior outputs
+and read-time interpolation retain their ordinary contracts. A `docs/index.yaml` is
+no company index input; source findings preserve prior outputs
 (`project/instrukt/spec/domain/publication`).
 <!-- /planned-change:domain-skill-publication -->
 

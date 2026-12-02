@@ -483,9 +483,6 @@ The root `AGENTS.md` remains the explicit rendered-entrypoint case of that
 contract. Source-format adaptation grants no additional settings, credential,
 runtime, generated-output or role authority.
 
-This source-format definition takes effect with the standard company consumer
-activation in `project/instrukt/spec/feature/publication/domain-plugin`.
-Embedded base/source foundation availability does not activate it early.
 Independent review and integration remain the existing proposal route
 (`project/instrukt/spec/feature/runner/pull-request-review`), rather than a new
 path-based permission policy.

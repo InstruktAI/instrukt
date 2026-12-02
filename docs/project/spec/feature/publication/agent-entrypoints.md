@@ -5,31 +5,21 @@ description: Rendered agent instructions — a repository's rendered `AGENTS.md`
 
 ## What it is
 
+<!-- planned-change:domain-skill-publication -->
 Agents receive instrukt's instructions through files their programs already
 load. A repository carries at most one rendered instruction file, the
 `AGENTS.md` at its root: instrukt renders it at each commit from what the
 commit holds and stages it into it, so every checkout carries it — on a
 computer without instrukt, in a linked worktree, and in a cloud agent's clone.
 A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`;
-<!-- planned-change:domain-skill-publication -->
 a
 company home's `AGENTS.md` is the selection its `docs/index.yaml` makes from
 the company's own documents.
-<!-- change:domain-skill-publication -->
-a
-company home's `AGENTS.md` renders only its company-owned ordinary project
-selection under Company home entrypoint, without company-base.
-<!-- /planned-change:domain-skill-publication -->
  No instruction file below a repository's root is
 rendered.
-<!-- planned-change:domain-skill-publication -->
 A company's repository also carries the company's plugin, which
 instrukt renders from the same index when asked and which is no instruction
 file: it is installed from the repository as a plugin catalog
-<!-- change:domain-skill-publication -->
-A company's repository also carries its CI-published skill, which is no
-instruction file: it is installed from the repository's plugin catalog
-<!-- /planned-change:domain-skill-publication -->
 (`project/instrukt/spec/feature/publication/company-plugin`).
 The project that owns `docs/general/` also renders a user-scope global file
 for each agent runtime the user has configured, found by asking the selected
@@ -41,6 +31,32 @@ renders is its own: it opens with the generated line, is written whole each
 time, whatever it held, and no record is kept of what was written. There is no
 master file and there are no addenda: each rendering has one source, an
 `index.yaml`.
+<!-- change:domain-skill-publication -->
+Agents receive instrukt's instructions through files their programs already
+load. A repository carries at most one rendered instruction file, the
+`AGENTS.md` at its root: instrukt renders it at each commit from what the
+commit holds and stages it into it, so every checkout carries it — on a
+computer without instrukt, in a linked worktree, and in a cloud agent's clone.
+A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`;
+a
+company home's `AGENTS.md` renders only its company-owned ordinary project
+selection under Company home entrypoint, without company-base.
+ No instruction file below a repository's root is
+rendered.
+A company's repository also carries its CI-published skill, which is no
+instruction file: it is installed from the repository's plugin catalog
+(`project/instrukt/spec/feature/publication/company-plugin`).
+The project that owns `docs/general/` also renders a user-scope global file
+for each agent runtime the user has configured, found by asking the selected
+runtime: the always-on `general` content where a native loader is
+established, one line per on-demand domain with the command that loads it,
+and that runtime's own `agents` snippets. It sets the one settings key that
+makes a runtime load `AGENTS.md` files. Every instruction file instrukt
+renders is its own: it opens with the generated line, is written whole each
+time, whatever it held, and no record is kept of what was written. There is no
+master file and there are no addenda: each rendering has one source, an
+`index.yaml`.
+<!-- /planned-change:domain-skill-publication -->
 
 
 ## Canonical fields
@@ -107,26 +123,40 @@ Only references outside code are resolved; a reference inside a code span or
 fenced code block is left exactly as written and is never reported as
 unresolved.
 
+<!-- planned-change:domain-skill-publication -->
 Wherever this spec says a global agent file, a root `AGENTS.md` or a company
 home's `AGENTS.md` holds a snippet or a company document in full, that
 rendering applies publication's compressed-unit scope and per-source
 substitution rules (`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- change:domain-skill-publication -->
+Wherever this spec says a global agent file, a root `AGENTS.md` or a company
+home's `AGENTS.md` holds a snippet in full, that
+rendering applies publication's compressed-unit scope and per-source
+substitution rules (`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- /planned-change:domain-skill-publication -->
 
 ### Committed entrypoints
 
+<!-- planned-change:domain-skill-publication -->
 A repository's rendered `AGENTS.md` is committed, and it stands at the
 repository's root, where the repository holds its entry index:
-<!-- planned-change:domain-skill-publication -->
 `docs/project/index.yaml` in a project, `docs/index.yaml` in a company home.
-<!-- change:domain-skill-publication -->
-`docs/project/index.yaml` in both projects and company homes; the company
-composition follows Company home entrypoint.
-<!-- /planned-change:domain-skill-publication -->
 instrukt renders it from the repository's committed content alone: that index
 and the documentation the repository holds. Nothing from the computer enters
 that rendering — not the documentation other repositories publish, not the
 configuration layers, not the environment — so two computers rendering the
 same content with the same instrukt release write the same bytes.
+<!-- change:domain-skill-publication -->
+A repository's rendered `AGENTS.md` is committed, and it stands at the
+repository's root, where the repository holds its entry index:
+`docs/project/index.yaml` in both projects and company homes; the company
+composition follows Company home entrypoint.
+instrukt renders it from the repository's committed content alone: that index
+and the documentation the repository holds. Nothing from the computer enters
+that rendering — not the documentation other repositories publish, not the
+configuration layers, not the environment — so two computers rendering the
+same content with the same instrukt release write the same bytes.
+<!-- /planned-change:domain-skill-publication -->
 
 - **The generated line.** Every file instrukt renders opens with one line, an
   HTML comment beginning `<!-- Generated by instrukt`, saying the file is
@@ -160,6 +190,7 @@ same content with the same instrukt release write the same bytes.
   `general/policy/agent-artifact-governance`: the rendered `AGENTS.md` is
   instrukt's; what a person writes into it by hand is replaced at the next
   commit, and a person's own instructions belong in documentation).
+<!-- planned-change:domain-skill-publication -->
 - **One file, at the root.** No `AGENTS.md` below the repository's root is
   rendered. One there that is instrukt's rendering is removed; any other is
   left as it is. A root `AGENTS.md` that is instrukt's rendering is removed
@@ -182,6 +213,31 @@ same content with the same instrukt release write the same bytes.
   instrukt's rendering once it is documentation the entry index selects;
   whether and when that file is deleted is its repository's
   (`general/policy/agent-artifact-governance`).
+<!-- change:domain-skill-publication -->
+- **One file, at the root.** No `AGENTS.md` below the repository's root is
+  rendered. One there that is instrukt's rendering is removed; any other is
+  left as it is. A root `AGENTS.md` that is instrukt's rendering is removed
+  only where the repository holds no entry index, and never in a company's
+  repository or in a tree with no root `instrukt.yaml` that holds a
+  `docs/index.yaml`. Where the entry index
+  exists and rendering it reports a finding, the root file is left as it
+  is, as a finding leaves every file. Where the entry index is, or lies
+  behind, a symbolic link, nothing is read through it: that is a finding
+  naming the index, and the root file is left as it is. The pre-commit
+  section, `instrukt docs render` and `instrukt docs render --check` decide
+  these the same way.
+- **No master.** `AGENTS.master.md` has no meaning as the source of an
+  entrypoint: no rendering is made from a file of that name, its presence
+  changes what no rendering holds, no check looks for it as a master, and
+  instrukt never writes or removes one. A file of that name is whatever
+  file it is where it lies. Below `docs/` it is a Markdown file like any
+  other there: the ordinary snippet rules read it and report what they
+  find. Anywhere else in a repository nothing
+  reads it. What a file kept as a master holds reaches agents through
+  instrukt's rendering once it is documentation the entry index selects;
+  whether and when that file is deleted is its repository's
+  (`general/policy/agent-artifact-governance`).
+<!-- /planned-change:domain-skill-publication -->
 
 ### Project entrypoints
 
@@ -436,10 +492,8 @@ only to the CI-delivered company skill under
 
 The entrypoint uses the authored generic framing and actual ordinary
 company-project source/retrieval locations available to that output. Listed
-and triggered company-owned knowledge stays on demand. It gains no embedded-base
-query, digest-address expectation or base-dependent local prose requirement.
-Generic reading text remains the release asset rather than a competing
-instructional Rust literal.
+and triggered company-owned knowledge stays on demand. Generic reading text
+comes from the release asset.
 
 The committed-entrypoint configured-value restriction above applies.
 An unready or invalid ordinary company source preserves the existing root
@@ -824,10 +878,8 @@ And no agent runtime loads it
   publisher release that reads the index in the change that removes its
   master.
 <!-- change:domain-skill-publication -->
-- Company skill publication uses the released shared workflow and the unified
-  operation. A target's authored sources and workflow pin are prepared together
-  before its previous outputs are replaced; external rollout is not performed
-  by entrypoint rendering.
+- A company repository publishes its skill only through the released shared
+  workflow; entrypoint rendering publishes no skill.
 <!-- /planned-change:domain-skill-publication -->
 - Between a commit made without the hook and the commit that repairs it,
   every checkout carries the stale rendering, and a company home started from

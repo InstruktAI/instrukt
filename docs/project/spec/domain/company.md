@@ -192,6 +192,7 @@ person.
     its cause to the commit's standard error and records nothing; the commit
     is unrecorded and waits for a person. A failure of this local store is a
     defect of the part, not an outage.
+  <!-- planned-change:domain-skill-publication -->
   - A head is an admitted proposal only when every commit it adds to the
     company's canonical branch is a proposal, and the paths it changes are
     only the company's knowledge as its owners define it (the company's
@@ -201,6 +202,14 @@ person.
     `project/instrukt/spec/feature/publication/agent-entrypoints` defines one)
     and the root `AGENTS.md` rendered from them. One commit or one path
     outside that leaves the whole head waiting for a person.
+  <!-- change:domain-skill-publication -->
+  - A head is an admitted proposal only when every commit it adds to the
+    company's canonical branch is a proposal, and the paths it changes are
+    only the company's knowledge as publication classifies it (Knowledge
+    source classification, below) and the root `AGENTS.md` rendered from
+    it. One commit or one path
+    outside that leaves the whole head waiting for a person.
+  <!-- /planned-change:domain-skill-publication -->
 - **Identifier:** Company and commit.
 - **Lifecycle:** Recorded by this context's recording operation, which the
   repository's `post-commit` hook run invokes
@@ -219,8 +228,6 @@ case. The source-format input covers company-owned project taxonomy sources,
 project index and optional schema; it admits neither base release-data edits
 nor arbitrary generated/configuration/runtime paths. Existing company identity,
 recorded speaker/admin, proposal evidence and whole-head invariants apply.
-Classification activates with the ordinary company consumers under
-`project/instrukt/spec/feature/publication/domain-plugin`.
 <!-- /planned:domain-skill-publication -->
 
 ## Ubiquitous language

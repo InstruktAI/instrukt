@@ -293,12 +293,21 @@ identity: both converge by name
 A project carries `instrukt.yaml` (the project layer) and documentation in
 three positions:
 
+<!-- planned-change:domain-skill-publication -->
 ```
 docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
 docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope (and each expanded company document), at the source's path relative to docs/
 ```
+<!-- change:domain-skill-publication -->
+```
+docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
+docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
+docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
+docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope, at the source's path relative to docs/
+```
+<!-- /planned-change:domain-skill-publication -->
 
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
 publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
@@ -483,7 +492,7 @@ flowchart LR
 ### Knowledge output composition
 
 CI standalone skills compose admitted ordinary sources and explicit release
-data; activated company entrypoints select only company-owned ordinary project
+data; local company entrypoints select only company-owned ordinary project
 knowledge. Both use committed identity and common generic framing through
 `project/instrukt/design/architecture/knowledge-publication`.
 CI skill publication is separate from local entrypoint rendering and home sync;
@@ -544,6 +553,7 @@ generation belong to the publication consumer's company-output contracts;
 the source interface supplies data, not a second renderer. The release value
 is not another home's publication and adds no cross-repository filesystem read.
 
+<!-- planned-change:domain-skill-publication -->
 Distribution builds the binary with publication's authored source data and
 packages it through the existing release path. The binary exposes that data
 through publication's source interface; no runtime distribution service or
@@ -553,6 +563,17 @@ skeleton (`project/instrukt/spec/domain/repository`).
 Configuration's prepared new-home overview is separate release source data
 under `project/instrukt/spec/domain/configuration`; generation activation
 consumes it without changing existing company-owned facts.
+<!-- change:domain-skill-publication -->
+Distribution builds the binary with publication's authored source data and
+packages it through the existing release path. The binary exposes that data
+through publication's source interface; no runtime distribution service or
+new crate dependency participates. Repository adoption requests publication's
+agent material through the same consumer operation it uses for the company
+skeleton (`project/instrukt/spec/domain/repository`).
+Configuration's prepared new-home overview is separate release source data
+under `project/instrukt/spec/domain/configuration`; company-home generation
+consumes it without changing existing company-owned facts.
+<!-- /planned-change:domain-skill-publication -->
 
 ### Read
 

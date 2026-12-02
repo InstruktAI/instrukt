@@ -278,19 +278,15 @@ It never decides who may read a snippet (`general/policy/artifact-scope`).
 
 - **In-body marker grammar.** The `planned`, `planned-change`, and `change` markers are **whole-line**: each occupies its own line, with only whitespace before its opening `<!--` and after its closing `-->`. Markers **never nest** — an in-body block holds only plain content between its own markers, never another `planned`/`planned-change` block, and two carriers never overlap. Marker validation rejects inline (mid-prose) and nested markers as malformed, so every accepted marker is one the delivery fold can resolve.
 
+<!-- planned-change:domain-skill-publication -->
 `docs/_compressed/` is no position. It holds one compressed unit per source
 selected by the source's own position scope, at the source's path relative to
 `docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
 `docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`).
-<!-- planned-change:domain-skill-publication -->
 The legacy
 company adapter selects expanded company documents and their required reads
 without a compression setting on `docs/index.yaml`, retaining each document's
 own path below the units folder.
-<!-- change:domain-skill-publication -->
-Company-owned sources follow the ordinary project position and unit paths.
-There is no separate company unit-path family.
-<!-- /planned-change:domain-skill-publication -->
 A unit's frontmatter carries exactly `source_sha256`, the digest
 `instrukt docs units` names for its source, and `model`, its authoring model.
 Its body follows `general/spec/agent-shorthand`. No index names a unit;
@@ -300,6 +296,23 @@ compression. A unit whose source no longer exists or is outside its owning
 position's scope is orphaned and never substituted. Unit authoring and review
 follow `general/procedure/compressed-unit-authoring`; publication decides
 currency, findings and per-source fallback.
+<!-- change:domain-skill-publication -->
+`docs/_compressed/` is no position. It holds one compressed unit per source
+selected by the source's own position scope, at the source's path relative to
+`docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
+`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`).
+Company-owned sources follow the ordinary project position and unit paths.
+There is no separate company unit-path family.
+A unit's frontmatter carries exactly `source_sha256`, the digest
+`instrukt docs units` names for its source, and `model`, its authoring model.
+Its body follows `general/spec/agent-shorthand`. No index names a unit;
+snippet validation skips this folder, and sync refuses a reserved `_compressed`
+folder inside a position. A domain without `index.yaml` selects no sources for
+compression. A unit whose source no longer exists or is outside its owning
+position's scope is orphaned and never substituted. Unit authoring and review
+follow `general/procedure/compressed-unit-authoring`; publication decides
+currency, findings and per-source fallback.
+<!-- /planned-change:domain-skill-publication -->
 
 The default index view lists the published snippets and the project snippets of the project the caller stands in; a reader reaches another project's by naming that project or a snippet's `project/<slug>/` identity.
 

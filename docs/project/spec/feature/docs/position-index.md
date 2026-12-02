@@ -69,9 +69,8 @@ validation and derived editor schema are supplied by the ordinary docs model
 (`project/instrukt/spec/domain/docs`). Publication consumes that same typed
 value: `true` selects domain skill export, while `false` disables that standalone
 export and selects cleanup under
-`project/instrukt/spec/feature/publication/domain-plugin`. Structural field
-availability alone exports or removes no skill; there is no second field,
-schema or structural validator in publication.
+`project/instrukt/spec/feature/publication/domain-plugin`. There is no second
+field, schema or structural validator in publication.
 
 An enabled domain is subject to the standalone package reference-boundary contract
 of `project/instrukt/spec/feature/docs/snippet-validation`. Opting out leaves
