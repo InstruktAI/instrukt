@@ -222,6 +222,11 @@ adapter; an actor as JSON text, one of
   refused for reading and writing, before a writer waits for the writer lock,
   except for the caller resolution below; nothing in it or beside it changes,
   and the refusal names both versions and directs to `instrukt install`.
+  When such a database also holds the rollback journal of an interrupted
+  write, its version is read only after SQLite has rolled the journal back
+  to the last committed state: a writer takes the writer lock and opens it
+  through SQLite, a live reader opens it through SQLite without the lock,
+  and the database is refused after that.
   Readers take no lock, permit queries only and never migrate, on disk or in
   memory.
 - Migrating such a database belongs to the upgrade boundary alone:
@@ -264,14 +269,16 @@ adapter; an actor as JSON text, one of
     frame are committed, and the last committed image of page 1 carries the
     version.
   - **Rollback journal.** Absent or all zero. Any other journal is waited for
-    while its writer holds the database's lock, and is otherwise refused as a
-    rollback still to be recovered.
+    while its writer holds the database's lock. A journal an interrupted write
+    left is refused, naming the store and the `instrukt install` door: only
+    an open through SQLite rolls it back, and `instrukt install`, a writer and
+    a live read each open the store that way.
   - **Shared memory.** Never read; only probed for a writer's lock.
 
   A file that changes while it is read is read again, for a bounded time. A
-  header, frame or journal outside the subset, a read error other than the end
-  of a file, or files that do not settle within that time refuse the read,
-  naming the store and the retry door. Everything beyond the version is read
+  header or frame outside the subset, a read error other than the end of a
+  file, or files that do not settle within that time refuse the read, naming
+  the store and the retry door. Everything beyond the version is read
   by SQLite itself, from the image in memory.
 - A process that has opened the database through SQLite, such as the runner,
   reads it through SQLite from then on, also where another reader takes an
