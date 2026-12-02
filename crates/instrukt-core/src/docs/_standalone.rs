@@ -140,31 +140,70 @@ impl DomainBody {
     pub fn index(&self) -> &DomainIndex {
         &self.index
     }
+
+    /// This body with `schema`, as a release supplies it already decoded.
+    pub fn with_schema(mut self, schema: Option<PositionSchema>) -> Self {
+        self.layer.schema = schema;
+        self
+    }
+}
+
+/// A company's body: a domain base, then the project layer its slug owns.
+#[derive(Debug, Clone)]
+pub struct CompanyBody {
+    base: DomainBody,
+    project: StandalonePosition,
+    slug: ProjectSlug,
+}
+
+impl CompanyBody {
+    /// Decode the company `slug`'s project layer from source bytes, behind `base`.
+    pub fn parse(
+        base: DomainBody,
+        slug: ProjectSlug,
+        index: Option<&str>,
+        schema: Option<&str>,
+        sources: Vec<SourceFile>,
+    ) -> Result<Self, Vec<Finding>> {
+        let project =
+            StandalonePosition::parse(Position::Project, Some(&slug), index, schema, sources)?;
+        Ok(Self {
+            base,
+            project,
+            slug,
+        })
+    }
+
+    pub fn base(&self) -> &DomainBody {
+        &self.base
+    }
+    pub fn project(&self) -> &StandalonePosition {
+        &self.project
+    }
+    pub fn slug(&self) -> &ProjectSlug {
+        &self.slug
+    }
 }
 
 /// The declared source boundary; references cannot extend it.
 #[derive(Debug, Clone)]
 pub enum StandaloneBody {
-    Domain(DomainBody),
-    Company {
-        base: StandalonePosition,
-        project: Box<StandalonePosition>,
-        slug: ProjectSlug,
-    },
+    Domain(Box<DomainBody>),
+    Company(Box<CompanyBody>),
 }
 
 impl StandaloneBody {
     pub fn positions(&self) -> Vec<&StandalonePosition> {
         match self {
             Self::Domain(body) => vec![&body.layer],
-            Self::Company { base, project, .. } => vec![base, project.as_ref()],
+            Self::Company(company) => vec![&company.base.layer, &company.project],
         }
     }
 
     fn project(&self) -> Option<&ProjectSlug> {
         match self {
             Self::Domain(_) => None,
-            Self::Company { slug, .. } => Some(slug),
+            Self::Company(company) => Some(&company.slug),
         }
     }
 }

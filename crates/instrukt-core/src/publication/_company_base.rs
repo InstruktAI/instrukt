@@ -37,7 +37,7 @@ impl CompanyUsage {
 #[derive(Debug)]
 pub struct CompanyBaseSource {
     files: BTreeMap<String, &'static [u8]>,
-    position: Position,
+    domain: DomainName,
     sources: Vec<SourceFile>,
     corpus: Corpus,
     index_text: &'static str,
@@ -53,9 +53,9 @@ impl CompanyBaseSource {
         &self.files
     }
 
-    /// The domain position the base's canonical identities belong to.
-    pub fn position(&self) -> &Position {
-        &self.position
+    /// The domain the base's canonical identities belong to.
+    pub fn domain(&self) -> &DomainName {
+        &self.domain
     }
 
     pub fn sources(&self) -> &[SourceFile] {
@@ -131,10 +131,9 @@ pub fn company_base_source() -> Result<CompanyBaseSource, CompanyBaseError> {
 
     let index_path = format!("{ROOT}/{INDEX_FILE}");
     let index_text = required_text(&files, &index_path)?;
-    let position = Position::Domain(
-        DomainName::parse(ROOT.trim_start_matches("docs/domain/"))
-            .map_err(CompanyBaseError::Domain)?,
-    );
+    let domain = DomainName::parse(ROOT.trim_start_matches("docs/domain/"))
+        .map_err(CompanyBaseError::Domain)?;
+    let position = Position::Domain(domain.clone());
     let PositionIndex::Domain(index) =
         PositionIndex::parse(&position, index_text).map_err(|source| CompanyBaseError::Parse {
             path: index_path,
@@ -179,7 +178,7 @@ pub fn company_base_source() -> Result<CompanyBaseSource, CompanyBaseError> {
     let digest = inventory_digest(&files);
     Ok(CompanyBaseSource {
         files,
-        position,
+        domain,
         sources,
         corpus,
         index_text,
