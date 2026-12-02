@@ -6,23 +6,32 @@
 # multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
 # when a second Rust binary repository needs it.
 #
-# Refreshes the rolling edge release after ci passes on a push to main. It
-# runs after ci, so contributors wait only on ci and contents: write never
-# reaches the pull-request workflow.
+# Refreshes the rolling edge release from a green main commit, one on which
+# the latest ci push run and the latest macos run both succeeded
+# (project/instrukt/policy/testing decides which checks run and when). Either
+# suite may finish last, so a successful completion of either triggers the
+# decision, and prepare reads both suites' latest runs for the commit. It runs
+# after those suites, so contributors wait only on ci and contents: write
+# never reaches the pull-request workflow.
 #
-# Eligible runs (a successful ci run of a push to main of this repository)
-# share the edge-release group and wait in arrival order; none replaces
-# another, and a stale one skips in prepare. Every other completion gets a
-# group of its own, so it never waits among or evicts them. queue: max holds
-# at most 100 pending runs; ci's own per-ref cancel-in-progress coalesces main
-# pushes, so the queue holds about one run per merge during one edge build.
-# When GitHub cancels an arrival into a full queue, the next eligible newer
-# commit still publishes; only an intermediate build is skipped.
+# It depends on the workflow names ci (ci.yml) and macos (macos.yml): renaming
+# either stops edge refreshes without any error.
+#
+# Eligible completions (a successful ci push run, or a successful scheduled or
+# manual macos run, on main of this repository) share the edge-release group
+# and wait in arrival order; none replaces another, and a stale or not-yet-
+# green one skips in prepare. Every other completion gets a group of its own,
+# so it never waits among or evicts them. queue: max holds at most 100 pending
+# runs. Every ci push completion on main enters the queue and most end in
+# prepare; ci's own per-ref cancel-in-progress coalesces main pushes, so the
+# queue holds about one run per merge during one edge build. When GitHub
+# cancels an arrival into a full queue, the next eligible newer commit still
+# publishes; only an intermediate build is skipped.
 name: edge-release
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, macos]
     types: [completed]
 
 permissions:
@@ -30,15 +39,19 @@ permissions:
 
 concurrency:
   # Twin of the prepare job's if: below; the two predicates stay byte-identical.
-  group: ${{ (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success') && 'edge-release' || format('edge-release-ineligible-{0}', github.run_id) }}
+  group: ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && ((github.event.workflow_run.name == 'ci' && github.event.workflow_run.event == 'push') || (github.event.workflow_run.name == 'macos' && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))) && 'edge-release' || format('edge-release-ineligible-{0}', github.run_id) }}
   cancel-in-progress: false
   queue: max
 
 jobs:
   prepare:
     # Twin of the concurrency group's predicate above; the two stay byte-identical.
-    if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && ((github.event.workflow_run.name == 'ci' && github.event.workflow_run.event == 'push') || (github.event.workflow_run.name == 'macos' && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))) }}
     runs-on: ubuntu-latest
+    # actions: read lets prepare read the suites' runs; no other job holds it.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       should_publish: ${{ steps.decide.outputs.should_publish }}
       head_sha: ${{ steps.decide.outputs.head_sha }}
@@ -52,6 +65,7 @@ jobs:
         name: decide
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/prepare-edge-release.sh
 
   build:
