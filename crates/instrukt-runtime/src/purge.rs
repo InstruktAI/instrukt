@@ -2,6 +2,7 @@
 use instrukt_core::ids::SessionRef;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::cold_text::{CompleteDialogue, SourceIncarnation};
 
@@ -32,6 +33,47 @@ impl RealizationId {
 pub struct PurgeCommandId(String);
 
 impl PurgeCommandId {
+    pub const RETENTION_PREFIX: &str = "instrukt-retention-purge-v1-";
+
+    /// Connection generations and observation time are not command identity.
+    pub fn derive(observed: &LossSet) -> Result<Self, crate::RuntimeError> {
+        let mut members = observed.members.iter().collect::<Vec<_>>();
+        members.sort_by(|a, b| a.session.cmp(&b.session));
+        let revisions = members
+            .iter()
+            .map(|member| {
+                (
+                    &member.session,
+                    member.kind,
+                    &member.dialogue,
+                    &member.execution,
+                )
+            })
+            .collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&(
+            &observed.source,
+            &observed.incarnation,
+            &observed.root,
+            revisions,
+        ))
+        .map_err(|error| {
+            crate::RuntimeError::Refused(format!("cannot derive purge identity: {error}"))
+        })?;
+        Ok(Self(format!(
+            "{}{}",
+            Self::RETENTION_PREFIX,
+            hex::encode(Sha256::digest(bytes))
+        )))
+    }
+
+    pub fn is_retention(&self) -> bool {
+        self.0
+            .strip_prefix(Self::RETENTION_PREFIX)
+            .is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    }
+
     pub fn parse(value: impl Into<String>) -> Result<Self, crate::RuntimeError> {
         let value = value.into();
         if value.trim().is_empty() || value.trim() != value || value.contains(['\r', '\n', '\0']) {
@@ -182,4 +224,72 @@ pub trait Purge: Send + Sync {
         now: Timestamp,
     ) -> Result<PurgeOutcome, crate::RuntimeError>;
     fn reconcile(&self, command: &PurgeCommand) -> Result<PurgeOutcome, crate::RuntimeError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExecutionRevision, LossSet, PurgeCommandId};
+
+    fn observation() -> LossSet {
+        serde_json::from_value(serde_json::json!({
+            "root":"t3:root", "source":"source", "incarnation":"generation",
+            "realization":"connection",
+            "members":[{
+                "session":"t3:root", "project_id":"project", "kind":"thread_deletion",
+                "finished_at":null, "latest_activity":null, "quiet":true, "pinned":false,
+                "parent_dependency":"independent", "provenance":"human_participation",
+                "dialogue":{"incarnation":"generation","conversation":"root","revision":"dialogue"},
+                "execution":"execution"
+            },{
+                "session":"t3:side", "project_id":"project", "kind":"thread_deletion",
+                "finished_at":null, "latest_activity":null, "quiet":true, "pinned":false,
+                "parent_dependency":"independent", "provenance":"automation_only",
+                "dialogue":null, "execution":"side-execution"
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_unchanged_loss_set_rederives_its_identity_across_member_order() {
+        let loss = observation();
+        let id = PurgeCommandId::derive(&loss).unwrap();
+        assert_eq!(PurgeCommandId::derive(&loss).unwrap(), id);
+        let mut reordered = loss;
+        reordered.members.reverse();
+        assert_eq!(PurgeCommandId::derive(&reordered).unwrap(), id);
+    }
+
+    #[test]
+    fn changed_execution_cannot_replay_an_earlier_decision() {
+        let mut loss = observation();
+        let id = PurgeCommandId::derive(&loss).unwrap();
+        loss.members[0].execution = ExecutionRevision::new("changed".into());
+        assert_ne!(PurgeCommandId::derive(&loss).unwrap(), id);
+    }
+
+    #[test]
+    fn changed_dialogue_cannot_replay_an_earlier_decision() {
+        let mut loss = observation();
+        let id = PurgeCommandId::derive(&loss).unwrap();
+        loss.members[0].dialogue.as_mut().unwrap().revision =
+            crate::cold_text::DialogueRevision::new("changed".into());
+        assert_ne!(PurgeCommandId::derive(&loss).unwrap(), id);
+    }
+
+    #[test]
+    fn a_changed_loss_member_cannot_replay_an_earlier_decision() {
+        let mut loss = observation();
+        let id = PurgeCommandId::derive(&loss).unwrap();
+        loss.members[1].session = instrukt_core::ids::SessionRef::parse("t3:other").unwrap();
+        assert_ne!(PurgeCommandId::derive(&loss).unwrap(), id);
+    }
+
+    #[test]
+    fn a_replaced_source_cannot_replay_an_earlier_decision() {
+        let mut loss = observation();
+        let id = PurgeCommandId::derive(&loss).unwrap();
+        loss.incarnation = crate::cold_text::SourceIncarnation::new("replacement".into());
+        assert_ne!(PurgeCommandId::derive(&loss).unwrap(), id);
+    }
 }
