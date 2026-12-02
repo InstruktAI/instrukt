@@ -57,6 +57,7 @@ no effective project/global configuration, environment or caller identity and
 never writes configuration. Ordinary local reads above keep their effective
 configuration semantics (`project/instrukt/spec/domain/configuration`).
 <!-- /planned:domain-skill-publication -->
+
 ### Caller identity
 
 The runtime is chosen by global `runner.runtime`, never inferred from an

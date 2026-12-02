@@ -119,7 +119,6 @@ candidate rules remain
 `project/instrukt/spec/feature/workflow/integration-gate`.
 CI-generated output authority is the separate commit-policy contract.
 <!-- /planned:domain-skill-publication -->
-
 ## Event subjects and origins
 
 - **Name:** `workflow.finalized` (occurrence).

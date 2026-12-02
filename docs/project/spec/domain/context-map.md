@@ -371,7 +371,6 @@ release-data boundary (`project/instrukt/spec/domain/configuration`);
 repository consumes it only through company-home generation.
 <!-- /planned-change:domain-skill-publication -->
 
-
 <!-- planned:domain-skill-publication -->
 ### Standalone knowledge publication crossings
 
@@ -390,7 +389,6 @@ Release sources are read-only values within publication, not another domain's
 store or a new project publication. Standalone export creates no subscription
 or event.
 <!-- /planned:domain-skill-publication -->
-
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
@@ -402,7 +400,6 @@ or event.
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.
 <!-- /planned:domain-skill-publication -->
-
 ## Ubiquitous language
 
 Context and module identities and relationship labels are defined in

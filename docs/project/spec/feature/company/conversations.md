@@ -487,6 +487,7 @@ Independent review and integration remain the existing proposal route
 (`project/instrukt/spec/feature/runner/pull-request-review`), rather than a new
 path-based permission policy.
 <!-- /planned:domain-skill-publication -->
+
 ## Use cases
 
 ### UC-CV1: Ask a company's agent where the team talks and be answered there
@@ -694,6 +695,7 @@ When the active conversation session publishes an explicit reply for an admitted
 Then the command confirms only the queued reply summary without echoing the reply text
 And the connector posts the explicit reply to that conversation reliably and verbatim, without searching for or replacing any secret value
 ```
+
 <!-- planned-change:domain-skill-publication -->
 ### UC-CV25: Change the company's knowledge by asking its agent
 

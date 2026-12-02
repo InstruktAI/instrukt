@@ -60,7 +60,6 @@ agent files through its `description` line, never through `general`'s index.
 
 An index is the only one in its position. Depth comes from required reads — a
 listed overview's closure — never from nested indexes.
-
 <!-- planned:domain-skill-publication -->
 ### Domain skill selection
 

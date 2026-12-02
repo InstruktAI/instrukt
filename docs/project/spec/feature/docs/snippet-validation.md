@@ -79,7 +79,6 @@ under the effective switches (project over global), not the global layer in
 isolation. A workflow flow definition's separate top-level `requires` list names
 runtime capabilities under `project/instrukt/spec/feature/workflow/workflow-definition`;
 it is not that module list or snippet frontmatter.
-
 <!-- planned:domain-skill-publication -->
 ### Skill-enabled reference boundary
 

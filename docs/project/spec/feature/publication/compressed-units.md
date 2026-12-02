@@ -63,7 +63,6 @@ consumes source-position eligibility through
 scope rule or source path.
 <!-- /planned-change:domain-skill-publication -->
 
-
 <!-- planned-change:domain-skill-publication -->
 A source's unit lives in the repository that holds the source: the
 repository that owns its position for a snippet, the company's repository
@@ -95,7 +94,6 @@ A position index carries only its selection and compression scope; no digest,
 model or other fact about a unit is written into it. A company uses the
 ordinary project index.
 <!-- /planned-change:domain-skill-publication -->
-
 
 ### What a unit holds
 
@@ -131,7 +129,6 @@ a unit finding
 mutually exclusive unit states; any unit or path carrying a unit finding is
 reported as a finding instead of standing in `current`, `stale`, or `missing`:
 <!-- /planned-change:domain-skill-publication -->
-
 
 | State | When |
 | --- | --- |
@@ -173,7 +170,6 @@ of a company plugin's skill
   local company entrypoint contains only company-owned project sources.
   Publication's final output map supplies actual full-prose locations.
 <!-- /planned-change:domain-skill-publication -->
-
 - **Stale and missing fall back, one source at a time.** A source whose unit
   is stale or missing is held in its full prose. That decision is taken for
   that source alone, changes how no other source is rendered, is no finding,
@@ -269,7 +265,6 @@ with the binary is enough. It writes nothing.
   sources only; it neither lists nor inspects the embedded base. Explicit CI
   skill inputs follow `project/instrukt/spec/domain/publication`.
 <!-- /planned-change:domain-skill-publication -->
-
 - It names each orphaned unit, and each finding of the Structural rules above
   that it can establish from the checkout.
 - When every source that needs a unit has a current one and nothing is
@@ -410,7 +405,6 @@ And the company's skill is rendered again
 Then every base and company source is held in prose and no legend appears
 ```
 <!-- /planned:domain-skill-publication -->
-
 ## Known caveats
 
 - instrukt decides whether a unit is current and structurally admissible,

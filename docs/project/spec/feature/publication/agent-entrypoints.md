@@ -781,6 +781,7 @@ And the domain's snippets are still found by listing that domain
 ### UC-AE6: An agent in a linked worktree receives the published baseline (retired)
 
 ### UC-AE7: A fresh primary checkout bootstraps publication once (retired)
+
 <!-- planned-change:domain-skill-publication -->
 ### UC-AE8: An operator gives every agent working for a company the company's own knowledge
 

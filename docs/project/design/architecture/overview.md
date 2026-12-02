@@ -489,7 +489,6 @@ flowchart LR
   H --> J[refresh editor schemas and modelines]
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
-
 <!-- planned:domain-skill-publication -->
 ### Knowledge output composition
 
