@@ -1,6 +1,14 @@
 //! The requester half of the fleet query: opening, the cluster endpoint with
 //! the fleet's stream in place, the request envelope, one combined wait for
 //! every computer asked, and what was observed for each.
+//!
+//! A request on the baseline protocol requiring nothing travels in the flat
+//! form every earlier build reads; any other travels in the structured form,
+//! which builds before compatibility cannot read and so never answer. A
+//! peer known from the membership record to be incompatible is not asked,
+//! and a peer's refusal is read here, so every consumer gets one outcome
+//! naming which side is outdated
+//! (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,7 +19,13 @@ use async_nats::jetstream::{self, AckKind, consumer, stream};
 use instrukt_core::config::{ConfigError, Configuration};
 use instrukt_core::machine::{self, MachineId};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
+use super::_compatibility::{
+    BASELINE_PROTOCOL_VERSION, Capability, ENVELOPE, LOCAL_PROTOCOL_VERSION, MAX_REQUIRED, REFUSAL,
+    RefusalKind, WireRefusal, is_diagnostic,
+};
+use super::_members::{Compatibility, Members, MembersUnread};
 use crate::transport::EventScope;
 use crate::transport::nats::{self, NatsClient, NatsEndpoints, NatsError};
 
@@ -137,6 +151,195 @@ pub enum Outcome {
     StoreFailed,
     /// No answer came before the deadline.
     NoAnswer,
+    /// It was not asked, or it refused, because the two computers cannot
+    /// honour each other's request.
+    Incompatible(CompatibilityRefusal),
+}
+
+/// Which side of a refused interaction is outdated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutdatedSide {
+    /// This computer.
+    Local,
+    /// The computer asked.
+    Peer,
+}
+
+/// Why two computers cannot honour each other's request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompatibilityRefusal {
+    /// They speak different wire protocols.
+    Protocol {
+        outdated: OutdatedSide,
+        local: u32,
+        peer: u32,
+    },
+    /// The peer lacks capabilities the request requires.
+    MissingCapability { missing: Vec<Capability> },
+    /// What the peer says of its compatibility cannot be read; no side is
+    /// named.
+    UnreadablePeerMetadata,
+}
+
+impl CompatibilityRefusal {
+    /// The outdated side, when one can be named.
+    pub fn outdated(&self) -> Option<OutdatedSide> {
+        match self {
+            Self::Protocol { outdated, .. } => Some(*outdated),
+            Self::MissingCapability { .. } => Some(OutdatedSide::Peer),
+            Self::UnreadablePeerMetadata => None,
+        }
+    }
+}
+
+/// What a query requires of the computers it asks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueryRequirements {
+    pub required_capabilities: Vec<Capability>,
+}
+
+impl QueryRequirements {
+    /// Nothing required: the flat form every build reads.
+    pub fn baseline() -> Self {
+        Self::default()
+    }
+
+    fn is_baseline(&self) -> bool {
+        self.required_capabilities.is_empty() && LOCAL_PROTOCOL_VERSION == BASELINE_PROTOCOL_VERSION
+    }
+}
+
+/// How a query is asked beyond its payload.
+#[derive(Debug, Clone, Default)]
+pub struct QueryOptions<'a> {
+    pub requirements: QueryRequirements,
+    /// The membership record as the consumer already read it; a query
+    /// requiring more than the baseline reads it itself when not given.
+    pub members: Option<&'a Members>,
+}
+
+/// The protocol mismatch between this computer and a peer on `peer`, with
+/// the outdated side.
+fn mismatch(peer: u32) -> Option<CompatibilityRefusal> {
+    let outdated = match peer.cmp(&LOCAL_PROTOCOL_VERSION) {
+        std::cmp::Ordering::Greater => OutdatedSide::Local,
+        std::cmp::Ordering::Less => OutdatedSide::Peer,
+        std::cmp::Ordering::Equal => return None,
+    };
+    Some(CompatibilityRefusal::Protocol {
+        outdated,
+        local: LOCAL_PROTOCOL_VERSION,
+        peer,
+    })
+}
+
+/// Whether a peer whose entry says `compatibility` can be asked a query
+/// with `requirements`. An entry advertising nothing is the baseline
+/// protocol with no capability; an unreadable one is still asked a baseline
+/// query, its own answer deciding.
+fn preflight(
+    compatibility: &Compatibility,
+    requirements: &QueryRequirements,
+) -> Result<(), CompatibilityRefusal> {
+    let (protocol, capabilities) = match compatibility {
+        Compatibility::Advertised(advertised) => (
+            advertised.protocol_version,
+            advertised.capabilities.as_slice(),
+        ),
+        Compatibility::Absent => (BASELINE_PROTOCOL_VERSION, [].as_slice()),
+        Compatibility::Unreadable if requirements.is_baseline() => return Ok(()),
+        Compatibility::Unreadable => return Err(CompatibilityRefusal::UnreadablePeerMetadata),
+    };
+    if let Some(refusal) = mismatch(protocol) {
+        return Err(refusal);
+    }
+    let missing: Vec<Capability> = requirements
+        .required_capabilities
+        .iter()
+        .filter(|required| !capabilities.contains(required))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(CompatibilityRefusal::MissingCapability { missing })
+    }
+}
+
+/// A request's body: the flat form for a baseline query, else the
+/// structured form, which carries no top-level reply place or expiry.
+fn frame<P: Serialize>(
+    reply: String,
+    payload: &P,
+    expires: i64,
+    requirements: &QueryRequirements,
+) -> Result<Vec<u8>, serde_json::Error> {
+    if requirements.is_baseline() {
+        return serde_json::to_vec(&Envelope {
+            reply,
+            payload,
+            expires,
+        });
+    }
+    let envelope = serde_json::json!({
+        "reply": reply,
+        "expires": expires,
+        "protocol_version": LOCAL_PROTOCOL_VERSION,
+        "required_capabilities": requirements.required_capabilities,
+        "payload": payload,
+    });
+    let mut body = Map::new();
+    body.insert(ENVELOPE.to_owned(), envelope);
+    serde_json::to_vec(&body)
+}
+
+/// What a reply `body` to a request on protocol `requested` says: a peer's
+/// refusal, read within its bounds and attributed, or else its answer as it
+/// arrived. A refusal that cannot be read names no side.
+fn read_reply(body: &[u8], requested: u32) -> Outcome {
+    let refusal = serde_json::from_slice::<Map<String, Value>>(body)
+        .ok()
+        .and_then(|mut fields| fields.remove(REFUSAL));
+    match refusal {
+        None => Outcome::Answered(String::from_utf8_lossy(body).into_owned()),
+        Some(refusal) => Outcome::Incompatible(
+            attribute(refusal, requested).unwrap_or(CompatibilityRefusal::UnreadablePeerMetadata),
+        ),
+    }
+}
+
+/// `refusal` attributed against the `requested` protocol, when it is
+/// within its bounds and consistent.
+fn attribute(refusal: Value, requested: u32) -> Option<CompatibilityRefusal> {
+    let refusal: WireRefusal = serde_json::from_value(refusal).ok()?;
+    if !is_diagnostic(&refusal.diagnostic)
+        || refusal.missing_capabilities.len() > MAX_REQUIRED
+        || refusal.responder_protocol_version < 1
+    {
+        return None;
+    }
+    tracing::debug!(event = "computer_fleet_refusal_read", diagnostic = %refusal.diagnostic);
+    let responder = refusal.responder_protocol_version;
+    match refusal.kind {
+        RefusalKind::ProtocolIncompatible => {
+            let outdated = match responder.cmp(&requested) {
+                std::cmp::Ordering::Greater => OutdatedSide::Local,
+                std::cmp::Ordering::Less => OutdatedSide::Peer,
+                std::cmp::Ordering::Equal => return None,
+            };
+            Some(CompatibilityRefusal::Protocol {
+                outdated,
+                local: requested,
+                peer: responder,
+            })
+        }
+        RefusalKind::MissingCapability if !refusal.missing_capabilities.is_empty() => {
+            Some(CompatibilityRefusal::MissingCapability {
+                missing: refusal.missing_capabilities,
+            })
+        }
+        RefusalKind::MissingCapability => None,
+    }
 }
 
 /// What stops a request from being formed on this computer.
@@ -149,9 +352,14 @@ pub enum AskError {
 }
 
 impl Fleet {
+    /// The cluster endpoint as it is, nothing made sure of.
+    pub(super) fn endpoint(&self) -> Result<NatsClient, NatsError> {
+        self.endpoints.endpoint(EventScope::Cluster)
+    }
+
     /// The cluster endpoint, the fleet's stream made sure of.
     pub(crate) fn cluster(&self) -> Result<NatsClient, NatsError> {
-        let cluster = self.endpoints.endpoint(EventScope::Cluster)?;
+        let cluster = self.endpoint()?;
         cluster.ensure_stream(stream::Config {
             name: STREAM.into(),
             subjects: vec!["instrukt.fleet.*.req.*".into()],
@@ -167,16 +375,13 @@ impl Fleet {
     /// provisioned, one probe each; with `inspect`, JetStream answering it.
     pub(crate) fn prepare(&self, inspect: bool) -> Result<(), NatsError> {
         if inspect {
-            return self.endpoints.endpoint(EventScope::Cluster)?.health();
+            return self.endpoint()?.health();
         }
         super::_members::provision(&self.cluster()?)
     }
 
-    /// Asks each of `computers` with `payload` as a request of `kind`, and
-    /// waits for all their answers together until each has answered or
-    /// `deadline` (at most [`MAX_DEADLINE`]) has passed. Returns what was
-    /// observed for every computer asked, by computer. The consumer leaves
-    /// its own computer out: it is never asked through the store.
+    /// Asks each of `computers` with `payload` as a baseline request of
+    /// `kind`, as [`Self::ask_with`] does with no options.
     pub fn ask<P: Serialize>(
         &self,
         kind: Kind,
@@ -184,31 +389,87 @@ impl Fleet {
         payload: &P,
         deadline: Duration,
     ) -> Result<BTreeMap<MachineId, Outcome>, AskError> {
+        self.ask_with(kind, computers, payload, deadline, QueryOptions::default())
+    }
+
+    /// Asks each of `computers` with `payload` as a request of `kind`, and
+    /// waits for all their answers together until each has answered or
+    /// `deadline` (at most [`MAX_DEADLINE`]) has passed. Returns what was
+    /// observed for every computer asked, by computer. The consumer leaves
+    /// its own computer out: it is never asked through the store. A computer
+    /// the membership record shows cannot honour the request is not asked.
+    pub fn ask_with<P: Serialize>(
+        &self,
+        kind: Kind,
+        computers: &[MachineId],
+        payload: &P,
+        deadline: Duration,
+        options: QueryOptions<'_>,
+    ) -> Result<BTreeMap<MachineId, Outcome>, AskError> {
         let deadline = Instant::now() + deadline.min(MAX_DEADLINE);
+        let QueryOptions {
+            requirements,
+            members,
+        } = options;
+        let everyone = |outcome: Outcome, computers: &[MachineId]| {
+            computers
+                .iter()
+                .map(|computer| (computer.clone(), outcome.clone()))
+                .collect()
+        };
+        let read;
+        let members = match members {
+            Some(members) => Some(members),
+            None if requirements.is_baseline() => None,
+            // A gated query asks nobody without the record to check against.
+            None => match self.members() {
+                Ok(members) => {
+                    read = members;
+                    Some(&read)
+                }
+                Err(MembersUnread::Unreachable) => {
+                    return Ok(everyone(Outcome::Unreachable, computers));
+                }
+                Err(MembersUnread::Refused) => {
+                    return Ok(everyone(Outcome::NotDelivered, computers));
+                }
+            },
+        };
+        let mut observed = BTreeMap::new();
         // Each request by its reply place, with the computer it is for.
         let mut requests: BTreeMap<String, (MachineId, Vec<u8>)> = BTreeMap::new();
         for computer in computers {
-            if requests.values().any(|(asked, _)| asked == computer) {
+            if observed.contains_key(computer)
+                || requests.values().any(|(asked, _)| asked == computer)
+            {
+                continue;
+            }
+            let entry = members.and_then(|members| {
+                members
+                    .members
+                    .iter()
+                    .find(|member| member.computer == *computer)
+            });
+            if let Some(Err(refusal)) =
+                entry.map(|member| preflight(&member.compatibility, &requirements))
+            {
+                tracing::warn!(event = "computer_fleet_incompatible", kind = kind.name, %computer, ?refusal);
+                observed.insert(computer.clone(), Outcome::Incompatible(refusal));
                 continue;
             }
             let reply = kind.reply(&machine::random_hex(16).map_err(AskError::Random)?);
-            let request = serde_json::to_vec(&Envelope {
-                reply: reply.clone(),
-                payload,
-                expires: jiff::Timestamp::now().as_second()
-                    + i64::try_from(REQUEST_LIFETIME.as_secs()).unwrap_or(i64::MAX),
-            })?;
+            let expires = jiff::Timestamp::now().as_second()
+                + i64::try_from(REQUEST_LIFETIME.as_secs()).unwrap_or(i64::MAX);
+            let request = frame(reply.clone(), payload, expires, &requirements)?;
             requests.insert(reply, (computer.clone(), request));
         }
-        let everyone = |outcome: Outcome, requests: BTreeMap<_, (MachineId, _)>| {
-            requests
-                .into_values()
-                .map(|(computer, _)| (computer, outcome.clone()))
-                .collect()
-        };
         if requests.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(observed);
         }
+        let asked: Vec<MachineId> = requests
+            .values()
+            .map(|(computer, _)| computer.clone())
+            .collect();
         // Listening at every reply place of the kind before any request is
         // sent, so no answer comes before its asker listens; another asker's
         // reply places are passed over.
@@ -221,14 +482,15 @@ impl Fleet {
             // The store could not be reached at all: nobody is asked.
             Err(error) if error.is_unreachable() => {
                 tracing::warn!(event = "computer_fleet_unreachable", kind = kind.name, %error);
-                return Ok(everyone(Outcome::Unreachable, requests));
+                observed.extend(everyone(Outcome::Unreachable, &asked));
+                return Ok(observed);
             }
             Err(error) => {
                 tracing::warn!(event = "computer_fleet_not_delivered", kind = kind.name, %error);
-                return Ok(everyone(Outcome::NotDelivered, requests));
+                observed.extend(everyone(Outcome::NotDelivered, &asked));
+                return Ok(observed);
             }
         };
-        let mut observed = BTreeMap::new();
         let mut pending: BTreeMap<String, MachineId> = BTreeMap::new();
         for (reply, (computer, request)) in requests {
             match cluster.publish(&kind.queue(&computer), HeaderMap::new(), request) {
@@ -252,8 +514,11 @@ impl Fleet {
             match cluster.receive(&mut replies, remaining) {
                 Ok(Some(message)) => {
                     if let Some(computer) = pending.remove(message.subject.as_str()) {
-                        let answer = String::from_utf8_lossy(&message.payload).into_owned();
-                        observed.insert(computer, Outcome::Answered(answer));
+                        let outcome = read_reply(&message.payload, LOCAL_PROTOCOL_VERSION);
+                        if let Outcome::Incompatible(refusal) = &outcome {
+                            tracing::warn!(event = "computer_fleet_refused", kind = kind.name, %computer, ?refusal);
+                        }
+                        observed.insert(computer, outcome);
                     }
                 }
                 Ok(None) => {}
@@ -302,8 +567,14 @@ pub(crate) fn settle(request: &jetstream::Message) -> Result<(), NatsError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EVALUATION, Envelope, HISTORY};
+    use super::super::_compatibility::{Advertisement, Capability};
+    use super::super::_members::Compatibility;
+    use super::{
+        CompatibilityRefusal, EVALUATION, HISTORY, Outcome, OutdatedSide, QueryRequirements, frame,
+        preflight, read_reply,
+    };
     use serde::{Deserialize, Serialize};
+    use serde_json::{Map, Value, json};
 
     #[derive(Serialize)]
     struct HistoryPayload {
@@ -322,31 +593,257 @@ mod tests {
         expires: i64,
     }
 
+    /// A request as builds before compatibility read it, of any kind: its
+    /// reply place and expiry at the top, the kind's fields beside them.
+    #[derive(Debug, Deserialize)]
+    struct PreCompatibilityEnvelope {
+        reply: String,
+        #[serde(flatten)]
+        payload: Map<String, Value>,
+        expires: i64,
+    }
+
+    fn gated() -> QueryRequirements {
+        QueryRequirements {
+            required_capabilities: vec![Capability::parse("fleet.later.lock").unwrap()],
+        }
+    }
+
     #[test]
-    fn a_history_request_is_the_json_older_builds_read() {
+    fn a_baseline_history_request_is_the_json_older_builds_read() {
         let (reply, query, limit, expires) = (
             HISTORY.reply("0123456789abcdef0123456789abcdef"),
             "sentinel query".to_owned(),
             20,
             1_900_000_120,
         );
-        let request = serde_json::to_string(&Envelope {
-            reply: reply.clone(),
-            payload: HistoryPayload {
-                query: query.clone(),
-                limit,
-            },
+        let payload = HistoryPayload {
+            query: query.clone(),
+            limit,
+        };
+        let request = frame(
+            reply.clone(),
+            &payload,
             expires,
-        })
-        .unwrap();
+            &QueryRequirements::baseline(),
+        );
         assert_eq!(
-            serde_json::from_str::<OlderBuildsQuery>(&request).unwrap(),
+            serde_json::from_slice::<OlderBuildsQuery>(&request.unwrap()).unwrap(),
             OlderBuildsQuery {
                 reply,
                 query,
                 limit,
                 expires,
             }
+        );
+    }
+
+    #[test]
+    fn a_gated_request_cannot_be_read_by_builds_before_compatibility() {
+        let evaluation = json!({"format": 1});
+        let baseline = frame(
+            EVALUATION.reply("0"),
+            &evaluation,
+            7,
+            &QueryRequirements::baseline(),
+        )
+        .unwrap();
+        let read: PreCompatibilityEnvelope = serde_json::from_slice(&baseline).unwrap();
+        assert_eq!(
+            (read.reply, read.expires, Value::Object(read.payload)),
+            (EVALUATION.reply("0"), 7, evaluation.clone())
+        );
+        let history = HistoryPayload {
+            query: "q".into(),
+            limit: 20,
+        };
+        let history = frame(HISTORY.reply("0"), &history, 7, &gated()).unwrap();
+        let evaluation = frame(EVALUATION.reply("0"), &evaluation, 7, &gated()).unwrap();
+        assert!(serde_json::from_slice::<PreCompatibilityEnvelope>(&history).is_err());
+        assert!(serde_json::from_slice::<PreCompatibilityEnvelope>(&evaluation).is_err());
+    }
+
+    fn advertising(protocol: u32, capabilities: &[&str]) -> Compatibility {
+        Compatibility::Advertised(Advertisement {
+            protocol_version: protocol,
+            capabilities: capabilities
+                .iter()
+                .map(|name| Capability::parse(name).unwrap())
+                .collect(),
+            ..Advertisement::default()
+        })
+    }
+
+    #[test]
+    fn a_peer_on_a_newer_protocol_finds_this_computer_outdated() {
+        assert_eq!(
+            preflight(&advertising(2, &[]), &QueryRequirements::baseline()),
+            Err(CompatibilityRefusal::Protocol {
+                outdated: OutdatedSide::Local,
+                local: 1,
+                peer: 2
+            })
+        );
+    }
+
+    #[test]
+    fn a_peer_on_an_older_protocol_is_outdated() {
+        assert_eq!(
+            preflight(&advertising(0, &[]), &QueryRequirements::baseline())
+                .unwrap_err()
+                .outdated(),
+            Some(OutdatedSide::Peer)
+        );
+    }
+
+    #[test]
+    fn a_peer_advertising_without_a_required_capability_is_outdated() {
+        assert_eq!(
+            preflight(&advertising(1, &["fleet.query.negotiation"]), &gated()),
+            Err(CompatibilityRefusal::MissingCapability {
+                missing: gated().required_capabilities
+            })
+        );
+    }
+
+    #[test]
+    fn a_peer_advertising_nothing_lacks_every_required_capability() {
+        assert_eq!(
+            preflight(&Compatibility::Absent, &gated()),
+            Err(CompatibilityRefusal::MissingCapability {
+                missing: gated().required_capabilities
+            })
+        );
+    }
+
+    #[test]
+    fn a_peer_advertising_nothing_is_asked_a_baseline_query() {
+        assert_eq!(
+            preflight(&Compatibility::Absent, &QueryRequirements::baseline()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_peer_with_unreadable_metadata_is_asked_a_baseline_query() {
+        assert_eq!(
+            preflight(&Compatibility::Unreadable, &QueryRequirements::baseline()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_peer_with_unreadable_metadata_is_not_asked_a_gated_query() {
+        assert_eq!(
+            preflight(&Compatibility::Unreadable, &gated()),
+            Err(CompatibilityRefusal::UnreadablePeerMetadata)
+        );
+    }
+
+    /// The outcome of a reply carrying `refusal` to a protocol-1 request.
+    fn refused(refusal: Value) -> Outcome {
+        read_reply(
+            &serde_json::to_vec(&json!({"instrukt_fleet_refusal": refusal})).unwrap(),
+            1,
+        )
+    }
+
+    #[test]
+    fn a_refusal_from_a_newer_responder_finds_this_computer_outdated() {
+        assert_eq!(
+            refused(json!({"version": 1, "kind": "protocol_incompatible",
+                "responder_protocol_version": 2, "requested_protocol_version": 1,
+                "missing_capabilities": [], "diagnostic": "newer"})),
+            Outcome::Incompatible(CompatibilityRefusal::Protocol {
+                outdated: OutdatedSide::Local,
+                local: 1,
+                peer: 2
+            })
+        );
+    }
+
+    #[test]
+    fn a_refusal_from_an_older_responder_finds_it_outdated() {
+        let outcome = read_reply(
+            &serde_json::to_vec(&json!({"instrukt_fleet_refusal": {"version": 1,
+                "kind": "protocol_incompatible", "responder_protocol_version": 1,
+                "diagnostic": "older"}}))
+            .unwrap(),
+            2,
+        );
+        let Outcome::Incompatible(refusal) = outcome else {
+            panic!("not refused: {outcome:?}");
+        };
+        assert_eq!(refusal.outdated(), Some(OutdatedSide::Peer));
+    }
+
+    #[test]
+    fn a_missing_capability_refusal_names_exactly_what_is_missing() {
+        assert_eq!(
+            refused(json!({"version": 1, "kind": "missing_capability",
+                "responder_protocol_version": 1, "missing_capabilities": ["fleet.later.lock"],
+                "diagnostic": "missing"})),
+            Outcome::Incompatible(CompatibilityRefusal::MissingCapability {
+                missing: gated().required_capabilities
+            })
+        );
+    }
+
+    #[test]
+    fn a_refusal_of_an_unknown_kind_names_no_side() {
+        assert_eq!(
+            refused(
+                json!({"version": 1, "kind": "later", "responder_protocol_version": 1,
+                "diagnostic": "x"})
+            ),
+            Outcome::Incompatible(CompatibilityRefusal::UnreadablePeerMetadata)
+        );
+    }
+
+    #[test]
+    fn a_refusal_with_an_oversized_diagnostic_names_no_side() {
+        assert_eq!(
+            refused(json!({"version": 1, "kind": "protocol_incompatible",
+                "responder_protocol_version": 2, "diagnostic": "x".repeat(201)})),
+            Outcome::Incompatible(CompatibilityRefusal::UnreadablePeerMetadata)
+        );
+    }
+
+    #[test]
+    fn a_refusal_naming_too_many_missing_capabilities_names_no_side() {
+        let missing: Vec<String> = (0..65).map(|n| format!("fleet.cap{n}")).collect();
+        assert_eq!(
+            refused(json!({"version": 1, "kind": "missing_capability",
+                "responder_protocol_version": 1, "missing_capabilities": missing,
+                "diagnostic": "x"})),
+            Outcome::Incompatible(CompatibilityRefusal::UnreadablePeerMetadata)
+        );
+    }
+
+    #[test]
+    fn a_protocol_refusal_on_the_requested_protocol_names_no_side() {
+        assert_eq!(
+            refused(json!({"version": 1, "kind": "protocol_incompatible",
+                "responder_protocol_version": 1, "diagnostic": "x"})),
+            Outcome::Incompatible(CompatibilityRefusal::UnreadablePeerMetadata)
+        );
+    }
+
+    #[test]
+    fn a_missing_capability_refusal_naming_nothing_names_no_side() {
+        assert_eq!(
+            refused(json!({"version": 1, "kind": "missing_capability",
+                "responder_protocol_version": 1, "missing_capabilities": [], "diagnostic": "x"})),
+            Outcome::Incompatible(CompatibilityRefusal::UnreadablePeerMetadata)
+        );
+    }
+
+    #[test]
+    fn an_ordinary_answer_arrives_as_it_was_sent() {
+        let body = br#"{"matches":[],"failures":[]}"#;
+        assert_eq!(
+            read_reply(body, 1),
+            Outcome::Answered(String::from_utf8_lossy(body).into_owned())
         );
     }
 

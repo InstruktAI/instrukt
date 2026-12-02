@@ -123,6 +123,27 @@ fn focused_help_and_execution_use_the_recorded_binding() {
         "workspace admission changed {:?}",
         before.changed()
     );
+    // A machine-wide installation read outside the reviewer's grants is
+    // refused before any project layer is read, so a project layer that
+    // cannot be read never admits it.
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        instrukt_core::config::SHIPPED_AGENTS
+            .replace("    - {action: installation-read, scope: any}\n", ""),
+    )
+    .unwrap();
+    let broken = env.git_repo("broken");
+    broken.write("instrukt.yaml", "schema_version: [\n");
+    let fleet = env
+        .instrukt(broken.path())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["fleet", "members"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "focused-role-installation-read-refusal",
+        String::from_utf8_lossy(&fleet.get_output().stderr)
+    );
 }
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1

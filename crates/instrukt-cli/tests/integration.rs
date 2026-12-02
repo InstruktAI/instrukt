@@ -26,6 +26,8 @@ mod company_homes;
 mod company_plugin;
 #[path = "cases/compressed-units.rs"]
 mod compressed_units;
+#[path = "cases/computer-fleet-compatibility.rs"]
+mod computer_fleet_compatibility;
 #[path = "cases/configuration-editing.rs"]
 mod configuration_editing;
 #[path = "cases/conversations.rs"]

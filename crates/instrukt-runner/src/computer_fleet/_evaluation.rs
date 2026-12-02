@@ -16,6 +16,7 @@ use instrukt_core::machine::{self, MachineId};
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
+use super::_compatibility::Advertisement;
 use super::_failure::{Clock, FailureFile, FailureRecorder, WORKER};
 use super::_members;
 use super::_query::{EVALUATION, Unopened, open, take, waiting};
@@ -35,10 +36,11 @@ pub(super) struct Evaluating {
 }
 
 /// A responder's membership entry: this computer, the clock its last-seen
-/// time is read from, and when it was last written.
+/// time is read from, what it advertises, and when it was last written.
 struct Membership {
     computer: MachineId,
     clock: Clock,
+    advertisement: Advertisement,
     kept: Option<Instant>,
 }
 
@@ -60,7 +62,12 @@ impl Answering for Evaluating {
                 .kept
                 .is_none_or(|kept| kept.elapsed() >= MEMBERSHIP_INTERVAL)
         {
-            _members::write(cluster, &membership.computer, (membership.clock)())?;
+            _members::write(
+                cluster,
+                &membership.computer,
+                (membership.clock)(),
+                &membership.advertisement,
+            )?;
             membership.kept = Some(Instant::now());
         }
         Ok(())
@@ -110,7 +117,7 @@ pub(crate) fn tick_step(
     };
     let step = || -> Result<(), NatsError> {
         let cluster = fleet.cluster()?;
-        _members::write(&cluster, &computer, now)?;
+        _members::write(&cluster, &computer, now, &Advertisement::default())?;
         let waiting =
             usize::try_from(waiting(&cluster, EVALUATION, &computer)?).unwrap_or(usize::MAX);
         if waiting == 0 {
@@ -213,6 +220,7 @@ impl EvaluationHost {
                         membership: Some(Membership {
                             computer,
                             clock: Arc::clone(clock),
+                            advertisement: Advertisement::default(),
                             kept: None,
                         }),
                     },

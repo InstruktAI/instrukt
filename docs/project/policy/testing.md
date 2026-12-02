@@ -129,8 +129,11 @@ a change never leaves the baseline with a raised or added allowance.
     run every check. Every check `main` requires reports on every pull request,
     skipping its steps rather than itself. CI runs for a branch only through
     its pull request.
-- A version tag produces release binaries for macOS arm64 and Linux
-  x86_64/arm64, and only from a revision that passed those checks.
+- A version tag produces `stable` release binaries for macOS arm64 and Linux
+  x86_64/arm64, and a green `main` commit, one on which every check above has
+  passed, macOS suite included, refreshes the `edge` release binaries for the
+  same targets (`project/instrukt/spec/domain/distribution`). No release
+  binary is built from a revision that did not pass those checks.
 - Code is synchronous by default; a crate that needs concurrent network I/O
   keeps it behind its own interface. Clippy runs with `-D warnings`, denying
   `dbg_macro` and `print_stdout` outside the command output writer.

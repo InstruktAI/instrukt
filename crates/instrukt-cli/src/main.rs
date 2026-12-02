@@ -26,15 +26,15 @@ use std::process::ExitCode;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
-    agents, backup, blueprint, bugs, company, config, docs, eval, events, history, is_safe, mcp,
-    repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
+    agents, backup, blueprint, bugs, company, config, docs, eval, events, fleet, history, is_safe,
+    mcp, repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
 use instrukt_core::home::Opening;
 
 /// Context engineering for coding agents.
 #[derive(Debug, Parser)]
-#[command(name = "instrukt", version, propagate_version = true)]
+#[command(name = "instrukt", version = env!("INSTRUKT_CLI_VERSION"), propagate_version = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -93,6 +93,8 @@ enum Command {
     Tick(runner::TickArgs),
     /// Scheduled tick status.
     Ticks(runner::TicksArgs),
+    /// Read the live fleet membership record and capability-removal readiness.
+    Fleet(fleet::FleetArgs),
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),
     /// Converge/check machine backup timer and module infrastructure across adopted projects; repair with the same command.
@@ -353,6 +355,7 @@ fn run() -> ExitCode {
         Command::Run(args) => runner::run_run(args, &mut ctx),
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
+        Command::Fleet(args) => fleet::run(args, &mut ctx),
         Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
@@ -443,6 +446,7 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Run(_) => "run",
         Command::Tick(_) => "tick",
         Command::Ticks(_) => "ticks",
+        Command::Fleet(_) => "fleet",
         Command::Sessions(_) => "sessions",
         Command::Install(_) => "install",
         Command::Backup(_) => "backup",
