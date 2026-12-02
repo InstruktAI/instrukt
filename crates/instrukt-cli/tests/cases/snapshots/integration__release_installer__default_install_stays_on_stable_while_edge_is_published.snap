@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/release-installer.rs
+expression: "release.stdout(&release.install(&[]))"
+---
+instrukt 0.1.0 installed at [HOME]/.local/bin/instrukt
+Add the directory to PATH: export PATH="[HOME]/.local/bin:$PATH"
+Next: instrukt -h
+npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y

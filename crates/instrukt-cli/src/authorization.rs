@@ -106,7 +106,9 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "list" | "list-tools" | "call" | "clients" | "discover" | "check-ingress" | "sign-out",
         ] => McpAccess,
         ["is-safe"] => SafetyCheck,
-        ["ticks", "status"] | ["backup", "list"] => InstallationRead,
+        ["ticks", "status"] | ["backup", "list"] | ["fleet", "members" | "check-removal"] => {
+            InstallationRead
+        }
         ["install"] | ["backup", "run" | "restore"] => InstallationWrite,
         ["run"] | ["tick"] | ["hooks", "worker"] | ["blueprint", "worker"] | ["webhooks", ..] => {
             RunnerExecute
@@ -192,7 +194,10 @@ pub fn strict_inspection(matches: &ArgMatches) -> bool {
     let (path, leaf) = command_path(matches);
     matches!(
         path.as_slice(),
-        ["events", "status" | "dead-letters"] | ["ticks", "status"] | ["status"]
+        ["events", "status" | "dead-letters"]
+            | ["ticks", "status"]
+            | ["status"]
+            | ["fleet", "members" | "check-removal"]
     ) || (path == ["install"] && leaf.get_flag("check"))
 }
 /// The owning project a work read names with `--project`: the project whose
@@ -238,6 +243,7 @@ pub fn read_only(matches: &ArgMatches) -> bool {
             | ["hooks", "status"]
             | ["ticks", "status"]
             | ["backup", "list"]
+            | ["fleet", "members" | "check-removal"]
             | ["is-safe"]
             | ["sessions", "list"]
             | ["history", "search" | "show"]
@@ -308,7 +314,13 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
     if grants.class != RoleClass::Focused {
         return Ok(());
     }
-    if matches!(action, Action::ConfigRead | Action::SafetyCheck) {
+    // A machine-wide read is owned by no project, so no project layer can
+    // change its admission: it is decided before one is read, and a project
+    // layer that cannot be read never admits it.
+    if matches!(
+        action,
+        Action::ConfigRead | Action::SafetyCheck | Action::InstallationRead
+    ) {
         if !grants.admits(action, false) {
             return Err(PermissionRefused(grants.refusal(action, &path.join(" "))).into());
         }

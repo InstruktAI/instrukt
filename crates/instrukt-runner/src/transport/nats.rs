@@ -150,13 +150,22 @@ impl NatsError {
     where
         K: Answer + Clone + std::fmt::Debug + std::fmt::Display + PartialEq + 'static,
     {
+        Self::answered_by(what, &error)
+    }
+
+    /// [`Self::answered`] for a failure held by reference, as one found
+    /// among another's causes.
+    fn answered_by<K>(what: &'static str, error: &async_nats::error::Error<K>) -> Self
+    where
+        K: Answer + Clone + std::fmt::Debug + std::fmt::Display + PartialEq + 'static,
+    {
         match error.kind().code() {
             Some(code) => Self::Refused {
                 what,
                 code: code.0,
                 description: error.to_string(),
             },
-            None => Self::of(what, &error),
+            None => Self::of(what, error),
         }
     }
 }
@@ -535,11 +544,20 @@ impl NatsClient {
             .map_err(|error| NatsError::answered("stream", error))
     }
 
+    /// Bucket `name`, looked up without creating it: a bucket that does not
+    /// exist is refused with the server's own code, 10059.
     async fn bucket(&self, name: &str) -> Result<kv::Store, NatsError> {
-        self.jetstream
-            .get_key_value(name)
-            .await
-            .map_err(|error| NatsError::of("bucket", &error))
+        self.jetstream.get_key_value(name).await.map_err(|error| {
+            // The lookup's answer travels in its kind, not among its causes.
+            let lookup = (error.kind() == context::KeyValueErrorKind::GetBucket)
+                .then(|| std::error::Error::source(&error))
+                .flatten()
+                .and_then(|source| source.downcast_ref::<context::GetStreamError>());
+            match lookup {
+                Some(lookup) => NatsError::answered_by("bucket", lookup),
+                None => NatsError::of("bucket", &error),
+            }
+        })
     }
 }
 
