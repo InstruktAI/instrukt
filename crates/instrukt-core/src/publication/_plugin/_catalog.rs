@@ -22,12 +22,12 @@ pub(in crate::publication) fn is_earlier_manifest(path: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
-/// The version the catalog `document`'s entry for `key` holds: `None` when
-/// it lists no entry of that name, or the finding that the entry's version
-/// is not three numbers. An entry an earlier rendering wrote holds no
+/// The version the catalog `document`'s entry `name` holds: `None` when it
+/// lists no entry of that name. An entry an earlier rendering wrote holds no
 /// version: the version of the manifest that rendering left in `tree`
-/// ([`earlier_manifest`]) is the one held, and without one that is three
-/// numbers the entry's missing version is the finding.
+/// ([`earlier_manifest`]) is the one held. The error is the entry's version
+/// as written when it is not three numbers, or `None` when it holds none and
+/// no such manifest of three numbers stands in.
 pub(super) fn held_version(
     tree: &Committed,
     document: &Json,

@@ -101,7 +101,7 @@ enum DocsCommand {
     /// database or network, so a fresh clone and the binary are enough — and
     /// writes nothing. Names each source in compression scope whose
     /// unit under `docs/_compressed/` is stale or missing, with the source's
-    /// canonical id or company document path, its file, where its unit
+    /// canonical id, its file, where its unit
     /// belongs and the `source_sha256` a renewed unit declares; each
     /// orphaned unit; and each finding that keeps a unit from standing in
     /// for its source.

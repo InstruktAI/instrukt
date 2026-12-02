@@ -301,8 +301,9 @@ fn fold(
 /// Whether `commit` is exactly the rendering of a company repository's
 /// entrypoints, reproduced from `parent`'s tree through publication's one
 /// entrypoint operation and compared over the whole changed tree; a parent
-/// that is no company repository by the rule rendering decides by, or whose
-/// rendering finds anything, covers nothing. Skills and their catalog are CI
+/// that `publication::is_company_repository` does not classify as a company's
+/// repository — a root-less legacy home holding `docs/index.yaml` among them —
+/// or whose rendering finds anything, covers nothing. Skills and their catalog are CI
 /// publication material: a commit changing them is never reproduced here.
 fn rendering(
     root: &Path,

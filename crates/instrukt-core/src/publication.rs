@@ -138,8 +138,8 @@ pub fn inspect_units(
 }
 
 /// Whether the working tree whose root is `root` is a company's repository:
-/// its root `instrukt.yaml` decides it by the rule rendering decides by — a
-/// project layer declaring `company_repository`. A company's own knowledge
+/// its root `instrukt.yaml` is a project layer declaring
+/// `company_repository`. A company's own knowledge
 /// is its ordinary project position, validated and published as every
 /// project's is
 /// (`project/instrukt/spec/domain/publication`).
@@ -388,7 +388,7 @@ pub fn is_company_knowledge(path: &Path) -> bool {
 }
 
 /// Removes each folder above the removed file `removed` that the removal
-/// left empty, up to the plugin's folder `folder` and never that folder
+/// left empty, up to the skill folder `folder` and never that folder
 /// itself, each through [`_tx::own_destination`]. A folder that still holds
 /// anything, or is gone, ends the climb.
 fn remove_emptied_folders(
