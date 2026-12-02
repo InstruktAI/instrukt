@@ -877,7 +877,8 @@ retained keep their document and are found by the same text as before.
 up, converts it in place and then rewrites it to free the space the dropped
 records held, holding the history lock throughout; on a large store each step
 takes a while, and the backup needs free disk the size of the store. While the conversion runs, every history command
-fails once its wait for the lock times out. Once the conversion has
+is refused at once, directing to `instrukt install`, without waiting for the
+lock. Once the conversion has
 committed, `history show` and the search's own read work again while the
 rewrite continues; `history extract` still times out, and `history search`
 returns what is retained and reports its catch-up as failed. The runner retries its extraction throughout. What the
