@@ -151,8 +151,6 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     })
 }
 
-/// The company the runner hosts, built with the binary's connector
-/// registry.
 /// The SQLite stores of the contexts outside the runner — review evidence,
 /// review publication, each company's knowledge proposals and the company
 /// replies outbox — as each declares them: the one list the upgrade boundary,
@@ -166,6 +164,8 @@ pub fn module_stores(
     Ok(stores)
 }
 
+/// The company the runner hosts, built with the binary's connector
+/// registry.
 pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts> {
     std::sync::Arc::new(instrukt_company::conversations::Ports::new(
         crate::connectors::builders(),

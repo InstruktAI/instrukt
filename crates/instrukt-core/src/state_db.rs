@@ -6,11 +6,13 @@
 //! instrukt is its only writer. Every write runs while the process holds
 //! the per-computer writer lock `~/.instrukt/state/writer.lock`; SQLite's
 //! own locking is not the serialization contract. Opening for writing
-//! creates an empty database at its baseline version, or applies the
-//! pending migrations past it, each in its own transaction that also sets
-//! `PRAGMA user_version`; a reader of older state first takes that same
-//! migration path. A database below the baseline, or newer than this build
-//! knows, is refused.
+//! creates an absent database and brings it to the current version in one
+//! transaction. A database older than this build is refused for reading and
+//! writing with the `instrukt install` door; only the upgrade boundary
+//! applies its pending migrations, each in its own transaction that also
+//! sets `PRAGMA user_version`. Caller resolution alone reads older state as
+//! found. A database below the baseline, or newer than this build knows, is
+//! refused.
 //!
 //! The work context owns the file, its migrations and the work tables; the
 //! runner context owns the runner tables. Both reach the file through this
@@ -620,8 +622,9 @@ pub struct StateDb {
 }
 
 impl StateDb {
-    /// Takes the writer lock and opens `home`'s database, creating it and
-    /// applying every pending migration.
+    /// Takes the writer lock and opens `home`'s database, creating it at
+    /// the current version when absent; an older one is refused with the
+    /// `instrukt install` door before the lock is waited for.
     pub fn open(home: &Home) -> Result<Self, StateDbError> {
         Ok(Self {
             db: StoreDb::open(&Store::state(home))?,
