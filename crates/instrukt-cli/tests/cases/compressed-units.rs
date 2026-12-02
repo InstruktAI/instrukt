@@ -620,3 +620,95 @@ fn a_maintainers_prose_change_reaches_agents_before_its_compression_catches_up()
         files_at(&env, &[&claude, &root])
     );
 }
+
+/// A company concept titled `title` that states `what`.
+fn company_concept(title: &str, what: &str) -> String {
+    format!(
+        "---\ndescription: About {title}.\n---\n\n# {title} — Concept\n\n## What\n\n{what}\n\n## Why\n\nSo every agent works from it.\n"
+    )
+}
+
+// spec: project/instrukt/spec/feature/publication/compressed-units UC-CU7
+#[test]
+fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_decision() {
+    let env = TestEnv::new();
+    let repo = env.git_repo("acme");
+    let index = |scope: &str| {
+        format!(
+            "compression: {scope}\nexpanded:\n  - project/company-acme/concept/frames\n  - project/company-acme/concept/wheels\n  - project/company-acme/concept/terms\n"
+        )
+    };
+    repo.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+    )
+    .write("docs/project/index.yaml", &index("baseline"))
+    .write(
+        "docs/project/concept/frames.md",
+        &company_concept("Frames", "Frames are steel."),
+    )
+    .write(
+        "docs/project/concept/wheels.md",
+        &company_concept("Wheels", "Wheels are built by hand."),
+    )
+    .write(
+        "docs/project/concept/terms.md",
+        &company_concept("Terms", "Net thirty days."),
+    );
+    // The digests a renewed unit of each company source declares.
+    let (_, json) = units(&env, &repo, &["--json"]);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let digest = |source: &str| -> String {
+        report["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["source"] == source)
+            .unwrap()["source_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Two current units, and one whose source has changed since it was
+    // written.
+    repo.write(
+        "docs/_compressed/project/concept/frames.md",
+        &unit(
+            &digest("project/company-acme/concept/frames"),
+            "- frames: steel\n",
+        ),
+    )
+    .write(
+        "docs/_compressed/project/concept/wheels.md",
+        &unit(
+            &digest("project/company-acme/concept/wheels"),
+            "- wheels: hand-built\n",
+        ),
+    )
+    .write(
+        "docs/_compressed/project/concept/terms.md",
+        &unit(
+            &prose_digest(&company_concept("Terms", "Net sixty days.")),
+            "- terms: net sixty\n",
+        ),
+    );
+
+    // The main file holds each current unit in place of its source, pointing
+    // to its full prose inside the skill; the stale source and every base
+    // source in prose; the legend once, before the first unit.
+    env.run(repo.path(), ["docs", "skills"]).success();
+    insta::assert_snapshot!(
+        "company_skill_compressed",
+        repo.read("skills/acme/SKILL.md")
+    );
+    assert_eq!(
+        repo.read("skills/acme/references/project/company-acme/concept/frames.md"),
+        "# Frames — Concept\n\n## What\n\nFrames are steel.\n\n## Why\n\nSo every agent works from it.\n"
+    );
+
+    // The company's index turns compression off: every base and company
+    // source is held in prose, and no legend appears.
+    repo.write("docs/project/index.yaml", &index("off"));
+    env.run(repo.path(), ["docs", "skills"]).success();
+    insta::assert_snapshot!("company_skill_in_prose", repo.read("skills/acme/SKILL.md"));
+}
