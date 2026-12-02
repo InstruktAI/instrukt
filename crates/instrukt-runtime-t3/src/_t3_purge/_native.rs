@@ -6,15 +6,16 @@ use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params, t
 use instrukt_core::{config::Env, home::Home, ids::SessionRef};
 use instrukt_runtime::cold_text::ColdTextSource;
 use instrukt_runtime::purge::{
-    Cleanup, ExecutionRevision, InventoryThread, LossKind, LossMember, LossSet, ParentDependency,
-    PurgeCommand, PurgeObservation, PurgeOutcome, PurgeUnsupported, RealizationId,
+    Cleanup, Deletion, ExecutionRevision, InventoryThread, LossKind, LossMember, LossSet,
+    OutstandingCleanup, ParentDependency, PurgeCommandId, PurgeObservation, PurgeOutcome,
+    PurgeSource, PurgeUnsupported, RealizationId,
 };
 use instrukt_runtime::{RuntimeError, cold_text::SourceError};
 use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::_projection::ThreadStatus;
-use crate::{_t3_conversations, _t3_fingerprint::Fingerprint, _t3_home::T3Home};
+use crate::{_t3_conversations, _t3_fingerprint::Fingerprint, _t3_home::T3Home, _t3_readiness};
 
 const MAX_THREADS: usize = 100000;
 const MAX_INVENTORY_BYTES: usize = 128 * 1024 * 1024;
@@ -464,14 +465,55 @@ fn execution(
     ))
 }
 
+/// Tombstones need attribution, not the live family used to observe a loss set.
+fn observe_deleted(
+    home: &Home,
+    env: &Env,
+    target: &SessionRef,
+    realization: &RealizationId,
+) -> Result<Option<PurgeObservation>, RuntimeError> {
+    let location = T3Home::discover(home, env);
+    let before = _t3_conversations::incarnation(&location.database()).map_err(failed)?;
+    let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
+    let snapshot = db.transaction().map_err(failed)?;
+    let present: Option<bool> = snapshot
+        .query_row(
+            "SELECT deleted_at IS NULL FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+            [target.id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?;
+    if present == Some(true) {
+        return Ok(None);
+    }
+    let source = PurgeSource {
+        source: _t3_conversations::T3Conversations::new(home, env)
+            .identity()
+            .to_owned(),
+        incarnation: before.clone(),
+        realization: realization.clone(),
+    };
+    let observation = deleted_target(&snapshot, target, &source).map_err(failed)?;
+    if _t3_conversations::incarnation(&location.database()).map_err(failed)? != before {
+        return Ok(Some(PurgeObservation::Unsupported(
+            PurgeUnsupported::IncompleteLossSet,
+        )));
+    }
+    Ok(Some(observation))
+}
+
 pub(super) fn observe(
     home: &Home,
     env: &Env,
     target: &SessionRef,
     now: Timestamp,
     realization: RealizationId,
-    family: &Value,
 ) -> Result<PurgeObservation, RuntimeError> {
+    if let Some(observation) = observe_deleted(home, env, target, &realization)? {
+        return Ok(observation);
+    }
+    let family = _t3_readiness::get_thread_family(home, env, target.id.as_str())?;
     let location = T3Home::discover(home, env);
     let before = _t3_conversations::incarnation(&location.database()).map_err(failed)?;
     let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
@@ -485,7 +527,7 @@ pub(super) fn observe(
         _t3_conversations::T3Conversations::new(home, env)
             .identity()
             .to_owned(),
-        family,
+        &family,
     )
     .map_err(failed)?;
     if _t3_conversations::incarnation(&location.database()).map_err(failed)? != before {
@@ -508,7 +550,15 @@ fn observe_snapshot(
     let deadline = Instant::now() + READ_BOUND;
     let threads = inventory(db)?;
     if threads.get(target.id.as_str()).is_none_or(|t| t.deleted) {
-        return Ok(PurgeObservation::Absent);
+        return deleted_target(
+            db,
+            target,
+            &PurgeSource {
+                source,
+                incarnation,
+                realization,
+            },
+        );
     }
     let affected = loss_set(target.id.as_str(), &threads, &transfers(db)?)?;
     let mut members = Vec::with_capacity(affected.len());
@@ -629,57 +679,244 @@ fn content_absent(db: &Connection, id: &str) -> Result<bool, SourceError> {
     )?)
 }
 
-pub(super) fn reconcile(
+fn receipt(
+    db: &Connection,
+    command: &PurgeCommandId,
+    source: &PurgeSource,
+) -> Result<PurgeOutcome, SourceError> {
+    let row: Option<(String, String, String)> = db.query_row(
+        "SELECT status,aggregate_id,command_type FROM orchestration_command_receipts WHERE command_id=?1",
+        [command.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?;
+    let Some((status, root, kind)) = row else {
+        return Ok(PurgeOutcome::Uncertain);
+    };
+    // T3 replays a rejected identity before inspecting its target or command type.
+    if status == "rejected" {
+        return Ok(PurgeOutcome::Rejected);
+    }
+    if status != "accepted" || kind != "thread.delete" {
+        return Err(shape(
+            "native receipt does not identify an accepted deletion",
+        ));
+    }
+    let mut statement = db.prepare("SELECT DISTINCT stream_id FROM orchestration_events WHERE command_id=?1 AND application_event_version=2 AND aggregate_kind='thread' AND event_type='thread.deleted' ORDER BY stream_id LIMIT 129")?;
+    let affected = statement
+        .query_map([command.as_str()], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if affected.is_empty() || affected.len() > 128 || !affected.contains(&root) {
+        return Err(shape("native deletion attribution is incomplete"));
+    }
+    let (mut active, mut failed_cleanup, mut retained) = (false, false, false);
+    for id in &affected {
+        let raw: Option<String> = db.query_row("SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1 AND deleted_at IS NOT NULL", [id], |row| row.get(0)).optional()?;
+        let Some(raw) = raw else {
+            return Ok(PurgeOutcome::Accepted);
+        };
+        if raw.len() > MAX_VALUE_BYTES {
+            return Err(shape("native deletion marker exceeds its read bound"));
+        }
+        let payload: Value = serde_json::from_str(&raw)?;
+        active |= any(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND status IN ('pending','running'))",
+            id,
+        )?;
+        failed_cleanup |= any(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND effect_type='thread-content.purge' AND status='failed')",
+            id,
+        )?;
+        retained |= payload["title"] != DELETED_TITLE
+            || !payload["guestShare"].is_null()
+            || !content_absent(db, id)?;
+    }
+    Ok(PurgeOutcome::Deleted(Deletion {
+        source: source.clone(),
+        root: SessionRef::parse(&format!("t3:{root}"))
+            .map_err(|_| shape("invalid native deletion root"))?,
+        command: command.clone(),
+        affected: affected
+            .into_iter()
+            .map(|id| {
+                SessionRef::parse(&format!("t3:{id}"))
+                    .map_err(|_| shape("invalid deleted identity"))
+            })
+            .collect::<Result<_, _>>()?,
+        cleanup: cleanup_state(active, failed_cleanup, retained),
+    }))
+}
+
+/// Any member's in-flight work keeps the whole deletion under backpressure,
+/// even when a sibling's cleanup has failed.
+fn cleanup_state(active: bool, failed: bool, retained: bool) -> Cleanup {
+    if active {
+        Cleanup::InProgress
+    } else if failed {
+        Cleanup::Failed
+    } else if retained {
+        Cleanup::Held
+    } else {
+        Cleanup::Completed
+    }
+}
+
+fn deleted_target(
+    db: &Connection,
+    target: &SessionRef,
+    source: &PurgeSource,
+) -> Result<PurgeObservation, SourceError> {
+    let command: Option<Option<String>> = db.query_row(
+        "SELECT command_id FROM orchestration_events WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=?1 AND event_type='thread.deleted' ORDER BY sequence LIMIT 1",
+        [target.id.as_str()], |row| row.get(0),
+    ).optional()?;
+    let Some(command) = command.flatten() else {
+        return Ok(PurgeObservation::ExternallyAbsent);
+    };
+    let command =
+        PurgeCommandId::parse(command).map_err(|_| shape("invalid native command identity"))?;
+    if !command.is_retention() {
+        return Ok(PurgeObservation::ExternallyAbsent);
+    }
+    match receipt(db, &command, source)? {
+        PurgeOutcome::Deleted(deletion) if deletion.affected.contains(target) => {
+            Ok(PurgeObservation::Deleted(deletion))
+        }
+        _ => Err(shape(
+            "native deleted target has no complete retention attribution",
+        )),
+    }
+}
+
+pub(super) fn submitted(
     home: &Home,
     env: &Env,
-    command: &PurgeCommand,
+    command: &PurgeCommandId,
+    observed: &LossSet,
 ) -> Result<PurgeOutcome, RuntimeError> {
     let location = T3Home::discover(home, env);
-    if _t3_conversations::incarnation(&location.database()).map_err(failed)?
-        != command.observed.incarnation
+    let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
+    let snapshot = db.transaction().map_err(failed)?;
+    if _t3_conversations::incarnation(&location.database()).map_err(failed)? != observed.incarnation
     {
         return Ok(PurgeOutcome::Uncertain);
     }
+    receipt(
+        &snapshot,
+        command,
+        &PurgeSource {
+            source: observed.source.clone(),
+            incarnation: observed.incarnation.clone(),
+            realization: observed.realization.clone(),
+        },
+    )
+    .map_err(failed)
+}
+
+pub(super) fn outstanding(
+    home: &Home,
+    env: &Env,
+    bound: usize,
+    realization: RealizationId,
+) -> Result<OutstandingCleanup, RuntimeError> {
+    if bound == 0 || bound > 128 {
+        return Err(failed("invalid cleanup read bound"));
+    }
+    let deadline = Instant::now() + READ_BOUND;
+    let location = T3Home::discover(home, env);
+    let before = _t3_conversations::incarnation(&location.database()).map_err(failed)?;
     let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
     let snapshot = db.transaction().map_err(failed)?;
-    let receipt: Option<(String,String,String)> = snapshot.query_row("SELECT status,aggregate_id,command_type FROM orchestration_command_receipts WHERE command_id=?1", [command.id.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional().map_err(failed)?;
-    let Some((status, root, kind)) = receipt else {
-        return Ok(PurgeOutcome::Uncertain);
+    // Completed deletions stay in T3's record without consuming the read's
+    // outstanding-work budget. All predicates address command-attributed members.
+    let content = CONTENT_TABLES
+        .iter()
+        .map(|table| format!("EXISTS(SELECT 1 FROM {table} WHERE thread_id=e.stream_id)"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let sql = format!(
+        "SELECT r.command_id FROM orchestration_command_receipts r
+         WHERE r.status='accepted' AND r.command_type='thread.delete' AND r.command_id LIKE ?1
+         AND EXISTS (
+           SELECT 1 FROM orchestration_events e
+           LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=e.stream_id
+           WHERE e.command_id=r.command_id AND e.application_event_version=2
+           AND e.aggregate_kind='thread' AND e.event_type='thread.deleted'
+           AND (
+             t.thread_id IS NULL OR t.deleted_at IS NULL OR t.title IS NOT ?3
+             OR json_type(t.payload_json,'$.guestShare') NOT IN ('null')
+             OR EXISTS (
+               SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=e.stream_id
+               AND (status IN ('pending','running') OR (effect_type='thread-content.purge' AND status='failed'))
+             )
+             OR {content}
+             OR EXISTS (
+               SELECT 1 FROM orchestration_events c WHERE c.stream_id=e.stream_id
+               AND c.application_event_version=2 AND c.aggregate_kind='thread'
+               AND (
+                 (c.event_type IN ('thread.created','thread.deleted')
+                   AND (json_extract(c.payload_json,'$.title') IS NOT ?3 OR json_type(c.payload_json,'$.guestShare') IS NOT NULL))
+                 OR (c.event_type NOT IN ('thread.created','thread.deleted')
+                   AND NOT(c.event_type='run.updated' AND json_extract(c.payload_json,'$.status')='running'))
+               )
+             )
+           )
+         )
+         ORDER BY r.command_id LIMIT ?2"
+    );
+    let mut statement = snapshot.prepare(&sql).map_err(failed)?;
+    let mut rows = statement
+        .query(params![
+            format!("{}%", PurgeCommandId::RETENTION_PREFIX),
+            (MAX_THREADS + 1) as i64,
+            DELETED_TITLE
+        ])
+        .map_err(failed)?;
+    let source = PurgeSource {
+        source: _t3_conversations::T3Conversations::new(home, env)
+            .identity()
+            .to_owned(),
+        incarnation: before.clone(),
+        realization,
     };
-    if root != command.observed.root.id.as_str() || kind != "thread.delete" {
-        return Err(failed("native receipt identifies another operation"));
-    }
-    match status.as_str() {
-        "rejected" => return Ok(PurgeOutcome::Rejected),
-        "accepted" => {}
-        _ => return Err(failed("unknown native receipt status")),
-    }
-    let mut cleanup = Cleanup::Completed;
-    for member in &command.observed.members {
-        let id = member.session.id.as_str();
-        let row: Option<(bool,String)> = snapshot.query_row("SELECT deleted_at IS NOT NULL,payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?1", [id], |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(failed)?;
-        let Some((deleted, raw)) = row else {
-            return Ok(PurgeOutcome::Uncertain);
-        };
-        if !deleted {
-            return Ok(PurgeOutcome::Accepted);
+    let mut result = OutstandingCleanup::empty(source.clone());
+    let mut scanned = 0;
+    while let Some(row) = rows.next().map_err(failed)? {
+        scanned += 1;
+        if scanned > MAX_THREADS || Instant::now() >= deadline {
+            return Err(failed("cleanup counts exceeded their read bound"));
         }
-        let payload: Value = serde_json::from_str(&raw).map_err(failed)?;
-        let failed_cleanup = any(&snapshot, "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND effect_type='thread-content.purge' AND status='failed')", id).map_err(failed)?;
-        if failed_cleanup { cleanup = Cleanup::Failed; }
-        else if cleanup != Cleanup::Failed && (payload["title"] != DELETED_TITLE || !payload["guestShare"].is_null()
-            || !content_absent(&snapshot, id).map_err(failed)?
-            || any(&snapshot, "SELECT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND status IN ('pending','running'))", id).map_err(failed)?) { cleanup = Cleanup::Pending; }
+        let command = PurgeCommandId::parse(row.get::<_, String>(0).map_err(failed)?)?;
+        if !command.is_retention() {
+            continue;
+        }
+        let PurgeOutcome::Deleted(deletion) =
+            receipt(&snapshot, &command, &source).map_err(failed)?
+        else {
+            return Err(failed("cleanup count has incomplete deletion evidence"));
+        };
+        let count = match deletion.cleanup {
+            Cleanup::Completed => continue,
+            Cleanup::InProgress => {
+                if result.in_progress.len() < bound {
+                    result.in_progress.push(deletion);
+                } else {
+                    result.complete = false;
+                }
+                continue;
+            }
+            Cleanup::Held => &mut result.held,
+            Cleanup::Failed => &mut result.failed,
+        };
+        count.count += 1;
+        if count.sample.len() < bound.min(8) {
+            count.sample.push(deletion);
+        }
     }
-    Ok(PurgeOutcome::Deleted {
-        affected: command
-            .observed
-            .members
-            .iter()
-            .map(|member| member.session.clone())
-            .collect(),
-        cleanup,
-    })
+    if _t3_conversations::incarnation(&location.database()).map_err(failed)? != before {
+        return Err(failed("native source changed during cleanup observation"));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -690,6 +927,35 @@ mod tests {
     use serde_json::json;
 
     use super::{Thread, Transfer, loss_set, shell_quiet};
+
+    #[test]
+    fn in_flight_cleanup_wins_over_a_failed_sibling() {
+        assert_eq!(
+            super::cleanup_state(true, true, true),
+            instrukt_runtime::purge::Cleanup::InProgress
+        );
+    }
+    #[test]
+    fn stopped_cleanup_failure_wins_over_dependency_held_content() {
+        assert_eq!(
+            super::cleanup_state(false, true, true),
+            instrukt_runtime::purge::Cleanup::Failed
+        );
+    }
+    #[test]
+    fn retained_content_without_native_work_is_dependency_held() {
+        assert_eq!(
+            super::cleanup_state(false, false, true),
+            instrukt_runtime::purge::Cleanup::Held
+        );
+    }
+    #[test]
+    fn no_retained_content_or_native_work_completes_cleanup() {
+        assert_eq!(
+            super::cleanup_state(false, false, false),
+            instrukt_runtime::purge::Cleanup::Completed
+        );
+    }
 
     fn thread(deleted: bool, payload: serde_json::Value) -> Thread {
         Thread {

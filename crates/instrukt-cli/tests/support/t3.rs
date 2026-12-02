@@ -955,7 +955,7 @@ impl FakeT3 {
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers(context_transfer_id TEXT PRIMARY KEY,source_thread_id TEXT,target_thread_id TEXT,type TEXT,status TEXT,payload_json TEXT);
-             CREATE TABLE IF NOT EXISTS orchestration_events(sequence INTEGER PRIMARY KEY,application_event_version INTEGER,aggregate_kind TEXT,stream_id TEXT,event_type TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_events(sequence INTEGER PRIMARY KEY,application_event_version INTEGER,aggregate_kind TEXT,stream_id TEXT,event_type TEXT,payload_json TEXT,command_id TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox(effect_id TEXT PRIMARY KEY,thread_id TEXT,effect_type TEXT,status TEXT,payload_json TEXT);",
         )
         .unwrap();
@@ -1021,6 +1021,42 @@ impl FakeT3 {
         }
     }
     /// T3's store, as the fake's server writes it.
+    /// Native tombstones, receipts and outbox work at the runtime boundary.
+    pub fn retention_cleanup(&self, count: usize, cleanup: instrukt_runtime::purge::Cleanup) {
+        use instrukt_runtime::purge::{Cleanup, PurgeCommandId};
+        let db = self.store();
+        let offset = match cleanup {
+            Cleanup::InProgress => 0,
+            Cleanup::Held => 1000,
+            Cleanup::Failed => 2000,
+            Cleanup::Completed => 3000,
+        };
+        for index in 0..count {
+            let id = format!("fixture-cleanup-{}", offset + index);
+            let command = format!(
+                "{}{:064x}",
+                PurgeCommandId::RETENTION_PREFIX,
+                offset + index
+            );
+            let payload = serde_json::json!({"id":id,"title":"retained content","deletedAt":"2026-01-01T00:00:00Z"}).to_string();
+            db.execute("INSERT INTO orchestration_v2_projection_threads(thread_id,title,updated_at,deleted_at,payload_json) VALUES(?1,'retained content','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',?2)", [&id,&payload]).unwrap();
+            db.execute("INSERT INTO orchestration_command_receipts VALUES(?1,'thread',?2,'thread.delete','accepted')", [&command,&id]).unwrap();
+            db.execute("INSERT INTO orchestration_events(application_event_version,aggregate_kind,stream_id,event_type,payload_json,command_id) VALUES(2,'thread',?1,'thread.deleted',?2,?3)", [&id,&payload,&command]).unwrap();
+            let effect = match cleanup {
+                Cleanup::InProgress => Some("running"),
+                Cleanup::Failed => Some("failed"),
+                _ => None,
+            };
+            if let Some(status) = effect {
+                db.execute("INSERT INTO orchestration_v2_effect_outbox(effect_id,thread_id,effect_type,status,payload_json) VALUES(?1,?1,'thread-content.purge',?2,'{}')", [&id,status]).unwrap();
+            }
+        }
+    }
+    pub fn clear_retention_cleanup(&self) {
+        let db = self.store();
+        db.execute_batch("DELETE FROM orchestration_events WHERE stream_id LIKE 'fixture-cleanup-%'; DELETE FROM orchestration_v2_effect_outbox WHERE thread_id LIKE 'fixture-cleanup-%'; DELETE FROM orchestration_command_receipts WHERE aggregate_id LIKE 'fixture-cleanup-%'; DELETE FROM orchestration_v2_projection_threads WHERE thread_id LIKE 'fixture-cleanup-%';").unwrap();
+    }
+
     fn store(&self) -> instrukt_core::state_db::rusqlite::Connection {
         instrukt_core::state_db::rusqlite::Connection::open(
             Path::new(&self.environment["T3CODE_HOME"]).join("userdata/statev2.sqlite"),

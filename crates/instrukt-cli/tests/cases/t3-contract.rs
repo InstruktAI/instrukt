@@ -180,6 +180,10 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         }
         let real: Value =
             serde_json::from_slice(&fs::read(env.path("real.json")).unwrap()).unwrap();
+        if real["retention"]["purge_qualified"] == true {
+            let bytes = fs::read(env.path("purge-timing.json")).unwrap();
+            manifest["native_cleanup_timing"] = serde_json::from_slice(&bytes).unwrap();
+        }
         // Keep native evidence even if a later fake comparison fails.
         manifest["retention"] = real["retention"].clone();
         let overlay_links: Value =
@@ -223,6 +227,12 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         fake.settle_at(&retained, "2026-11-10T12:00:00Z");
         fake.opened_at(&retained, "2026-11-10T12:30:00Z");
         if real["retention"]["purge_qualified"] == true {
+            fake.seed(
+                release::RETENTION_EXTERNAL,
+                project.path(),
+                "external deletion",
+                "",
+            );
             for (id, side) in [
                 (release::RETENTION_SIDE, true),
                 (release::RETENTION_FORK, false),
@@ -271,7 +281,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         assert_eq!(real["retention"], emulated["retention"]);
         manifest["retention"] = real["retention"].clone();
         manifest["fake_operations"]["thread purge"] = json!(
-            "compared production admission, changed-activity/pin refusal, side-chat loss, live-fork content preservation, deleted-source release, fixed-command replay/restart and marker-plus-row-absence cleanup; fake cleanup scheduling is synchronous; unsupported platforms earn no purge qualification"
+            "compared production admission, changed-activity/pin refusal, side-chat loss, live-fork content preservation, deleted-source release, derived-identity replay and native attribution after restart and marker-plus-row-absence cleanup; fake cleanup scheduling is synchronous; unsupported platforms earn no purge qualification"
         );
         manifest["fake_operations"]["settle/pin/open"] = json!(
             "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
