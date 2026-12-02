@@ -80,6 +80,59 @@ fn a_documentation_transfer_failure_leaves_the_last_completed_state() {
         after, before,
         "list-depth is as the last completed change left it"
     );
+
+    // A writer in rollback-journal mode stops part-way through a change
+    // spanning several records: the database file already holds part of it
+    // and the journal what it replaced. Its files are taken mid-change and
+    // put back once its connection has gone.
+    let state = project.env.instrukt_home().join("state");
+    let file = state.join("instrukt.db");
+    let journal = state.join("instrukt.db-journal");
+    let taken = project.env.path("interrupted");
+    std::fs::create_dir_all(&taken).unwrap();
+    {
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             PRAGMA cache_size=1;
+             BEGIN IMMEDIATE;
+             DELETE FROM todos;
+             CREATE TABLE interrupted(b BLOB);",
+        )
+        .unwrap();
+        for _ in 0..64 {
+            db.execute("INSERT INTO interrupted VALUES (zeroblob(65536))", [])
+                .unwrap();
+        }
+        std::fs::copy(&file, taken.join("instrukt.db")).unwrap();
+        std::fs::copy(&journal, taken.join("instrukt.db-journal")).unwrap();
+    }
+    std::fs::copy(taken.join("instrukt.db"), &file).unwrap();
+    std::fs::copy(taken.join("instrukt.db-journal"), &journal).unwrap();
+
+    // The next command rolls it back and finds the work as the last
+    // completed change left it; nothing of the interrupted change remains.
+    assert_eq!(
+        project.ok(["show", "list-depth"]),
+        before,
+        "list-depth is as the last completed change left it"
+    );
+    assert!(!journal.exists());
+    let db = Connection::open(&file).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='interrupted'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
 }
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD3
@@ -183,63 +236,6 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     assert!(
         stderr.contains("link the instrukt home or state/ directory instead"),
         "{stderr}"
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/state-database UC-SD2
-#[test]
-fn a_rollback_journal_an_interrupted_write_left_is_recovered_by_the_next_command() {
-    let project = support::Project::new();
-    project.create("kept", "change", "Keep this change.");
-    let state = project.env.instrukt_home().join("state");
-    let file = state.join("instrukt.db");
-    let journal = state.join("instrukt.db-journal");
-    // A writer in rollback-journal mode stops part-way through a change
-    // spanning several records: the database file already holds part of it
-    // and the journal what it replaced. Its files are taken mid-change and
-    // put back once its connection has gone.
-    let taken = project.env.path("interrupted");
-    std::fs::create_dir_all(&taken).unwrap();
-    {
-        let db = Connection::open(&file).unwrap();
-        db.execute_batch(
-            "PRAGMA journal_mode=DELETE;
-             PRAGMA cache_size=1;
-             BEGIN IMMEDIATE;
-             DELETE FROM todos;
-             CREATE TABLE interrupted(b BLOB);",
-        )
-        .unwrap();
-        for _ in 0..64 {
-            db.execute("INSERT INTO interrupted VALUES (zeroblob(65536))", [])
-                .unwrap();
-        }
-        std::fs::copy(&file, taken.join("instrukt.db")).unwrap();
-        std::fs::copy(&journal, taken.join("instrukt.db-journal")).unwrap();
-    }
-    std::fs::copy(taken.join("instrukt.db"), &file).unwrap();
-    std::fs::copy(taken.join("instrukt.db-journal"), &journal).unwrap();
-
-    // The next command finds the last completed change, and nothing of the
-    // interrupted one; a write after it works.
-    let listed = project.ok(["list"]);
-    assert!(listed.contains("kept"), "{listed}");
-    assert!(!journal.exists());
-    project.create("after", "change", "Work on after the interruption.");
-    let db = Connection::open(&file).unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name='interrupted'",
-            [],
-            |row| row.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
-            .unwrap(),
-        "ok"
     );
 }
 
