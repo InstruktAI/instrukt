@@ -266,7 +266,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
 | `state/history-requests.db`, `state/history-requests.lock` | foreground extraction requests and receipts, separate from the maintenance writer; ownership and lifecycle in `project/instrukt/spec/domain/runner` | must be preserved while accepted requests are outstanding |
-| `state/thread-retention.db`, `state/thread-retention.lock` | retention's external-effect intents and reconciliation, separate from history and work; ownership and lifecycle in `project/instrukt/spec/domain/runner` | must be preserved while external outcomes are unresolved |
+| `state/thread-retention.db`, `state/thread-retention.lock` | retention's last published pass outcome, derived and separate from history and work; it records no intent before a native deletion; ownership and lifecycle in `project/instrukt/spec/domain/runner` | the next retention pass |
 <!-- /planned-change:cold-history-and-thread-purge -->
 
 
@@ -684,9 +684,11 @@ that capability exists; absence reaches retention as a deferral.
 Periodic pulls and explicit extraction requests reach the same history
 maintenance writer. Foreground requests and history maintenance use separate
 write-isolation units; callers read the resulting receipt without taking the
-history lock. Retention separately records its native-effect intent before
-submission, obtains current capture/extraction answers, and delegates native
-deletion and reconciliation to runtime. These local calls run inside
+history lock. Retention obtains current capture/extraction answers on every
+pass and delegates native deletion, under the command identity runtime derives
+from the observed loss set, and its reconciliation from the runtime's own
+command record to runtime; it records no intent of its own before the external
+effect. These local calls run inside
 maintenance; dispatch and company live input handling await none of them.
 No work, history, company or retention database transaction crosses an
 external runtime operation.
