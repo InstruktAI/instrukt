@@ -16,7 +16,8 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::{self, MachineError, MachineId};
 use instrukt_core::publication::{PublicationError, PublicationStateError};
 use instrukt_runner::computer_fleet::{
-    self, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome, Unopened,
+    self, CompatibilityRefusal, LastSeen, MAX_DEADLINE, Members, MembersUnread, Outcome,
+    OutdatedSide, QueryOptions, QueryRequirements, Unopened,
 };
 use jiff::Timestamp;
 
@@ -53,14 +54,40 @@ const FLEET_UNREACHABLE: &str = "the fleet could not be reached";
 const UNREADABLE: &str = "answering in a form it cannot read";
 
 /// The reason a covered computer has no usable answer, as this report words
-/// what the fleet query observed.
-fn reason(outcome: &Outcome) -> &'static str {
+/// what the fleet query observed; a refusal is worded from its own fields.
+fn reason(outcome: &Outcome) -> String {
     match outcome {
-        Outcome::Answered(_) => UNREADABLE,
-        Outcome::Unreachable => FLEET_UNREACHABLE,
-        Outcome::NotDelivered => "the request could not be delivered",
-        Outcome::StoreFailed => "the store failed while its answer was awaited",
-        Outcome::NoAnswer => "answering after the wait ends",
+        Outcome::Answered(_) => UNREADABLE.to_owned(),
+        Outcome::Unreachable => FLEET_UNREACHABLE.to_owned(),
+        Outcome::NotDelivered => "the request could not be delivered".to_owned(),
+        Outcome::StoreFailed => "the store failed while its answer was awaited".to_owned(),
+        Outcome::NoAnswer => "answering after the wait ends".to_owned(),
+        Outcome::Incompatible(refusal) => {
+            let why = match refusal {
+                CompatibilityRefusal::Protocol {
+                    outdated: OutdatedSide::Local,
+                    local,
+                    peer,
+                } => format!(
+                    "this computer is outdated (fleet protocol {local}, the computer's {peer})"
+                ),
+                CompatibilityRefusal::Protocol { local, peer, .. } => {
+                    format!("it is outdated (fleet protocol {peer}, this computer's {local})")
+                }
+                CompatibilityRefusal::MissingCapability { missing } => format!(
+                    "it is outdated, lacking the required capabilities {}",
+                    missing
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                CompatibilityRefusal::UnreadablePeerMetadata => {
+                    "its compatibility metadata cannot be read".to_owned()
+                }
+            };
+            format!("the query was refused as wire-incompatible: {why}")
+        }
     }
 }
 
@@ -97,12 +124,12 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
     // With only this computer named, no other computer is asked and the
     // record has nothing to add.
     let others_named = asked.computers.iter().any(|computer| *computer != own);
+    // The record as read, which the ask checks each computer against.
+    let mut record: Option<Members> = None;
     if let Some(fleet) = fleet.as_ref().filter(|_| !named || others_named) {
         match fleet.members() {
-            Ok(Members {
-                members,
-                unidentified,
-            }) => {
+            Ok(read) => {
+                let unidentified = read.unidentified;
                 if unidentified > 0 {
                     limitations.push(format!(
                         "{unidentified} {} on the fleet membership record name{} no computer identity; nothing was asked of {}.",
@@ -111,12 +138,13 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
                         if unidentified == 1 { "it" } else { "them" },
                     ));
                 }
-                for member in members {
+                for member in &read.members {
                     if !named {
                         covered.insert(member.computer.clone());
                     }
-                    seen.insert(member.computer, member.last_seen);
+                    seen.insert(member.computer.clone(), member.last_seen);
                 }
+                record = Some(read);
             }
             Err(MembersUnread::Unreachable) if !named => {
                 return single(asked, vec![only_this(FLEET_UNREACHABLE)]);
@@ -158,7 +186,16 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
         });
         let observed: BTreeMap<MachineId, Outcome> = match fleet.as_ref().filter(|_| reachable) {
             Some(fleet) => fleet
-                .ask(computer_fleet::EVALUATION, &others, &request, MAX_DEADLINE)
+                .ask_with(
+                    computer_fleet::EVALUATION,
+                    &others,
+                    &request,
+                    MAX_DEADLINE,
+                    QueryOptions {
+                        requirements: QueryRequirements::baseline(),
+                        members: record.as_ref(),
+                    },
+                )
                 .unwrap_or_else(|error| {
                     tracing::warn!(event = "eval_fleet_unasked", %error);
                     others
@@ -197,7 +234,7 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
                 }
                 Err(error) => {
                     tracing::warn!(event = "eval_answer_unreadable", %computer, %error);
-                    UNREADABLE
+                    UNREADABLE.to_owned()
                 }
             },
             other => reason(other),

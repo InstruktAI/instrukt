@@ -372,8 +372,10 @@ in the mode it was asked for, text or JSON.
 A command whose job is to report findings keeps its report as its output
 and adds no line: its exit status says there are findings. `config
 validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
-`docs plugin --validate`, `docs units`, `docs budget`, `install --check` and
-`specs coverage --check` exit 1 with findings; `docs units` exits 3 when it
+`docs plugin --validate`, `docs units`, `docs budget`, `install --check`,
+`specs coverage --check` and `fleet check-removal` exit 1 with findings (for
+`fleet check-removal`, whenever removal is unsafe, including an unconfigured,
+unusable, unreachable or refusing cluster store); `docs units` exits 3 when it
 names only stale, missing or orphaned compressed units, and 0 when there is
 nothing to compress; `docs budget` is read-only, repository-local, untraced,
 and mapped to `docs-read`, exiting 0 when every checked capped runtime
@@ -381,7 +383,11 @@ entrypoint fits within its declared cap (or none apply) and no finding is
 reported, and 1 when any finding or cap overrun is reported; `status` exits 0
 whatever its
 report says once every part was read, and 1 when a part could not be read
-(`project/instrukt/spec/feature/publication/instrukt-status`); `specs reserve`
+(`project/instrukt/spec/feature/publication/instrukt-status`); `fleet members`
+exits 0 once the membership record is read (including per-member degraded or
+unidentified entries) and fails with one `instrukt:` stderr line and exit
+status 1 when the cluster store cannot be used or read
+(`project/instrukt/spec/domain/runner`); `specs reserve`
 exits 3, 4 or 5 for a reserved, unknown or ambiguous use case; `todo work`
 exits 1 when the todo cannot be claimed or its factual ledger cannot be
 rendered, and its output says why.
