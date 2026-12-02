@@ -383,7 +383,11 @@ impl Store {
     /// opening the file on disk or creating side files, unless this process
     /// has opened it through SQLite, which then reads it live; a
     /// [`StoreAccess::Live`] read opens it through SQLite. Either refuses a
-    /// store before SQLite opens it, when this process has not opened it.
+    /// store before SQLite opens it, when this process has not opened it,
+    /// except that a Live read of a store holding an interrupted write's
+    /// rollback journal opens it through SQLite first, which rolls the
+    /// journal back, and refuses it after that; a Snapshot read refuses such
+    /// a store with [`StoreError::RollbackPending`].
     pub fn read(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
         self.read_with(access, Behind::Refuse)
     }
@@ -518,7 +522,9 @@ impl StoreDb {
     /// Takes the store's lock and opens its file, creating an absent store at
     /// its current version; an existing store older than this build is
     /// refused with the `instrukt install` door, before its lock is waited
-    /// for.
+    /// for. A store holding an interrupted write's rollback journal is
+    /// opened under its lock instead, which rolls the journal back, and is
+    /// refused there.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
         Self::open_with(store, Behind::Refuse)
     }
