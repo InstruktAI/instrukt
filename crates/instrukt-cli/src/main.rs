@@ -33,7 +33,7 @@ use crate::context::Ctx;
 
 /// Context engineering for coding agents.
 #[derive(Debug, Parser)]
-#[command(name = "instrukt", version, propagate_version = true)]
+#[command(name = "instrukt", version = env!("INSTRUKT_CLI_VERSION"), propagate_version = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
