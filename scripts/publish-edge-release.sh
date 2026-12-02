@@ -50,51 +50,14 @@ tar -xzf "$name.tar.gz" -C "$tmp" || fail "cannot unpack $name.tar.gz"
 reported=$("$tmp/$name/instrukt" --version) || fail "cannot run the $own_target binary"
 [ "$reported" = "instrukt $identity" ] || fail "binary reports '$reported', expected 'instrukt $identity'"
 
-# Print "<archive name> <sha12>" for each edge archive named in field $1 of
-# file $3; with $2 = 1, a line that is not one fails.
-edge_builds() {
-    awk -v field="$1" -v strict="$2" -v targets="$targets" '
-        BEGIN { n = split(targets, t, " ") }
-        {
-            f = $field; b = ""
-            for (i = 1; i <= n; i++) {
-                s = "-" t[i] ".tar.gz"
-                if (length(f) > length(s) && substr(f, length(f) - length(s) + 1) == s) b = substr(f, 1, length(f) - length(s))
-            }
-            sha = substr(b, length(b) - 11)
-            if (b == "" || substr(b, 1, 10) != "instrukt-v" || length(b) <= 28 || substr(b, length(b) - 17, 6) != "-edge." || sha ~ /[^0-9a-f]/ || (strict && NF != 2)) {
-                if (strict) bad = 1
-                next
-            }
-            print f, sha
-        }
-        END { if (bad) exit 1 }
-    ' "$3"
-}
-
-# Find the edge release, drafts included (fetching by tag omits drafts).
-state=$(gh api --paginate "repos/$repository/releases?per_page=100" --jq '.[] | select(.tag_name == "edge") | if .draft then "draft" else "published" end') || fail 'cannot list releases'
-case $state in
-    ''|draft|published) ;;
-    *) fail "more than one edge release: $state" ;;
-esac
-
-# Only a published release has a live SHA256SUMS; it names prev_build.
-prev_build=
-if [ "$state" = published ]; then
-    gh release view edge --repo "$repository" --json assets --jq '.assets[].name' > "$tmp/assets" || fail 'cannot list edge assets'
-    if grep -qx SHA256SUMS "$tmp/assets"; then
-        gh release download edge --repo "$repository" --pattern SHA256SUMS --output "$tmp/live" || fail 'cannot download the live SHA256SUMS'
-        named=$(edge_builds 2 1 "$tmp/live") || fail 'the live SHA256SUMS has a line that names no edge archive'
-        prev_build=$(printf '%s\n' "$named" | awk '{print $2}' | sort -u)
-        case $prev_build in
-            *[!0-9a-f]*|'') fail "the live SHA256SUMS does not name exactly one build: $(printf '%s' "$prev_build" | tr '\n' ' ')" ;;
-        esac
-    fi
-    if [ "$prev_build" = "$short" ]; then
-        printf 'edge already names build %s; nothing to do\n' "$short"
-        exit 0
-    fi
+# The edge release and the build its live SHA256SUMS names, if any.
+release=$("$script_dir/edge-release-state.sh") || fail 'cannot read the edge release'
+state=${release%% *}
+prev_build=${release#* }
+[ "$prev_build" != - ] || prev_build=
+if [ "$state" = published ] && [ "$prev_build" = "$short" ]; then
+    printf 'edge already names build %s; nothing to do\n' "$short"
+    exit 0
 fi
 
 # Move the tag from the commit prepare read; any other move refuses.
@@ -108,7 +71,7 @@ title="edge $identity"
 notes="Rolling edge build of $head_sha. Install: curl -fsSL https://github.com/$repository/releases/download/edge/install.sh | sh -s -- --channel edge"
 if [ "$state" != published ]; then
     swap_tag
-    if [ -z "$state" ]; then
+    if [ "$state" = absent ]; then
         gh release create edge --repo "$repository" --verify-tag --draft --prerelease --latest=false --title "$title" --notes "$notes" || fail 'cannot create the edge draft'
     fi
     gh release upload edge "$@" "$script_dir/install.sh" SHA256SUMS --repo "$repository" --clobber || fail 'cannot upload the edge assets'
@@ -122,8 +85,7 @@ else
 fi
 
 # Prune: keep this build and the one it replaced.
-gh release view edge --repo "$repository" --json assets --jq '.assets[].name' > "$tmp/assets" || fail 'cannot list edge assets'
-edge_builds 1 0 "$tmp/assets" > "$tmp/builds"
+"$script_dir/edge-release-state.sh" --archives > "$tmp/builds" || fail 'cannot list the edge archives'
 if [ -n "$prev_build" ]; then printf 'pruning edge archives; keeping build %s and the build it replaced, %s\n' "$short" "$prev_build"
 else printf 'pruning edge archives; keeping build %s, which replaced no published build\n' "$short"; fi
 while read -r asset build; do
