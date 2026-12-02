@@ -1,4 +1,4 @@
-//! Capture- and extraction-guarded native retention with durable effect identities.
+//! Capture- and extraction-guarded retention settled from native deletion records.
 mod _eligibility;
 mod _store;
 
@@ -8,15 +8,15 @@ use crate::{
     runtime::{
         RuntimeAdapter,
         purge::{
-            Cleanup, InventoryThread, LossSet, PurgeCommand, PurgeCommandId, PurgeInventory,
-            PurgeObservation, PurgeOutcome, PurgeUnsupported,
+            Cleanup, Deletion, InventoryThread, LossSet, OutstandingCleanup, PurgeCleanup,
+            PurgeCommandId, PurgeInventory, PurgeObservation, PurgeOutcome, PurgeUnsupported,
         },
     },
     state::RunnerState,
 };
 pub use _eligibility::Deferral;
 use _eligibility::{DialogueEvidence, Evidence, Release};
-use _store::{Intent, Journal, Phase};
+use _store::PassStore;
 use instrukt_core::{
     config::{Admitted, Env},
     home::Home,
@@ -34,6 +34,7 @@ const ATTEMPTS: usize = 20;
 const OUTSTANDING: usize = 64;
 const OBSERVATIONS: usize = 64;
 const REPORT_ENTRIES: usize = 128;
+const OUTCOME_EVENT: &str = "thread_retention_outcome";
 const PASS_BUDGET: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
@@ -57,7 +58,7 @@ pub enum RetentionError {
 }
 
 impl RetentionError {
-    /// Another pass holds the journal's writer lock and is doing this work.
+    /// Another pass holds the retention writer lock and is doing this work.
     fn contended(&self) -> bool {
         matches!(
             self,
@@ -83,19 +84,6 @@ pub enum Outcome {
     Deleted { cleanup: Cleanup },
     Failed,
 }
-impl Outcome {
-    fn terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::Changed
-                | Self::ExternallyAbsent
-                | Self::Rejected
-                | Self::Deleted {
-                    cleanup: Cleanup::Completed
-                }
-        )
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -109,6 +97,7 @@ pub struct Entry {
 pub struct Report {
     pub at: Timestamp,
     pub outcomes: Vec<Entry>,
+    pub cleanup: Option<OutstandingCleanup>,
 }
 impl Report {
     fn push(
@@ -127,10 +116,17 @@ impl Report {
     }
 }
 
-/// Only recurring diagnostic causes are held in memory; effects live in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Subject {
+    Pass,
+    Cleanup,
+    Session(SessionRef),
+}
+
+/// Recurring causes resume from the derived last-pass outcome.
 #[derive(Debug, Default)]
 pub struct Reported {
-    last: BTreeMap<String, String>,
+    last: BTreeMap<Subject, String>,
 }
 impl Reported {
     /// A pass in its own process continues from the last published report, so
@@ -149,25 +145,52 @@ impl Reported {
     fn publish(&mut self, report: &Report) {
         for entry in &report.outcomes {
             if self.last.get(&subject(entry)) != Some(&format!("{:?}", entry.outcome)) {
-                tracing::info!(event="thread_retention_outcome",session=?entry.session,command=?entry.command,outcome=?entry.outcome);
+                if matches!(
+                    entry.outcome,
+                    Outcome::Rejected
+                        | Outcome::Deleted {
+                            cleanup: Cleanup::Failed
+                        }
+                ) {
+                    tracing::warn!(event=OUTCOME_EVENT,session=?entry.session,command=?entry.command,outcome=?entry.outcome);
+                } else {
+                    tracing::info!(event=OUTCOME_EVENT,session=?entry.session,command=?entry.command,outcome=?entry.outcome);
+                }
             }
         }
-        self.last = causes(report);
+        let current = causes(report);
+        if self.last.get(&Subject::Cleanup) != current.get(&Subject::Cleanup) {
+            tracing::info!(event="thread_retention_cleanup",counts=?report.cleanup.as_ref().map(|cleanup| (cleanup.in_progress.len(), cleanup.complete, cleanup.held.count, cleanup.failed.count)));
+        }
+        self.last = current;
     }
 }
-fn subject(entry: &Entry) -> String {
-    entry
-        .session
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "pass".into())
+fn subject(entry: &Entry) -> Subject {
+    match &entry.session {
+        Some(session) => Subject::Session(session.clone()),
+        None => Subject::Pass,
+    }
 }
-fn causes(report: &Report) -> BTreeMap<String, String> {
-    report
+
+fn causes(report: &Report) -> BTreeMap<Subject, String> {
+    let mut causes: BTreeMap<_, _> = report
         .outcomes
         .iter()
         .map(|entry| (subject(entry), format!("{:?}", entry.outcome)))
-        .collect()
+        .collect();
+    causes.insert(
+        Subject::Cleanup,
+        format!(
+            "{:?}",
+            report.cleanup.as_ref().map(|cleanup| (
+                cleanup.in_progress.len(),
+                cleanup.complete,
+                cleanup.held.count,
+                cleanup.failed.count
+            ))
+        ),
+    );
+    causes
 }
 
 #[derive(Serialize)]
@@ -231,59 +254,106 @@ impl Pass {
     }
     fn execute(&self, now: Timestamp) -> Result<Report, RetentionError> {
         let deadline = Instant::now() + PASS_BUDGET;
-        let mut journal = Journal::open(&self.home)?;
-        journal.retire_delivered()?;
-        let mut intents = journal.outstanding()?;
+        let mut store = PassStore::open(&self.home)?;
+        let previous = store.previous()?;
         let mut report = Report {
             at: now,
             outcomes: Vec::new(),
+            cleanup: None,
         };
-        let mut attempts = 0;
-        // Recorded/ambiguous commands reconcile before any new identity is admitted.
-        for intent in &mut intents {
-            if intent.phase.terminal() {
-                report.push(
-                    Some(intent.command.observed.root.clone()),
-                    Some(intent.command.id.clone()),
-                    outcome_of_phase(intent.phase),
-                );
-                continue;
-            }
-            if attempts >= ATTEMPTS || Instant::now() >= deadline {
-                break;
-            }
-            if intent.phase == Phase::Unsubmitted {
-                continue;
-            }
-            attempts += 1;
-            let outcome = match self
-                .adapter(intent.command.observed.root.runtime.as_str())
-                .and_then(|adapter| {
-                    adapter
-                        .purge_capability()
-                        .and_then(|purge| purge.reconcile(&intent.command))
-                }) {
-                Ok(outcome) => settle(&mut journal, intent, outcome, true)?,
-                Err(error) => {
-                    tracing::warn!(event="thread_retention_reconcile_failed",command=%intent.command.id.as_str(),%error);
-                    Outcome::Uncertain
+        let runtime = Admitted::load(&self.home.for_inspection())?
+            .generation
+            .global()
+            .runner_runtime()
+            .map_err(|_| RetentionError::StorageShape)?
+            .name()
+            .to_owned();
+        match self
+            .adapter(&runtime)
+            .and_then(|adapter| adapter.purge_capability()?.outstanding(OUTSTANDING))
+        {
+            Ok(PurgeCleanup::Observed(cleanup)) => {
+                for deletion in cleanup
+                    .in_progress
+                    .iter()
+                    .chain(&cleanup.held.sample)
+                    .chain(&cleanup.failed.sample)
+                {
+                    report_deletion(&mut report, deletion);
                 }
-            };
-            report.push(
-                Some(intent.command.observed.root.clone()),
-                Some(intent.command.id.clone()),
-                outcome,
-            );
+                report.cleanup = Some(cleanup);
+            }
+            Ok(PurgeCleanup::Unsupported(reason)) => {
+                report.push(None, None, Outcome::Unsupported { reason });
+                store.publish(&report)?;
+                return Ok(report);
+            }
+            Err(crate::runtime::RuntimeError::MissingCapability { .. }) => {
+                report.push(
+                    None,
+                    None,
+                    Outcome::Unsupported {
+                        reason: PurgeUnsupported::MissingCapability,
+                    },
+                );
+                store.publish(&report)?;
+                return Ok(report);
+            }
+            Err(error) => tracing::warn!(event="thread_retention_cleanup_unavailable",%error),
         }
-        let outstanding = intents
-            .iter()
-            .filter(|intent| !intent.phase.terminal())
-            .count();
+        if let Some(previous) = previous {
+            let roots = previous
+                .outcomes
+                .into_iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.outcome,
+                        Outcome::Accepted
+                            | Outcome::Uncertain
+                            | Outcome::Deleted {
+                                cleanup: Cleanup::InProgress | Cleanup::Held | Cleanup::Failed
+                            }
+                    )
+                })
+                .filter_map(|entry| entry.session.map(|session| (session, entry.command)))
+                .collect::<BTreeMap<_, _>>();
+            for (root, command) in roots {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                if report
+                    .outcomes
+                    .iter()
+                    .any(|entry| entry.session.as_ref() == Some(&root))
+                {
+                    continue;
+                }
+                match self.observe(&root, now) {
+                    Ok(PurgeObservation::Observed(_)) => {}
+                    Ok(observation) => report_observation(&mut report, root, observation),
+                    Err(error) => {
+                        tracing::warn!(event="thread_retention_settlement_unavailable",%root,%error);
+                        report.push(Some(root), command, Outcome::Uncertain);
+                    }
+                }
+            }
+        }
+        if cleanup_defers(report.cleanup.as_ref()) {
+            report.push(
+                None,
+                None,
+                Outcome::Deferred {
+                    cause: Deferral::OutstandingLimit,
+                },
+            );
+            store.publish(&report)?;
+            return Ok(report);
+        }
         let initial = match self.inventory(now, &mut report, deadline) {
             Ok(facts) => facts,
             Err(outcome) => {
                 report.push(None, None, outcome);
-                journal.publish(&report)?;
+                store.publish(&report)?;
                 return Ok(report);
             }
         };
@@ -304,96 +374,17 @@ impl Pass {
                 .cmp(&b.latest_activity)
                 .then(a.session.cmp(&b.session))
         });
-        let reservations = intents
-            .iter()
-            .map(|intent| {
-                (
-                    intent.command.id.clone(),
-                    intent
-                        .command
-                        .observed
-                        .members
-                        .iter()
-                        .map(|member| member.session.clone())
-                        .collect::<BTreeSet<_>>(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut admitted = outstanding;
-        for intent in intents
-            .iter_mut()
-            .filter(|intent| intent.phase == Phase::Unsubmitted)
-        {
-            if attempts >= ATTEMPTS || Instant::now() >= deadline {
-                break;
-            }
-            attempts += 1;
-            let root = intent.command.observed.root.clone();
-            let other_reservations = reservations
-                .iter()
-                .filter(|(command, _)| *command != intent.command.id)
-                .flat_map(|(_, members)| members.iter().cloned())
-                .collect::<BTreeSet<_>>();
-            match self.observe(&root, now) {
-                Ok(PurgeObservation::Observed(loss))
-                    if loss.root == root
-                        && loss.source == intent.command.observed.source
-                        && loss.incarnation == intent.command.observed.incarnation =>
-                {
-                    match self.authorize(&loss, now, &mut report, deadline, &other_reservations) {
-                        Ok(release) if Instant::now() < deadline => {
-                            intent.command.observed = loss;
-                            intent.evidence = release;
-                            journal.record(intent)?;
-                            let outcome = self.submit(&mut journal, intent, now)?;
-                            report.push(Some(root), Some(intent.command.id.clone()), outcome);
-                        }
-                        Ok(_) => report.push(
-                            Some(root),
-                            Some(intent.command.id.clone()),
-                            Outcome::Deferred {
-                                cause: Deferral::WorkBudget,
-                            },
-                        ),
-                        Err(outcome) => {
-                            report.push(Some(root), Some(intent.command.id.clone()), outcome)
-                        }
-                    }
-                }
-                Ok(PurgeObservation::Unsupported(reason)) => report.push(
-                    Some(root),
-                    Some(intent.command.id.clone()),
-                    Outcome::Unsupported { reason },
-                ),
-                Ok(_) => {
-                    journal.phase(intent, Phase::Changed)?;
-                    report.push(
-                        Some(root),
-                        Some(intent.command.id.clone()),
-                        Outcome::Changed,
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(event="thread_retention_retry_deferred",%root,%error);
-                    report.push(
-                        Some(root),
-                        Some(intent.command.id.clone()),
-                        Outcome::Deferred {
-                            cause: Deferral::Unavailable,
-                        },
-                    );
-                }
-            }
-        }
-        let mut held_members = reservations
-            .iter()
-            .flat_map(|(_, members)| members.iter().cloned())
-            .collect::<BTreeSet<_>>();
+        let mut covered = BTreeSet::new();
+        let mut attempts = 0;
+        let mut admitted = report
+            .cleanup
+            .as_ref()
+            .map_or(0, |cleanup| cleanup.in_progress.len());
         for candidate in candidates.into_iter().take(OBSERVATIONS) {
             if attempts >= ATTEMPTS || Instant::now() >= deadline {
                 break;
             }
-            if held_members.contains(&candidate.session) {
+            if covered.contains(&candidate.session) {
                 continue;
             }
             if admitted >= OUTSTANDING {
@@ -409,16 +400,8 @@ impl Pass {
             let root = candidate.session;
             let loss = match self.observe(&root, now) {
                 Ok(PurgeObservation::Observed(loss)) if loss.root == root => loss,
-                Ok(PurgeObservation::Unsupported(reason)) => {
-                    report.push(Some(root), None, Outcome::Unsupported { reason });
-                    continue;
-                }
-                Ok(PurgeObservation::Absent) => {
-                    report.push(Some(root), None, Outcome::ExternallyAbsent);
-                    continue;
-                }
-                Ok(_) => {
-                    report.push(Some(root), None, Outcome::Changed);
+                Ok(observation) => {
+                    report_observation(&mut report, root, observation);
                     continue;
                 }
                 Err(error) => {
@@ -433,13 +416,10 @@ impl Pass {
                     continue;
                 }
             };
-            let release = match self.authorize(&loss, now, &mut report, deadline, &held_members) {
-                Ok(release) => release,
-                Err(outcome) => {
-                    report.push(Some(root), None, outcome);
-                    continue;
-                }
-            };
+            if let Err(outcome) = self.authorize(&loss, now, &mut report, deadline, &covered) {
+                report.push(Some(root), None, outcome);
+                continue;
+            }
             if Instant::now() >= deadline {
                 report.push(
                     Some(root),
@@ -450,31 +430,33 @@ impl Pass {
                 );
                 break;
             }
-            let id = PurgeCommandId::parse(format!(
-                "instrukt-purge-{}",
-                instrukt_core::machine::random_hex(16)?
-            ))
-            .map_err(|_| RetentionError::StorageShape)?;
-            let mut intent = Intent {
-                command: PurgeCommand { id, observed: loss },
-                evidence: release,
-                phase: Phase::Prepared,
-            };
-            journal.record(&intent)?;
-            held_members.extend(
-                intent
-                    .command
-                    .observed
-                    .members
-                    .iter()
-                    .map(|member| member.session.clone()),
-            );
+            let command =
+                PurgeCommandId::derive(&loss).map_err(|_| RetentionError::StorageShape)?;
+            covered.extend(loss.members.iter().map(|member| member.session.clone()));
             attempts += 1;
-            admitted += 1;
-            let outcome = self.submit(&mut journal, &mut intent, now)?;
-            report.push(Some(root), Some(intent.command.id.clone()), outcome);
+            let outcome = match self
+                .adapter(root.runtime.as_str())
+                .and_then(|adapter| adapter.purge_capability()?.submit(&loss, &command, now))
+            {
+                Ok(outcome) => submission_outcome(outcome),
+                Err(error) => {
+                    tracing::warn!(event="thread_retention_submission_uncertain",command=%command.as_str(),%error);
+                    Outcome::Uncertain
+                }
+            };
+            if matches!(
+                outcome,
+                Outcome::Accepted
+                    | Outcome::Uncertain
+                    | Outcome::Deleted {
+                        cleanup: Cleanup::InProgress
+                    }
+            ) {
+                admitted += 1;
+            }
+            report.push(Some(root), Some(command), outcome);
         }
-        journal.publish(&report)?;
+        store.publish(&report)?;
         Ok(report)
     }
     fn adapter(
@@ -491,28 +473,6 @@ impl Pass {
         self.adapter(root.runtime.as_str())?
             .purge_capability()?
             .observe(root, now)
-    }
-    fn submit(
-        &self,
-        journal: &mut Journal,
-        intent: &mut Intent,
-        now: Timestamp,
-    ) -> Result<Outcome, RetentionError> {
-        // Consumes any earlier before-frame proof before this attempt can
-        // send. A crash from here recovers through reconciliation, even when
-        // this was a retry of a confirmed-unsubmitted command.
-        journal.phase(intent, Phase::Prepared)?;
-        let result = self
-            .adapter(intent.command.observed.root.runtime.as_str())
-            .and_then(|adapter| adapter.purge_capability()?.submit(&intent.command, now));
-        match result {
-            Ok(outcome) => settle(journal, intent, outcome, false),
-            Err(error) => {
-                tracing::warn!(event="thread_retention_submission_uncertain",command=%intent.command.id.as_str(),%error);
-                journal.phase(intent, Phase::Uncertain)?;
-                Ok(Outcome::Uncertain)
-            }
-        }
     }
     fn inventory(
         &self,
@@ -720,262 +680,162 @@ struct Facts {
     runtime: RuntimeName,
 }
 
-fn settle(
-    journal: &mut Journal,
-    intent: &mut Intent,
-    outcome: PurgeOutcome,
-    reconciling: bool,
-) -> Result<Outcome, RetentionError> {
-    let (phase, outcome) = transition(intent, &outcome, reconciling);
-    journal.phase(intent, phase)?;
-    Ok(outcome)
+fn cleanup_defers(cleanup: Option<&OutstandingCleanup>) -> bool {
+    cleanup.is_none_or(|cleanup| !cleanup.complete || cleanup.in_progress.len() >= OUTSTANDING)
 }
-fn transition(intent: &Intent, outcome: &PurgeOutcome, reconciling: bool) -> (Phase, Outcome) {
-    match outcome {
-        PurgeOutcome::Unsubmitted
-            if !matches!(
-                intent.phase,
-                Phase::Accepted | Phase::DeletedPending | Phase::DeletedFailed
-            ) =>
-        {
-            (Phase::Unsubmitted, Outcome::Unsubmitted)
-        }
-        PurgeOutcome::Accepted
-            if matches!(intent.phase, Phase::DeletedPending | Phase::DeletedFailed) =>
-        {
-            (intent.phase, outcome_of_phase(intent.phase))
-        }
-        PurgeOutcome::Accepted => (Phase::Accepted, Outcome::Accepted),
-        PurgeOutcome::Uncertain => (uncertain_phase(intent.phase), Outcome::Uncertain),
-        PurgeOutcome::Rejected
-            if !matches!(
-                intent.phase,
-                Phase::Accepted | Phase::DeletedPending | Phase::DeletedFailed
-            ) =>
-        {
-            (Phase::Rejected, Outcome::Rejected)
-        }
-        PurgeOutcome::Changed if !reconciling => (Phase::Changed, Outcome::Changed),
-        PurgeOutcome::Absent if !reconciling => {
-            (Phase::ExternallyAbsent, Outcome::ExternallyAbsent)
-        }
-        PurgeOutcome::Deleted { affected, cleanup }
-            if affected.iter().cloned().collect::<BTreeSet<_>>()
-                == intent
-                    .command
-                    .observed
-                    .members
-                    .iter()
-                    .map(|member| member.session.clone())
-                    .collect() =>
-        {
-            match cleanup {
-                Cleanup::Completed => (Phase::Completed, Outcome::Deleted { cleanup: *cleanup }),
-                Cleanup::Pending => (
-                    Phase::DeletedPending,
-                    Outcome::Deleted { cleanup: *cleanup },
-                ),
-                Cleanup::Failed => (Phase::DeletedFailed, Outcome::Deleted { cleanup: *cleanup }),
-            }
-        }
-        PurgeOutcome::Unsupported { reason } => {
-            (intent.phase, Outcome::Unsupported { reason: *reason })
-        }
-        _ => (uncertain_phase(intent.phase), Outcome::Uncertain),
-    }
+
+fn report_deletion(report: &mut Report, deletion: &Deletion) {
+    report.push(
+        Some(deletion.root.clone()),
+        Some(deletion.command.clone()),
+        Outcome::Deleted {
+            cleanup: deletion.cleanup,
+        },
+    );
 }
-fn outcome_of_phase(phase: Phase) -> Outcome {
-    match phase {
-        Phase::Prepared | Phase::Uncertain => Outcome::Uncertain,
-        Phase::Unsubmitted => Outcome::Unsubmitted,
-        Phase::Accepted => Outcome::Accepted,
-        Phase::DeletedPending => Outcome::Deleted {
-            cleanup: Cleanup::Pending,
-        },
-        Phase::DeletedFailed => Outcome::Deleted {
-            cleanup: Cleanup::Failed,
-        },
-        Phase::Completed => Outcome::Deleted {
-            cleanup: Cleanup::Completed,
-        },
-        Phase::Rejected => Outcome::Rejected,
-        Phase::Changed => Outcome::Changed,
-        Phase::ExternallyAbsent => Outcome::ExternallyAbsent,
+
+fn report_observation(report: &mut Report, root: SessionRef, observation: PurgeObservation) {
+    match observation {
+        PurgeObservation::Deleted(deletion) => report_deletion(report, &deletion),
+        PurgeObservation::ExternallyAbsent => {
+            report.push(Some(root), None, Outcome::ExternallyAbsent)
+        }
+        PurgeObservation::Unsupported(reason) => {
+            report.push(Some(root), None, Outcome::Unsupported { reason })
+        }
+        PurgeObservation::Observed(_) => report.push(Some(root), None, Outcome::Changed),
     }
 }
 
-fn uncertain_phase(phase: Phase) -> Phase {
-    match phase {
-        Phase::Accepted | Phase::DeletedPending | Phase::DeletedFailed => phase,
-        _ => Phase::Uncertain,
+fn submission_outcome(outcome: PurgeOutcome) -> Outcome {
+    match outcome {
+        PurgeOutcome::Unsupported { reason } => Outcome::Unsupported { reason },
+        PurgeOutcome::Changed => Outcome::Changed,
+        PurgeOutcome::ExternallyAbsent => Outcome::ExternallyAbsent,
+        PurgeOutcome::Unsubmitted => Outcome::Unsubmitted,
+        PurgeOutcome::Accepted => Outcome::Accepted,
+        PurgeOutcome::Uncertain => Outcome::Uncertain,
+        PurgeOutcome::Rejected => Outcome::Rejected,
+        PurgeOutcome::Deleted(deletion) => Outcome::Deleted {
+            cleanup: deletion.cleanup,
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        interfaces::{BehavioralCompletion, ExtractionFacts},
-        runtime::{
-            cold_text::SourceIncarnation,
-            purge::{
-                ConversationProvenance, ExecutionRevision, LossKind, LossMember, ParentDependency,
-                RealizationId,
-            },
-        },
+    use super::_store::PassStore;
+    use super::{
+        Deferral, OUTSTANDING, Outcome, Report, Reported, cleanup_defers, report_observation,
     };
+    use instrukt_core::{home::Home, ids::SessionRef};
+    use instrukt_runtime::purge::{
+        Cleanup, CleanupCount, Deletion, OutstandingCleanup, PurgeCommandId, PurgeObservation,
+        PurgeSource, RealizationId,
+    };
+    use jiff::Timestamp;
+
+    fn source() -> PurgeSource {
+        PurgeSource {
+            source: "source".into(),
+            incarnation: instrukt_runtime::cold_text::SourceIncarnation::new("generation".into()),
+            realization: RealizationId::new("realization".into()),
+        }
+    }
+    fn cleanup() -> OutstandingCleanup {
+        OutstandingCleanup::empty(source())
+    }
+    fn deletion(cleanup: Cleanup) -> Deletion {
+        let root = SessionRef::parse("t3:root").unwrap();
+        Deletion {
+            source: source(),
+            root: root.clone(),
+            command: PurgeCommandId::parse("command").unwrap(),
+            affected: vec![root],
+            cleanup,
+        }
+    }
+    fn report() -> Report {
+        Report {
+            at: Timestamp::UNIX_EPOCH,
+            outcomes: Vec::new(),
+            cleanup: None,
+        }
+    }
+
     #[test]
     fn a_pass_in_a_new_process_resumes_the_outcomes_already_published() {
         let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
         assert!(Reported::resume(&home).last.is_empty());
-        let report = Report {
-            at: Timestamp::UNIX_EPOCH,
-            outcomes: vec![Entry {
-                session: None,
-                command: None,
-                outcome: Outcome::Deferred {
-                    cause: Deferral::ExtractionUnavailable,
-                },
-            }],
-        };
-        Journal::open(&home).unwrap().publish(&report).unwrap();
-        assert_eq!(Reported::resume(&home).last, causes(&report));
-    }
-    fn intent(phase: Phase) -> Intent {
-        let session = SessionRef::parse("t3:root").unwrap();
-        let old = "2026-05-01T00:00:00Z".parse().unwrap();
-        let loss = LossSet {
-            root: session.clone(),
-            source: "source".into(),
-            incarnation: SourceIncarnation::new("generation".into()),
-            realization: RealizationId::new("evaluated".into()),
-            members: vec![LossMember {
-                session,
-                project_id: Some("project".into()),
-                kind: LossKind::ThreadDeletion,
-                finished_at: Some(old),
-                latest_activity: Some(old),
-                quiet: Some(true),
-                pinned: Some(false),
-                parent_dependency: ParentDependency::Independent,
-                provenance: ConversationProvenance::AutomationOnly,
-                dialogue: None,
-                execution: ExecutionRevision::new("execution".into()),
-            }],
-        };
-        let extraction = BehavioralCompletion::Completed {
-            coverage: _eligibility::coverage(std::path::Path::new("/test/home"), &loss),
-            reference: "owner-receipt".into(),
-            facts: ExtractionFacts::ExaminedEmpty,
-        };
-        Intent {
-            command: PurgeCommand {
-                id: PurgeCommandId::parse("fixed-command").unwrap(),
-                observed: loss,
+        let mut report = report();
+        report.push(
+            None,
+            None,
+            Outcome::Deferred {
+                cause: Deferral::ExtractionUnavailable,
             },
-            evidence: Release {
-                captures: BTreeMap::new(),
-                extraction,
-            },
-            phase,
-        }
+        );
+        PassStore::open(&home).unwrap().publish(&report).unwrap();
+        assert_eq!(Reported::resume(&home).last, super::causes(&report));
     }
     #[test]
-    fn only_a_confirmed_before_frame_outcome_releases_retry_state() {
-        assert_eq!(
-            transition(&intent(Phase::Prepared), &PurgeOutcome::Unsubmitted, false),
-            (Phase::Unsubmitted, Outcome::Unsubmitted)
-        );
-        assert_eq!(
-            transition(&intent(Phase::Prepared), &PurgeOutcome::Uncertain, false),
-            (Phase::Uncertain, Outcome::Uncertain)
-        );
-        assert_eq!(
-            transition(&intent(Phase::Uncertain), &PurgeOutcome::Absent, true),
-            (Phase::Uncertain, Outcome::Uncertain)
-        );
-        assert_eq!(
-            transition(&intent(Phase::Accepted), &PurgeOutcome::Unsubmitted, true),
-            (Phase::Accepted, Outcome::Uncertain)
-        );
-        assert_eq!(
-            transition(&intent(Phase::DeletedFailed), &PurgeOutcome::Accepted, true),
-            (
-                Phase::DeletedFailed,
-                Outcome::Deleted {
-                    cleanup: Cleanup::Failed
-                }
-            )
-        );
+    fn in_progress_at_the_bound_defers_new_deletion() {
+        let cleanup = OutstandingCleanup {
+            in_progress: vec![deletion(Cleanup::InProgress); OUTSTANDING],
+            complete: true,
+            ..cleanup()
+        };
+        assert!(cleanup_defers(Some(&cleanup)));
     }
     #[test]
-    fn acceptance_and_tombstones_do_not_mean_content_cleanup_completed() {
-        let intent = intent(Phase::Accepted);
-        let affected = vec![intent.command.observed.root.clone()];
-        assert_eq!(
-            transition(&intent, &PurgeOutcome::Accepted, true),
-            (Phase::Accepted, Outcome::Accepted)
+    fn unknown_cleanup_counts_defer_new_deletion() {
+        assert!(cleanup_defers(None));
+        let mut incomplete = cleanup();
+        incomplete.complete = false;
+        assert!(cleanup_defers(Some(&incomplete)));
+    }
+    #[test]
+    fn dependency_held_and_failed_cleanup_do_not_block_new_deletion() {
+        let cleanup = OutstandingCleanup {
+            complete: true,
+            held: CleanupCount {
+                count: OUTSTANDING,
+                sample: vec![deletion(Cleanup::Held)],
+            },
+            failed: CleanupCount {
+                count: OUTSTANDING,
+                sample: vec![deletion(Cleanup::Failed)],
+            },
+            ..cleanup()
+        };
+        assert!(!cleanup_defers(Some(&cleanup)));
+        let mut report = report();
+        super::report_deletion(&mut report, &cleanup.held.sample[0]);
+        super::report_deletion(&mut report, &cleanup.failed.sample[0]);
+        assert!(matches!(
+            report.outcomes[0].outcome,
+            Outcome::Deleted {
+                cleanup: Cleanup::Held
+            }
+        ));
+        assert!(matches!(
+            report.outcomes[1].outcome,
+            Outcome::Deleted {
+                cleanup: Cleanup::Failed
+            }
+        ));
+    }
+    #[test]
+    fn an_external_tombstone_is_never_a_retention_deletion() {
+        let mut report = report();
+        report_observation(
+            &mut report,
+            SessionRef::parse("t3:root").unwrap(),
+            PurgeObservation::ExternallyAbsent,
         );
-        assert_eq!(
-            transition(
-                &intent,
-                &PurgeOutcome::Deleted {
-                    affected: affected.clone(),
-                    cleanup: Cleanup::Pending
-                },
-                true
-            ),
-            (
-                Phase::DeletedPending,
-                Outcome::Deleted {
-                    cleanup: Cleanup::Pending
-                }
-            )
-        );
-        assert_eq!(
-            transition(
-                &intent,
-                &PurgeOutcome::Deleted {
-                    affected: affected.clone(),
-                    cleanup: Cleanup::Failed
-                },
-                true
-            ),
-            (
-                Phase::DeletedFailed,
-                Outcome::Deleted {
-                    cleanup: Cleanup::Failed
-                }
-            )
-        );
-        assert_eq!(
-            transition(
-                &intent,
-                &PurgeOutcome::Deleted {
-                    affected,
-                    cleanup: Cleanup::Completed
-                },
-                true
-            ),
-            (
-                Phase::Completed,
-                Outcome::Deleted {
-                    cleanup: Cleanup::Completed
-                }
-            )
-        );
-        assert_eq!(
-            transition(
-                &intent,
-                &PurgeOutcome::Deleted {
-                    affected: vec![],
-                    cleanup: Cleanup::Completed
-                },
-                true
-            ),
-            (Phase::Accepted, Outcome::Uncertain)
-        );
+        assert_eq!(report.outcomes[0].outcome, Outcome::ExternallyAbsent);
+        assert!(report.outcomes[0].command.is_none());
     }
 }

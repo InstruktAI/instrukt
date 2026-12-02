@@ -4,7 +4,7 @@ mod _realization;
 
 use instrukt_core::ids::SessionRef;
 use instrukt_runtime::purge::{
-    Purge, PurgeCommand, PurgeInventory, PurgeObservation, PurgeOutcome,
+    LossSet, Purge, PurgeCleanup, PurgeCommandId, PurgeInventory, PurgeObservation, PurgeOutcome,
 };
 use instrukt_runtime::{DispatchError, RuntimeAdapter, RuntimeError};
 use jiff::Timestamp;
@@ -36,21 +36,25 @@ impl Purge for T3 {
             Ok(qualified) => qualified,
             Err(reason) => return Ok(PurgeObservation::Unsupported(reason)),
         };
-        let family = _t3_readiness::get_thread_family(&home, &self.env, target.id.as_str())?;
-        _native::observe(&home, &self.env, target, now, qualified.id, &family)
+        _native::observe(&home, &self.env, target, now, qualified.id)
     }
 
-    fn submit(&self, command: &PurgeCommand, now: Timestamp) -> Result<PurgeOutcome, RuntimeError> {
+    fn submit(
+        &self,
+        observed: &LossSet,
+        command: &PurgeCommandId,
+        now: Timestamp,
+    ) -> Result<PurgeOutcome, RuntimeError> {
         // Eligibility belongs to the caller's retention owner; this guard only
         // compares its observation with native state immediately before dispatch.
-        if command.observed.members.is_empty() {
+        if observed.members.is_empty() || *command != PurgeCommandId::derive(observed)? {
             return Ok(PurgeOutcome::Changed);
         }
-        match self.observe(&command.observed.root, now)? {
+        match self.observe(&observed.root, now)? {
             PurgeObservation::Unsupported(reason) => {
                 return Ok(PurgeOutcome::Unsupported { reason });
             }
-            PurgeObservation::Observed(current) if current == command.observed => {}
+            PurgeObservation::Observed(current) if current == *observed => {}
             _ => return Ok(PurgeOutcome::Changed),
         }
         let home = self.operation_home()?;
@@ -60,10 +64,10 @@ impl Purge for T3 {
             &self.env,
             "instrukt-retention",
             "purge",
-            serde_json::json!({"type":"thread.delete", "commandId":command.id.as_str(), "threadId":command.observed.root.id.as_str()}),
+            serde_json::json!({"type":"thread.delete", "commandId":command.as_str(), "threadId":observed.root.id.as_str()}),
             &mut || {
-                let current = self.observe(&command.observed.root, now)?;
-                if current != PurgeObservation::Observed(command.observed.clone()) {
+                let current = self.observe(&observed.root, now)?;
+                if current != PurgeObservation::Observed(observed.clone()) {
                     changed = true;
                     return Err(RuntimeError::Refused(
                         "purge observation changed before dispatch".into(),
@@ -73,25 +77,29 @@ impl Purge for T3 {
             },
         );
         match dispatched {
-            Ok(()) => self.reconcile(command),
+            Ok(()) => _native::submitted(&home, &self.env, command, observed),
             Err(_) if changed => Ok(PurgeOutcome::Changed),
             Err(DispatchError::BeforeWrite(error) | DispatchError::BeforeFrame(error)) => {
-                tracing::warn!(event="purge_dispatch_unsubmitted",command=%command.id.as_str(),session=%command.observed.root,%error);
+                tracing::warn!(event="purge_dispatch_unsubmitted",command=%command.as_str(),session=%observed.root,%error);
                 Ok(PurgeOutcome::Unsubmitted)
             }
             Err(DispatchError::AfterFrame(error)) => {
-                tracing::warn!(event="purge_dispatch_uncertain",command=%command.id.as_str(),session=%command.observed.root,%error);
-                self.reconcile(command)
+                let outcome = _native::submitted(&home, &self.env, command, observed)?;
+                if outcome == PurgeOutcome::Uncertain {
+                    tracing::warn!(event="purge_dispatch_uncertain",command=%command.as_str(),session=%observed.root,%error);
+                }
+                Ok(outcome)
             }
         }
     }
 
-    fn reconcile(&self, command: &PurgeCommand) -> Result<PurgeOutcome, RuntimeError> {
+    fn outstanding(&self, bound: usize) -> Result<PurgeCleanup, RuntimeError> {
         let home = self.operation_home()?;
         let (environment, generation) = _t3_readiness::purge_realization(&home, &self.env)?;
-        if let Err(reason) = _realization::qualify(environment, &generation) {
-            return Ok(PurgeOutcome::Unsupported { reason });
-        }
-        _native::reconcile(&home, &self.env, command)
+        let qualified = match _realization::qualify(environment, &generation) {
+            Ok(qualified) => qualified,
+            Err(reason) => return Ok(PurgeCleanup::Unsupported(reason)),
+        };
+        _native::outstanding(&home, &self.env, bound, qualified.id).map(PurgeCleanup::Observed)
     }
 }

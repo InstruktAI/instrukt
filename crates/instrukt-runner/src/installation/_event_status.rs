@@ -159,9 +159,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     });
     match crate::thread_retention::status(request.home) {
         Ok(retention)
-            if retention.enabled == Some(true)
-                || retention.retained.last_pass.is_some()
-                || !retention.retained.outstanding.is_empty() =>
+            if retention.enabled == Some(true) || retention.retained.last_pass.is_some() =>
         {
             status["thread_retention"] = serde_json::to_value(retention)
                 .map_err(|error| inspection_error("thread retention", error))?;

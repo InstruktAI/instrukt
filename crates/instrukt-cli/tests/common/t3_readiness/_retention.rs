@@ -65,16 +65,21 @@ pub(super) fn delete(dir: &Path, payload: &Value) -> Value {
     )
     .unwrap();
     let transaction = db.transaction().unwrap();
-    let receipt: Option<(String,String)> = transaction.query_row(
-        "SELECT aggregate_id,command_type FROM orchestration_command_receipts WHERE command_id=?1",
-        [command], |row| Ok((row.get(0)?,row.get(1)?)),
+    let receipt: Option<(String,String,String)> = transaction.query_row(
+        "SELECT aggregate_id,command_type,status FROM orchestration_command_receipts WHERE command_id=?1",
+        [command], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional().unwrap();
-    if let Some((root, kind)) = receipt {
+    if let Some((root, kind, status)) = receipt {
+        if status == "rejected" {
+            return refused();
+        }
         assert_eq!((root.as_str(), kind.as_str()), (thread, "thread.delete"));
         return json!({"_tag":"Success","value":{"sequence":1}});
     }
     let file = state.join(format!("{thread}.json"));
     if !file.exists() {
+        transaction.execute("INSERT INTO orchestration_command_receipts VALUES (?1,'thread',?2,'thread.delete','rejected')",[command,thread]).unwrap();
+        transaction.commit().unwrap();
         return refused();
     }
     let native: std::collections::BTreeMap<String, Value> = transaction
@@ -134,6 +139,9 @@ pub(super) fn delete(dir: &Path, payload: &Value) -> Value {
     for id in &deleting {
         transaction.execute("UPDATE orchestration_v2_projection_threads SET deleted_at=?2,payload_json=json_set(payload_json,'$.deletedAt',?2) WHERE thread_id=?1",[id,&now(dir).to_string()]).unwrap();
     }
+    for id in &deleting {
+        transaction.execute("INSERT INTO orchestration_events(application_event_version,aggregate_kind,stream_id,event_type,payload_json,command_id) VALUES(2,'thread',?1,'thread.deleted',?2,?3)",[id,&native[id].to_string(),command]).unwrap();
+    }
     for cleaned in candidates.difference(&shown) {
         for table in [
             "orchestration_v2_turn_item_positions",
@@ -157,7 +165,7 @@ pub(super) fn delete(dir: &Path, payload: &Value) -> Value {
         }
         transaction
             .execute(
-                "DELETE FROM orchestration_events WHERE stream_id=?1",
+                "DELETE FROM orchestration_events WHERE stream_id=?1 AND event_type NOT IN ('thread.created','thread.deleted')",
                 [cleaned],
             )
             .unwrap();
@@ -167,6 +175,7 @@ pub(super) fn delete(dir: &Path, payload: &Value) -> Value {
                 [cleaned],
             )
             .unwrap();
+        transaction.execute("UPDATE orchestration_events SET payload_json=json_remove(json_set(payload_json,'$.title','Deleted thread'),'$.guestShare') WHERE stream_id=?1 AND event_type IN ('thread.created','thread.deleted')",[cleaned]).unwrap();
         transaction.execute("UPDATE orchestration_v2_projection_threads SET title='Deleted thread',payload_json=json_remove(json_set(payload_json,'$.title','Deleted thread'),'$.guestShare') WHERE thread_id=?1",[cleaned]).unwrap();
     }
     transaction.execute("INSERT INTO orchestration_command_receipts VALUES (?1,'thread',?2,'thread.delete','accepted')",[command,thread]).unwrap();

@@ -9,7 +9,11 @@ use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::workflow::Crew;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
-use instrukt_runner::transport::EventScope;
+use instrukt_runner::{
+    thread_retention::{Outcome, Report},
+    transport::EventScope,
+};
+use instrukt_runtime::purge::Cleanup;
 use std::collections::BTreeMap;
 
 /// When the runner next runs its maintenance.
@@ -136,7 +140,6 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
             (session(&plain), "capture_absent"),
         ])
     );
-    assert_eq!(status["outstanding"], serde_json::json!([]));
 
     // Captured, the unprotected thread waits only on the extraction owner
     // this composition does not have; no test hook stands in for it.
@@ -181,6 +184,48 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
         causes(&retain(&crew, &root))[session(&plain).as_str()],
         "extraction_unavailable"
     );
+    // Neither held nor failed cleanup at the same bound blocks selection.
+    t3.retention_cleanup(64, Cleanup::Held);
+    t3.retention_cleanup(64, Cleanup::Failed);
+    let status = retain(&crew, &root);
+    let report: Report = serde_json::from_value(status["last_pass"].clone()).unwrap();
+    assert!(!report.outcomes.iter().any(|entry| matches!(
+        entry.outcome,
+        Outcome::Deferred {
+            cause: instrukt_runner::thread_retention::Deferral::OutstandingLimit
+        }
+    )));
+    assert!(report.outcomes.iter().any(|entry| matches!(
+        entry.outcome,
+        Outcome::Deleted {
+            cleanup: Cleanup::Held
+        }
+    )));
+    assert!(report.outcomes.iter().any(|entry| matches!(
+        entry.outcome,
+        Outcome::Deleted {
+            cleanup: Cleanup::Failed
+        }
+    )));
+    assert_eq!(report.cleanup.as_ref().unwrap().held.count, 64);
+    assert_eq!(report.cleanup.as_ref().unwrap().failed.count, 64);
+    assert_eq!(
+        causes(&status)[session(&plain).as_str()],
+        "extraction_unavailable"
+    );
+    t3.clear_retention_cleanup();
+    // Native work at the bound blocks new commands before eligibility.
+    t3.retention_cleanup(64, Cleanup::InProgress);
+    let status = retain(&crew, &root);
+    let report: Report = serde_json::from_value(status["last_pass"].clone()).unwrap();
+    assert!(report.outcomes.iter().any(|entry| matches!(
+        entry.outcome,
+        Outcome::Deferred {
+            cause: instrukt_runner::thread_retention::Deferral::OutstandingLimit
+        }
+    )));
+    assert_eq!(report.cleanup.unwrap().in_progress.len(), 64);
+    t3.clear_retention_cleanup();
     let mut listed = t3.listed(&root);
     listed.sort();
     let mut kept = vec![standing, open, creator, plain, pinned, recent];
@@ -209,6 +254,7 @@ fn causes(status: &serde_json::Value) -> BTreeMap<String, &str> {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|entry| entry["outcome"]["state"] == "deferred" && entry["session"].is_string())
         .map(|entry| {
             (
                 entry["session"].as_str().unwrap().to_owned(),

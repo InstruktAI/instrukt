@@ -1,8 +1,7 @@
-//! Optional native deletion observations and fixed-command reconciliation.
+//! Optional native deletion with runtime-derived identities and native attribution.
 use instrukt_core::ids::SessionRef;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::cold_text::{CompleteDialogue, SourceIncarnation};
 
@@ -62,7 +61,7 @@ impl PurgeCommandId {
         Ok(Self(format!(
             "{}{}",
             Self::RETENTION_PREFIX,
-            hex::encode(Sha256::digest(bytes))
+            crate::reference(&bytes)
         )))
     }
 
@@ -157,7 +156,8 @@ pub enum PurgeUnsupported {
 #[serde(tag = "state", content = "evidence", rename_all = "snake_case")]
 pub enum PurgeObservation {
     Unsupported(PurgeUnsupported),
-    Absent,
+    ExternallyAbsent,
+    Deleted(Deletion),
     Observed(LossSet),
 }
 
@@ -178,37 +178,78 @@ pub struct InventoryThread {
     pub latest_activity: Option<Timestamp>,
 }
 
-/// Durable caller-owned intent; retries and reconciliation retain this identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PurgeCommand {
-    pub id: PurgeCommandId,
-    pub observed: LossSet,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cleanup {
-    Pending,
+    InProgress,
+    Held,
     Failed,
     Completed,
+}
+
+/// The source generation and admitted realization an observation describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgeSource {
+    pub source: String,
+    pub incarnation: SourceIncarnation,
+    pub realization: RealizationId,
+}
+
+/// Attribution is native evidence, never proof of dialogue capture or extraction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deletion {
+    pub source: PurgeSource,
+    pub root: SessionRef,
+    pub command: PurgeCommandId,
+    pub affected: Vec<SessionRef>,
+    pub cleanup: Cleanup,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupCount {
+    pub count: usize,
+    pub sample: Vec<Deletion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutstandingCleanup {
+    pub source: PurgeSource,
+    pub in_progress: Vec<Deletion>,
+    pub complete: bool,
+    pub held: CleanupCount,
+    pub failed: CleanupCount,
+}
+
+impl OutstandingCleanup {
+    pub fn empty(source: PurgeSource) -> Self {
+        Self {
+            source,
+            in_progress: Vec::new(),
+            complete: true,
+            held: CleanupCount::default(),
+            failed: CleanupCount::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "evidence", rename_all = "snake_case")]
+pub enum PurgeCleanup {
+    Unsupported(PurgeUnsupported),
+    Observed(OutstandingCleanup),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PurgeOutcome {
-    Unsupported {
-        reason: PurgeUnsupported,
-    },
+    Unsupported { reason: PurgeUnsupported },
     Changed,
-    Absent,
+    ExternallyAbsent,
     Unsubmitted,
     Accepted,
     Uncertain,
     Rejected,
-    Deleted {
-        affected: Vec<SessionRef>,
-        cleanup: Cleanup,
-    },
+    Deleted(Deletion),
 }
 
 pub trait Purge: Send + Sync {
@@ -220,10 +261,11 @@ pub trait Purge: Send + Sync {
     ) -> Result<PurgeObservation, crate::RuntimeError>;
     fn submit(
         &self,
-        command: &PurgeCommand,
+        observed: &LossSet,
+        command: &PurgeCommandId,
         now: Timestamp,
     ) -> Result<PurgeOutcome, crate::RuntimeError>;
-    fn reconcile(&self, command: &PurgeCommand) -> Result<PurgeOutcome, crate::RuntimeError>;
+    fn outstanding(&self, bound: usize) -> Result<PurgeCleanup, crate::RuntimeError>;
 }
 
 #[cfg(test)]

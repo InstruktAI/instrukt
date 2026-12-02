@@ -861,6 +861,7 @@ pub fn websocket_dispatch(id: &str) -> Result<Value> {
 pub const RETENTION_THREAD: &str = "contract-retention";
 pub const RETENTION_SIDE: &str = "contract-retention-side";
 pub const RETENTION_FORK: &str = "contract-retention-fork";
+pub const RETENTION_EXTERNAL: &str = "contract-retention-external";
 
 /// Management commands create finished provider-free native content, a side
 /// chat and a fork. An unsupported realization keeps the basic live fixture.
@@ -893,6 +894,11 @@ fn retention_fixture(token: &str, project: &str, root: &Path) -> Result<()> {
     ) {
         return Ok(());
     }
+    rpc(
+        token,
+        "orchestration.dispatchCommand",
+        json!({"type":"thread.create","commandId":"contract-external-create","threadId":RETENTION_EXTERNAL,"projectId":project,"title":"external deletion","modelSelection":{"instanceId":"codex","model":"default"},"runtimeMode":"approval-required","interactionMode":"default","createdBy":"user","creationSource":"web","branch":null,"worktreePath":null}),
+    )?;
     // A prepared, then interrupted input supplies durable native message/run rows
     // and a forkable source without entering a provider.
     rpc(
@@ -960,11 +966,10 @@ fn retention_fixture(token: &str, project: &str, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Production optional-purge admission, stable-command replay and actual
-/// marker/content cleanup on the same provider-free native fixture.
+/// Production purge admission, native receipt replay, attribution and cleanup.
 pub fn retention(checkout: &Path) -> Result<Value> {
     use instrukt_runtime::purge::{
-        Cleanup, LossKind, PurgeCommand, PurgeCommandId, PurgeInventory, PurgeObservation,
+        Cleanup, LossKind, PurgeCleanup, PurgeCommandId, PurgeInventory, PurgeObservation,
         PurgeOutcome,
     };
     let adapter = T3::default();
@@ -983,9 +988,8 @@ pub fn retention(checkout: &Path) -> Result<Value> {
             .any(|thread| thread.session == session && thread.present),
         "purge inventory omitted the fixture root"
     );
-    let observed = purge.observe(&session, jiff::Timestamp::now())?;
-    let PurgeObservation::Observed(loss) = observed else {
-        bail!("production purge observation was not admitted: {observed:?}");
+    let PurgeObservation::Observed(loss) = purge.observe(&session, jiff::Timestamp::now())? else {
+        bail!("production purge observation was not admitted");
     };
     ensure!(
         loss.members.len() == 2
@@ -1001,10 +1005,7 @@ pub fn retention(checkout: &Path) -> Result<Value> {
             && member.finished_at.is_some()),
         "fixture is not finished, quiet and unpinned"
     );
-    let stale_command = PurgeCommand {
-        id: PurgeCommandId::parse("contract-content-purge")?,
-        observed: loss.clone(),
-    };
+    let stale_id = PurgeCommandId::derive(&loss)?;
     let mut controls = Token::scoped(&["orchestration:operate"])?;
     rpc(
         &controls.secret,
@@ -1015,19 +1016,22 @@ pub fn retention(checkout: &Path) -> Result<Value> {
         }),
     )?;
     ensure!(
-        purge.submit(&stale_command, jiff::Timestamp::now())? == PurgeOutcome::Changed,
+        purge.submit(&loss, &stale_id, jiff::Timestamp::now())? == PurgeOutcome::Changed,
         "changed native activity was deleted through stale observation"
     );
     let PurgeObservation::Observed(visited) = purge.observe(&session, jiff::Timestamp::now())?
     else {
         bail!("visited root is not observable");
     };
+    let visited_id = PurgeCommandId::derive(&visited)?;
+    ensure!(
+        visited_id != stale_id,
+        "changed activity retained an earlier command identity"
+    );
     rpc(
         &controls.secret,
         "orchestration.dispatchCommand",
-        json!({
-            "type":"thread.pin","commandId":"contract-purge-pin","threadId":RETENTION_THREAD
-        }),
+        json!({"type":"thread.pin","commandId":"contract-purge-pin","threadId":RETENTION_THREAD}),
     )?;
     let PurgeObservation::Observed(pinned) = purge.observe(&session, jiff::Timestamp::now())?
     else {
@@ -1041,49 +1045,106 @@ pub fn retention(checkout: &Path) -> Result<Value> {
         "native pin was not observed"
     );
     ensure!(
-        purge.submit(
-            &PurgeCommand {
-                observed: visited,
-                ..stale_command.clone()
-            },
-            jiff::Timestamp::now()
-        )? == PurgeOutcome::Changed,
-        "a loss set pinned after its observation was submitted"
+        purge.submit(&visited, &visited_id, jiff::Timestamp::now())? == PurgeOutcome::Changed,
+        "a loss set pinned after observation was submitted"
     );
     rpc(
         &controls.secret,
         "orchestration.dispatchCommand",
-        json!({
-            "type":"thread.settle","commandId":"contract-purge-unpin-and-settle","threadId":RETENTION_THREAD
-        }),
+        json!({"type":"thread.settle","commandId":"contract-purge-unpin-and-settle","threadId":RETENTION_THREAD}),
     )?;
-    controls.revoke()?;
     ensure!(
         input_database()?.query_row(
-            "SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1",
-            [stale_command.id.as_str()],
+            "SELECT count(*) FROM orchestration_command_receipts WHERE command_id IN (?1,?2)",
+            [stale_id.as_str(), visited_id.as_str()],
             |row| row.get::<_, i64>(0)
         )? == 0,
         "a refused native effect acquired a receipt"
     );
+    let PurgeObservation::Observed(before_rejection) =
+        purge.observe(&session, jiff::Timestamp::now())?
+    else {
+        bail!("current loss set is unavailable");
+    };
+    let rejected_id = PurgeCommandId::derive(&before_rejection)?;
+    // T3's rejected-identity replay precedes target checks. A management
+    // deletion of a missing target supplies that receipt without changing this root.
+    let rejected = rpc(
+        &controls.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"thread.delete","commandId":rejected_id.as_str(),"threadId":"contract-missing-purge-root"}),
+    );
+    ensure!(
+        rejected.is_err(),
+        "missing-target deletion unexpectedly succeeded"
+    );
+    let rejection_receipts: i64 = input_database()?.query_row("SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1 AND status='rejected'", [rejected_id.as_str()], |row| row.get(0))?;
+    let rejected_replay = if rejection_receipts == 1 {
+        ensure!(
+            purge.submit(&before_rejection, &rejected_id, jiff::Timestamp::now())?
+                == PurgeOutcome::Rejected,
+            "held rejection did not replay through submit"
+        );
+        let restarted = T3::default();
+        ensure!(
+            restarted.purge_capability()?.submit(
+                &before_rejection,
+                &PurgeCommandId::derive(&before_rejection)?,
+                jiff::Timestamp::now()
+            )? == PurgeOutcome::Rejected,
+            "held rejection was lost across restart"
+        );
+        ensure!(
+            matches!(
+                purge.observe(&session, jiff::Timestamp::now())?,
+                PurgeObservation::Observed(_)
+            ),
+            "rejected root was deleted"
+        );
+        ensure!(
+            input_database()?.query_row(
+                "SELECT count(*) FROM orchestration_events WHERE command_id=?1",
+                [rejected_id.as_str()],
+                |row| row.get::<_, i64>(0)
+            )? == 0,
+            "rejection emitted deletion events"
+        );
+        ensure!(
+            input_database()?.query_row(
+                "SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1",
+                [rejected_id.as_str()],
+                |row| row.get::<_, i64>(0)
+            )? == 1,
+            "rejection replay created a second receipt"
+        );
+        true
+    } else {
+        false
+    };
+    rpc(
+        &controls.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"thread.visit","commandId":"contract-after-rejection-visit","threadId":RETENTION_THREAD,"visitedAt":jiff::Timestamp::now().to_string(),"opened":true}),
+    )?;
+    controls.revoke()?;
     let PurgeObservation::Observed(current) = purge.observe(&session, jiff::Timestamp::now())?
     else {
-        bail!("current loss set is unavailable after explicit settlement");
+        bail!("changed loss set is unavailable");
     };
-    let command = PurgeCommand {
-        observed: current,
-        ..stale_command
-    };
-    let content_before: i64 = input_database()?.query_row(
-        "SELECT count(*) FROM orchestration_v2_projection_messages WHERE thread_id=?1",
-        [RETENTION_THREAD],
-        |row| row.get(0),
-    )?;
+    let command = PurgeCommandId::derive(&current)?;
     ensure!(
-        content_before > 0,
+        command != rejected_id,
+        "changed observation replayed a held rejection"
+    );
+    ensure!(
+        input_database()?.query_row(
+            "SELECT count(*) FROM orchestration_v2_projection_messages WHERE thread_id=?1",
+            [RETENTION_THREAD],
+            |row| row.get::<_, i64>(0)
+        )? > 0,
         "purge fixture has no native message content"
     );
-    let submitted = purge.submit(&command, jiff::Timestamp::now())?;
+    let submitted = purge.submit(&current, &command, jiff::Timestamp::now())?;
     ensure!(
         !matches!(
             submitted,
@@ -1094,125 +1155,135 @@ pub fn retention(checkout: &Path) -> Result<Value> {
         ),
         "admitted purge did not submit: {submitted:?}"
     );
-    common::wait_until(
-        "deleted source is retained for its live fork",
-        BOUND,
-        || {
-            matches!(
-                purge
-                    .reconcile(&command)
-                    .expect("retained-source reconciliation"),
-                PurgeOutcome::Deleted {
-                    cleanup: Cleanup::Pending,
-                    ..
-                }
-            )
-        },
+    let initially_in_progress = matches!(submitted, PurgeOutcome::Deleted(ref deletion) if deletion.cleanup == Cleanup::InProgress);
+    let PurgeCleanup::Observed(initial_cleanup) = purge.outstanding(64)? else {
+        bail!("cleanup read unsupported");
+    };
+    ensure!(
+        initial_cleanup.complete,
+        "small cleanup fixture was incomplete"
+    );
+    let saw_in_progress = initially_in_progress
+        || initial_cleanup
+            .in_progress
+            .iter()
+            .any(|deletion| deletion.command == command);
+    common::wait_until("deleted source is held for its live fork", BOUND, || {
+        matches!(purge.observe(&session, jiff::Timestamp::now()).expect("deleted-target observation"),
+            PurgeObservation::Deleted(ref deletion) if deletion.cleanup == Cleanup::Held)
+    });
+    let PurgeCleanup::Observed(held) = purge.outstanding(64)? else {
+        bail!("held cleanup read unsupported");
+    };
+    ensure!(
+        held.complete
+            && held.in_progress.is_empty()
+            && held.held.count == 1
+            && held.failed.count == 0
+            && held
+                .held
+                .sample
+                .iter()
+                .any(|deletion| deletion.command == command),
+        "dependency-held cleanup was not classified separately"
+    );
+    let restarted = T3::default();
+    let restarted_purge = restarted.purge_capability()?;
+    let derived_again = PurgeCommandId::derive(&current)?;
+    let PurgeObservation::Deleted(attributed) =
+        restarted_purge.observe(&session, jiff::Timestamp::now())?
+    else {
+        bail!("restart lost native deletion attribution");
+    };
+    ensure!(
+        attributed.command == derived_again
+            && attributed.command == command
+            && attributed.root == session,
+        "restart derived a different command identity"
+    );
+    let affected = attributed
+        .affected
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(
+        affected
+            == current
+                .members
+                .iter()
+                .filter(|member| member.kind == LossKind::ThreadDeletion)
+                .map(|member| member.session.clone())
+                .collect(),
+        "native command attribution omitted cascaded members"
     );
     ensure!(
-        input_database()?.query_row(
-            "SELECT count(*) FROM orchestration_v2_projection_messages WHERE thread_id=?1",
-            [RETENTION_THREAD],
-            |row| row.get::<_, i64>(0),
-        )? > 0,
-        "a live fork lost its source content"
+        restarted_purge.submit(&current, &derived_again, jiff::Timestamp::now())?
+            == PurgeOutcome::Changed,
+        "accepted deletion was resubmitted after restart"
     );
     let fork = SessionRef::parse(&format!("t3:{RETENTION_FORK}"))?;
     let PurgeObservation::Observed(released) = purge.observe(&fork, jiff::Timestamp::now())? else {
         bail!("last live fork is not observable");
     };
-    ensure!(released.members.len() == 2 && released.members.iter().any(|member|
-        member.session == session && member.kind == LossKind::ReleasedContent),
-        "last live fork omitted its deleted source from the loss set");
-    let release_command = PurgeCommand {
-        id: PurgeCommandId::parse("contract-release-source")?,
-        observed: released,
-    };
-    purge.submit(&release_command, jiff::Timestamp::now())?;
-    common::wait_until("last fork releases its source content", BOUND, || {
-        matches!(
-            purge
-                .reconcile(&release_command)
-                .expect("released-source cleanup"),
-            PurgeOutcome::Deleted {
-                cleanup: Cleanup::Completed,
-                ..
-            }
-        )
-    });
-    let mut completed = None;
+    ensure!(released.members.len() == 2 && released.members.iter().any(|member| member.session == session && member.kind == LossKind::ReleasedContent), "last live fork omitted its deleted source from the loss set");
+    purge.submit(
+        &released,
+        &PurgeCommandId::derive(&released)?,
+        jiff::Timestamp::now(),
+    )?;
     common::wait_until(
-        "native marker and content cleanup for the fixed purge command",
+        "last fork releases its source content",
         BOUND,
-        || {
-            let outcome = purge
-                .reconcile(&command)
-                .expect("same-command reconciliation");
-            match outcome {
-                PurgeOutcome::Deleted {
-                    cleanup: Cleanup::Completed,
-                    ..
-                } => {
-                    completed = Some(outcome);
-                    true
-                }
-                PurgeOutcome::Deleted {
-                    cleanup: Cleanup::Failed,
-                    ..
-                }
-                | PurgeOutcome::Rejected => panic!("native cleanup failed: {outcome:?}"),
-                PurgeOutcome::Accepted
-                | PurgeOutcome::Uncertain
-                | PurgeOutcome::Deleted {
-                    cleanup: Cleanup::Pending,
-                    ..
-                } => false,
-                _ => panic!("native reconciliation changed its contract: {outcome:?}"),
-            }
-        },
+        || matches!(purge.observe(&session, jiff::Timestamp::now()).expect("source cleanup"), PurgeObservation::Deleted(ref deletion) if deletion.cleanup == Cleanup::Completed),
     );
-    let repeated = purge.submit(&command, jiff::Timestamp::now())?;
+    let completed = purge.observe(&session, jiff::Timestamp::now())?;
+    let PurgeCleanup::Observed(completed_cleanup) = purge.outstanding(64)? else {
+        bail!("completed cleanup read unsupported");
+    };
     ensure!(
-        repeated == PurgeOutcome::Changed,
-        "a deleted root must fail the adapter's fresh preflight"
+        completed_cleanup.complete
+            && completed_cleanup.in_progress.is_empty()
+            && completed_cleanup.held.count == 0
+            && completed_cleanup.failed.count == 0,
+        "completed native cleanup remained outstanding"
     );
-    // The adapter has already submitted the admitted command. Replay that exact
-    // accepted identity at the vendor boundary to exercise native deduplication;
-    // this is never an alternative initial deletion path.
+    // A late duplicate frame reaches native receipt replay after fresh submit
+    // has correctly refused the tombstoned observation.
     let mut token = Token::scoped(&["orchestration:operate"])?;
     rpc(
         &token.secret,
         "orchestration.dispatchCommand",
-        json!({
-            "type":"thread.delete", "commandId":command.id.as_str(),
-            "threadId":RETENTION_THREAD
-        }),
+        json!({"type":"thread.delete","commandId":command.as_str(),"threadId":RETENTION_THREAD}),
+    )?;
+    ensure!(
+        purge.observe(&session, jiff::Timestamp::now())? == completed,
+        "native duplicate changed deletion attribution"
+    );
+    let count: i64 = input_database()?.query_row("SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1 AND command_type='thread.delete'", [command.as_str()], |row| row.get(0))?;
+    ensure!(count == 1, "replay created another deletion receipt");
+    rpc(
+        &token.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"thread.delete","commandId":"contract-external-delete","threadId":RETENTION_EXTERNAL}),
     )?;
     token.revoke()?;
-    let replay = purge.reconcile(&command)?;
+    let external = SessionRef::parse(&format!("t3:{RETENTION_EXTERNAL}"))?;
     ensure!(
-        replay == completed.context("completed purge")?,
-        "native replay changed cleanup evidence"
+        purge.observe(&external, jiff::Timestamp::now())? == PurgeObservation::ExternallyAbsent,
+        "external deletion was attributed to retention"
     );
-    // A new adapter models caller restart: it reconciles the retained identity,
-    // without recreating an intent or issuing another delete command.
-    let restarted = T3::default();
-    ensure!(
-        restarted.purge_capability()?.reconcile(&command)? == replay,
-        "restart reconciliation lost the fixed command"
-    );
-    let db = input_database()?;
-    let count:i64=db.query_row("SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1 AND command_type='thread.delete'",[command.id.as_str()],|row|row.get(0))?;
-    ensure!(count == 1, "replay created another native deletion receipt");
-    ensure!(
-        matches!(
-            purge.observe(&session, jiff::Timestamp::now())?,
-            PurgeObservation::Absent
-        ),
-        "deleted root is still present"
-    );
+    // Native scheduling is asynchronous; the fake's cleanup is synchronous.
+    if std::env::var("T3_CONTRACT_STAGE").as_deref() == Ok("real") {
+        fs::write(
+            checkout
+                .parent()
+                .context("contract root")?
+                .join("purge-timing.json"),
+            json!({"in_progress_qualified":false,"in_progress_observed":saw_in_progress,"in_progress_exclusion":"native cleanup can finish before public observation; no provider-free control establishes a minimum interval; TR1 and in_flight_cleanup_wins_over_a_failed_sibling prove classification and backpressure without a timing race"}).to_string(),
+        )?;
+    }
     Ok(
-        json!({"purge_qualified":true,"finished":true,"quiet":true,"pinned":false,"loss_members":loss.members.len(),"changed_native_activity_refused":true,"pinned_loss_set_refused":true,"submitted":true,"native_content_present":true,"live_fork_kept_source":true,"released_source_loss_set":true,"cleanup_completed":true,"same_command_replay":true,"restart_reconciled":true,"receipt_count":count}),
+        json!({"purge_qualified":true,"finished":true,"quiet":true,"pinned":false,"loss_members":loss.members.len(),"changed_native_activity_refused":true,"pinned_loss_set_refused":true,"submitted":true,"native_content_present":true,"live_fork_kept_source":true,"released_source_loss_set":true,"cleanup_completed":true,"same_command_replay":true,"restart_attributed":true,"accepted_resubmission_changed":true,"external_absence":true,"held_cleanup":true,"rejected_replay":rejected_replay,"rejection_exclusion":if rejected_replay { Value::Null } else { json!("native management command refused before recording rejection") },"failed_cleanup_exclusion":"not constructible through management commands; pure classification covers it","receipt_count":count}),
     )
 }
 
@@ -1228,7 +1299,7 @@ pub fn authenticated_environment() -> Result<Value> {
 /// Controlled advertised-identity changes on the fake exercise the real
 /// admission code. These controls earn no vendor/platform qualification.
 pub fn admission_refusals(root: &Path) -> Result<Value> {
-    use instrukt_runtime::purge::{PurgeCommand, PurgeCommandId, PurgeObservation, PurgeOutcome};
+    use instrukt_runtime::purge::{PurgeCommandId, PurgeObservation, PurgeOutcome};
     let adapter = T3::default();
     let purge = adapter.purge_capability()?;
     let session = SessionRef::parse(&format!("t3:{RETENTION_THREAD}"))?;
@@ -1256,10 +1327,8 @@ pub fn admission_refusals(root: &Path) -> Result<Value> {
                 // A removed admission predicate reaches a real fake-native
                 // effect, rather than merely changing a descriptor assertion.
                 let effect = purge.submit(
-                    &PurgeCommand {
-                        id: PurgeCommandId::parse(format!("contract-refuse-{kind}"))?,
-                        observed: observed.clone(),
-                    },
+                    observed,
+                    &PurgeCommandId::derive(observed)?,
                     jiff::Timestamp::now(),
                 )?;
                 bail!("unqualified {kind} reached native submission: {effect:?}");
@@ -1276,11 +1345,8 @@ pub fn admission_refusals(root: &Path) -> Result<Value> {
         let mut changed = original.clone();
         changed["environment"]["environmentId"] = json!("changed-addressed-environment");
         fs::write(&file, serde_json::to_vec(&changed)?)?;
-        let command = PurgeCommand {
-            id: PurgeCommandId::parse("contract-refuse-realization")?,
-            observed: baseline,
-        };
-        let effect = purge.submit(&command, jiff::Timestamp::now())?;
+        let command = PurgeCommandId::derive(&baseline)?;
+        let effect = purge.submit(&baseline, &command, jiff::Timestamp::now())?;
         ensure!(
             effect == PurgeOutcome::Changed,
             "a changed addressed realization reused destructive permission: {effect:?}"
@@ -1288,7 +1354,7 @@ pub fn admission_refusals(root: &Path) -> Result<Value> {
         ensure!(
             input_database()?.query_row(
                 "SELECT count(*) FROM orchestration_command_receipts WHERE command_id=?1",
-                [command.id.as_str()],
+                [command.as_str()],
                 |row| row.get::<_, i64>(0)
             )? == 0,
             "changed-realization refusal still issued a native effect"
