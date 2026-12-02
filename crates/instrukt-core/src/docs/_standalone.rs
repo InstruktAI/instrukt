@@ -407,15 +407,12 @@ impl Walk<'_> {
         let slots = _refs::slots(&body);
         self.findings
             .extend(super::unsupported_directives(path, &body));
-        if let Some((owner, folder)) = super::_schema::folder_of(path) {
-            let effective = self.schemas.effective(&owner, snippet.taxonomy(), &folder);
-            super::_validate::check_structure(
-                snippet.taxonomy(),
-                &effective,
-                version,
-                &mut self.findings,
-            );
-        }
+        super::_validate::check_document(
+            self.schemas,
+            snippet.taxonomy(),
+            version,
+            &mut self.findings,
+        );
         for read in super::body_required_reads(&body, self.corpus.project()) {
             match read.target {
                 Some(RefTarget::Snippet(nested)) => self.follow(&nested, path),
@@ -434,20 +431,6 @@ impl Walk<'_> {
                 }
                 _ => self.refused(path, &read.raw, "invalid prerequisite"),
             }
-        }
-        if !version.frontmatter_valid() {
-            self.findings
-                .push(Finding::new(path, FindingCode::FrontmatterInvalid, None));
-        }
-        for (code, value) in super::_frontmatter::check(
-            &version.frontmatter().raw,
-            version.frontmatter_text(),
-            Some(snippet.taxonomy()),
-            path.file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default(),
-        ) {
-            self.findings.push(Finding::new(path, code, value));
         }
         for directive in super::directives(&body) {
             if let super::Directive::Config { path: key, .. } = directive

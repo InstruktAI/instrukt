@@ -328,36 +328,22 @@ fn check_version(
     out: &mut Vec<Finding>,
 ) {
     let path = version.path();
-    if version.frontmatter_valid() {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        for (code, value) in _frontmatter::check(
-            &version.frontmatter().raw,
-            version.frontmatter_text(),
-            Some(class.taxonomy),
-            &stem,
-        ) {
-            push(out, path, code, value);
-        }
-        if class.scope == Scope::Project
-            && !version.frontmatter().entry.subscriptions.is_empty()
-            && version
-                .frontmatter()
-                .entry
-                .subscription_home
-                .is_some_and(|home| home != crate::subscription::SubscriptionHome::Project)
-        {
-            push(
-                out,
-                path,
-                FindingCode::SubscriptionReachInvalid,
-                Some("subscription_home: project required at project position".into()),
-            );
-        }
-    } else {
-        push(out, path, FindingCode::FrontmatterInvalid, None);
+    check_document(env.schemas, class.taxonomy, version, out);
+    if version.frontmatter_valid()
+        && class.scope == Scope::Project
+        && !version.frontmatter().entry.subscriptions.is_empty()
+        && version
+            .frontmatter()
+            .entry
+            .subscription_home
+            .is_some_and(|home| home != crate::subscription::SubscriptionHome::Project)
+    {
+        push(
+            out,
+            path,
+            FindingCode::SubscriptionReachInvalid,
+            Some("subscription_home: project required at project position".into()),
+        );
     }
     if class.taxonomy == Taxonomy::Adr {
         if version.frontmatter().raw.contains_key("delivered_by") {
@@ -377,11 +363,6 @@ fn check_version(
             );
         }
     }
-    let effective = match _schema::folder_of(path) {
-        Some((position, folder)) => env.schemas.effective(&position, class.taxonomy, &folder),
-        None => Schemas::default().effective(&Position::Project, class.taxonomy, ""),
-    };
-    check_structure(class.taxonomy, &effective, version, out);
     check_references(corpus, env, class, version, out);
     for problem in &version.markers().problems {
         let (code, value) = match problem {
@@ -395,7 +376,37 @@ fn check_version(
     }
 }
 
-pub(super) fn check_structure(
+/// One document's frontmatter findings (`FrontmatterInvalid` alone when it is
+/// no mapping) and section findings: validation and admission share them.
+pub(super) fn check_document(
+    schemas: &Schemas,
+    taxonomy: Taxonomy,
+    version: &Version,
+    out: &mut Vec<Finding>,
+) {
+    let path = version.path();
+    if version.frontmatter_valid() {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let fm = version.frontmatter();
+        for (code, value) in
+            _frontmatter::check(&fm.raw, version.frontmatter_text(), Some(taxonomy), &stem)
+        {
+            push(out, path, code, value);
+        }
+    } else {
+        push(out, path, FindingCode::FrontmatterInvalid, None);
+    }
+    let effective = match _schema::folder_of(path) {
+        Some((position, folder)) => schemas.effective(&position, taxonomy, &folder),
+        None => Schemas::default().effective(&Position::Project, taxonomy, ""),
+    };
+    check_structure(taxonomy, &effective, version, out);
+}
+
+fn check_structure(
     taxonomy: Taxonomy,
     effective: &EffectiveSchema,
     version: &Version,
