@@ -233,11 +233,10 @@ fn acquire<O: Observation, T>(
                                 STATE_CHANGED_MESSAGE,
                             )));
                         }
-                        return Err(AttemptError::Terminal(StoreError::invalid(
+                        return Err(AttemptError::Terminal(StoreError::RollbackPending {
                             store,
-                            path,
-                            ROLLBACK_PENDING_MESSAGE,
-                        )));
+                            path: path.to_path_buf(),
+                        }));
                     }
                 }
             }
@@ -636,8 +635,8 @@ fn fold(
 #[cfg(test)]
 mod tests {
     use super::{
-        INVALID_SNAPSHOT_MESSAGE, LockProbe, LockTarget, ROLLBACK_PENDING_MESSAGE, SnapshotFile,
-        SnapshotImage, acquire_image, snapshot_backoff,
+        INVALID_SNAPSHOT_MESSAGE, LockProbe, LockTarget, SnapshotFile, SnapshotImage,
+        acquire_image, snapshot_backoff,
     };
     use crate::fsx::FsError;
     use crate::state_db::StoreError;
@@ -749,12 +748,10 @@ mod tests {
         let probes = VecDeque::from([(LockTarget::Main, Ok(LockProbe::Unlocked))]);
 
         let (result, sleeps) = run_script(reads, probes);
-        match result {
-            Err(StoreError::Invalid { message, .. }) => {
-                assert_eq!(message, ROLLBACK_PENDING_MESSAGE)
-            }
-            other => panic!("expected StoreError::Invalid, got {other:?}"),
-        }
+        assert!(
+            matches!(result, Err(StoreError::RollbackPending { .. })),
+            "expected StoreError::RollbackPending, got {result:?}"
+        );
         assert!(sleeps.is_empty());
     }
 
