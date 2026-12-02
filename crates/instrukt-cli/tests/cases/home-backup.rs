@@ -769,7 +769,8 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     }
 
     // 6. Stopped live-home restore commits cleanly, verifies DB, removes stale WAL sidecar.
-    fx.env
+    let restored = fx
+        .env
         .run(
             fx.env.home(),
             [
@@ -796,6 +797,24 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
         .collect::<Vec<_>>();
     assert_eq!(taken.len(), 1);
     assert_eq!(user_version(&taken[0].join("state/instrukt.db")), 45);
+    // The restore tells its caller where that backup is and what migrated.
+    let notices = String::from_utf8_lossy(&restored.get_output().stdout)
+        .lines()
+        .filter(|line| line.starts_with("notice: "))
+        .map(|line| {
+            line.replace(taken[0].to_str().unwrap(), "[BACKUP]")
+                .replace(home.to_str().unwrap(), "[HOME]")
+                .replace(
+                    &instrukt_core::state_db::schema_version().to_string(),
+                    "[CURRENT]",
+                )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(notices, @"
+    notice: pre-migration backup written to [BACKUP]
+    notice: migrated the state database ([HOME]/state/instrukt.db) from schema version 45 to [CURRENT]
+    ");
     let conn = Connection::open(&db).unwrap();
     let row: String = conn
         .query_row("SELECT name FROM items", [], |r| r.get(0))
