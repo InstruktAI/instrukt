@@ -1,7 +1,7 @@
-//! The company identity a company repository's committed project layer
-//! declares (`project/instrukt/spec/domain/configuration`, The company
-//! identity): the key its `project` carries after `company-`, and the name
-//! people write the company by, `company_name`.
+//! What a committed project layer declares (`project/instrukt/spec/domain/configuration`):
+//! a company repository's identity — its key after `company-` and the name
+//! people write the company by, `company_name` — and any project layer's
+//! catalog-initialization metadata ([`CatalogOwner`]).
 
 use serde_yaml_ng::Value;
 
@@ -162,18 +162,18 @@ pub fn catalog_owner(document: Option<&[u8]>) -> Result<CatalogOwner, CatalogOwn
         .get("github")
         .and_then(|github| github.get("repository"))
         .ok_or(CatalogOwnerFinding::RepositoryMissing)?;
-    let text = configured.as_str().unwrap_or_default();
-    let repository = crate::github::owner_repo(text).ok_or_else(|| {
+    let text = configured.as_str();
+    let valid = text.filter(|text| crate::github::owner_repo(text).is_some());
+    let repository = valid.ok_or_else(|| {
         CatalogOwnerFinding::Repository(
-            configured
-                .as_str()
-                .map_or_else(|| format!("{configured:?}"), str::to_owned),
+            text.map_or_else(|| format!("{configured:?}"), str::to_owned),
         )
     })?;
+    // The one rule admitted `<owner>/<repo>`: the owner is what precedes `/`.
     let owner = repository
         .split_once('/')
-        .map(|(owner, _)| owner.to_owned())
-        .ok_or_else(|| CatalogOwnerFinding::Repository(text.to_owned()))?;
+        .map_or(repository, |(owner, _)| owner)
+        .to_owned();
     Ok(CatalogOwner { project, owner })
 }
 
