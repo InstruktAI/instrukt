@@ -201,7 +201,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         }
     }
     // A database an earlier release left behind at the baseline, holding a
-    // retained record.
+    // retained record and a standing agent session's assignment.
     let db = Connection::open(&file).unwrap();
     db.execute_batch(include_str!(
         "../../../instrukt-core/src/state_db/schema-v45.sql"
@@ -213,6 +213,11 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          PRAGMA wal_autocheckpoint=0;
          CREATE TABLE retained(row INTEGER);
          INSERT INTO retained VALUES(1);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('coordinator','sdlc/procedure/handler','platform',1,'coordinator',?1,'{\"role\":\"sdlc-coordinator\"}','{}','t3:older-state-writer')",
+        [project.repo.path().to_str().unwrap()],
     )
     .unwrap();
     let bytes = || {
@@ -259,10 +264,32 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         "--approved",
     ]);
     let refused = finished_within(create, UNBLOCKED).expect("the write waited for the writer lock");
-    drop(lock);
     assert!(!refused.status.success());
     insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     assert_eq!(bytes(), older);
+    // So is the same write by a recognized standing agent session, whose
+    // caller resolution has already read the database as found.
+    let mut session = project.env.command(
+        std::path::Path::new(env!("CARGO_BIN_EXE_instrukt")),
+        project.repo.path(),
+    );
+    session.env("T3CODE_THREAD_ID", "older-state-writer").args([
+        "todo",
+        "create",
+        "older-state",
+        "Write work.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    let refused = finished_within(session, UNBLOCKED)
+        .expect("the session's write waited for the writer lock");
+    drop(lock);
+    assert!(!refused.status.success());
+    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    // The database and its log are as found. Caller resolution read them
+    // live through SQLite, whose shared-memory index records that read.
+    assert_eq!(bytes()[..2], older[..2]);
 
     // The upgrade boundary brings it current with every retained record.
     env.upgrade().success();

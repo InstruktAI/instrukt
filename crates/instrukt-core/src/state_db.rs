@@ -425,13 +425,24 @@ impl Store {
 
 /// A live connection to the store at `path`, without its lock. It is
 /// opened for writing, as every holder of the file opens it, so that the
-/// open never reads the file outside SQLite to admit it at the fence.
+/// open never reads the file outside SQLite to admit it at the fence. Every
+/// caller permits queries only, and leaves the store's files as it found
+/// them: a write-ahead log it found is left for a writer to checkpoint, and
+/// one SQLite creates for it is removed again when it closes.
 fn open_live(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
+    let found_log = _snapshot::sidecar(path, "-wal").exists();
     let conn = crate::fsx::open_database(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(StoreError::sqlite(store, path))?;
+    if found_log {
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .map_err(StoreError::sqlite(store, path))?;
+    }
     configure(&conn, store, path)?;
     Ok(conn)
 }
@@ -505,13 +516,13 @@ impl StoreDb {
 
     fn open_with(store: &Store, behind: Behind) -> Result<Self, StoreError> {
         // A store this build refuses is refused before its lock is waited
-        // for, which an earlier release's running process may hold; the
-        // check under the lock below stays the authority.
-        if behind == Behind::Refuse && store.file.exists() {
-            refuse_database_links(store.name, &store.file)?;
-            if let Some(found) = _snapshot::user_version(store.name, &store.file)? {
-                store.admit(&store.file, found, behind)?;
-            }
+        // for, which an earlier release's running process may hold, also
+        // when this process has already opened it, as caller resolution
+        // does; the check under the lock below stays the authority.
+        if behind == Behind::Refuse
+            && let Some(found) = store.stored_schema()?
+        {
+            store.admit(&store.file, found, behind)?;
         }
         let lock = match &store.lock {
             StoreLock::Reentrant(file) => {
