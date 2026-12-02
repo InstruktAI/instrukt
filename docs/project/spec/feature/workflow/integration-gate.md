@@ -208,6 +208,7 @@ differs from what its knowledge renders, holds no admission: it stays
 unpromoted and its failure stays with the integrator under the remediation
 routes above. For a company home without CI, `instrukt docs render --plugin
 --check` passing on the exact candidate is the local admission evidence.
+
 The commit that carries the rendering is covered by reproduction (Review
 coverage of a candidate) and owes no review of its own, as a mechanical change
 owes none (`general/policy/commits`).

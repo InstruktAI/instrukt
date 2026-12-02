@@ -26,6 +26,7 @@ names a home path.
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
 | `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
 <!-- planned-change:domain-skill-publication -->
+
 The table lists the files that carry a modeline, each with the schema it
 names. The generated set holds one schema more: `company-index.schema.json`,
 generated from the type publication reads a company home's `docs/index.yaml`
@@ -39,6 +40,7 @@ project is, so its `.instrukt/schemas/` is written there, and its committed
 project layer carries its modeline from the commit that creates it, so a sync
 of the home changes no committed file.
 <!-- change:domain-skill-publication -->
+
 The table lists the files carrying modelines. Company repositories use the
 ordinary project index and snippet schemas; no company-only index schema is
 generated. Domain keys are generated from
