@@ -1,5 +1,5 @@
 ---
-description: Composition of ordinary documentation, embedded release sources, standalone skill assembly and activated company consumers across their owning contexts.
+description: Composition of ordinary documentation, embedded release sources, standalone skill assembly and company consumers across their owning contexts.
 delivered_by:
   - domain-skill-publication
 ---
@@ -31,8 +31,7 @@ domain spec; this design owns the crossings and their sequence
 
 ## Invariants
 
-The supplier relationship is source readiness followed by consumer activation.
-Release-source availability alone changes no live company consumer. Normal local
+Normal local
 outputs use only company-owned project knowledge; the CI skill operation alone
 consumes the explicit base/project composition. Consumers use the same ordinary
 source model without equating these source sets. Each source, admission, state
@@ -85,7 +84,7 @@ before output application. Existing committed/generated/published outputs remain
 available under their owners' failure contracts. An unready company repository
 is not interpreted as an empty ordinary source body. Preparing its authored
 sources and choosing its upgrade order remain that repository's reviewed
-operational work; the renderer supplies no semantic migration or legacy fallback.
+operational work; the renderer supplies no semantic migration or fallback.
 
 Filesystem application has the per-file atomicity publication contracts, not a
 transaction across repository files. A failed application is reported with its

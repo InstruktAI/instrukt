@@ -68,11 +68,6 @@ scope rule or source path.
 A source's unit lives in the repository that holds the source: the
 repository that owns its position for a snippet, the company's repository
 for a company document.
-<!-- change:domain-skill-publication -->
-A source's unit lives in the repository that owns its ordinary position.
-The company's project units stay company-owned; release-base units stay with
-their release source rather than becoming company-owned copies.
-<!-- /planned-change:domain-skill-publication -->
  Every doc-owning repository keeps its units the same
 way, in one place outside every documentation position, each at the source's
 own path relative to `docs/`. A checkout anywhere, a fresh clone, a worktree,
@@ -80,6 +75,16 @@ a company container or a CI runner, therefore renders with the same units
 offline. A unit lies outside every documentation position, so it is no
 snippet (`project/instrukt/spec/domain/docs`), and it is no company document
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
+<!-- change:domain-skill-publication -->
+A source's unit lives in the repository that owns its ordinary position.
+The company's project units stay company-owned; release-base units stay with
+their release source rather than becoming company-owned copies. Every doc-owning repository keeps its units the same
+way, in one place outside every documentation position, each at the source's
+own path relative to `docs/`. A checkout anywhere, a fresh clone, a worktree,
+a company container or a CI runner, therefore renders with the same units
+offline. A unit lies outside every documentation position, so it is no
+snippet (`project/instrukt/spec/domain/docs`).
+<!-- /planned-change:domain-skill-publication -->
 
 <!-- planned-change:domain-skill-publication -->
 A position index carries only its selection and compression scope, and a
@@ -278,25 +283,33 @@ with the binary is enough. It writes nothing.
 
 ### Lineage
 
+<!-- planned-change:domain-skill-publication -->
 Each sync that publishes records, for each snippet it publishes, in the
 home's global index: the digest of the snippet's delivered prose and, when
 the snippet has a unit, the source digest the unit declares and the digest
 of the unit's body. They are computed once, by the sync that publishes the
 commit, and read from there afterwards. The index holds these facts and no
 verdict on whether a unit is current.
-<!-- planned-change:domain-skill-publication -->
 A company's knowledge is not published
 (`project/instrukt/spec/feature/configuration/company-homes`); its units carry
 their own source digests in its repository.
+Which units the eval fingerprint covers is
+`project/instrukt/spec/feature/publication/eval-fingerprint`'s.
 <!-- change:domain-skill-publication -->
+Each sync that publishes records, for each snippet it publishes, in the
+home's global index: the digest of the snippet's delivered prose and, when
+the snippet has a unit, the source digest the unit declares and the digest
+of the unit's body. They are computed once, by the sync that publishes the
+commit, and read from there afterwards. The index holds these facts and no
+verdict on whether a unit is current.
 Company-owned ordinary project knowledge uses the same publication lineage.
 The embedded base remains read-only CI company-skill input, identified by its
 release/source provenance, never normal knowledge publication or another
 company's publication claim
 (`project/instrukt/spec/domain/publication`).
-<!-- /planned-change:domain-skill-publication -->
 Which units the eval fingerprint covers is
 `project/instrukt/spec/feature/publication/eval-fingerprint`'s.
+<!-- /planned-change:domain-skill-publication -->
 
 ## Use cases
 

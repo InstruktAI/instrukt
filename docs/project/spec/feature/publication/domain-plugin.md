@@ -94,14 +94,7 @@ company source contract. Unknown or absent identity fields are findings before
 output mutation. Substitution supplies data to authored text; it creates no
 instructional paragraph, arbitrary document import or general prose rewriter.
 
-### Source readiness and company runtime activation
-
-The company source prerequisite supplies the ordinary documentation foundation,
-canonical company-base/index/description metadata, optional schema and unit
-assets, and its embedded read-only source interface. Its foundation supplies
-the single typed domain-only skill boolean and corresponding structural/schema
-contract (`project/instrukt/spec/domain/docs`). Source availability changes no
-live company consumer by itself.
+### Company source model
 
 Company generation uses the ordinary project source/index; committed
 entrypoints, company documentation validation/discovery/reads/publication, unit
@@ -115,7 +108,7 @@ Knowledge-proposal source-format admission follows the owning company contract
 follows `project/instrukt/spec/feature/workflow/integration-gate`.
 
 There is one company source model and one renderer, with no company-only
-parser, selection or passage injection, adapter or legacy fallback.
+parser, selection or passage injection, adapter or fallback.
 
 ### What a domain skill holds
 
@@ -227,10 +220,8 @@ actual available documents: skills use internal packaged locations, and local
 entrypoints use their actual source/retrieval locations. The consumer provides
 labels, rows, data values and serialization, not complete instructional sections
 as Rust strings. Generic instructional sections are sourced only from this
-authored asset. Company-specific usage/description instructions and replacement
-company-passage content are supplied by
-`project/instrukt/spec/feature/publication/company-plugin`; publication removes
-the live competing injection at the coordinated activation.
+authored asset. Company-specific usage and description wording is supplied by
+`project/instrukt/spec/feature/publication/company-plugin`.
 
 ### Uniform `@config` interpolation
 

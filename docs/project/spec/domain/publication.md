@@ -48,6 +48,21 @@ several entries share one root; and its version is the one a client compares.
 Whatever stands at the
 repository's root in a place that format reads other components from is part
 of the plugin as Claude loads it.
+Every entrypoint rendering — the global agent files, a repository's root
+`AGENTS.md` and a company plugin's skill — and every domain read (`instrukt
+docs get --domain <x>`) applies publication's per-position compression scope
+and per-source unit substitution rules: holding each in-scope source it holds
+in full (its baseline) as its current, structurally admissible compressed unit
+and falling back to prose one source at a time wherever the unit is stale,
+missing, or disabled by scope
+(`project/instrukt/spec/feature/publication/compressed-units`). Publication owns
+the compression-scope vocabulary and position-local selection semantics, reads
+units, decides their currency and structural admissibility, renders with them,
+publishes them with their positions, records their lineage, reports their state
+through `instrukt docs units`, and measures capped global agent files offline
+against vendor size caps through the separate read-only `instrukt docs budget`
+command; it never writes a unit's text, calls a model or judges whether a unit
+means what its source means.
 <!-- change:domain-skill-publication -->
 Publication turns committed documentation into local published knowledge and
 rendered outputs. Home publication uses the owner-scoped sync transaction from
@@ -69,7 +84,6 @@ Unit state, scope and framing remain
 `project/instrukt/spec/feature/publication/compressed-units`.
 Publication consumes those decisions and authored reading assets rather than
 authoring instructional sections in Rust.
-<!-- /planned-change:domain-skill-publication -->
 Every entrypoint rendering — the global agent files, a repository's root
 `AGENTS.md` and a company plugin's skill — and every domain read (`instrukt
 docs get --domain <x>`) applies publication's per-position compression scope
@@ -85,6 +99,7 @@ through `instrukt docs units`, and measures capped global agent files offline
 against vendor size caps through the separate read-only `instrukt docs budget`
 command; it never writes a unit's text, calls a model or judges whether a unit
 means what its source means.
+<!-- /planned-change:domain-skill-publication -->
 
 ## Ubiquitous language
 
@@ -241,6 +256,7 @@ means what its source means.
    per published commit; the current fingerprint is available to work
    (`project/instrukt/spec/feature/publication/eval-fingerprint`).
 
+<!-- planned-change:domain-skill-publication -->
 **Compressed unit**
 :  A source's dense counterpart, written by an agent and committed in the
    repository that holds the source, declaring in its frontmatter the source
@@ -248,18 +264,11 @@ means what its source means.
    (`project/instrukt/spec/feature/publication/compressed-units`). A unit is
    no snippet and no company document. instrukt reads units and never writes
    one.
-<!-- planned-change:domain-skill-publication -->
 **Place for units**
 :  `docs/_compressed/` in every repository that holds documentation, a unit
    standing at its source's path relative to `docs/`:
    `docs/_compressed/general/…`, `docs/_compressed/domain/<x>/…`,
    `docs/_compressed/project/…`, and a company document's own path below it.
-<!-- change:domain-skill-publication -->
-**Place for units**
-:  `docs/_compressed/` in every repository that owns ordinary sources, at
-   each source's path relative to `docs/`. Company project units use ordinary
-   project paths; release-base units remain read-only release inputs.
-<!-- /planned-change:domain-skill-publication -->
    It lies outside every position; docs' walks skip it
    (`project/instrukt/spec/domain/docs`). In the home, a published
    position's units stand under `_compressed/` inside that position's
@@ -267,7 +276,27 @@ means what its source means.
    only units read from `docs/_compressed/` and checked there stand there.
    `_compressed` is a reserved folder name inside a position: a position
    that holds a folder of that name, at any depth, is a finding.
+<!-- change:domain-skill-publication -->
+**Compressed unit**
+:  A source's dense counterpart, written by an agent and committed in the
+   repository that holds the source, declaring in its frontmatter the source
+   digest it was written from and the model that wrote it
+   (`project/instrukt/spec/feature/publication/compressed-units`). A unit is
+   no snippet. instrukt reads units and never writes one.
+**Place for units**
+:  `docs/_compressed/` in every repository that owns ordinary sources, at
+   each source's path relative to `docs/`. Company project units use ordinary
+   project paths; release-base units remain read-only release inputs.
+   It lies outside every position; docs' walks skip it
+   (`project/instrukt/spec/domain/docs`). In the home, a published
+   position's units stand under `_compressed/` inside that position's
+   published directory, at the source's path relative to the position, and
+   only units read from `docs/_compressed/` and checked there stand there.
+   `_compressed` is a reserved folder name inside a position: a position
+   that holds a folder of that name, at any depth, is a finding.
+<!-- /planned-change:domain-skill-publication -->
 
+<!-- planned-change:domain-skill-publication -->
 **Compression scope**
 :  The published ordered vocabulary owned by publication (`off` < `baseline` <
    `listed` < `everything`, defaulting to `baseline`) hosted as the optional
@@ -278,10 +307,19 @@ means what its source means.
    `expanded` (and `agents` in `general`) with transitive in-position required
    reads; `listed` adds delivered `listed` ids of that position; `everything`
    selects every delivered snippet of that position (under the active lens). A
-<!-- planned-change:domain-skill-publication -->
    domain without `index.yaml` has no source in compression scope; company
    `docs/index.yaml` carries no compression-scope setting.
 <!-- change:domain-skill-publication -->
+**Compression scope**
+:  The published ordered vocabulary owned by publication (`off` < `baseline` <
+   `listed` < `everything`, defaulting to `baseline`) hosted as the optional
+   `compression` key on each documentation position's `index.yaml`
+   (`docs/general/index.yaml`, `docs/domain/<x>/index.yaml`,
+   `docs/project/index.yaml`). Each position's scope selects only snippets
+   belonging to that position: `off` selects none; `baseline` selects
+   `expanded` (and `agents` in `general`) with transitive in-position required
+   reads; `listed` adds delivered `listed` ids of that position; `everything`
+   selects every delivered snippet of that position (under the active lens). A
    domain without `index.yaml` has no source in compression scope. Company
    knowledge uses the ordinary project position; the company output's controlling
    position and release-base composition follow the skill/entrypoint contracts.
@@ -1081,7 +1119,7 @@ What each reader does with a finding:
 | the eval fingerprint | from the home's published bytes alone (with symlink-confined reads of `~/.instrukt/docs/<pos>/index.yaml` that fail explicitly on confinement, read, or parse error): when `docs/general/index.yaml` sets `compression: off`, or an always-on source is outside its owning position's compression scope, records no active unit regardless of files on disk; otherwise a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
 
 <!-- planned:domain-skill-publication -->
-### Activated ordinary company consumers
+### Ordinary company consumers
 
 Company-owned project sources use ordinary validation, copying, index-patching,
 discovery, reads and local entrypoint contracts. These consumers receive only

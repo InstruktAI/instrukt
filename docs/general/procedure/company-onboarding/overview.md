@@ -195,6 +195,7 @@ onboarded company runs step 11, then step 7, then step 10.
    `instrukt sync` in it. Then run `instrukt install`, then `instrukt install
    --check` and `instrukt events status`. Each names what is unmet or not
    connected; correct what it names and run them again.
+<!-- planned-change:domain-skill-publication -->
 8. **Hand the company's knowledge to integration.** In the worktree holding
    the company's committed documents, run `instrukt docs render --check`; it
    names a stale `AGENTS.md` or a reference the rendering refuses, which you
@@ -208,7 +209,6 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree. Where the head cannot be integrated yet, keep the reviewed
    worktree and report it as open in step 10. The proof of step 9 runs on the
    home once it holds the knowledge.
-<!-- planned-change:domain-skill-publication -->
    The integrator renders the company's skill with its catalog entry, and the
    `AGENTS.md`, into every candidate it promotes, under the company identity
    the home's committed `instrukt.yaml` declares with `company_name`; nothing
@@ -228,6 +228,19 @@ onboarded company runs step 11, then step 7, then step 10.
      workflow keeps it, and that workflow then writes the default branch
      beside the integrator. Report it in step 10 when you find it.
 <!-- change:domain-skill-publication -->
+8. **Hand the company's knowledge to integration.** In the worktree holding
+   the company's committed documents, run `instrukt docs render --check`; it
+   names a stale `AGENTS.md` or a reference the rendering refuses, which you
+   correct and commit before going on. Push the branch and open its pull
+   request. Its head is reviewed automatically where this computer admits
+   automatic review for the home; otherwise obtain an independent review bound
+   to that head (`general/policy/commits`). Hand the reviewed head to the
+   company repository's integrator, as every adopted project's reviewed
+   worktree head is handed; once it is integrated, the home holds it as every
+   adopted project's checkout holds its default branch, and you remove the
+   worktree. Where the head cannot be integrated yet, keep the reviewed
+   worktree and report it as open in step 10. The proof of step 9 runs on the
+   home once it holds the knowledge.
    The integrator reproduces and checks the root entrypoint only, through
    `sdlc/procedure/lifecycle/integrate`. Skill/catalog updates come from the
    compatible released shared publication workflow under the bounded writer

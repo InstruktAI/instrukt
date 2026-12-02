@@ -23,8 +23,8 @@ repository's root catalog. Selection, declared-body assembly and CI-only
 publication follow `project/instrukt/spec/feature/publication/domain-plugin`.
 This spec owns the company release source and the shared catalog/version
 contract. The embedded company base is consumed only by the CI company-skill
-operation. Ordinary company model activation uses company-owned project sources
-without base inclusion, rather than inserting base instructions in normal outputs.
+operation. Normal company outputs use company-owned project sources and include
+no base instructions.
 <!-- /planned-change:domain-skill-publication -->
 ## Canonical fields
 
@@ -103,6 +103,7 @@ is not independently offered as a skill. That export selection does not
 disable the mandatory company/base composition owned by the publication
 consumer.
 
+<!-- planned-change:domain-skill-publication -->
 The release supplies identifiable committed base snippets, index and authored
 company usage metadata. The metadata supplies the plugin/catalog description
 and skill description, including the cue to use the company's knowledge for
@@ -122,6 +123,26 @@ Those consumers use their current contracts until the publication consumer
 activates the ordinary source model and removes the legacy dependencies in
 one cutover. The skeleton contract is
 `project/instrukt/spec/feature/configuration/company-homes`.
+<!-- change:domain-skill-publication -->
+The release supplies identifiable committed base snippets, index and authored
+company usage metadata. The metadata supplies the plugin/catalog description
+and skill description, including the cue to use the company's knowledge for
+work for or about that company. Committed company identity supplies the name
+substituted into this authored wording. The metadata belongs with the shared
+source, adds no fifth instructional snippet and changes no position-index
+schema. Renderer code owns structural labels, paths, substitution and format
+serialization. The source supply contains no Rust-authored instructional
+copy or alternate prose fallback; the publication consumer renders the
+authored text.
+
+The company's repository owns its project knowledge; the shared instructions
+remain instrukt-owned source data. A moving source checkout or arbitrary home
+publication is no source of base bytes. The company skeleton, rendering,
+validation, publication and proposal admission use the ordinary source model
+(`project/instrukt/spec/feature/publication/domain-plugin`). The skeleton
+contract is
+`project/instrukt/spec/feature/configuration/company-homes`.
+<!-- /planned-change:domain-skill-publication -->
 
 Generic document navigation, notation explanations and full-prose reading
 instructions belong to the separate publication consumer; they are outside
@@ -217,9 +238,8 @@ The CI company-skill operation consumes the authored company base and committed
 company identity described by this spec, together with the company's ordinary
 project selection. Normal local entrypoints and knowledge publication do not
 include or advertise that base. The shared output and reference-boundary contract is
-`project/instrukt/spec/feature/publication/domain-plugin`. No flat company
-index, inline-reference scanner, visibility admission branch or fixed company
-passage supplies a competing source model. Source-format findings leave the
+`project/instrukt/spec/feature/publication/domain-plugin`. The ordinary project
+position is the company's one source model. Source-format findings leave the
 previous skill and catalog intact.
 
 Company-specific display wording comes from the release source's typed authored

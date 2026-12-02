@@ -352,11 +352,19 @@ It needs no source-time company identity substitution.
 This is source preparation for new homes. Existing company facts remain
 owned and authored in their company's repository.
 
+<!-- planned-change:domain-skill-publication -->
 The release carries these authored bytes without placing them into a
 company repository. The consumer that activates generation determines their
 ordinary project-source placement and index selection through repository's
 adoption operation. Supplying this source changes no generation decision,
 serving home, settings, proposal admission or current skeleton output.
+<!-- change:domain-skill-publication -->
+The release carries these authored bytes without placing them into a
+company repository. Company-home generation places them as an ordinary
+project source and selects them in the project index through repository's
+adoption operation. Supplying this source changes no generation decision,
+serving home, settings or proposal admission.
+<!-- /planned-change:domain-skill-publication -->
 
 ### Domain events emitted
 

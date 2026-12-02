@@ -160,10 +160,16 @@ project source; shared reading, routing and knowledge-maintenance
 instructions come from the authored base defined in
 `project/instrukt/spec/feature/publication/company-plugin`.
 
+<!-- planned-change:domain-skill-publication -->
 Preparing those sources changes no generation decision, serving home or
 current knowledge format. Generation activates the ordinary company source
 through publication's company-output consumer contract; it uses the same
 shared base and seeds no independently maintained copy of its instructions.
+<!-- change:domain-skill-publication -->
+Preparing those sources changes no generation decision or serving home.
+Generation places the ordinary company source through publication's company-output consumer contract; it uses the same
+shared base and seeds no independently maintained copy of its instructions.
+<!-- /planned-change:domain-skill-publication -->
 
 ### What stays out of the repository
 

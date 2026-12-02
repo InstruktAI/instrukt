@@ -239,7 +239,7 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
     `docs/project/`, no project index and no schema copy: the repository's
     documentation is the company's knowledge.
 <!-- change:domain-skill-publication -->
-- Company source readiness uses the ordinary project model. New-home
+- Company sources use the ordinary project model. New-home
     generation receives the prepared company overview from configuration's
     read-only company-home source contract. Existing adoption seeds no starter
     over company facts and performs no semantic source conversion.
@@ -348,8 +348,8 @@ commit composition, creation intent, generation lock, identity and resumption
 retain this context's
 adoption contract.
 
-Existing adoption preserves authored sources. It neither converts arbitrary
-company prose into taxonomy nor invokes a legacy renderer. An unready target's
+Existing adoption preserves authored sources and converts no company prose
+into taxonomy. An unready target's
 source findings preserve prior instructions and publication. Preparing those
 sources is its repository's reviewed operational change
 (`project/instrukt/spec/feature/configuration/company-homes`).
