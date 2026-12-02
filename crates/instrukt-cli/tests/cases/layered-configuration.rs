@@ -322,8 +322,21 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
         @"Settle it the machine's way."
     );
-    // The converted preference is inert. Only a deliberate current-model
-    // patch admits the shared destructive window.
+    // The converted preference is inert: a wake-up on it runs no retention
+    // pass. Only a deliberate current-model patch admits the shared
+    // destructive window.
+    let retention = || -> serde_yaml_ng::Value {
+        let status = env
+            .run(repo.path(), ["events", "status", "--json"])
+            .success();
+        serde_json::from_slice::<serde_yaml_ng::Value>(&status.get_output().stdout).unwrap()
+            ["thread_retention"]
+            .clone()
+    };
+    env.run(repo.path(), ["tick"]).success();
+    // Status reports retention only once it is enabled, has run a pass or
+    // holds outstanding work: here it does neither.
+    assert!(retention().is_null());
     let revision = read(&["config", "get", "--global", "--revision"]);
     env.run(
         repo.path(),
@@ -339,6 +352,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     )
     .success();
     insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"90d");
+    assert_eq!(retention()["enabled"].as_bool(), Some(true));
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();
     env.run(repo.path(), ["config", "validate"]).success();
