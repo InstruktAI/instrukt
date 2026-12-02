@@ -171,6 +171,15 @@ pub enum StoreError {
         path: PathBuf,
         message: String,
     },
+    /// A rollback journal an interrupted write left, which only opening
+    /// the store through SQLite recovers: a writer, a live read and the
+    /// upgrade boundary recover it, and a reader that reads the files itself
+    /// refuses it with this door.
+    #[error(
+        "{store} at {} holds the rollback journal of an interrupted write; run `instrukt install` to recover it",
+        path.display()
+    )]
+    RollbackPending { store: &'static str, path: PathBuf },
 }
 
 impl StoreError {
@@ -213,7 +222,8 @@ impl From<StoreError> for StateDbError {
             } => Self::Behind { path, found, known },
             StoreError::Symlink { path } => Self::Symlink { path },
             StoreError::Lock(error) => Self::Lock(error),
-            ref invalid @ StoreError::Invalid { ref path, .. } => Self::Invalid {
+            ref invalid @ (StoreError::Invalid { ref path, .. }
+            | StoreError::RollbackPending { ref path, .. }) => Self::Invalid {
                 message: invalid.to_string(),
                 path: path.clone(),
             },
@@ -398,13 +408,16 @@ impl Store {
         }
         let copied = match access {
             StoreAccess::Snapshot => _snapshot::read(self.name, path)?,
-            StoreAccess::Live => match _snapshot::user_version(self.name, path)? {
-                Some(0) => return Ok(None),
-                Some(found) => {
+            StoreAccess::Live => match _snapshot::user_version(self.name, path) {
+                Ok(Some(0)) => return Ok(None),
+                Ok(Some(found)) => {
                     self.admit(path, found, behind)?;
                     None
                 }
-                None => None,
+                // SQLite's own open below rolls an interrupted write's
+                // journal back; its version is admitted after that.
+                Ok(None) | Err(StoreError::RollbackPending { .. }) => None,
+                Err(error) => return Err(error),
             },
         };
         let conn = match copied {
@@ -521,10 +534,14 @@ impl StoreDb {
         // for, which an earlier release's running process may hold, also
         // when this process has already opened it, as caller resolution
         // does; the check under the lock below stays the authority.
-        if behind == Behind::Refuse
-            && let Some(found) = store.stored_schema()?
-        {
-            store.admit(&store.file, found, behind)?;
+        // An interrupted write's journal is rolled back by the open below,
+        // which then admits the version under the lock.
+        if behind == Behind::Refuse {
+            match store.stored_schema() {
+                Ok(Some(found)) => store.admit(&store.file, found, behind)?,
+                Ok(None) | Err(StoreError::RollbackPending { .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
         let lock = match &store.lock {
             StoreLock::Reentrant(file) => {

@@ -138,9 +138,12 @@ fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
     .collect()
 }
 
-/// Inspects every pending migration under `home` without a lock, a write or
-/// a copy of a store.
-fn inspect(home: &Home, module_stores: &[Store]) -> Result<Pending, MigrationError> {
+/// Inspects every pending migration under `home` without a lock or a copy
+/// of a store. With `recover`, as the upgrade boundary inspects, a store
+/// holding an interrupted write's rollback journal is first opened through
+/// SQLite, which rolls it back; otherwise, as `--check` inspects, it is
+/// refused and reported, and nothing is written.
+fn inspect(home: &Home, module_stores: &[Store], recover: bool) -> Result<Pending, MigrationError> {
     let configuration = config::machine_migration(home)?;
     for skipped in configuration.uninspected() {
         tracing::warn!(
@@ -153,10 +156,21 @@ fn inspect(home: &Home, module_stores: &[Store]) -> Result<Pending, MigrationErr
     let mut pending = Vec::new();
     let mut refused = Vec::new();
     for store in stores(home, module_stores) {
-        match store.pending() {
+        let found = match store.pending() {
+            Err(StoreError::RollbackPending { .. }) if recover => {
+                recover_journal(&store)?;
+                store.pending()
+            }
+            found => found,
+        };
+        match found {
             Ok(Some((found, known))) => pending.push((store, found, known)),
             Ok(None) => {}
-            Err(error @ (StoreError::Newer { .. } | StoreError::Older { .. })) => {
+            Err(
+                error @ (StoreError::Newer { .. }
+                | StoreError::Older { .. }
+                | StoreError::RollbackPending { .. }),
+            ) => {
                 refused.push(error);
             }
             Err(error) => return Err(error.into()),
@@ -169,13 +183,22 @@ fn inspect(home: &Home, module_stores: &[Store]) -> Result<Pending, MigrationErr
     })
 }
 
+/// Opens `store` through SQLite, which rolls back the journal an
+/// interrupted write left; its version is read again afterwards.
+fn recover_journal(store: &Store) -> Result<(), MigrationError> {
+    match store.read_as_found(instrukt_core::home::StoreAccess::Live) {
+        Ok(_) | Err(StoreError::Newer { .. } | StoreError::Older { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Records each pending migration, and each uninspected company, as an
 /// unmet finding on `report`; nothing is written.
 pub(super) fn findings(
     request: &Request<'_>,
     report: &mut Report,
 ) -> Result<(), InstallationError> {
-    let pending = inspect(request.home, &request.module_stores)?;
+    let pending = inspect(request.home, &request.module_stores, false)?;
     for skipped in pending.configuration.uninspected() {
         report.finding(
             format!("company {} configuration", skipped.company),
@@ -225,7 +248,7 @@ fn migrate(
     module_stores: &[Store],
     now: Timestamp,
 ) -> Result<Upgraded, MigrationError> {
-    let mut pending = inspect(home, module_stores)?;
+    let mut pending = inspect(home, module_stores, true)?;
     if let Some(error) = pending.refused.pop() {
         return Err(error.into());
     }
