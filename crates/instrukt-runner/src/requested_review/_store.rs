@@ -424,10 +424,10 @@ pub(super) fn close_unaccepted(
     })
 }
 
-/// A connection to the store without its lock; `None` when it holds nothing
-/// yet. Uses non-migrating `Store::read(true)` for every home so readers
-/// migrate older stores in memory without writing to disk; only writing
-/// commands bring the on-disk file to its current version.
+/// A connection to the store without its lock, with snapshot access;
+/// `None` when it holds nothing yet. A store older than this build is
+/// refused with the `instrukt install` door: only the upgrade boundary
+/// migrates it.
 fn reader(home: &Home) -> Result<Option<Connection>, StoreError> {
     store(home).read(instrukt_core::home::StoreAccess::Snapshot)
 }
