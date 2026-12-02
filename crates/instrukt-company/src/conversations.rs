@@ -56,8 +56,8 @@ pub use _speaker::{
     speaker_within,
 };
 pub use _status::{
-    ConnectionState, ConnectorStatus, ConversationStatus, Status, connector_state, status,
-    status_at,
+    ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, connector_state,
+    status, status_at,
 };
 pub use _store::{COMPANY_SCOPE_CONVERSATION, company_key, key, outstanding};
 pub use _turn_status::{

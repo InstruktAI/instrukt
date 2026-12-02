@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use instrukt_company::conversations::envelopes::{self, Span};
 use instrukt_company::conversations::read_back::{ChannelGap, Failure, Missed};
-use instrukt_company::conversations::{ConnectorStatus, ConversationStatus};
+use instrukt_company::conversations::{ConnectorStatus, ConversationStatus, FailureStatus};
 use instrukt_core::ids::ProjectSlug;
 
 use crate::common::{self, TestEnv};
@@ -712,7 +712,7 @@ impl Company {
 /// database reads, its conversations known.
 #[derive(Debug, serde::Deserialize)]
 pub struct Conversations {
-    pub relay_failure: Option<String>,
+    pub relay_failure: Option<FailureStatus>,
     pub connectors: Vec<ConnectorStatus>,
     pub conversations: Vec<ConversationStatus>,
     #[serde(default)]

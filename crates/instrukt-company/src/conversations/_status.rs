@@ -64,12 +64,36 @@ pub fn connector_state(
     Ok(())
 }
 
+/// A failure as `instrukt events status` shows it: its cause, or unavailable
+/// while the state database that records it cannot be read. No failure is
+/// `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FailureStatus {
+    Cause(String),
+    /// Shown as `{"unavailable": true}`.
+    Unavailable {
+        unavailable: bool,
+    },
+}
+impl FailureStatus {
+    const UNAVAILABLE: Self = Self::Unavailable { unavailable: true };
+
+    /// The cause, when it is known.
+    pub fn cause(&self) -> Option<&str> {
+        match self {
+            Self::Cause(cause) => Some(cause),
+            Self::Unavailable { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ConnectorStatus {
     pub company: String,
     pub connector: String,
     pub state: ConnectionState,
-    pub failure: Option<String>,
+    pub failure: Option<FailureStatus>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ConversationStatus {
@@ -86,7 +110,7 @@ pub struct ConversationStatus {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
     /// Why the finished-turn relay serving conversations is not running.
-    pub relay_failure: Option<String>,
+    pub relay_failure: Option<FailureStatus>,
     pub connectors: Vec<ConnectorStatus>,
     /// The conversations with pending work or failures; `None` while the
     /// state database that records them cannot be read.
@@ -142,7 +166,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
                 company,
                 connector,
                 state: if live { state } else { ConnectionState::Stopped },
-                failure,
+                failure: failure.map(FailureStatus::Cause),
             })
         })
         .collect::<Result<Vec<_>, ConversationError>>()?;
@@ -155,7 +179,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             declared.role.as_str(),
             agents.as_ref(),
         )
-        .map(|finding| finding.message);
+        .map(|finding| FailureStatus::Cause(finding.message));
         if let Some(known) = connectors
             .iter_mut()
             .find(|known| known.company == company.as_str() && known.connector == declared.key)
@@ -237,7 +261,8 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             .map_err(state::sql(path))
         })?
         .flatten()
-        .flatten();
+        .flatten()
+        .map(FailureStatus::Cause);
     Ok(Status {
         relay_failure,
         connectors,
@@ -266,18 +291,27 @@ fn unreadable(state: &RunnerState) -> Result<Option<String>, ConversationError> 
 
 /// Status while the state database cannot be read: a connector a running
 /// runner hosts has its connection state unavailable, one none hosts stays
-/// stopped, the conversations and the failures are unavailable, and what
-/// the read-back store answers is shown.
+/// stopped, the conversations and the failures the state database records
+/// are unavailable, and what the configuration and the read-back store
+/// answer is shown.
 fn unavailable(
     home: &Home,
     hosted: &[(String, String)],
     finding: String,
     now: Timestamp,
 ) -> Result<Status, ConversationError> {
+    let agents = Agents::load(home).ok();
     let mut connectors = demand(home)?
         .into_iter()
         .map(|(company, declared)| {
             let live = hosted.contains(&(company.to_string(), declared.key.clone()));
+            let configured = instrukt_core::config::connector_role_procedure_finding(
+                home,
+                &company,
+                &declared.key,
+                declared.role.as_str(),
+                agents.as_ref(),
+            );
             ConnectorStatus {
                 company: company.to_string(),
                 connector: declared.key,
@@ -286,13 +320,15 @@ fn unavailable(
                 } else {
                     ConnectionState::Stopped
                 },
-                failure: None,
+                failure: Some(configured.map_or(FailureStatus::UNAVAILABLE, |finding| {
+                    FailureStatus::Cause(finding.message)
+                })),
             }
         })
         .collect::<Vec<_>>();
     connectors.sort_by(|a, b| (&a.company, &a.connector).cmp(&(&b.company, &b.connector)));
     Ok(Status {
-        relay_failure: None,
+        relay_failure: Some(FailureStatus::UNAVAILABLE),
         connectors,
         conversations: None,
         state_database: Some(finding),
