@@ -64,26 +64,49 @@ pub fn connector_state(
     Ok(())
 }
 
-/// A failure as `instrukt events status` shows it: its cause, or unavailable
-/// while the state database that records it cannot be read. No failure is
-/// `None`.
+/// A failure as `instrukt events status` shows it: its cause, shown as the
+/// cause's text, or unavailable while the state database that records it
+/// cannot be read, shown as `{"unavailable": true}`. No failure is `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(into = "ShownFailure", try_from = "ShownFailure")]
 pub enum FailureStatus {
     Cause(String),
-    /// Shown as `{"unavailable": true}`.
-    Unavailable {
-        unavailable: bool,
-    },
+    Unavailable,
 }
 impl FailureStatus {
-    const UNAVAILABLE: Self = Self::Unavailable { unavailable: true };
-
     /// The cause, when it is known.
     pub fn cause(&self) -> Option<&str> {
         match self {
             Self::Cause(cause) => Some(cause),
-            Self::Unavailable { .. } => None,
+            Self::Unavailable => None,
+        }
+    }
+}
+
+/// The shown form of a [`FailureStatus`].
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ShownFailure {
+    Cause(String),
+    Unavailable { unavailable: bool },
+}
+impl From<FailureStatus> for ShownFailure {
+    fn from(failure: FailureStatus) -> Self {
+        match failure {
+            FailureStatus::Cause(cause) => Self::Cause(cause),
+            FailureStatus::Unavailable => Self::Unavailable { unavailable: true },
+        }
+    }
+}
+impl TryFrom<ShownFailure> for FailureStatus {
+    type Error = &'static str;
+    fn try_from(shown: ShownFailure) -> Result<Self, Self::Error> {
+        match shown {
+            ShownFailure::Cause(cause) => Ok(Self::Cause(cause)),
+            ShownFailure::Unavailable { unavailable: true } => Ok(Self::Unavailable),
+            ShownFailure::Unavailable { unavailable: false } => {
+                Err("an unavailable failure is shown as {\"unavailable\": true}")
+            }
         }
     }
 }
@@ -320,7 +343,7 @@ fn unavailable(
                 } else {
                     ConnectionState::Stopped
                 },
-                failure: Some(configured.map_or(FailureStatus::UNAVAILABLE, |finding| {
+                failure: Some(configured.map_or(FailureStatus::Unavailable, |finding| {
                     FailureStatus::Cause(finding.message)
                 })),
             }
@@ -328,7 +351,7 @@ fn unavailable(
         .collect::<Vec<_>>();
     connectors.sort_by(|a, b| (&a.company, &a.connector).cmp(&(&b.company, &b.connector)));
     Ok(Status {
-        relay_failure: Some(FailureStatus::UNAVAILABLE),
+        relay_failure: Some(FailureStatus::Unavailable),
         connectors,
         conversations: None,
         state_database: Some(finding),
