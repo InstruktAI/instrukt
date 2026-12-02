@@ -85,7 +85,7 @@ pub fn fence_active() -> bool {
 /// [`std::fs::write`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::write(path, contents)
 }
 
@@ -139,14 +139,14 @@ pub fn set_permissions(
     path: impl AsRef<Path>,
     permissions: std::fs::Permissions,
 ) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::set_permissions(path, permissions)
 }
 
 /// [`File::create`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     File::create(path)
 }
 
@@ -154,7 +154,7 @@ pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
 /// no admission: [`File::open`] reads.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn open(options: &OpenOptions, path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     options.open(path)
 }
 
@@ -313,7 +313,7 @@ fn admit_database(path: &Path, flags: rusqlite::OpenFlags) -> rusqlite::Result<(
         touched.extend([sidecar("-wal"), sidecar("-shm")]);
     }
     for file in touched {
-        _fence::admit(&file).map_err(|error| {
+        _fence::admit_in_place(&file).map_err(|error| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
                 Some(error.to_string()),
