@@ -123,6 +123,12 @@ backup:
         assert!(view.migration.as_deref().is_some_and(|migration| {
             migration.contains(&crate::config::_thread_retention::upgrade_notice())
         }));
+        let pending = crate::config::machine_migration(&home).unwrap();
+        assert_eq!(pending.documents().len(), 1);
+        assert_eq!(
+            pending.documents()[0].notice.as_deref(),
+            Some(crate::config::_thread_retention::upgrade_notice().as_str())
+        );
         let cfg = crate::config::Configuration::load_global(&home).unwrap();
         assert!(!cfg.ticks_enabled().unwrap());
         assert!(cfg.module_enabled(crate::config::Module::Todos).unwrap());
