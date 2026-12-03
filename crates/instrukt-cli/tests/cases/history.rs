@@ -345,6 +345,56 @@ fn human_dialogue_survives_source_removal_and_disable() {
     let document: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     // The retained human and agent text is what remains readable without its source.
     insta::assert_json_snapshot!("retained-after-source-removal", document);
+    // A failed extraction stays visibly failed in `events status` across a
+    // backoff-window `tick` and clears only when extraction actually succeeds.
+    let extraction_failure = |env: &TestEnv| -> bool {
+        let out = env
+            .run(env.home(), ["events", "status", "--json"])
+            .success();
+        let status: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        status["workers"].as_array().unwrap().iter().any(|worker| {
+            worker["worker"] == "history-extraction"
+                && worker["failure"]
+                    .as_str()
+                    .is_some_and(|detail| !detail.is_empty())
+        })
+    };
+    std::fs::write(&clock, "2026-12-01T13:00:00Z").unwrap();
+    env.set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
+    let failed_out = env.run(env.home(), ["history", "extract", "--json"]);
+    let mut failed_report: Value = serde_json::from_slice(&failed_out.get_output().stdout).unwrap();
+    let failed_receipt = failed_report["receipt"].as_str().unwrap().to_owned();
+    common::wait_until(
+        "failed extraction receipt after source removal",
+        Duration::from_secs(30),
+        || {
+            if failed_report["state"] == "failed" {
+                return true;
+            }
+            assert_eq!(failed_report["state"], "pending", "{failed_report}");
+            let result = env.run(
+                env.home(),
+                ["history", "extraction", &failed_receipt, "--json"],
+            );
+            failed_report = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            failed_report["state"] == "failed"
+        },
+    );
+    common::wait_until(
+        "history-extraction worker failure in events status",
+        Duration::from_secs(10),
+        || extraction_failure(&env),
+    );
+    std::fs::write(&clock, "2026-12-01T13:00:05Z").unwrap();
+    env.run(env.home(), ["tick"]).success();
+    env.run(env.home(), ["history", "maintain"]).success();
+    assert!(extraction_failure(&env));
+    let recovered = fixture::T3Store::create(&env);
+    recovered.remove_threads();
+    std::fs::write(&clock, "2026-12-01T13:01:05Z").unwrap();
+    env.run(env.home(), ["history", "maintain"]).success();
+    assert!(!extraction_failure(&env));
+    env.remove_env("INSTRUKT_NOW");
     let config = env.instrukt_home().join("instrukt.yaml");
     let original = std::fs::read_to_string(&config).unwrap();
     let agents = env.instrukt_home().join("agents.yaml");
