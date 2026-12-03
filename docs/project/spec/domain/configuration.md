@@ -235,6 +235,40 @@ supplies a role, never a model preference. Global runtime entries carry native a
 instructions, resolved by `@config`; instrukt executes no instruction prose. `get --revision` prints the layer revision; `get --json` renders
 JSON.
 
+### Prepared company-home source consumption
+
+The company-home source contract supplies the prepared company-owned overview
+as embedded read-only authored data
+(`project/instrukt/spec/feature/configuration/company-homes`).
+Repository consumes that source for new-home generation and publication selects
+it under the ordinary project model for the new home's project-only local
+knowledge. It is distinct from the compiler's company-base skill input; shared
+base instructions are not seeded into a local baseline. Existing company corpus
+conversion is not a generation operation.
+
+### Shipped skill values and committed metadata
+
+Configuration owns a read-only skill-value resolver whose source is authored
+generic value data compiled with the release. It uses the runtime agent-action
+key vocabulary owned by
+`project/instrukt/spec/feature/configuration/layered-configuration` and is
+complete over those action keys. Lookup returns shipped text as data or a typed
+refusal naming an absent key. It accepts no environment, caller identity,
+selected runtime, home or override layer and performs no environment/session
+interpolation.
+
+Docs consumes this interface for standalone key validation and substitution.
+Publication defines no generic values. Local read-time lookup and committed
+entrypoint restrictions remain the separate contracts of
+`project/instrukt/spec/feature/configuration/interpolation` and
+`project/instrukt/spec/feature/publication/agent-entrypoints`.
+
+Configuration's typed project-document interface decodes committed identity and
+catalog initialization metadata from root bytes supplied by publication. That
+read validates the supplied document without loading, migrating or writing
+machine settings. Publication receives the declared company identity or
+project/repository-owner metadata and its findings; remotes, folders and process
+state supply no identity.
 ### Aggregates
 
 #### Company home (aggregate)
@@ -324,10 +358,10 @@ This is source preparation for new homes. Existing company facts remain
 owned and authored in their company's repository.
 
 The release carries these authored bytes without placing them into a
-company repository. The consumer that activates generation determines their
-ordinary project-source placement and index selection through repository's
+company repository. Company-home generation places them as an ordinary
+project source and selects them in the project index through repository's
 adoption operation. Supplying this source changes no generation decision,
-serving home, settings, proposal admission or current skeleton output.
+serving home, settings or proposal admission.
 
 ### Domain events emitted
 

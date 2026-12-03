@@ -20,7 +20,7 @@ use super::_markers::{self, Side};
 use super::_refs::{self, Reference};
 use super::_text::{self, Directive};
 use super::DocsError;
-use crate::config::{Configuration, Env, OfflineDefaults, render_yaml};
+use crate::config::{Configuration, Env, OfflineDefaults, SkillValues, render_yaml};
 use crate::home::Home;
 use crate::ids::ProjectSlug;
 
@@ -69,12 +69,14 @@ enum Moment {
     /// In a committed rendering: no configured value at all, so the
     /// rendering is the same on every computer; any directive fails it.
     Commit,
+    Skill,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum ConfigSource<'a> {
     Live(&'a Configuration),
     Offline(&'a OfflineDefaults),
+    Skill(&'a SkillValues),
     None,
 }
 
@@ -89,6 +91,14 @@ pub struct Values<'a> {
 }
 
 impl<'a> Values<'a> {
+    /// Release-authored static values, without any local configuration.
+    pub fn skill(values: &'a SkillValues) -> Self {
+        Self {
+            configuration: ConfigSource::Skill(values),
+            env: Env::default(),
+            moment: Moment::Skill,
+        }
+    }
     /// At read: `configuration` in the reader's environment, so `runtime.*`
     /// paths resolve for the reader's own session. A refusal replaces the
     /// directive with a notice and is listed in
@@ -153,6 +163,7 @@ impl<'a> Values<'a> {
         let value = match self.configuration {
             ConfigSource::Live(configuration) => configuration.get(Some(path), &self.env),
             ConfigSource::Offline(defaults) => defaults.get(Some(path), &self.env),
+            ConfigSource::Skill(values) => values.get(path),
             ConfigSource::None => {
                 return Err("a committed rendering holds no configured value".to_owned());
             }
@@ -274,7 +285,7 @@ fn lensed(body: &str, lens: Lens<'_>) -> String {
 
 /// `text` with each span replaced by its replacement; spans are ordered
 /// and disjoint.
-fn splice(text: &str, replacements: Vec<(Range<usize>, String)>) -> String {
+pub(super) fn splice(text: &str, replacements: Vec<(Range<usize>, String)>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (span, replacement) in replacements {
@@ -289,7 +300,7 @@ fn splice(text: &str, replacements: Vec<(Range<usize>, String)>) -> String {
 /// Every visible `@config` directive replaced by its value as a fenced
 /// block, or at read by a notice naming the path and why it was refused.
 /// An `@exec` directive is left exactly as written: it runs nothing.
-fn resolve_values(
+pub(super) fn resolve_values(
     body: &str,
     values: &Values<'_>,
 ) -> Result<(String, Vec<ConfigRefusal>), DocsError> {
@@ -301,7 +312,12 @@ fn resolve_values(
         };
         match values.resolve(&path) {
             Ok(value) => replacements.push((span, fenced(&value))),
-            Err(reason) if matches!(values.moment, Moment::Publish | Moment::Commit) => {
+            Err(reason)
+                if matches!(
+                    values.moment,
+                    Moment::Publish | Moment::Commit | Moment::Skill
+                ) =>
+            {
                 return Err(DocsError::ConfigUnresolved { path, reason });
             }
             Err(reason) => {
@@ -341,7 +357,7 @@ fn section_reads(body: &str, cx: &RenderContext<'_>) -> Vec<Reference> {
 }
 
 /// `body` without its `## Required reads` section, heading included.
-fn strip_required_reads(body: &str) -> String {
+pub(super) fn strip_required_reads(body: &str) -> String {
     let lines = _text::lines(body);
     let Some(section) = required_reads_section(&lines) else {
         return body.to_owned();

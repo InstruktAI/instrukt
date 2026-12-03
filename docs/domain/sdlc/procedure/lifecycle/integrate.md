@@ -154,23 +154,16 @@ or promote whatever commit now occupies the integration branch.
    `instrukt docs render --check`. Include the folded snippets, updated
    `docs/project/index.yaml`, and regenerated entrypoints in the exact commit
    verified.
-5. In a company home — a repository whose project layer declares it a
-   company's repository — run `instrukt docs render --plugin` in the
-   integration worktree once everything is composed and folded. It renders
-   the repository's agent material, its `AGENTS.md` and the company's skill
-   with its catalog entry, from the knowledge the candidate holds and under
-   the company identity the repository declares. Commit any change it makes
-   through `instrukt repo commit` with its review-routing choice as the
-   candidate's last commit before the push. That rendering commit is mechanical
-   and covered by reproduction, so it owes no review of its own and records its
-   exemption on that basis (`general/policy/commits`). A rendering that
-   refuses names its finding and admits no candidate. Where the finding lies in
-   one member's content, take that member out and compose the rest again: a
-   todo's delivery returns as findings under Step 3, and a knowledge proposal's
-   pull request stays open and unmerged with the finding kept in this session
-   for the operator. Where it is the repository's own, such as a missing
-   company identity, promote nothing until it is repaired and keep it in this
-   session.
+5. In a company home, render and check only the root entrypoint in the
+   integration worktree after composition and folding: `instrukt docs render`
+   and `instrukt docs render --check`. Commit the mechanical rendering through
+   `instrukt repo commit` under its reproduction basis
+   (`general/policy/commits`). Preserve the candidate's owning reproduction and
+   full-tree checks. Reproducing an entrypoint grants no coverage to skill or
+   catalog changes; those outputs retain their authorized CI writer.
+   A finding admits no candidate: return affected content to its owner and
+   preserve the previous output until repaired. Company identity, proposal
+   authority and exact-head review retain their existing owners.
 6. The integrator may batch finalized candidates according to its judgment.
    Retain the work and commits represented by the batch so a failure can be
    attributed to its responsible todo or proposal.
@@ -200,9 +193,10 @@ same candidate. Missing, incomplete or mismatched results leave main unchanged.
 Without CI, the runner wakes this session through `runner.ci_completed` with
 the result `no_ci` for the exact candidate. Read the project's documented test
 command and run it in the integration worktree against that exact candidate.
-A missing documented check or failing command supplies no admission. In a
-company home, `instrukt docs render --plugin --check` passing on the exact
-candidate is that local admission evidence. This is the local gate;
+A missing documented check or failing command supplies no admission.
+In a
+company home, ordinary docs validation and `instrukt docs render --check` on
+the exact candidate supply the entrypoint-only local admission evidence. This is the local gate;
 builders, reviewers and the evaluator add no suite execution of their own.
 
 - **Green:** fast-forward main to exactly the verified candidate and push it.

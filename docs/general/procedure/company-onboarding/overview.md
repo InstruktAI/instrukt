@@ -126,18 +126,18 @@ onboarded company runs step 11, then step 7, then step 10.
    invitation. Lead them to accept it: one action, from GitHub's email or
    their GitHub notifications for `company-<key>`; their part is done when the
    repository opens for them. Run `instrukt config validate --company <key>`.
-3. **Write the company's knowledge.** Author it in a separate worktree of the
-   company's repository on a new branch, never in the home itself, so the home
-   stays on the reviewed default branch (`general/policy/commits`). Place the
-   company's knowledge — what it is for, what it does, how its people work,
-   who owns and organizes it, and where people reach the agent — in documents
-   under `docs/`, and name in `docs/index.yaml` under `expanded` the documents
-   every agent of the company starts with and under `listed` the ones an agent
-   reads when they apply, each by its path relative to `docs/`. Follow the
-   company knowledge rules in `general/procedure/doc-snippet-authoring` and
-   `general/policy/snippet-value-contract`: present-tense current truth with
-   no history, and no reference outside the company's own documents. Commit
-   in the worktree with `instrukt repo commit`.
+3. **Write the company's knowledge.** Work on a branch in a separate
+   worktree of the company repository, keeping the serving home on its reviewed
+   default branch (`general/policy/commits`). Use the ordinary project position,
+   index and optional schema under `general/spec/snippet-authoring-schema`.
+   Record the company's purpose, work, people, documented service routes and
+   access rules there. Author company-owned facts and instructions for the
+   local project selection; do not copy shared manuals into it. Apply `general/policy/snippet-value-contract`, validate the
+   documents, render/check the root entrypoint and commit the reviewed source.
+   For an existing flat company corpus, retain its current outputs while its
+   owner prepares and independently reviews the ordinary sources and compatible
+   binary/workflow pins. Follow the shipping release's upgrade guide; no
+   automatic semantic converter or permission change is part of onboarding.
 4. **Choose the agent's profiles, where the company needs its own.** When the
    company's agent is to run on other agent profiles than the computer's,
    declare `profiles` as `instrukt config schema --company <key> profiles`
@@ -193,25 +193,15 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree. Where the head cannot be integrated yet, keep the reviewed
    worktree and report it as open in step 10. The proof of step 9 runs on the
    home once it holds the knowledge.
-
-   The integrator renders the company's skill with its catalog entry, and the
-   `AGENTS.md`, into every candidate it promotes, under the company identity
-   the home's committed `instrukt.yaml` declares with `company_name`; nothing
-   else renders them onto the default branch. So:
-   - In the worktree, `instrukt docs render --plugin --check` names the skill
-     as stale until the knowledge is integrated; that is expected, and Claude
-     serves the previous skill until the integrated revision is promoted.
-   - Once the home holds the integrated knowledge, run `instrukt docs render
-     --plugin --check` there; it passes with nothing named. Where it names the
-     skill or `AGENTS.md`, report it as open in step 10.
-   - Where `instrukt config validate` names the home's missing company
-     identity, the integrator renders nothing and instrukt withholds the
-     home's event responses until it is repaired: patch `company_name` into
-     the project layer in a worktree with `instrukt config patch`, as the
-     finding names, and hand that change to integration as above.
-   - A repository that carries the shared workflows repository's publishing
-     workflow keeps it, and that workflow then writes the default branch
-     beside the integrator. Report it in step 10 when you find it.
+   The integrator reproduces and checks the root entrypoint only, through
+   `sdlc/procedure/lifecycle/integrate`. Skill/catalog updates come from the
+   compatible released shared publication workflow under the bounded writer
+   contract in `general/policy/commits`. Arrange that target's source conversion
+   and workflow adoption with its owner before replacing its previous outputs;
+   inspect its actual Actions result and installed output after publication.
+   A missing identity or source finding stays open in step 10 with the prior
+   outputs preserved. This procedure grants no writes to another company's
+   repository and imposes no all-company release gate.
 9. **Prove that a person is answered.** With a person of the company present,
    have them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;

@@ -46,13 +46,13 @@ everything a forced one did.
   converted to the current schema version and is refused, directing to
   `instrukt install`, while a machine-owned document is older
   (`project/instrukt/spec/domain/configuration`).
-- **A company's repository publishes no knowledge.** In a company's
-  repository (`project/instrukt/spec/feature/publication/agent-entrypoints`,
-  What makes a repository a company home), the company's index and documents
-  are no position, and a sync publishes no position from it: it writes
-  nothing under `~/.instrukt/docs/` and no entry into the global index, and
-  records the checkout and its published commit as it does for every project.
-
+- **Company project knowledge.** Company-owned ordinary project sources
+  publish under their committed project identity through the same owner-scoped
+  transaction. Company identity supplies no publication exemption. The release
+  base is a read-only input to the CI company skill, never a normally published
+  or advertised home position or company-owned copy. Ordinary company-project
+  discovery and reading retain their docs-owned behavior without the base
+  (`project/instrukt/spec/domain/docs`).
 ### Convergence
 
 - Every successful sync records the commit it published beside the project's
@@ -229,7 +229,6 @@ When publication runs for the project
 Then the published corpus contains the snippet as committed and the index contains its entry
 And uncommitted changes are absent from the published corpus
 ```
-
 ### UC-PUB2: Two projects publish on one computer without taking each other's docs
 
 ```gherkin

@@ -285,7 +285,7 @@ pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
                         destination.cli,
                         &global.text,
                         global.units.then(|| Path::new(&copy)),
-                    );
+                    )?;
                     report.entrypoints.push(BudgetEntry {
                         runtime: destination.cli.to_owned(),
                         bytes: text.len(),

@@ -572,8 +572,8 @@ Missing documentation updates are **Important** findings. Missing config surface
 **Authority:** `general/principle/intent-first-documentation` + `general/policy/adr-discipline` + `general/policy/snippet-value-contract` (every anti-pattern it names, not Narration alone) + `general/policy/referencing-doc-snippets` (citation form) + `general/policy/agent-facing-text` (reader framing) + `sdlc/policy/process-change-authority` + `sdlc/policy/language-policy-ownership`.
 
 Conditional lane — fires whenever the diff touches a `docs/**` snippet,
-company home knowledge (any document anywhere under `docs/` in a company
-repository, or the `docs/index.yaml` that selects them), **or any
+company home knowledge (a company repository's project snippets and their
+index), **or any
 directive-text surface** (below).
 The DoD docs lane above checks that docs _exist and reflect the change_; this
 lane checks that the changed prose is _clean_ and _the author's to write_. A
@@ -591,8 +591,7 @@ planned block (`&lt;!-- planned:slug --&gt;`), planned-change block
 company home knowledge — including purely descriptive documents or index-only
 changes — audit the changed regions and frontmatter under the full
 `general/policy/snippet-value-contract` (including Narration) and
-`general/policy/agent-facing-text` checks without requiring taxonomy placement
-or snippet IDs. Do NOT
+`general/policy/agent-facing-text` checks. Do NOT
 re-audit unchanged regions of a snippet the diff merely touched elsewhere —
 pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because

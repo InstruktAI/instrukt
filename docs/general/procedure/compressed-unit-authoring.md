@@ -30,8 +30,8 @@ byte target (`general/principle/communication-compression`).
 
 1. **Ask what needs a unit.** Run `instrukt docs units` in the checkout
    (`--json` for a program). Exit 0: there is nothing to compress; stop.
-   Exit 3: it names each source whose unit is stale or missing — its id or
-   company document path, its file, where its unit belongs and the digest a
+   Exit 3: it names each source whose unit is stale or missing — its id, its
+   file, where its unit belongs and the digest a
    renewed unit declares — and each orphaned unit. Exit 1: it also names
    findings; a finding on a unit is repaired by renewing that unit here.
    Work only on what it names, and leave every other unit byte for byte as
@@ -129,8 +129,7 @@ byte target (`general/principle/communication-compression`).
    `--target <slug>` for step 2: the sources you renewed are no longer named
    and no finding names your units. Commit the units with the repository's
    renderings — the `pre-commit` section renders a root `AGENTS.md` from the
-   commit; where no hook runs, run `instrukt docs render` first, and render a
-   company's plugin as its maintainers do.
+   commit; where no hook runs, run `instrukt docs render` first.
 
 10. **Check runtime budgets after committing lossless units.** Run
     `instrukt docs budget` separately after the units and their renderings are

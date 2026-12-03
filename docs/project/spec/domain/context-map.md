@@ -75,7 +75,7 @@ not permission for an upstream module to depend on its consumer.
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
-| configuration → publication | Customer / Supplier | Project slug, runtime choice and the check that the machine's configuration is current |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
 | configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Module switch and engine selection |
@@ -94,7 +94,7 @@ not permission for an upstream module to depend on its consumer.
 | work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
 | work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
 | docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
-| publication → docs | Customer / Supplier | Home corpus and owner-patched global index consumed by retrieval; whether a repository's `docs/index.yaml` is its company index, consumed by validation |
+| publication → docs | Customer / Supplier | Published corpus/index/commit for ordinary retrieval; explicit immutable release-base values only for CI skill-target validation |
 | publication → work | Customer / Supplier | Eval fingerprint recorded per published commit, copied into stamps |
 | publication → repository | Customer / Supplier | Sync and committed-entrypoint rendering invoked by repository hook sections |
 | blueprint → repository | Customer / Supplier | Graph generation invoked by hooks for a push or pull advancing main; CLI wires the core-declared interface |
@@ -194,9 +194,9 @@ repository's company home adoption carries it out.
 | --- | --- | --- |
 | work GitHub boundary → configuration | Customer / Supplier | Whether a login names an organisation, a personal account or nothing, through an interface configuration declares and the CLI wires |
 | work GitHub boundary → repository | Customer / Supplier | Creating the company's private repository in the owning organisation, making its GitHub administrator an administrator and setting its default branch, through an interface core declares and the CLI wires |
-| configuration → repository | Customer / Supplier | The generation decision for a company's key, the skeleton's project layer and ignore lines, and the operation that writes the home's settings document |
-| publication → repository | Customer / Supplier | The skeleton's rendered `AGENTS.md`, skill and catalog, its project layer's modeline, and the sync of the new home |
-| publication → docs | Customer / Supplier | Whether a repository is a company's, consumed by validation, which then reads nothing under its `docs/` |
+| configuration → repository | Customer / Supplier | Generation decision, skeleton project layer/ignore lines, prepared authored overview source and settings-document operation |
+| publication → repository | Customer / Supplier | The skeleton's entrypoint-only rendering, modeline and sync; CI separately owns skill/catalog output |
+| publication → docs | Customer / Supplier | Company release-source values; ordinary project validation uses the same docs-owned source model |
 
 Carrying a company's knowledge to its default branch adds these crossings;
 their contracts are `project/instrukt/spec/feature/runner/pull-request-review`
@@ -302,8 +302,24 @@ Publication owns the company-only source admission boundary; the docs source
 model and validation do not add the base to ordinary publication or baselines.
 Configuration supplies the prepared new-home overview through this same
 release-data boundary (`project/instrukt/spec/domain/configuration`);
-repository consumes it only through the generation activation contract.
+repository consumes it only through company-home generation.
 
+### Standalone knowledge publication crossings
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-only shipped skill values for declared-key validation/substitution |
+| configuration → publication | Customer / Supplier | Committed identity/catalog metadata without local configuration |
+| docs → publication | Customer / Supplier | Ordinary source model and standalone admitted selection/structured slots |
+| publication → company | Customer / Supplier | Ordinary knowledge-source classification; company owns admission |
+| publication → repository, workflow | Customer / Supplier | Entrypoint-only operation for generation and parent-tree reproduction |
+| publication → external skill clients | Conformist | Agent Skills main/references and Claude root catalog entry |
+
+The relationships compose through
+`project/instrukt/design/architecture/knowledge-publication`.
+Release sources are read-only values within publication, not another domain's
+store or a new project publication. Standalone export creates no subscription
+or event.
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
@@ -311,6 +327,8 @@ repository consumes it only through the generation activation contract.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
 - `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
 
+- `project/instrukt/design/architecture/knowledge-publication` — ordinary
+  documentation, release-source and output-consumer composition.
 ## Ubiquitous language
 
 Context and module identities and relationship labels are defined in

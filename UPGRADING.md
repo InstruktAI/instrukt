@@ -1,6 +1,53 @@
 # Upgrading instrukt
 
 ## 0.1.0
+### Unified company and domain skill publication
+
+This release serves companies from the ordinary company model. Prepare a
+target's conversion through its own reviewed branch; keep its committed
+entrypoint, skills, catalog and previous publication until its ordinary
+sources validate. There is no automatic semantic converter.
+
+1. Pin a released instrukt containing the source and consumer capability and a
+   compatible released `InstruktAI/workflows` publisher. These are per-target
+   adoption steps, not a condition that every company migrate before this
+   release ships.
+2. Convert that company's authored knowledge to ordinary project snippets,
+   index and optional schema, with its committed company identity. Keep shared
+   base instructions in the rendering release and preserve settings/secrets.
+   Review this semantic conversion in the owning company repository.
+3. Validate ordinary company-project sources and check the root entrypoint
+   with the pinned binary before replacing output. Normal company generation,
+   instructions, publication, reads and unit inspection use those project
+   sources through their ordinary paths. The embedded base is only a CI
+   company-skill input and an explicit skill-target validation input; it is
+   absent from normal baselines and discovery. CI validates the complete
+   company-skill target before replacing its skill output.
+4. Replace former local/integrator plugin calls with entrypoint rendering and
+   checking. Adopt the released shared CI publisher for skill/catalog output;
+   configure its App and ruleset under the bounded exception in
+   `general/policy/commits`, including generated-path confinement and withdrawn
+   check/review coverage for its mechanical commits. Check the target's actual
+   Actions result and generated output after integration/publication.
+
+For repositories that own a domain position:
+
+- **Default on:** domain positions are skill-enabled by default (`skill` in
+  `docs/domain/<domain>/index.yaml` defaults to `true`).
+- **Validation:** `instrukt docs validate` applies the standalone reference and
+  configured-value boundary to every skill-enabled domain and reports
+  `skill-source-invalid`, `skill-reference-invalid` and
+  `skill-config-unresolved` findings (for example, a Required read or See Also
+  entry naming something outside the domain's own body).
+- **Opting out:** set `skill: false` in a domain's `index.yaml` to keep it
+  local-only; it is neither published as a skill nor checked against the
+  standalone reference and configured-value boundary (as this repository's
+  `sdlc` domain does).
+- **Who writes output:** CI alone writes skill and catalog output under the
+  bounded exception in `general/policy/commits`.
+
+The shared-workflows and ERPNext adoption of this model is owned by those
+repositories.
 
 ### Upgrading a home is an explicit `instrukt install`
 

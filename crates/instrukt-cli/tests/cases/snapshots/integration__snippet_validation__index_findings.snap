@@ -18,6 +18,7 @@ docs/general/index.yaml: index-id-pending: expanded: general/spec/coming
 docs/general/index.yaml: index-id-foreign: expanded: acme/policy/rules is not of docs/general/
 docs/general/index.yaml: index-agent-invalid: agents: 1invalid (provider names require 1–64 ASCII characters: a leading letter, then letters, digits, underscores or hyphens)
 docs/general/index.yaml: index-listed-in-expanded: listed: general/principle/root is already in the closure of expanded general/policy/top
+docs/index.yaml: index-nested
 docs/project/index.yaml: index-key-not-allowed: description
 docs/project/index.yaml: index-key-not-allowed: skill
 docs/project/index.yaml: index-shape-invalid: compression: broad is not a compression scope

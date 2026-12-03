@@ -108,7 +108,7 @@ fn a_head_of_recorded_proposals_changing_knowledge_alone_is_admitted() {
         admission(
             &commits(&["a2", "a1"]),
             &store,
-            &paths(&["docs/a.md", "AGENTS.md"])
+            &paths(&["docs/project/concept/a.md", "AGENTS.md"])
         ),
         Admission::Admitted
     );
@@ -124,11 +124,19 @@ fn one_unrecorded_or_unestablished_commit_leaves_the_head_waiting() {
         ),
     ]);
     assert_eq!(
-        admission(&commits(&["b1", "a1"]), &store, &paths(&["docs/a.md"])),
+        admission(
+            &commits(&["b1", "a1"]),
+            &store,
+            &paths(&["docs/project/concept/a.md"])
+        ),
         Admission::NotAProposal("b1".to_owned())
     );
     assert_eq!(
-        admission(&commits(&["u1"]), &store, &paths(&["docs/a.md"])),
+        admission(
+            &commits(&["u1"]),
+            &store,
+            &paths(&["docs/project/concept/a.md"])
+        ),
         Admission::NotAProposal("u1".to_owned())
     );
 }
@@ -140,7 +148,7 @@ fn one_path_outside_the_knowledge_leaves_the_head_waiting() {
         admission(
             &commits(&["a1"]),
             &store,
-            &paths(&["docs/a.md", "instrukt.yaml"])
+            &paths(&["docs/project/concept/a.md", "instrukt.yaml"])
         ),
         Admission::OutsideKnowledge(PathBuf::from("instrukt.yaml"))
     );

@@ -4,7 +4,9 @@ expression: printed(&rendered)
 ---
 skills/acme: version 0.1.0
 skills/acme/SKILL.md: written
-skills/acme/references/systems.md: written
-skills/acme/references/teams/contracts.md: written
-skills/acme/references/teams/suppliers.md: written
+skills/acme/references/company-base/procedure/maintain-knowledge.md: written
+skills/acme/references/company-base/spec/authoring-format.md: written
+skills/acme/references/project/company-acme/concept/contracts.md: written
+skills/acme/references/project/company-acme/concept/suppliers.md: written
+skills/acme/references/project/company-acme/concept/systems.md: written
 .claude-plugin/marketplace.json: written

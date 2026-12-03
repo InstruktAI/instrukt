@@ -223,17 +223,18 @@ With `github.org` declared once in the machine's settings, this creates Acme's p
 
 ```text
 ~/.instrukt/companies/acme/          # a checkout of Acme's own git repository
-├── AGENTS.md                        # generated from docs/index.yaml              (committed)
-├── docs/                            # who Acme is, its procedures and memory      (committed)
-│   └── index.yaml                   # which documents load in full, and which as one line
-├── skills/acme/                     # Acme's skill, rendered from its documents   (committed)
-├── .claude-plugin/marketplace.json  # the catalog that lists Acme's skill         (committed)
+├── AGENTS.md                        # generated from docs/project/index.yaml      (committed)
+├── docs/project/                    # who Acme is, its procedures and memory      (committed)
+│   ├── index.yaml                   # which snippets load in full, and which as one line
+│   └── concept/company.md           # the overview every new company starts with
+├── skills/acme/                     # Acme's skill, written by the repository's CI publication
+├── .claude-plugin/marketplace.json  # the catalog that lists it, written by that CI publication
 ├── instrukt.yaml                    # the repository's project layer              (committed)
 ├── company.yaml                     # members, connectors, webhooks, MCP servers (this machine only)
 └── secrets.env                      # company-scoped tokens and secrets          (this machine only)
 ```
 
-A company exists wherever a home folder carries a valid `company.yaml`. Because `docs/` and its `index.yaml` live in Acme's own git repo, agents working for Acme can update company procedures and commit them, giving you full git history of everything the business has taught its assistant. The index selects which documents every agent starts with in full and which it reads by one line when the work calls for them. Acme's documents stay Acme's: they are never published to the rest of the computer.
+A company exists wherever a home folder carries a valid `company.yaml`. Acme's knowledge is ordinary project snippets under `docs/project/`, in Acme's own git repo, so agents working for Acme can update company procedures and commit them, giving you full git history of everything the business has taught its assistant. The project index selects which snippets every agent starts with in full and which it reads by one line when the work calls for them, and Acme's home publishes that knowledge on the computer as any project's is. Creating the home writes no skill and no catalog: `skills/acme/` and `.claude-plugin/marketplace.json` are written only by the repository's CI publication, which carries Acme's knowledge to people who work with Claude.
 
 **Strict separation by construction.** Each company has its own folder and docs, its own settings, its own `secrets.env` (`${NAME}` references resolve exclusively from that company's file, never falling back to the host or another company), its own members and per-user logins, its own chat connections, its own agent threads, and its own MCP servers. (OS-level Linux container isolation per company is [coming next](#built-to-be-pluggable-and-what-comes-next).)
 
