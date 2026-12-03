@@ -268,6 +268,8 @@ pub struct LayerInspection {
     pub schema_version: Option<u64>,
     pub migration: Option<String>,
     #[serde(skip)]
+    pub(crate) retention_notice: Option<String>,
+    #[serde(skip)]
     pub(crate) value: Option<Value>,
 }
 impl LayerInspection {
@@ -339,6 +341,7 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
         present: document.is_some(),
         schema_version: None,
         migration: None,
+        retention_notice: None,
         value: None,
     };
     if let Some(document) = document {
@@ -355,11 +358,12 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
                 path.display(),
                 layer.kind().current_schema_version()
             ));
-            if let Some(notice) = super::_migrate::retention_notice(&value, from, layer.kind())
-                && let Some(migration) = &mut view.migration
-            {
-                migration.push_str("; ");
-                migration.push_str(&notice);
+            if let Some(notice) = super::_migrate::retention_notice(&value, from, layer.kind()) {
+                if let Some(migration) = &mut view.migration {
+                    migration.push_str("; ");
+                    migration.push_str(&notice);
+                }
+                view.retention_notice = Some(notice);
             }
         }
         view.value = Some(inspected(layer, &path, value)?);
