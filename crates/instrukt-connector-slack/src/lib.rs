@@ -1021,6 +1021,7 @@ fn render_context(
             Earlier {
                 id: m.get("ts").and_then(Value::as_str).map(str::to_owned),
                 speaker,
+                email: None,
                 own: me.is_some_and(|me| own_message(m, me)),
                 at: m.get("ts").and_then(Value::as_str).and_then(ts_time),
                 text: written_mentions(
