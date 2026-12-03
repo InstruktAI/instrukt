@@ -45,14 +45,16 @@ because the current binding moved. The answer carries no surrounding channel
 history or authority to interpret runtime message provenance.
 
 The host catalog publishes hosted company identities and their confined
-Instrukt home locations through the same composition boundary. It uses the
-hosting and company-home contracts, not filesystem searches for arbitrary
-database files. Each isolated environment's state location belongs to that
-company's persistent host folder and moves with it under
-`project/instrukt/spec/feature/company/company-containers`. Runner owns the
-history files within that location and the read-only attributed host search
-under `project/instrukt/spec/feature/runner/history`; the catalog grants no
-host-side migration or mutation.
+Instrukt home locations opened read-only (`Opening::Quiet`) through the same
+composition boundary. It uses the hosting and company-home contracts, not
+filesystem searches for arbitrary database files. Each isolated environment's
+state location belongs to that company's persistent host folder and moves with
+it under `project/instrukt/spec/feature/company/company-containers`. Runner
+owns the history files within that location and the read-only attributed host
+search under `project/instrukt/spec/feature/runner/history`; the catalog grants
+no host-side upgrade, migration or mutation, and both the membership snapshot
+and hosted-home reads refuse behind stores or older company documents rather
+than converting them.
 
 Company membership selects which bound runtime dialogue history can admit;
 it neither selects a retention inventory nor redefines native project

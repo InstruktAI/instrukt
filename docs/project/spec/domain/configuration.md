@@ -218,9 +218,18 @@ Absent or off archive configuration yields purge off. A previously enabled
 archive window also yields purge off and an upgrade diagnostic directing the
 operator to configure destructive retention explicitly. A visibility setting
 does not establish destructive-retention intent. Conversion preserves all
-unrelated settings and records no per-thread decision. A current-shape
-document rejects the retired key; domain code consumes only the current
-setting under `sdlc/policy/backward-compatibility-hygiene`.
+unrelated settings and records no per-thread decision. As a machine-owned
+document conversion (`project/instrukt/spec/feature/configuration/owned-files`,
+`project/instrukt/spec/feature/runner/module-installation`), persistence runs
+exclusively at the backup-first upgrade boundary (`instrukt install` and live
+`instrukt backup restore`), surfacing the explicit-enablement diagnostic
+alongside the conversion notice when an archive preference was enabled;
+diagnostic reads (`Opening::Diagnostic`) convert it in memory without writing
+and report both the `instrukt install` door and that diagnostic; every other
+command (`Opening::Write`, `Opening::Read`, `Opening::Quiet`) refuses an older
+global document naming the file, its version and `instrukt install`. A
+current-shape document rejects the retired key; domain code consumes only the
+current setting under `sdlc/policy/backward-compatibility-hygiene`.
 
 An unsupported compiled purge capability withholds retention alone under the
 feature's admission contract; an unavailable installed capability is reported

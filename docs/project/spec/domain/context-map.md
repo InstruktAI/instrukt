@@ -75,8 +75,11 @@ company supplies dialogue membership and a hosted-home catalog through
 runner-declared, CLI-wired interfaces; work supplies protected native-session
 identities; configuration supplies destructive-retention admission. Runner
 owns history capture, maintenance requests and retention's last pass outcome
-in separate owner-local stores; runtime's own command record is the durable
-evidence of each retention deletion. Their composition is
+in separate owner-local stores, all declared to runner's backup-first upgrade
+boundary (`project/instrukt/spec/feature/runner/module-installation`), through
+which configuration's machine-owned global retention conversion also runs;
+runtime's own command record is the durable evidence of each retention
+deletion. Their composition is
 `project/instrukt/design/architecture/overview`; each participant's decisions
 remain in its domain spec under `sdlc/policy/domain-ownership`.
 
