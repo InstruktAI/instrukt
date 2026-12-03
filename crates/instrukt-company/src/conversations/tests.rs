@@ -530,6 +530,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         connector: "slack",
         conversation: "C1",
         member: "Ada",
+        email: Some("ada@example.com"),
         is_admin: true,
         is_direct: true,
         at: Some(now),
