@@ -336,8 +336,7 @@ fn start_commit_with_a_held_project_hook(
              while True:\n\
              \x20   readable, _, _ = select.select([rel_fd, wake_r], [], [])\n\
              \x20   if wake_r in readable:\n\
-             \x20       data = os.read(wake_r, 1)\n\
-             \x20       cleanup(data[0] if data else signal.SIGINT)\n\
+             \x20       cleanup(os.read(wake_r, 1)[0])\n\
              \x20   if rel_fd in readable:\n\
              \x20       os.read(rel_fd, 1)\n\
              \x20       break\n",
