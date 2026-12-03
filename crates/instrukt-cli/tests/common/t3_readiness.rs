@@ -1,4 +1,5 @@
 //! T3's local WebSocket endpoint, owned by the temporary test machine.
+mod _retention;
 use super::TestEnv;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -212,6 +213,7 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
     if request["tag"] == "orchestration.launchThread"
         || request["tag"] == "orchestration.getThreadProjection"
+        || request["tag"] == "orchestration.getThreadFamily"
     {
         let exit = if request["tag"] == "orchestration.launchThread" {
             {
@@ -229,7 +231,11 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
             }
         } else {
             let id = request["payload"]["threadId"].as_str().unwrap();
-            get_thread_projection(dir, id)
+            if request["tag"] == "orchestration.getThreadFamily" {
+                _retention::family(dir, id)
+            } else {
+                get_thread_projection(dir, id)
+            }
         };
         if request["tag"] == "orchestration.launchThread"
             && dir.parent().unwrap().join("t3-state/silent-start").exists()
@@ -442,56 +448,16 @@ fn launch(dir: &Path, _home: &Path, payload: &Value, owner: u64) -> Value {
     json!({"_tag":"Success","value":{"threadId":id,"projection":{"thread":thread},"resumed":false,"sequence":1}})
 }
 
-/// `thread.archive` as the pinned release takes it: the thread leaves the
-/// listing, its projection row records when it was archived, and a second
-/// archive of it is refused. Each archive that succeeds is recorded.
-fn archive(dir: &Path, payload: &Value) -> Value {
-    let refused = |detail: String| json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":detail}}]});
-    let fields: std::collections::BTreeSet<&str> = payload
-        .as_object()
-        .map(|fields| fields.keys().map(String::as_str).collect())
-        .unwrap_or_default();
-    let (Some(command), Some(thread)) = (
-        payload["commandId"].as_str().filter(|id| !id.is_empty()),
-        payload["threadId"].as_str().filter(|id| !id.is_empty()),
-    ) else {
-        return refused("invalid thread.archive request".into());
-    };
-    if fields != ["commandId", "threadId", "type"].into() {
-        return refused("invalid thread.archive request".into());
-    }
-    let state = dir.parent().unwrap().join("t3-state");
-    let file = state.join(format!("{thread}.json"));
-    let Ok(bytes) = std::fs::read(&file) else {
-        return refused(format!("Thread '{thread}' was not found."));
-    };
-    let mut native: Value = serde_json::from_slice(&bytes).unwrap();
-    if native["archived"] == true {
-        return refused(format!("Thread '{thread}' is already archived."));
-    }
-    native["archived"] = true.into();
-    let staged = state.join(format!("{thread}.archiving"));
-    std::fs::write(&staged, serde_json::to_vec(&native).unwrap()).unwrap();
-    std::fs::rename(&staged, &file).unwrap();
-    let environment: std::collections::BTreeMap<String, String> =
-        serde_json::from_slice(&std::fs::read(dir.join("fixture-environment.json")).unwrap())
-            .unwrap();
-    let database = Path::new(&environment["T3CODE_HOME"]).join("userdata/statev2.sqlite");
-    let db = instrukt_core::state_db::rusqlite::Connection::open(database).unwrap();
-    db.execute(
-        "UPDATE orchestration_v2_projection_threads SET archived_at=?2,\
-         payload_json=json_set(payload_json,'$.archivedAt',?2) WHERE thread_id=?1",
-        [thread, &now(dir).to_string()],
-    )
-    .unwrap();
-    record(dir, "archive-commands", &format!("{command} {thread}"));
-    json!({"_tag":"Success","value":{"sequence":1}})
-}
-
 fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
     use std::io::Write as _;
-    if payload["type"] == "thread.archive" {
-        return archive(dir, payload);
+    if matches!(
+        payload["type"].as_str(),
+        Some("thread.visit" | "thread.pin" | "thread.settle")
+    ) {
+        return _retention::metadata(dir, payload);
+    }
+    if payload["type"] == "thread.delete" {
+        return _retention::delete(dir, payload);
     }
     // The required message.dispatch shape exercised by the pinned release
     // contract. Reject malformed requests before the fake accepts input.
@@ -817,15 +783,6 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
             "runtimeRequests": runtime_requests,
         }
     })
-}
-
-/// The threads archived through `thread.archive`, in order.
-pub fn archived(env: &TestEnv) -> Vec<String> {
-    std::fs::read_to_string(env.path("t3-readiness").join("archive-commands"))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| line.split_once(' ').unwrap().1.to_owned())
-        .collect()
 }
 
 /// How many snapshot reads were held so far.

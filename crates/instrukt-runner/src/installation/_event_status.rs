@@ -140,7 +140,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     let runner = crate::state::read_runner_admission(request.home)?
         .map(crate::state::RunnerAdmission::into_json);
     let conversations = conversations_status(request)?;
-    Ok(serde_json::json!({
+    let mut status = serde_json::json!({
         "runner": runner,
         "workers": workers,
         "skipped_wake": skipped_wake,
@@ -151,7 +151,33 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
         "set_aside": set_aside,
         "undeliverable_verdict_notices": undeliverable_verdict_notices,
         "conversations": conversations,
-    }))
+    });
+    match crate::thread_retention::status(request.home) {
+        Ok(retention)
+            if retention.enabled == Some(true) || retention.retained.last_pass.is_some() =>
+        {
+            status["thread_retention"] = serde_json::to_value(retention)
+                .map_err(|error| inspection_error("thread retention", error))?;
+        }
+        Ok(_) => {}
+        Err(
+            error @ crate::thread_retention::RetentionError::Store(
+                instrukt_core::state_db::StoreError::Behind { .. }
+                | instrukt_core::state_db::StoreError::RollbackPending { .. }
+                | instrukt_core::state_db::StoreError::Newer { .. }
+                | instrukt_core::state_db::StoreError::Older { .. },
+            ),
+        ) => {
+            tracing::warn!(event="thread_retention_status_unavailable",%error);
+            status["thread_retention"] =
+                serde_json::json!({"state":"unavailable","detail":error.to_string()});
+        }
+        Err(error) => {
+            tracing::warn!(event="thread_retention_status_unavailable",%error);
+            status["thread_retention"] = serde_json::json!({"state":"unavailable","detail":"retention state is unavailable; inspect this computer's retention logs"});
+        }
+    }
+    Ok(status)
 }
 
 /// The hosted company's conversations section; while the state database
@@ -251,7 +277,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     if let Ok(candidate) = &candidate {
         _proposals::findings(request, candidate, &mut report);
     }
-    let demand = _demand::read(request.home, request.cwd, &mut report)
+    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
     let infrastructure = converge(&Request {
         check: true,

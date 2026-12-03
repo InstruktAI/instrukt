@@ -1,4 +1,4 @@
-//! Runtime adapter, readiness, and optional archive capability traits.
+//! Runtime adapter, readiness, and optional capability traits.
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +12,10 @@ use jiff::Timestamp;
 
 use crate::cold_text::ColdTextSource;
 use crate::{
-    ArchiveOutcome, AssignmentEvidence, Capability, CapacityOutcome, Conversation,
-    DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus, FinishedThread,
-    InputObservation, NativeDiagnostic, ObservedSnapshot, ProviderSnapshot, RuntimeError,
-    RuntimeStart, SelectionOperation, SendEvidence, Thread, diagnose,
+    AssignmentEvidence, Capability, CapacityOutcome, Conversation, DeliveryRealization,
+    DispatchError, ExecutionRootMode, ExecutionRootStatus, InputObservation, NativeDiagnostic,
+    ObservedSnapshot, ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation,
+    SendEvidence, Thread, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -28,16 +28,6 @@ pub trait Readiness: Send {
     ) -> Result<Arc<ObservedSnapshot>, RuntimeError>;
 
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
-}
-
-/// Optional non-live thread-archiving capability used solely by thread retention.
-pub trait Archive: Send + Sync {
-    fn finished_threads(&self, checkout: &Path) -> Result<Vec<FinishedThread>, RuntimeError>;
-    fn archive(
-        &self,
-        observed: &FinishedThread,
-        now: Timestamp,
-    ) -> Result<ArchiveOutcome, RuntimeError>;
 }
 
 /// Runtime-neutral live spine and optional capability accessors.
@@ -208,23 +198,11 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         })
     }
 
-    fn archive_capability(&self) -> Result<&dyn Archive, RuntimeError> {
+    fn purge_capability(&self) -> Result<&dyn crate::purge::Purge, RuntimeError> {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
-            capability: Capability::Archive,
+            capability: Capability::Purge,
         })
-    }
-
-    fn finished_threads(&self, checkout: &Path) -> Result<Vec<FinishedThread>, RuntimeError> {
-        self.archive_capability()?.finished_threads(checkout)
-    }
-
-    fn archive(
-        &self,
-        observed: &FinishedThread,
-        now: Timestamp,
-    ) -> Result<ArchiveOutcome, RuntimeError> {
-        self.archive_capability()?.archive(observed, now)
     }
 
     /// Revokes any long-lived session lease held by this adapter on shutdown.

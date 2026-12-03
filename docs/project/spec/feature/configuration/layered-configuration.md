@@ -32,6 +32,24 @@ explicit project value overrides the global value. Operational enablement is
 owned by `project/instrukt/spec/feature/runner/history`; infrastructure demand
 is owned by `project/instrukt/spec/feature/runner/module-installation`.
 
+### Destructive runtime retention
+
+`runner.purge_finished_after` is global-only and off until explicitly enabled.
+It supplies one shared finished-and-quiet window for human-dialogue and
+background-only threads. Configuration admits its value under its own
+retention-policy declaration; runtime declarations supply native capability
+facts. Category-specific windows are not admitted. The policy's ownership,
+permitted-window validation and the setting's one-way conversion are
+`project/instrukt/spec/domain/configuration`, Destructive-retention
+configuration. Retention eligibility and capture/extraction decisions belong
+to `project/instrukt/spec/feature/runner/thread-retention`.
+
+An enabled setting requires compiled guarded-purge support, distinct from
+archive support. Configuration admission does not certify an installed server;
+`project/instrukt/spec/domain/runtime` owns that separate compatibility check.
+History enablement remains independent. No maintenance cadence, capture status
+or behavioral-extraction completion is a retention configuration value.
+
 ### Event enablement
 
 The effective `modules.events` switch is authoritative. Subscriptions remain in
@@ -236,7 +254,7 @@ other capability the global layer admits runs unchanged.
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |
 | `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
-| `runner.archive_finished_after` (retention window) | global only | runner thread retention |
+| `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
 | `runner.autostart` (boolean or map `{<kind>: bool}`) | both; the project overrides | runner |
 | `project` | project only | docs and publication |
@@ -518,18 +536,23 @@ with `--global` answers from the global layer alone. Writes address one layer
   (`project/instrukt/spec/feature/work/github-record`). A write to the
   project layer that would switch todos on there is refused with the same
   reason.
-- `runner.archive_finished_after` set while the selected runtime's
-  `RuntimeDeclaration` does not support thread archiving, naming the runtime
-  and the missing capability (`project/instrukt/spec/feature/runtime/adapter`).
-  A write that would set it so, or choose such a runtime while it is set, is
-  refused with the same naming.
+- `runner.purge_finished_after` enabled while the selected runtime's compiled
+  declaration lacks guarded purge support, naming the runtime and missing
+  capability (`project/instrukt/spec/domain/runtime`). A write enabling that
+  setting, or selecting such a runtime while enabled, is refused with the same
+  finding;
+- a purge window outside configuration's permitted-window policy, naming the
+  setting and policy; or
+- the retired `runner.archive_finished_after` key in a current-shape document,
+  directing the operator to the explicit destructive-retention setting.
 
-That capability finding withholds only thread retention: wherever the
-machine layer is admitted, a layer whose only findings are this one is
-admitted with the window off, the finding is reported with the others, and
-everything else the layer admits runs unchanged. Every other finding at
-`runner.archive_finished_after`, a value outside its shape among them, is a
-finding of the machine layer like any other.
+The compiled-capability finding withholds only thread retention: wherever the
+machine layer is admitted, a layer whose only findings are that capability
+finding is admitted with purge off, the finding is reported, and everything
+else runs unchanged. Other findings at `runner.purge_finished_after`, including
+an invalid duration or disallowed window, remain ordinary machine-layer
+findings. An unavailable or incompatible installed realization is a runtime
+operation result, not a claim that configuration validation proved purge safe.
 
 Every finding names the document and key; the exit status is non-zero when
 there is at least one finding. Validation judges the document as written;
@@ -563,6 +586,20 @@ as an invalid `backup` declaration withholding only home backup).
   committed project layer in memory on every path, and persisted only in a
   commit.
 - A document already at its kind's current version is left untouched.
+
+The global schema's forward conversion consumes and removes the retired
+`runner.archive_finished_after` key. Both absent/off and previously enabled
+archive windows convert to purge off. A previously enabled archive window
+produces an upgrade diagnostic directing the operator to configure destructive
+retention explicitly; a visibility preference does not authorize deletion.
+All unrelated settings are preserved. Conversion persists on disk only at the
+upgrade boundary (`instrukt install` and live `instrukt backup restore`,
+`project/instrukt/spec/feature/configuration/owned-files`) and runs in memory on
+diagnostic reads (`instrukt config validate`), surfacing the explicit-enablement
+diagnostic on both while ordinary reads and scheduled ticks refuse an older
+global document directing to `instrukt install`; it changes neither per-thread
+state nor runtime content. Only the global schema advances for this setting
+change; project and company documents retain their own versions.
 
 ### Environment
 
@@ -635,9 +672,12 @@ And reading the runtime choice inside that project still answers the machine's o
 Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
 When they upgrade instrukt and validate the configuration
 Then validation passes while noting that instrukt install converts the machine's configuration
+And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
 When they then run instrukt install
-Then their configuration is at the current schema with every setting kept
+Then their configuration is at the current schema with every supported setting kept
 And reading configuration and running a scheduled tick work as before
+But an earlier archive preference does not enable destructive retention
+And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
 ```
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one
@@ -658,7 +698,7 @@ And the configuration is unchanged
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
 | `runner.autostart` | boolean or map of kind to boolean | `false` (manual); in a map, an omitted kind is `false`. |
-| `runner.archive_finished_after` | a positive duration instrukt can represent, in the grammar the published global schema states (`instrukt config schema --global`), or `off` | the published global schema declares it; under it no thread is archived until a person sets a window (`project/instrukt/spec/feature/runner/thread-retention`). |
+| `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
 | `blueprint.engine` | shipped adapter name (either layer) or command string (global layer only; in the project layer a finding, ignored like project-layer `runner.runtime`) | the shipped adapter |

@@ -140,6 +140,7 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
     Ok(RunnerWiring {
+        behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Unavailable,
         runtimes: crate::runtimes::registry(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),

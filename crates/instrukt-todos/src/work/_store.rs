@@ -494,9 +494,7 @@ impl Store {
         })
     }
 
-    /// The sessions bound to, or holding the execution claim of, the
-    /// project's todos that are neither delivered nor removed, whatever the
-    /// state of each binding's attempt, in text order.
+    /// Recorded creator, bound and claimed sessions of non-terminal work, in text order.
     pub fn open_work_sessions(&self) -> Result<Vec<SessionRef>, WorkError> {
         let delivered = text_of(&TodoStatus::Delivered);
         let removed = text_of(&TodoStatus::Removed);
@@ -504,25 +502,42 @@ impl Store {
             let sql = StateDbError::sqlite(path);
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT b.session FROM todos AS t
+                    "SELECT b.session,0 FROM todos AS t
                      JOIN session_bindings AS b ON b.todo_id = t.id
                      WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
                        AND b.session IS NOT NULL
                      UNION
-                     SELECT t.claim_session FROM todos AS t
+                     SELECT t.claim_session,0 FROM todos AS t
                      WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
                        AND t.claim_session IS NOT NULL
-                     ORDER BY 1",
+                     UNION
+                     SELECT t.created_by,1 FROM todos AS t
+                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                     ORDER BY 1,2",
                 )
                 .map_err(&sql)?;
             let sessions = statement
                 .query_map(params![project.as_str(), delivered, removed], |row| {
-                    row.get::<_, String>(0)
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
                 })
                 .map_err(&sql)?
-                .collect::<Result<Vec<String>, _>>()
+                .collect::<Result<Vec<_>, _>>()
                 .map_err(&sql)?;
-            sessions.iter().map(|text| session(path, text)).collect()
+            let mut protected = std::collections::BTreeMap::new();
+            for (text, creator) in sessions {
+                let recorded = if creator {
+                    match actor(path, &text)? {
+                        Actor::Session(session) => Some(session),
+                        Actor::GitHub { .. } | Actor::Person { .. } => None,
+                    }
+                } else {
+                    Some(session(path, &text)?)
+                };
+                if let Some(recorded) = recorded {
+                    protected.insert(recorded.to_string(), recorded);
+                }
+            }
+            Ok(protected.into_values().collect())
         })
     }
 

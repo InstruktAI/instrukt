@@ -14,7 +14,7 @@ pub enum Feature {
     /// Conversations through company connectors: a company home's declared
     /// connector gives them.
     Conversations,
-    /// Archiving long-quiet finished threads: a global retention window
+    /// Guarded purge of long-quiet finished threads: a global retention window
     /// gives it.
     ThreadRetention,
 }
@@ -82,7 +82,7 @@ pub fn availability(runtime: &RuntimeDeclaration, features: &[Feature]) -> Optio
             {
                 Some("worktree attachment")
             }
-            Feature::ThreadRetention if !runtime.archives_threads() => Some("thread archiving"),
+            Feature::ThreadRetention if !runtime.purges_threads => Some("guarded thread purge"),
             _ => None,
         };
         if let Some(missing) = missing
@@ -95,4 +95,26 @@ pub fn availability(runtime: &RuntimeDeclaration, features: &[Feature]) -> Optio
         runtime: runtime.name().into(),
         capabilities,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retention_requires_guarded_purge_capability() {
+        crate::config::_runtime::install_fixture();
+        let runtime = crate::config::_runtime::runtime_declaration("t3").unwrap();
+        assert_eq!(
+            availability(runtime, &[Feature::ThreadRetention]),
+            Some(Unavailable::MissingCapabilities {
+                runtime: "t3".into(),
+                capabilities: vec!["guarded thread purge"]
+            })
+        );
+        let purge = RuntimeDeclaration {
+            purges_threads: true,
+            ..*runtime
+        };
+        assert_eq!(availability(&purge, &[Feature::ThreadRetention]), None);
+    }
 }

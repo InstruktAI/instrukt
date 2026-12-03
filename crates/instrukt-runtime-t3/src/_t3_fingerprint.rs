@@ -20,6 +20,10 @@ impl Fingerprint {
     }
 
     pub(crate) fn row(values: [ValueRef<'_>; 8]) -> Self {
+        Self::record(values)
+    }
+
+    pub(crate) fn record<'a>(values: impl IntoIterator<Item = ValueRef<'a>>) -> Self {
         let mut hash = Sha256::new();
         for value in values {
             hash_value(&mut hash, value);

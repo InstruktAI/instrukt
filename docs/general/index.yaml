@@ -11,6 +11,7 @@ expanded:
   - general/policy/context-retrieval
   - general/policy/message-identity-headers
 listed:
+  - general/concept/conversation-search-layers
   - general/principle/trust-and-guardrails
   - general/concept/lineage-vs-authorship
   - general/policy/conflict-resolution

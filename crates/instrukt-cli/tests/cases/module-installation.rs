@@ -80,7 +80,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     repo.write(
@@ -118,11 +118,20 @@ fn json(env: &TestEnv, args: &[&str]) -> serde_json::Value {
 fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let mut env = TestEnv::new();
     manager(&mut env);
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
     let _core = project(&env, "core", "{todos: false, events: false}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nmodules: {todos: true, events: true}\n",
+        "schema_version: 10\nmodules: {todos: true, events: true}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -203,7 +212,7 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     env.run(env.home(), ["install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nticks: off\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nticks: off\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -217,14 +226,14 @@ fn event_config(env: &TestEnv, ingress: Option<&str>) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: 9\nrunner: {{runtime: t3}}\n{}{}",
+            "schema_version: {}\nrunner: {{runtime: t3}}\n{}{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             ingress.unwrap_or(""),
             env.nats_declaration()
         ),
     )
     .unwrap();
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
@@ -263,7 +272,10 @@ fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     local.stop();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: 9\nrunner: {{runtime: t3}}\n{declaration}"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let config = std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap();
@@ -759,7 +771,7 @@ fi
     assert!(registration.exists());
     std::fs::write(
         another.join("instrukt.yaml"),
-        "schema_version: 9\nmodules: {history: false}\n",
+        "schema_version: 10\nmodules: {history: false}\n",
     )
     .unwrap();
     env.set_env("INSTRUKT_HOME", another.to_str().unwrap());
@@ -1095,7 +1107,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let github = env.with_fake_github();
@@ -1627,7 +1639,7 @@ fn history_fixture() -> (TestEnv, Repo) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: 9\nrunner: {{runtime: t3}}\n{}",
+            "schema_version: 10\nrunner: {{runtime: t3}}\n{}",
             env.nats_declaration()
         ),
     )
@@ -1654,40 +1666,161 @@ fn event_streams(env: &TestEnv) -> Vec<Option<async_nats::jetstream::stream::Inf
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
-fn history_converges_messaging_without_event_resources() {
-    let (env, _repo) = history_fixture();
-    let report = json(&env, &["install", "--json"]);
-    assert!(
-        report["findings"].as_array().unwrap().is_empty(),
-        "{report}"
-    );
-    assert!(!env.path("runtime-bin/mutations").exists());
-    assert_eq!(event_streams(&env), vec![None, None]);
-    assert_eq!(nats_resource(&report)["disposition"], "externally_supplied");
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn history_inspection_checks_messaging_without_changing_files() {
+fn background_maintenance_installs_only_its_dependencies() {
+    use serde_json::{Value, json};
+    let names = |report: &Value| -> Vec<String> {
+        report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|resource| resource["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Event responses with no sources: both endpoints checked, readers
+    // prepared, the wake-up following tick policy, and no receiver.
     let (env, repo) = history_fixture();
+    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: false, events: true, todos: false}\n");
+    let events = json(&env, &["install", "--module", "events", "--json"]);
+    assert!(
+        events["findings"].as_array().unwrap().is_empty(),
+        "{events}"
+    );
+    assert!(names(&events).contains(&"wake-up".to_owned()));
+    assert!(!names(&events).contains(&"receiver".to_owned()));
+    assert!(event_streams(&env).iter().all(Option::is_some));
+
+    // Only history on an operator computer: its periodic wake-up and the local
+    // NATS server for merged search, with no event streams or consumers.
+    let (env, repo) = history_fixture();
+    let calls = env.path("t3-state/calls");
+    let before = std::fs::read(&calls).unwrap_or_default();
+    let history = json(&env, &["install", "--module", "history", "--json"]);
+    assert_eq!(history["findings"], json!([]));
+    let mut installed = names(&history);
+    installed.sort();
+    assert_eq!(installed, vec!["nats", "wake-up"]);
+    assert_eq!(
+        nats_resource(&history)["disposition"],
+        "externally_supplied"
+    );
+    assert_eq!(event_streams(&env), vec![None, None]);
+    assert_eq!(std::fs::read(&calls).unwrap_or_default(), before);
+    let tick = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.timer"))
+    };
+    assert!(tick.is_file());
+    if cfg!(target_os = "macos") {
+        let output = env
+            .command(&common::tool_executable("python3"), env.home())
+            .args([
+                "-c",
+                "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
+            ])
+            .arg(&tick)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let definition: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            definition["ProgramArguments"],
+            json!([
+                std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
+                    .canonicalize()
+                    .unwrap()
+                    .display()
+                    .to_string(),
+                "tick"
+            ])
+        );
+        assert_eq!(definition["StartInterval"], 60);
+        assert_eq!(
+            definition["EnvironmentVariables"]["INSTRUKT_HOME"],
+            env.instrukt_home().display().to_string()
+        );
+    } else {
+        insta::assert_snapshot!(
+            std::fs::read_to_string(&tick).unwrap(),
+            @r#"
+        [Unit]
+        Description=instrukt runner wake-up every minute
+
+        [Timer]
+        OnCalendar=*-*-* *:*:00
+        AccuracySec=1s
+
+        [Install]
+        WantedBy=timers.target
+        "#
+        );
+    }
+    // Its inspection checks the same infrastructure and changes nothing.
     let guard = common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
-    let result = env
+    let inspected = env
         .run(
             repo.path(),
             ["install", "--module", "history", "--check", "--json"],
         )
         .success();
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(
-        report["findings"].as_array().unwrap().is_empty(),
-        "{report}"
-    );
+    let inspected: Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
+    assert_eq!(inspected["findings"], json!([]), "{inspected}");
     assert!(guard.changed().is_empty());
     assert_eq!(event_streams(&env), vec![None, None]);
-    assert_eq!(nats_resource(&report)["disposition"], "externally_supplied");
+
+    // In a company environment history demands no NATS server and no
+    // fleet query on the cluster endpoint; only its wake-up.
+    let (env, _repo) = history_fixture();
+    std::fs::write(
+        env.home().join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let company = json(&env, &["install", "--json"]);
+    assert_eq!(company["findings"], json!([]), "{company}");
+    assert!(names(&company).contains(&"wake-up".to_owned()));
+    // The machine's declared server is reported as it is; history installs and
+    // changes nothing on it.
+    assert!(
+        company["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|resource| resource["name"] == "nats")
+            .all(|resource| resource["disposition"] == "externally_supplied")
+    );
+    let fleet = nats_endpoints(&env)
+        .endpoint(instrukt_runner::transport::EventScope::Cluster)
+        .unwrap()
+        .stream_info("INSTRUKT_FLEET")
+        .unwrap();
+    assert!(fleet.is_none());
+
+    // Retention adds no wake-up of its own: it runs where the runner already
+    // runs.
+    let (env, repo) = history_fixture();
+    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: false}\n");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3, purge_finished_after: 90d}}\nmodules: {{history: false, events: false, todos: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let retention = json(&env, &["install", "--json"]);
+    assert_eq!(retention["findings"], json!([]), "{retention}");
+    assert!(!names(&retention).contains(&"wake-up".to_owned()));
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
 fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     let mut env = TestEnv::new();
@@ -2248,32 +2381,51 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     });
 
     // An earlier release left the home behind: its registered service is
-    // stopped, and its state and machine configuration are that release's.
+    // stopped, and its stores and machine configuration are that release's.
     manager.hold();
     let state = c.env.instrukt_home().join("state");
-    for name in ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"] {
-        let path = state.join(name);
-        if path.exists() {
-            std::fs::remove_file(path).unwrap();
+    for base in [
+        "instrukt",
+        "history",
+        "history-requests",
+        "thread-retention",
+    ] {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(state.join(format!("{base}.db{suffix}")));
         }
     }
-    let db_file = state.join("instrukt.db");
-    {
-        let db = Connection::open(&db_file).unwrap();
-        db.execute_batch(include_str!(
-            "../../../instrukt-core/src/state_db/schema-v45.sql"
-        ))
-        .unwrap();
-        db.pragma_update(None, "user_version", 45).unwrap();
-    }
-    let global = c.env.instrukt_home().join("instrukt.yaml");
-    let current_global = std::fs::read_to_string(&global).unwrap();
-    let older_global = current_global.replacen(
-        &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
-        &format!("schema_version: {}\n", GLOBAL_SCHEMA_VERSION - 1),
-        1,
+    let seed = |name: &str, sql: &str| {
+        let path = state.join(name);
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        path
+    };
+    let db_file = seed(
+        "instrukt.db",
+        &format!(
+            "{}\nPRAGMA user_version = 45;",
+            include_str!("../../../instrukt-core/src/state_db/schema-v45.sql")
+        ),
     );
-    assert_ne!(older_global, current_global);
+    let history_file = seed(
+        "history.db",
+        include_str!("../fixtures/history-before-dialogue-selection.sql"),
+    );
+    let seeded_receipt = "00000000000000000000000000000001";
+    let requests_file = seed(
+        "history-requests.db",
+        &format!(
+            "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);INSERT INTO requests VALUES('{seeded_receipt}','t3:former-source');PRAGMA user_version=1;"
+        ),
+    );
+    let retention_file = seed(
+        "thread-retention.db",
+        "CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);PRAGMA user_version=1;",
+    );
+    let global = c.env.instrukt_home().join("instrukt.yaml");
+    let older_global = format!(
+        "schema_version: {}\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {{history: true}}\n",
+        GLOBAL_SCHEMA_VERSION - 1
+    );
     std::fs::write(&global, &older_global).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
         Connection::open(path)
@@ -2286,23 +2438,58 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         String::from_utf8_lossy(text)
             .replace(global.to_str().unwrap(), "[GLOBAL]")
             .replace(db_file.to_str().unwrap(), "[DB]")
+            .replace(history_file.to_str().unwrap(), "[HISTORY]")
+            .replace(requests_file.to_str().unwrap(), "[REQUESTS]")
+            .replace(retention_file.to_str().unwrap(), "[RETENTION]")
             .replace(backups.to_str().unwrap(), "[BACKUPS]")
             .replace(c.env.instrukt_home().to_str().unwrap(), "[HOME]")
     };
 
-    // Checking reports each pending migration and changes nothing.
+    // Checking reports each pending migration (and no false finding for v1
+    // thread-retention.db) and changes nothing.
     let check = c.env.run(&home, ["install", "--check", "--json"]).failure();
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 8 is older than this build's 9; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 10; run `instrukt install` to back it up and migrate it",
   "the state database ([DB]): schema version 45 is older than this build's 47; run `instrukt install` to back it up and migrate it",
+  "the history store ([HISTORY]): schema version 2 is older than this build's 4; run `instrukt install` to back it up and migrate it",
+  "the history extraction-request store ([REQUESTS]): schema version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
 ]
 "#);
+    let versions =
+        |paths: &[&std::path::Path]| paths.iter().map(|p| state_version(p)).collect::<Vec<_>>();
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
-    assert_eq!(state_version(&db_file), 45);
+    assert_eq!(
+        versions(&[&db_file, &history_file, &requests_file, &retention_file]),
+        vec![45, 2, 1, 1]
+    );
     assert!(!backups.exists());
+
+    // Before `instrukt install`, history commands refuse directing to
+    // `instrukt install` without writing receipts or sidecars.
+    insta::allow_duplicates! {
+        for args in [
+            vec!["history", "search", "Humangoldtoken"],
+            vec!["history", "show", "t3:former-source", "coached-alias"],
+            vec!["history", "extract"],
+            vec!["history", "extraction", seeded_receipt],
+        ] {
+            let refused = c.env.run(&home, args).failure();
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+        }
+    }
+    assert!(
+        [
+            "history.db-wal",
+            "history.db-shm",
+            "history-requests.db-wal",
+            "history-requests.db-shm"
+        ]
+        .iter()
+        .all(|s| !state.join(s).exists())
+    );
 
     // A backup that cannot be written migrates nothing.
     std::fs::write(&backups, b"occupied").unwrap();
@@ -2312,41 +2499,88 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         .failure();
     insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: live-home upgrade failed: refusing pre-migration backup at [BACKUPS]: path exists and is not a directory");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
-    assert_eq!(state_version(&db_file), 45);
+    assert_eq!(
+        versions(&[&db_file, &history_file, &requests_file]),
+        vec![45, 2, 1]
+    );
     std::fs::remove_file(&backups).unwrap();
 
-    // Installing one module backs the home up as found, migrates it, and
-    // only then starts the runner service onto it.
+    // Installing one module backs the home up as found, migrates every pending
+    // store and global config (surfacing retention_notice), and only then
+    // starts the runner service onto it.
     let before = manager.launches().len();
-    c.env
-        .run(&home, ["install", "--module", "blueprint"])
+    let installed = c
+        .env
+        .run(&home, ["install", "--module", "blueprint", "--json"])
         .success();
-    let taken = std::fs::read_dir(&backups)
+    let install_report: serde_json::Value =
+        serde_json::from_slice(&installed.get_output().stdout).unwrap();
+    let filter_shown = |val: &serde_json::Value, needle: &str| -> Vec<String> {
+        val.as_array()
+            .unwrap()
+            .iter()
+            .map(|n| shown(n.as_str().unwrap().as_bytes()))
+            .filter(|n| n.contains(needle))
+            .collect()
+    };
+    insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
+    [
+      "migrated [GLOBAL] from schema_version 9 to 10; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+    ]
+    "#);
+    let taken: Vec<_> = std::fs::read_dir(&backups)
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>();
+        .map(|e| e.unwrap().path())
+        .collect();
     assert_eq!(taken.len(), 1);
     let backup = &taken[0];
     assert_eq!(
         std::fs::read_to_string(backup.join("instrukt.yaml")).unwrap(),
         older_global
     );
-    let saved = backup.join("state/instrukt.db");
-    instrukt_core::state_db::quick_check(&saved).unwrap();
-    assert_eq!(state_version(&saved), 45);
+    let saved_dbs = [
+        backup.join("state/instrukt.db"),
+        backup.join("state/history.db"),
+        backup.join("state/history-requests.db"),
+    ];
+    for file in &saved_dbs {
+        instrukt_core::state_db::quick_check(file).unwrap();
+    }
+    assert_eq!(
+        versions(&[&saved_dbs[0], &saved_dbs[1], &saved_dbs[2]]),
+        vec![45, 2, 1]
+    );
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(
-        [
-            mode(backup),
-            mode(&backup.join("instrukt.yaml")),
-            mode(&saved)
-        ],
-        [0o700, 0o600, 0o600]
-    );
+    assert_eq!(mode(backup), 0o700);
+    for file in [
+        backup.join("instrukt.yaml"),
+        saved_dbs[0].clone(),
+        saved_dbs[1].clone(),
+        saved_dbs[2].clone(),
+    ] {
+        assert_eq!(mode(&file), 0o600);
+    }
     let current = instrukt_core::state_db::schema_version();
-    assert_eq!(state_version(&db_file), current);
-    assert_eq!(std::fs::read_to_string(&global).unwrap(), current_global);
+    assert_eq!(
+        versions(&[&db_file, &history_file, &requests_file]),
+        vec![current, 4, 2]
+    );
+    let migrated_global: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    assert_eq!(
+        migrated_global["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
+    assert!(
+        migrated_global["runner"]
+            .get("archive_finished_after")
+            .is_none()
+    );
+    assert_eq!(
+        migrated_global["runner"]["purge_finished_after"].as_str(),
+        Some("off")
+    );
     wait("the restarted service's connection", || {
         c.slack.connections() == 2
     });
@@ -2355,6 +2589,22 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let migrated = serde_json::json!({"state": current, "global_layer": GLOBAL_SCHEMA_VERSION});
     assert!(!launched.is_empty());
     assert_eq!(launched, vec![migrated; launched.len()]);
+
+    // Reachable v1 proof of `state/thread-retention.db` registration in the
+    // upgrade boundary: a newer schema is reported by `--check` without writes.
+    Connection::open(&retention_file)
+        .unwrap()
+        .pragma_update(None, "user_version", 2)
+        .unwrap();
+    let retention_check = c.env.run(&home, ["install", "--check", "--json"]).failure();
+    let retention_report: serde_json::Value =
+        serde_json::from_slice(&retention_check.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(filter_shown(&retention_report["findings"], "[RETENTION]"), @r#"
+    [
+      "store: the thread-retention store at [RETENTION] is at schema version 2, newer than the 1 this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`"
+    ]
+    "#);
+    assert_eq!(state_version(&retention_file), 2);
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI13
@@ -2599,6 +2849,9 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
             "runner: {runtime: t3}".to_owned(),
+            // The backup timer alone: history's periodic maintenance and its
+            // messaging stay out of this machine's demand.
+            "modules: {history: false}".to_owned(),
             "backup:".to_owned(),
             "  endpoint: https://s3.example.test".to_owned(),
             "  region: auto".to_owned(),
@@ -2692,7 +2945,7 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
     std::fs::write(
         &global_path,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2852,7 +3105,7 @@ fn nats_home(cluster: Option<&common::nats::NatsServer>) -> (TestEnv, common::na
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: 9\n{}", local.declaration(&env, cluster)),
+        format!("schema_version: 10\n{}", local.declaration(&env, cluster)),
     )
     .unwrap();
     (env, local)

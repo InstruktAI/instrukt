@@ -1,0 +1,12 @@
+# Global schema 9: an enabled archive preference beside unrelated intent.
+schema_version: 9
+runner:
+  runtime: t3
+  notify: 'off'
+  archive_finished_after: 90d
+ticks: 'off'
+modules:
+  blueprint: true
+runtimes:
+  t3:
+    finish_thread: Settle it the machine's way.

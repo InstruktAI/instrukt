@@ -206,6 +206,43 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+### Destructive-retention configuration
+
+Configuration owns the global-only `runner.purge_finished_after` setting,
+the deliberate retention policy, its off state, admission and one-way
+conversion. Its typed policy declaration owns the settled T3 duration and
+permitted-window validation, supplying one shared admitted window for all
+dialogue categories. Runtime declarations supply native purge-capability facts,
+not retention-duration policy. Category-specific settings are not part of the
+shape. Configuration validates compiled purge support; runtime independently
+checks the installed realization under
+`project/instrukt/spec/domain/runtime` before mutation.
+
+The global schema's forward conversion consumes
+`runner.archive_finished_after` and removes it from the owned current shape.
+Absent or off archive configuration yields purge off. A previously enabled
+archive window also yields purge off and an upgrade diagnostic directing the
+operator to configure destructive retention explicitly. A visibility setting
+does not establish destructive-retention intent. Conversion preserves all
+unrelated settings and records no per-thread decision. As a machine-owned
+document conversion (`project/instrukt/spec/feature/configuration/owned-files`,
+`project/instrukt/spec/feature/runner/module-installation`), persistence runs
+exclusively at the backup-first upgrade boundary (`instrukt install` and live
+`instrukt backup restore`), surfacing the explicit-enablement diagnostic
+alongside the conversion notice when an archive preference was enabled;
+diagnostic reads (`Opening::Diagnostic`) convert it in memory without writing
+and report both the `instrukt install` door and that diagnostic; every other
+command (`Opening::Write`, `Opening::Read`, `Opening::Quiet`) refuses an older
+global document naming the file, its version and `instrukt install`. A
+current-shape document rejects the retired key; domain code consumes only the
+current setting under `sdlc/policy/backward-compatibility-hygiene`.
+
+An unsupported compiled purge capability withholds retention alone under the
+feature's admission contract; an unavailable installed capability is reported
+by its runtime owner. History's enablement and company search-transport scope
+remain separate settings concerns. Maintenance limits and capture/extraction
+completion are not configuration values.
+
 ### Workspace admission and entry
 
 Workspace operations use the existing action catalog, effective grants and
@@ -446,7 +483,7 @@ This context emits no events.
 
 - **Runtime** — published language: configuration consumes each compiled
   runtime's `RuntimeDeclaration` (name, native and workflow capabilities,
-  archive support for thread-retention validation, and shipped instruction
+  purge support for retention admission, and shipped instruction
   catalog) installed once at CLI startup, plus environment-only caller-identity
   lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
 

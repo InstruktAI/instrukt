@@ -195,6 +195,8 @@ context) are distinct from `<project>/.instrukt/workspace/<slug>/` (singular,
 checkout-local, owned by `work` for `kind: task` todos).
 
 
+
+
 | Path | Holds | Re-created from |
 | --- | --- | --- |
 | `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings, global `llm` model endpoints) | the user |
@@ -212,8 +214,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/delivered-release.lock` | the per-computer lock work holds while it releases a delivered todo's worktree and work branch; taken without waiting and by no command (`project/instrukt/spec/feature/work/todos`) | taken again by the next release |
 | `state/company-generation/<key>/` | a company home adoption under way: the creation intent naming the owning organisation, the repository, the company's name and its GitHub administrator, written once its prerequisites are checked and before anything on GitHub is changed; the staging checkouts holding the new repository's root commit and the home's clone before it moves into place (`project/instrukt/spec/domain/repository`) | must be preserved while it exists: the next `instrukt init --company <key>` resumes it, and removes it once the home is in place |
 | `state/company-generation.lock` | the lock under which company home adoptions take turns, held for one run of `instrukt init --company` across its GitHub calls and git transfers | taken again by the next adoption |
-| `state/history.db` | the history store (SQLite, WAL; `-wal` and `-shm` beside it): retained conversations with their documents, their messages and the full-text index over titles and message text, and each source's extraction position; schema in `project/instrukt/spec/feature/runner/history` | must be preserved: only conversations still held by a source can be extracted again |
-| `state/history.lock` | the history store's write-isolation unit, held for each history write — a catch-up section, bringing a store of an earlier schema version forward at the upgrade boundary and reclaiming the space that freed; a reader that finds such a store is refused, directing to `instrukt install`. No history read or write takes the writer lock | taken again by the next history write |
+| `state/history.db` | the history store (SQLite, WAL; `-wal` and `-shm` beside it): retained conversations with their documents, their messages and the full-text index over titles and message text, and each source's extraction position and capture confirmations; schema in `project/instrukt/spec/feature/runner/history` | must be preserved: only conversations still held by a source can be extracted again |
+| `state/history.lock` | the history store's write-isolation unit, held for each history write — schema migration and schema-freed reclamation at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), and ongoing dialogue extraction, capture, dialogue-selection pruning and post-pruning/resumed reclamation by the history maintenance writer; readers and non-boundary writers refuse an older schema version directing to `instrukt install` before waiting for the lock, and readers never acquire it. No history read or write takes the writer lock | taken again by the next history write |
 | `state/runner.lock` | the lock serializing runner invocations | taken again by the next runner |
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
@@ -228,6 +230,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/workspace.lock` | per-home advisory lock serializing mutating workspace commands (`project/instrukt/spec/domain/workspace`, declared below) | taken again by the next mutating workspace command |
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
+| `state/history-requests.db`, `state/history-requests.lock` | foreground extraction requests and receipts, separate from the maintenance writer and declared to the backup-first upgrade boundary; ownership and lifecycle in `project/instrukt/spec/domain/runner` | must be preserved while accepted requests are outstanding |
+| `state/thread-retention.db`, `state/thread-retention.lock` | retention's last published pass outcome, derived, separate from history and work, and declared to the backup-first upgrade boundary; it records no intent before a native deletion; ownership and lifecycle in `project/instrukt/spec/domain/runner` | the next retention pass |
 
 `backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
 before it migrates anything, kept until the operator removes them
@@ -370,7 +374,7 @@ the command-line parser's own text and exit status 2.
 | git | publication, repository, blueprint, work, workflow, runner, company | the `git` CLI; hooks; work publishes a todo's work branch to the remote the default branch tracks |
 | GitHub | work, workflow, runner; configuration and repository through work's GitHub boundary | its API (address configurable, `github.api_url`) through one writer per computer; for adding a company, whether a login names an organisation, and the company repository's creation, administrator and default branch under the project identity; for a company's knowledge proposals, the readiness of the proposal pull-request credential, whether any pull request has a commit as its head and opening the proposal's pull request as the identity the `company-agent` role selects (`project/instrukt/spec/feature/work/github-apps`) |
 | Configured agent runtimes | publication (via runtime) | rendered global files in each configured runtime's home, written whole on every sync and never removed, and the entrypoint-loading settings each requires; the configured runtimes are read through the selected runtime's adapter (`project/instrukt/spec/domain/runtime`) |
-| Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and `Archive` (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
+| Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and guarded purge/reconciliation (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
 | Configured graph engine | blueprint | an adapter emitting the node-link contract |
 | Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
 | Configured model endpoint | screening | one OpenAI-compatible `POST {url}/chat/completions` request per capability-free call (omitting `tools`, no redirects, 1 MiB body cap) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.screening` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
@@ -625,11 +629,49 @@ runtime's responsibility. A step is done when the record carries its artifact
 and stamp, never when a session's reply says so. Whatever needs the human is a
 session asking in its thread; only anomalies are sent through `runner.notify`.
 
-While the computer's retention window is set, each runner invocation also has
-the runtime archive the finished threads of its registered projects that have
-been quiet past it, after dispatch and event work. No pickup, event reaction or
-other command waits on it; the `instrukt tick` that runs it returns once it is
-done (`project/instrukt/spec/feature/runner/thread-retention`).
+Cold dialogue maintenance and retention compose the owner contracts in
+`project/instrukt/spec/domain/runner` and
+`project/instrukt/spec/domain/runtime`. The CLI wires company membership and
+hosted-home catalog lookups from company and protected-session snapshots from
+work. It supplies the independent behavioral-extraction completion query when
+that capability exists; absence reaches retention as a deferral.
+
+Periodic pulls, explicit extraction requests, dialogue-selection pruning and
+post-pruning or resumed reclamation reach the history maintenance writer.
+Schema migration of existing older `state/history.db`,
+`state/history-requests.db` and `state/thread-retention.db` stores — together
+with immediate reclamation of space freed by a history schema migration and
+conversion of older machine-owned global configuration — belongs exclusively
+to the backup-first upgrade boundary (`instrukt install` and live
+`instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`). Foreground
+requests and history maintenance use separate write-isolation units; callers
+read the resulting receipt without taking the history lock, and every
+non-boundary reader or writer refuses an older store or machine configuration
+with the `instrukt install` door before waiting for its lock. Retention
+obtains current capture/extraction answers on every pass and delegates native
+deletion, under the command identity runtime derives from the observed loss
+set, and its reconciliation from the runtime's own command record to runtime;
+it records no intent of its own before the external effect. These local calls
+run inside maintenance; dispatch and company live input handling await none
+of them. No work, history, company or retention database transaction crosses
+an external runtime operation.
+
+Each isolated company environment's persistent home contains its own history
+and maintenance stores. Company hosting supplies their confined locations
+opened read-only (`Opening::Quiet`); runner supplies read-only,
+company-attributed host search. Companies use no shared multi-tenant history
+transport. Optional operator-node merged search retains its private transport
+under `project/instrukt/spec/feature/runner/history`. Host search adds no
+central archive, source extraction or owner-side upgrade: an older company
+store is reported individually with the owner-side `instrukt install` door,
+and a current-schema store with unfinished dialogue-selection pruning or
+pending reclamation is reported with the owner-side history-maintenance door.
+
+The module-installation contract supplies periodic history demand; the
+retention setting itself creates no independent daemon or native scheduler.
+Cold source reads and native purge checks stay in the concrete runtime
+adapter, while all runner contracts remain vendor-neutral.
 
 Procedure activation is durably accepted before runtime execution. The adapter
 supplies procedure-first assignment and untrusted event data through bounded

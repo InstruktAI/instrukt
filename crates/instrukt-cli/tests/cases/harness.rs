@@ -353,17 +353,18 @@ fn live_database(live: &Live) -> std::path::PathBuf {
     database
 }
 
-/// Extracts history from T3 on a computer whose runtime is T3, and returns
-/// the exit status. Extraction opens T3's database read-only.
+/// Runs history maintenance from T3 on a computer whose runtime is T3, and
+/// returns the exit status. Maintenance is the reader that opens T3's
+/// database read-only; `history extract` only records a request for it.
 fn extract(env: &TestEnv) -> Option<i32> {
     history::computer(env, "aaaaaaaaaaaaaaaa");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.instrukt(env.home())
-        .args(["history", "extract"])
+        .args(["history", "maintain"])
         .output()
         .unwrap()
         .status

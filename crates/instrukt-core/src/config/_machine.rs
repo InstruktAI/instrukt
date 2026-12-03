@@ -22,6 +22,8 @@ pub struct PendingDocument {
     pub from: u64,
     /// The schema version it converts to.
     pub to: u64,
+    /// Additional pre-conversion diagnostic owed on migration (e.g. retired archive preference).
+    pub notice: Option<String>,
 }
 
 /// A company home whose document could not be inspected, and why; it is
@@ -76,6 +78,7 @@ fn pending(home: &Home, layer: Layer) -> Result<Option<PendingDocument>, ConfigE
             layer,
             path: view.path,
             from,
+            notice: view.retention_notice,
         }),
         _ => None,
     })
