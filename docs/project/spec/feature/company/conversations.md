@@ -221,6 +221,7 @@ the state-database spec.
   turn. Messages of one conversation are delivered in the order they were
   written, as far as they have arrived; a later one waits until the session's
   current turn has finished.
+<!-- planned-change:company-email-obo-and-outreach -->
 - The input is platform-framed with the company conversation envelopes owned by
   `instrukt-company` (`general/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
@@ -233,6 +234,22 @@ the state-database spec.
   `direct`, and time in its opening.
   Both carry the delivery's boundary token, so a line inside them that looks
   like an opening or a closing stays content.
+<!-- change:company-email-obo-and-outreach -->
+- The input is platform-framed with the company conversation envelopes owned by
+  `instrukt-company` (`general/policy/message-identity-headers`): a conversation
+  context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
+  accompanying earlier messages as data, each
+  with its speaker, canonical email address when the provider supplies one, and
+  time and with the agent's own earlier posts marked as
+  its own, and saying so when the connector left earlier messages out,
+  followed by a member envelope (`[Member (... · boundary)]`) carrying the
+  addressed message's text as the
+  connector supplies it, with connector, conversation, member, canonical email
+  address when the provider supplies one, `admin`, `direct`, and time in its
+  opening.
+  Both carry the delivery's boundary token, so a line inside them that looks
+  like an opening or a closing stays content.
+<!-- /planned-change:company-email-obo-and-outreach -->
 - The speaker of a turn is the person who wrote its addressed message. Their
   connector identity, name, email address, administrator status (`is_admin`),
   and conversation direct-message flag (`is_direct`), as the provider gave them
@@ -392,6 +409,39 @@ gives.
   replying, a start that stays unresolved, a key conflict, or an archived
   session — appear there, never disclosed to the member.
 
+<!-- planned:company-email-obo-and-outreach -->
+### Direct outreach and target discovery
+
+Alongside `instrukt company reply` (which remains strictly for replying within
+an admitted conversation of the current turn), an active company conversation
+session may discover reachable targets and send direct outreach messages within
+its own company and connector, riding the company conversation and explicit
+reply outbox home with no separate messaging queue
+(`project/instrukt/principle/one-home-per-concern`,
+`project/instrukt/design/architecture/homes`):
+
+- **Reachable targets (`instrukt company targets`):** Lists on demand the
+  channels the caller's connector can reach and the company's full workspace
+  members with their canonical email addresses, strictly scoped to the calling
+  session's bound `(company, connector)`. Refused outside an active company
+  conversation binding.
+- **Direct outreach (`instrukt company message --to <email | #channel | conversation-id> --text <text>`):**
+  Sends a verbatim outreach message (with `--text -` reading from stdin) within
+  the calling session's bound `(company, connector)` to a workspace member
+  addressed by canonical email (resolved to a direct message with that member),
+  a reachable channel addressed by `#channel` name (resolved to that channel),
+  or an optional raw conversation identifier. Refused outside an active company
+  conversation binding, when the text is empty, when a target email does not
+  match a full workspace member of that connector, or when a `#channel` or
+  conversation target is not reachable by that connector; a refused call posts
+  nothing and names the unresolved target.
+- **Ordinary conversation continuity:** Unlike private platform notices such as
+  MCP sign-in links, an outreach message posted via `instrukt company message`
+  is an ordinary post from the company's agent in that direct message or
+  channel, so a member's reply there reaches the agent as a normal addressed
+  turn with the outreach message visible as conversation context.
+
+<!-- /planned:company-email-obo-and-outreach -->
 ### What a person experiences
 
 A person in a conversation hears about their request and their own world, never
@@ -728,6 +778,38 @@ Then the hosted connector's connection state, the pending conversations and the 
 And a connector that no running runner hosts is still shown as stopped
 ```
 
+<!-- planned:company-email-obo-and-outreach -->
+### UC-CV28: Identify each speaker by canonical email in conversation envelopes
+
+```gherkin
+Given company members with recorded email addresses speak in a connected channel
+When a member addresses the company's agent following earlier messages
+Then the addressed message delivered to the agent identifies its speaker by canonical email address
+And each earlier member message in the accompanying conversation context identifies its speaker by canonical email address when the provider supplies one
+```
+
+### UC-CV29: Discover reachable company channels and members on demand
+
+```gherkin
+Given an active company conversation session is bound to a company's connector
+When the agent lists reachable targets for that connector
+Then it sees the connector's reachable channels and the company's workspace members with their canonical email addresses
+But when a session outside an active company conversation binding requests company targets
+Then the command is refused
+```
+
+### UC-CV30: Send direct outreach to a company member or reachable channel
+
+```gherkin
+Given an active company conversation session is bound to a company's connector
+When the agent sends a direct outreach message addressed to a workspace member by canonical email or to a reachable channel by name
+Then the message is posted to that member's direct-message conversation or to that channel under the same company and connector
+And a member replying in that conversation reaches the company's agent as a normal turn
+But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
+Then the command is refused naming the unresolved target and nothing is posted
+```
+
+<!-- /planned:company-email-obo-and-outreach -->
 ## Known caveats
 
 - If a session is deleted after the relay checks readiness and before it
@@ -738,9 +820,17 @@ And a connector that no running runner hosts is still shown as stopped
   access and rate limits are its only limits.
 - A turn that failed may already have acted; its message is delivered again
   within the retry bound and the agent checks before acting again.
+<!-- planned-change:company-email-obo-and-outreach -->
 - The agent cannot start a conversation. It posts only explicit replies into a
   conversation its binding already admits. The direct messages instrukt sends
   about a person's sign-ins are instrukt's own, not the agent's.
+<!-- change:company-email-obo-and-outreach -->
+- `instrukt company reply` posts only explicit replies into a conversation its
+  binding already admits; direct outreach to another member or reachable channel
+  uses `instrukt company message` strictly within the session's own company and
+  connector. The direct messages instrukt sends about a person's sign-ins remain
+  instrukt's own, not the agent's.
+<!-- /planned-change:company-email-obo-and-outreach -->
 - A conversation session loads its procedure, and its agent program reads
   the company's knowledge from the home's committed `AGENTS.md`, when the
   session starts. A later change to either
