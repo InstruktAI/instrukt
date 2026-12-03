@@ -9,6 +9,7 @@ mod _inspection;
 mod _maintenance;
 mod _projection;
 mod _requests;
+pub(crate) use _requests::store as requests_store;
 mod _selection;
 mod _store;
 mod _worker;
@@ -106,6 +107,15 @@ impl HistoryError {
                 "the history module is off; switch it on with `modules.history: true` in instrukt.yaml".into()
             }
             Self::MaintenanceRequired | Self::InvalidReceipt | Self::RetiredReceipt | Self::InspectionBudget | Self::CompanyBus | Self::HostedScope | Self::MixedScope => self.to_string().into(),
+            Self::Store(StoreError::Behind { .. }) | Self::Db(StateDbError::Behind { .. }) => {
+                "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it".into()
+            }
+            Self::Store(StoreError::RollbackPending { .. }) => {
+                "history storage holds the rollback journal of an interrupted write; run `instrukt install` to recover it".into()
+            }
+            Self::Store(StoreError::Older { .. }) | Self::Db(StateDbError::Older { .. }) => {
+                "history storage is older than this instrukt can bring forward".into()
+            }
             Self::Store(StoreError::Newer { .. }) | Self::Db(StateDbError::Newer { .. }) => format!(
                 "history storage is newer than this instrukt knows; upgrade with `{}`",
                 instrukt_core::INSTALLER_COMMAND

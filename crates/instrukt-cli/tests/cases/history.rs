@@ -65,6 +65,56 @@ fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_prove
     ))
     .unwrap();
     drop(db);
+    // Before `instrukt install`, behind schema refuses locally with the
+    // sanitized `instrukt install` door and writes no receipt or sidecar (L2).
+    let search_failures = || -> Value {
+        let out = env
+            .run(
+                env.home(),
+                ["history", "search", "Humangoldtoken", "--json"],
+            )
+            .failure();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap()["failures"].clone()
+    };
+    let fail_err = |args: &[&str]| {
+        String::from_utf8_lossy(&env.run(env.home(), args).failure().get_output().stderr)
+            .into_owned()
+    };
+    insta::assert_json_snapshot!(search_failures(), @r#"
+    [
+      {
+        "computer": "aaaaaaaaaaaaaaaa",
+        "operation": "local_search",
+        "detail": "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it"
+      }
+    ]
+    "#);
+    insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
+    insta::assert_snapshot!(fail_err(&["history", "extract"]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
+    let requests_path = env.instrukt_home().join("state/history-requests.db");
+    assert!(!requests_path.exists());
+    let probe_receipt = "00000000000000000000000000000002";
+    Connection::open(&requests_path)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL);CREATE INDEX requests_source ON requests(source);INSERT INTO requests VALUES('{probe_receipt}','t3:former-source');PRAGMA user_version=2;"
+        ))
+        .unwrap();
+    insta::assert_snapshot!(fail_err(&["history", "extraction", probe_receipt]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
+    std::fs::remove_file(&requests_path).unwrap();
+    // Upgrade boundary brings schema v2 -> v4 losslessly; dialogue-selection
+    // pruning stays owned by `instrukt history extract`.
+    env.upgrade().success();
+    insta::assert_json_snapshot!(search_failures(), @r#"
+    [
+      {
+        "computer": "aaaaaaaaaaaaaaaa",
+        "operation": "local_search",
+        "detail": "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+      }
+    ]
+    "#);
+    insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history needs owner maintenance; run `instrukt history extract` and inspect its receipt");
     extracted(&env);
     let identities = |query: &str| {
         search(&env, query)["matches"]
@@ -542,7 +592,7 @@ fn host_search_attributes_companies_without_writes() {
     extracted(&env);
     source.remove();
     let catalog = env.instrukt_home().join("companies");
-    for company in ["acme", "beta", "earlier", "large"] {
+    for company in ["acme", "beta", "earlier", "large", "unpruned"] {
         let root = catalog.join(company);
         std::fs::create_dir_all(root.join(".instrukt/state")).unwrap();
         std::fs::write(
@@ -576,6 +626,11 @@ fn host_search_attributes_companies_without_writes() {
                     .open(&destination)
                     .unwrap()
                     .set_len(256 * 1024 * 1024 + 4096)
+                    .unwrap();
+            } else if company == "unpruned" {
+                Connection::open(&destination)
+                    .unwrap()
+                    .execute_batch("UPDATE history_selection_move SET complete=0;")
                     .unwrap();
             }
         }
@@ -614,7 +669,7 @@ fn host_search_attributes_companies_without_writes() {
             .iter()
             .map(|m| m["company"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["earlier", "large"]
+        vec!["earlier", "large", "unpruned"]
     );
     insta::assert_json_snapshot!("hosted-search-failures", value["failures"]);
     assert_eq!(retained_files(&catalog), before);

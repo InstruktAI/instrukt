@@ -1,11 +1,11 @@
 //! The history store `state/history.db`
 //! (`project/instrukt/spec/feature/runner/history`, History store): its own
 //! SQLite file on the state database's machinery, written only under the
-//! history lock, the store's write-isolation unit. Opening it for writing
-//! brings a store of an earlier schema version forward and reclaims the
-//! space that freed; maintenance alone does that, and a read never migrates.
-//! No history read or write opens the state database or takes its writer
-//! lock.
+//! history lock, the store's write-isolation unit. Only the upgrade boundary
+//! (`migrate`) brings an earlier schema forward and reclaims schema-freed
+//! space; ongoing maintenance opens current stores only, and reads use
+//! sidecar-free snapshots without migrating. No history read or write opens
+//! the state database or takes its writer lock.
 #[cfg(test)]
 use super::RetainedMessage;
 use super::{
@@ -239,25 +239,7 @@ pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
 
 /// Receipt reads remain available while dialogue migration is in progress.
 pub(super) fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    let Some(conn) = instrukt_core::state_db::inspect_file(&home.history_db_file())? else {
-        return Ok(None);
-    };
-    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let known = store(home).version();
-    if version > known {
-        return Err(HistoryError::Store(
-            instrukt_core::state_db::StoreError::Newer {
-                store: "the history store",
-                path: home.history_db_file(),
-                found: version,
-                known,
-            },
-        ));
-    }
-    if version < known {
-        return Err(HistoryError::MaintenanceRequired);
-    }
-    Ok(Some(conn))
+    Ok(store(home).read(instrukt_core::home::StoreAccess::Snapshot)?)
 }
 
 /// The messages that carry a role of conversation `thread` from `source`,

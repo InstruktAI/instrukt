@@ -1,6 +1,7 @@
 //! Capture- and extraction-guarded retention settled from native deletion records.
 mod _eligibility;
 mod _store;
+pub(crate) use _store::store;
 
 use crate::{
     history::{Capture, SelectionRevision},

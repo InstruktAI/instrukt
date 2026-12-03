@@ -808,7 +808,7 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert!(help_behind.status.success());
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
-    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 9; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 10; `instrukt install` converts it");
 
     // A company's session is refused restore with the operator's door.
     let restore = run("company", &["backup", "restore", "--yes"]);
