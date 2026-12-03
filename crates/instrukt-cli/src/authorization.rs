@@ -81,7 +81,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ] => TodoWrite,
         ["company", "reply" | "status"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
-        ["history", "search" | "show"] => HistoryRead,
+        ["history", "search" | "show" | "extraction" | "maintain"] => HistoryRead,
         ["history", "extract"] => HistoryRead,
         ["events", "bind"] => StandingBind,
         ["events", "raise"] => AttentionRaise,
@@ -175,6 +175,10 @@ pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
         | ["config", "patch"]
         | ["backup", "list" | "run"]
         | ["company", ..]
+        | [
+            "history",
+            "search" | "show" | "extraction" | "extract" | "maintain",
+        ]
         | ["is-safe"]
         | ["workspace", ..]
         | [
@@ -280,7 +284,7 @@ pub fn read_only(matches: &ArgMatches) -> bool {
             | ["fleet", "members" | "check-removal"]
             | ["is-safe"]
             | ["sessions", "list"]
-            | ["history", "search" | "show"]
+            | ["history", "search" | "show" | "extraction"]
             | ["todo", "list" | "show"]
             | ["review", "show"]
             | ["todo", "artifacts", "list" | "read" | "diff"]

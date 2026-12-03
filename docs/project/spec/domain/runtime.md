@@ -82,8 +82,10 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
   - Workspace isolation (`create_worktree`, `attach_worktree`, and typed native
     delegation capability metadata).
   - Cold text source (non-live read-only text extraction for `history` only).
-  - Thread retention / archiving (`finished_threads` and guarded `archive` for
-    `thread-retention`).
+  - Thread retention / purge: full loss-set observation, guarded native
+    deletion under a derived command identity and reconciliation from the
+    runtime's own command record, for retention under the cold-source and
+    purge contract below.
   - Multi-account provider isolation (Tier-1 shared-host BYOS isolation).
   - Remote peer-linking (Tier-2 operator and optional technical company-owner
     dual access).
@@ -92,10 +94,111 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
 
 ### Runtime declarations and composition-root wiring
 
+#### Cold-source observations and guarded purge
+
+The optional cold-source boundary publishes a source incarnation, native
+conversation identity, neutral message/turn correlation, structured
+human/automation evidence and an opaque dialogue revision. Direct-human
+evidence describes the input, not the creator of its enclosing thread.
+Finished message observations distinguish dialogue from native notifications,
+delegation deliveries and operational payloads. The adapter translates native
+records; history decides admission under
+`project/instrukt/spec/feature/runner/history`. A complete-conversation marker
+names the stable revision covered by all of its pages; incremental progress
+alone is not that marker. A replaced source, changed consumed record or
+hydrated message invalidates the previous revision even when timestamps tie.
+
+The purge boundary has three operations: observe a target with its full native
+loss set or its native deletion, submit a guarded native deletion, and read
+the retention-issued deletions whose native cleanup has not completed.
+The observation contains neutral finish/activity/quiet/pin facts, project and
+parent-dependence facts, provenance, dialogue revisions and a separate opaque
+execution revision for each conversation. Execution revisions cover the
+native content the separate extraction owner consumes; they are not derived
+from dialogue-only fingerprints. No execution payload crosses this retention
+boundary. All observations identify the source incarnation and capability
+realization they describe.
+
+The loss set contains both threads the native command deletes and any retained
+content it can release as a consequence, including side-chat cascades and
+deleted sources released by a fork's deletion. An incomplete or unobservable
+set is not submitted. An affected thread outside the caller's admitted
+inventory is returned as an out-of-scope member, not silently omitted.
+Parent identity alone is not proof that a live parent depends on a child;
+the adapter supplies dependency evidence or an explicit unknown observation.
+
+Runtime derives the command identity from the observed loss set: a digest of
+its source incarnation, root and every member's identity with its dialogue and
+execution revisions, in a namespace reserved for retention. It is never random
+and never depends on the time of observation, so the same observation yields
+the same identity and any changed member or revision yields another.
+Submission takes that identity and the observed loss set. The adapter re-reads its native facts immediately before dispatch,
+including the set membership and content revisions, and returns changed
+without mutation when they differ. It never finishes, unsnoozes, unpins or
+cancels work to satisfy retention. Native conditional mutation, when provided,
+is used; a preflight check does not claim atomicity across a native boundary
+that offers no conditional deletion.
+
+The result distinguishes unsupported, changed, accepted/pending, confirmed
+deleted, already absent, rejected and failed/unavailable observation. A
+confirmed deletion names the affected identities; a native tombstone or
+not-found result supplies no capture or extraction evidence. The runtime's own
+command record, written together with the native effect, is the durable
+evidence of a submission: submitting an identity the runtime already holds
+replays its recorded acceptance or rejection without a second effect, and an
+identity it holds no record of was not received. Observing a deleted target
+reports whether a retention identity deleted it, the identities that command
+deleted, and content cleanup pending, completed or failed. The read of
+retention-issued deletions with cleanup outstanding is bounded and says when
+it is incomplete. A timeout alone is no rejection and an unknown read is no
+absence. A runtime that keeps no such command record across restarts, or does
+not replay a held identity, does not support purge; no caller-side record
+substitutes for it.
+
+Compiled declarations distinguish cold-source support and guarded purge
+support from archiving. Universal live-spine readiness keeps release and
+migration numbers diagnostic. Optional purge admission additionally establishes
+the addressed running realization before destructive submission under the
+concrete adapter's consumed-surface contract. Capability absence withholds
+purge alone; the universal live spine and retained-history reads keep their
+own admission contracts. Native content cleanup and file compaction remain
+external runtime responsibilities.
+
+The T3 adapter selects the independently evaluated pinned realization using
+the running server's advertised vendor release and platform identity, obtained
+through its authenticated server descriptor. That identity is used together
+with current protocol and consumed command, projection and cleanup checks.
+The existing pinned release-contract substrate owns qualification and its
+platform-specific result
+(`project/instrukt/spec/feature/runtime/t3-contract`); a result on one platform
+qualifies no other platform. The adapter uses that single pin and its existing
+evaluation evidence, without a second verification registry.
+
+Admission is an inference under ordinary vendor-release trust, not executable
+attestation. A version string alone, installed CLI identity, local discovery
+metadata, unchanged protocol/schema, unrelated cleanup capability or source
+inspection does not establish the running purge realization. Missing,
+contradictory or unmatched identities, including unevaluated newer and nightly
+releases, leave purge unsupported. There is no numeric compatibility range or
+live destructive canary. An unsupported realization receives the independently
+checked runtime-upgrade door; native database mutation supplies no substitute.
+
+The adapter re-establishes admission when the addressed environment,
+connection generation or advertised realization changes and uses current
+native checks at pre-submission revalidation. Qualification records the
+authenticated descriptor actually observed and the native behavior exercised
+by the checksummed release suite; packaging inputs and runtime evidence stay
+distinct under `sdlc/policy/preparation-artifact-quality`.
+
+These contracts use runtime-owned types and typed errors under
+`sdlc/policy/domain-ownership` and `sdlc/principle/architectural-defaults`.
+Cold-source positions and revisions remain opaque to consumers. Runner
+policy and dialogue/extraction decisions remain outside the adapter; concrete
+vendor storage and command interpretation remain inside its dedicated crate.
+
 - **Runtime declarations:** `instrukt-core` defines the data-only
   `RuntimeDeclaration` carrier type and startup registry so `configuration`
-  validates `runner.runtime`, capability checks (such as archive support for
-  thread retention), and shipped native-operation instruction catalogs without
+  validates `runner.runtime`, compiled purge-capability admission, and shipped native-operation instruction catalogs without
   importing any runtime crate. Each concrete runtime adapter crate owns its
   declaration values, its shipped instruction file, and any pure static
   legacy-history record normalizer hook. `instrukt-cli` installs all compiled
@@ -114,7 +217,7 @@ Concrete runtime adapters live in dedicated adapter crates behind
 universal live spine (`start`/`send`/`read_state`/`caller_identity`/
 `execution_root`/`list`), live reconciliation over authenticated RPC/CLI
 surfaces with zero live internal-database reads, isolated non-live cold text
-and archiving capabilities, Tier-1 BYOS provider instances, and Tier-2 remote
+and guarded purge capabilities, Tier-1 BYOS provider instances, and Tier-2 remote
 topology (`project/instrukt/spec/feature/runtime/t3`), verified against its
 pinned release by provider-free contract checks
 (`project/instrukt/spec/feature/runtime/t3-contract`).
@@ -182,7 +285,7 @@ None.
   data, and static legacy-history normalizer hook; concrete runtime adapter
   crates (starting with `instrukt-runtime-t3`, its release pin, and its
   provider-free contract suite); the zero-live-runtime-database-reads
-  invariant; and non-live cold text and archiving adapter implementations.
+  invariant; and non-live cold text and guarded purge implementations.
 - **Does not own:** keyed start and present-idle rollover orchestration,
   generation bookkeeping, `SessionsError`, `SessionPresence` delivery
   eligibility, todo pickup, event routing, history indexing/search, or
@@ -228,7 +331,7 @@ This context emits no events.
   runtime-database reads, and declared optional progressive capabilities.
 - **T3 runtime adapter** — [project/instrukt/spec/feature/runtime/t3](../feature/runtime/t3.md)
   — T3 Code implementation over authenticated RPC/CLI/HTTP surfaces, isolated
-  non-live cold text and archiving, Tier-1 BYOS provider instances, and Tier-2
+  non-live cold text and guarded purge, Tier-1 BYOS provider instances, and Tier-2
   remote topology.
 - **T3 dependency compatibility** — [project/instrukt/spec/feature/runtime/t3-contract](../feature/runtime/t3-contract.md)
   — deterministic provider-free checks against the pinned T3 release,

@@ -7,8 +7,8 @@ mod _t3_conversations;
 mod _t3_diagnostics;
 mod _t3_fingerprint;
 mod _t3_home;
-mod _t3_notifications;
 mod _t3_options;
+mod _t3_purge;
 mod _t3_readiness;
 
 use instrukt_core::config::{NativeCapabilities, RuntimeDeclaration};
@@ -22,7 +22,7 @@ pub use _t3_conversations::{
 /// Static declaration for the compiled T3 runtime adapter, installed at CLI startup.
 pub static T3_DECLARATION: RuntimeDeclaration = RuntimeDeclaration {
     name: "t3",
-    archives_threads: true,
+    purges_threads: true,
     worktree_create: true,
     worktree_attach: true,
     cold_text_source: true,

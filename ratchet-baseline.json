@@ -8,7 +8,7 @@
     "clippy::too_many_arguments": 15,
     "clippy::unwrap_used": 93,
     "clippy::zombie_processes": 2,
-    "dead_code": 35,
+    "dead_code": 33,
     "shellcheck::SC2016": 2,
     "shellcheck::SC2086": 3,
     "unused_imports": 2

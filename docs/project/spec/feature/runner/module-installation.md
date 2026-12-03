@@ -43,9 +43,9 @@ unused; withdrawal waits for a complete demand read.
 | --- | --- |
 | Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, NATS server or receiver installation. Documentation/configuration remain usable without a runtime. |
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, NATS server, receiver, or runtime solely for backup. |
-| History, events, or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for it. |
+| History on an operator computer, events, or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for it. |
 | Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, NATS server or receiver solely for blueprint. |
-| History enabled (default) | The local NATS server, independently of events; merged search travels over the cluster NATS endpoint (Local NATS server below). Local history commands require no NATS. No minute wake-up, event streams, event consumers or receiver solely for history. |
+| History enabled (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server, independently of events; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. No event streams, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; once `nats` is written, the minute wake-up keeps the local NATS server (Local NATS server below). |
 | Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints. No receiver. |
@@ -55,7 +55,9 @@ unused; withdrawal waits for a complete demand read.
 
 A brand-new local database is created on commands that need it under its own
 contract; an existing older one is upgraded only at the upgrade boundary
-(below). Todos may record finalize-ready events locally while events are off;
+(below). History readers do not perform owner maintenance
+(`project/instrukt/spec/feature/runner/history`).
+Todos may record finalize-ready events locally while events are off;
 this creates no NATS dependency or event activation. Blueprint's hook behavior
 adds no wake-up/NATS/receiver demand.
 
@@ -107,6 +109,12 @@ older configuration converted in memory and report an older store with the
   over the network (`project/instrukt/spec/feature/runner/home-backup`). Scope
   and retirement: this home; the operator removes a directory once the upgrade
   it precedes is verified.
+
+Runner declares `state/history-requests.db` and `state/thread-retention.db`
+alongside `state/history.db` and `state/instrukt.db` to this upgrade boundary
+so all three cold-maintenance stores participate uniformly in lock-free
+`instrukt install --check` inspection, backup-first migration and behind-schema
+refusal (`project/instrukt/spec/domain/runner`).
 
 ### Runtime projects of execution roots
 
@@ -186,10 +194,11 @@ is not admitted: reclaiming that output from its idle worktrees is withheld
 for that project on this computer, while a delivered todo's worktree is still
 released (`project/instrukt/spec/feature/configuration/layered-configuration`).
 
-They report in the same way a retention window the selected runtime cannot
-carry: thread retention is withheld on this computer while the runner's other
-work runs (`project/instrukt/spec/feature/configuration/layered-configuration`).
-The window adds no wake-up demand.
+They report withheld retention using configuration's admission findings
+(`project/instrukt/spec/feature/configuration/layered-configuration`). Retention
+adds no wake-up demand. Installed purge compatibility is runtime's decision
+(`project/instrukt/spec/feature/runtime/t3`); installation does not exercise
+destructive operations to establish it.
 
 They report in the same way a global `backup` declaration that configuration
 withholds due to validation or secret-resolution findings
@@ -310,11 +319,17 @@ service and is never stopped by withdrawal.
 
 ### Local NATS server
 
-While a module needs messaging — history, events, or a company home's MCP
-server declared with sign-in — installation demands one local NATS server on
-this computer and writes the global layer's `nats` entry for it itself
+While a module needs messaging — history on an operator computer, events, or a
+company home's MCP server declared with sign-in — installation demands one
+local NATS server on this computer and writes the global layer's `nats` entry
+for it itself
 (`project/instrukt/spec/feature/configuration/layered-configuration`); no one
-declares it by hand. Once the entry is written, the minute wake-up or the
+declares it by hand. History in a company environment needs no messaging: it
+starts no history responder, opens no shared history-search connection and
+contributes no NATS demand (`project/instrukt/spec/feature/runner/history`),
+so a wake-up that serves only its maintenance writes no entry and keeps no
+server; the company's other modules keep their own demand. Once the entry is
+written, the minute wake-up or the
 runner service keeps the server as well: their runner keeps this computer in
 the computer fleet, whose cluster endpoint is this server unless
 `nats.cluster.url` names another. An unfiltered `install` or `install --check`,
@@ -386,8 +401,9 @@ no server.
   `install` withdraws the owned unit; the `nats` entry, the store, the
   executable, the configuration and the seed stay.
 
-Where `nats` is declared and the computer has any demand — history, events, an
-MCP server with sign-in, the minute wake-up or the runner service —
+Where `nats` is declared and the computer has fleet-query demand — history on
+an operator computer, events, an MCP server with sign-in, the minute wake-up of
+todos or events, or the runner service —
 installation also checks that the cluster endpoint serves the fleet query for
 this computer's key (`project/instrukt/spec/domain/runner`): it provisions the
 fleet query's request stream and the fleet membership record's bucket there,
@@ -397,8 +413,10 @@ is the minute `instrukt tick` is checked like one that runs `instrukt run`. A
 refusal is an unmet finding with its door: let this computer's key provision
 and use them on the cluster endpoint, then `instrukt install`. A computer
 without the declaration is not checked: it keeps no membership entry and
-answers no fleet request. A module filter checks this when it covers one of
-those demands.
+answers no fleet request. History in a company environment, and a wake-up that
+serves only history maintenance, create no fleet-query demand; independently
+enabled modules keep their own. A module filter checks this when it covers one
+of those demands.
 
 ### Ingress receiver and coverage
 
@@ -541,7 +559,7 @@ Then one shared minute wake-up is registered unless ticks are off
 And no Redis or receiver is installed solely for todos
 ```
 
-### UC-MI3: Enable event responses without an inbound listener
+### UC-MI3: Enable background maintenance without an inbound listener
 
 ```gherkin
 Given a developer enables events with no webhook sources or an empty source map
@@ -550,8 +568,10 @@ Then both messaging endpoints are checked, the cluster one or its visible fallba
 And the shared wake-up follows tick policy
 And no receiver is installed
 But when only history is enabled
-Then installation converges the local NATS server without requiring events or preparing event streams or consumers
-And no wake-up or receiver is installed solely for history
+Then installation supplies its shared periodic wake-up unless ticks are off
+And on an operator computer it converges the local NATS server for optional merged search without preparing event streams or consumers
+And in a company environment history demands no NATS server, shared search connection or history responder
+And no event consumer or receiver is installed solely for history
 ```
 
 ### UC-MI4: Receive project webhooks only on the designated ingress

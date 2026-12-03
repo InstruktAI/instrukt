@@ -15,7 +15,9 @@
 //! reply). Each answer piece stays pending until the connector accepted its post.
 
 mod _availability;
+mod _cold_history;
 mod _delivery;
+mod _delivery_identity;
 mod _envelopes;
 mod _intake;
 mod _ports;

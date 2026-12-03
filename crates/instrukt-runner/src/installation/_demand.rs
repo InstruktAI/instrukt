@@ -47,6 +47,8 @@ pub(super) struct Demand {
     pub blueprint: Vec<String>,
     pub events: Vec<String>,
     pub history: Vec<String>,
+    /// History demand that also serves merged search: operator scope only.
+    pub history_search: Vec<String>,
     pub sources: Vec<SourceDemand>,
     /// Company homes declaring a connector while conversations are on, as
     /// `company:<name>`: they demand the runner service.
@@ -65,22 +67,25 @@ pub(super) struct Demand {
 }
 impl Demand {
     /// Whether `request` covers a demand for the messaging endpoints:
-    /// history, events (the ingress's included, which publishes whether or
-    /// not a source is declared) or a sign-in server; and, once `nats` is
-    /// written, the minute wake-up or the runner service, whose runner keeps
-    /// this computer in the computer fleet
+    /// operator history, which serves merged search; events (the ingress's
+    /// included, which publishes whether or not a source is declared) or a
+    /// sign-in server; and, once `nats` is written, the todos or events
+    /// wake-up or the runner service, whose runner keeps this computer in the
+    /// computer fleet. Company history and a wake-up that serves only history
+    /// maintenance demand none
     /// (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server).
     pub fn messaging(
         &self,
         request: &super::Request<'_>,
         global: &Configuration,
     ) -> anyhow::Result<bool> {
-        let history = !self.history.is_empty();
+        let history = !self.history_search.is_empty();
         let events = !self.events.is_empty()
             || !self.sign_in.is_empty()
             || (global.module_enabled(Module::Events)? && global.ingress_url()?.is_some());
         let written = global.nats_declaration()?.is_some();
-        let wake_up = written && !self.projects().is_empty() && global.ticks_enabled()?;
+        let dispatching = !self.todos.is_empty() || !self.events.is_empty();
+        let wake_up = written && dispatching && global.ticks_enabled()?;
         let service = written && !self.conversations.is_empty();
         Ok(if request.conversations {
             service
@@ -98,6 +103,7 @@ impl Demand {
     pub fn projects(&self) -> Vec<String> {
         let mut names = self.todos.clone();
         names.extend(self.events.clone());
+        names.extend(self.history.clone());
         names.sort();
         names.dedup();
         names
@@ -107,6 +113,7 @@ pub(super) fn read(
     home: &Home,
     cwd: &std::path::Path,
     report: &mut Report,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
 ) -> anyhow::Result<Demand> {
     let mut demand = Demand {
         work: vec![],
@@ -114,6 +121,7 @@ pub(super) fn read(
         blueprint: vec![],
         events: vec![],
         history: vec![],
+        history_search: vec![],
         sources: vec![],
         conversations: vec![],
         sign_in: vec![],
@@ -122,6 +130,25 @@ pub(super) fn read(
         complete: true,
         runtime_projects: Vec::new(),
     };
+    let scope = match company
+        .map(|company| company.history_scope(home))
+        .transpose()
+    {
+        Ok(scope) => scope,
+        Err(error) => {
+            tracing::warn!(event="history_installation_scope_unavailable",%error);
+            None
+        }
+    };
+    let operator = scope == Some(crate::interfaces::HistoryScope::Operator);
+    let records = PublishedRecord::load_all(home)?;
+    if records.is_empty() && Configuration::load_global(home)?.module_enabled(Module::History)? {
+        let label = match &scope {
+            Some(crate::interfaces::HistoryScope::Company(company)) => format!("company:{company}"),
+            _ => "machine".into(),
+        };
+        demand.history.push(label);
+    }
     let current = instrukt_core::git::worktree_root(cwd)?;
     let current_project = current
         .as_ref()
@@ -129,7 +156,7 @@ pub(super) fn read(
         .transpose()?
         .and_then(|c| c.project().transpose())
         .transpose()?;
-    for record in PublishedRecord::load_all(home)? {
+    for record in records {
         let result = (|| -> anyhow::Result<()> {
             let config = if home.opening() == instrukt_core::home::Opening::Diagnostic {
                 if current_project.as_ref() == Some(&record.project) {
@@ -233,6 +260,9 @@ pub(super) fn read(
             demand.complete = false;
             report.finding(format!("project {}", record.project), error);
         }
+    }
+    if operator {
+        demand.history_search = demand.history.clone();
     }
     companies(home, &mut demand, report)?;
     Ok(demand)

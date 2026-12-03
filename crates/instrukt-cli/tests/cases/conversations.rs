@@ -4816,7 +4816,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
     );
 
     // Release lookups and settle D_UNDECIDED so the runner enters a completely idle state,
-    // then verify the 2-second idle wake-up in `_watch.rs` picks up an out-of-process
+    // then verify the runner's idle wake-up picks up an out-of-process
     // `instrukt company reply` queued after all turns have settled.
     c.slack.release_lookups();
     wait("D_UNDECIDED delivered and recorded as sent", || {

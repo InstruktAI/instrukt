@@ -1,120 +1,162 @@
 ---
-description: The runner archives the finished agent-runtime threads of registered projects once they have been quiet past a retention window a person chooses, and never archives pinned threads, standing responsibilities' threads or threads of open work.
+description: Runtime-neutral deletion of finished, quiet threads under one shared retention window, with durable human-dialogue capture and protected work kept.
 ---
 # Thread Retention — Spec
 
 ## What it is
 
-Thread retention keeps a computer's agent-runtime thread list from filling with
-long-finished threads. Workflows finish a completed thread into the runtime's
-quiet, readable and wakeable state; the runner later archives it once it has
-been quiet for the retention window the computer's owner chose. Archiving is a
-runner decision carried out through the selected runtime's adapter: the runner
-decides which thread is archived and when, and the runtime performs the archive
-and owns everything else in the thread's lifecycle
-(`project/instrukt/spec/domain/runner`).
+Thread retention releases the runtime storage occupied by finished work.
+The runner selects threads for deletion under the computer owner's admitted
+retention settings; the selected runtime performs deletion through its optional
+non-live purge capability and owns its lifecycle and storage cleanup
+(`project/instrukt/spec/feature/runtime/adapter`). Sidebar archiving is not the
+retention outcome.
+
+The search-layer distinction is
+`general/concept/conversation-search-layers`. Long-term dialogue capture is
+owned by `project/instrukt/spec/feature/runner/history`.
 
 ## Canonical fields
 
-### Retention window
+### Shared retention window
 
-The window is the global runner setting `runner.archive_finished_after`,
-whose admitted values belong to
-`project/instrukt/spec/feature/configuration/layered-configuration`. It is
-either a duration or off. While it is off, as it is until a person sets a
-window, the runner archives no thread. The window has the same meaning on every
-runtime.
+One finished-and-quiet retention window applies equally to human–agent dialogue
+and background-only work. Dialogue classification changes the cold-capture
+requirement, not the window. Configuration owns
+the admitted setting, off state and conversion of earlier retention
+settings (`project/instrukt/spec/feature/configuration/layered-configuration`).
+An off window deletes no thread. An enabled window requires
+the selected runtime's purge capability; unsupported capability is distinct
+from an unavailable runtime.
 
-### Eligible threads
+### Eligibility for every thread category
 
-On each computer, the runner considers the threads its selected runtime lists
-for each registered project there. A thread the runtime does not list for a
-project is not considered.
+The runner considers only threads returned by the selected runtime's retention
+inventory for registered projects on the computer. That inventory includes
+automated and child threads that the runtime exposes for those projects.
+Project/company listing is owned by the runtime and publication contracts;
+retention does not discover projects by searching foreign stores.
 
-A thread is eligible when the runtime reports it finished and quiet — not
-running, queued, snoozed, or waiting on a person's input or approval — and both
-its finishing and its latest activity are at least the window old. Activity
-after finishing, such as a person reading or writing to the thread, restarts
-its quiet time. A thread with no known finishing time or activity time is not
-eligible.
+A thread is eligible only when the runtime confirms it finished and quiet:
+not running, queued, snoozed, or waiting on a person's input or approval.
+Both the finishing time and most recent activity must be at least the
+shared window old. Any post-finish activity restarts the quiet clock.
+Unknown finishing time, activity, quietness or dialogue classification leaves
+the thread undeleted.
 
-Eligibility does not depend on what the thread was for: a finished thread of a
-delivered or withdrawn todo and a finished ad-hoc thread, including one a
-person started themselves, are archived under the same rule.
+### Capture before dialogue deletion
 
-### Threads that are kept
+The runner deletes a human–agent thread only after history confirms durable
+capture of that thread's latest retained content. An earlier capture, an
+attempted extraction, or a scheduled batch is insufficient. Missing, failed,
+incomplete or stale capture keeps the runtime thread. Classification and
+source freshness come through the neutral runtime boundary; the runner
+interprets no vendor storage fields.
 
-Whatever its age, a thread is never archived when:
+Pure A2A, subagent and untouched automated threads require no cold capture.
+They are deleted only after the same shared window and while no live parent depends
+on them. A human-coached automated thread belongs to the dialogue category,
+not the capture-free category.
 
-- the person pinned it in the runtime;
-- it is the thread of a standing responsibility the runner keeps a binding
-  for, which automation never finishes or archives
-  (`project/instrukt/spec/feature/runner/procedure-standing-agent`); or
-- it is bound to a todo that has not reached a terminal outcome, delivered or
-  withdrawn, as the work record decides (`project/instrukt/spec/domain/work`).
+### Behavioral-fact extraction boundary
 
-The runner archives only threads that are already finished. It never finishes
-or deletes a thread. Archived threads remain within history extraction
-(`project/instrukt/spec/feature/runner/history`).
+The pre-deletion boundary composes with periodic extraction of compact
+behavioral facts before the source content disappears. Retention exposes that
+boundary; the extraction owner decides which facts are retained and whether
+their extraction is complete. Only that owner's durable completion matching
+the exact home, source incarnation, full native loss set and execution
+revisions releases deletion. Changed revisions require a new matching answer.
+An absent implementation or store, absent wiring, disabled or unsupported
+extraction, pending or failed extraction, and unavailable or nonmatching
+completion all defer deletion with their cause. Completion with no facts
+still requires the extraction owner to have examined the matching revision;
+absence is not empty successful extraction.
 
-### Pace
+This handoff applies to dialogue and background-only threads independently
+of history's durable dialogue capture. Retention queries completion read-only;
+it neither starts extraction work nor opens the activity stores. It does not
+copy agent-to-agent communication, raw tool
+payloads or behavioral facts into cold conversation history, and retention
+implements no activity collector or evaluation report. Completion-query
+ownership and the independently supplied extractor are
+`project/instrukt/spec/domain/runner`, Behavioral-extraction handoff. An
+unavailable extractor is a runtime deferral, not a reverse work prerequisite.
 
-Each runner pass archives at most a bounded number of threads and leaves the
-rest eligible for later passes. A backlog of thousands of
-eligible threads therefore drains over successive passes, and the runtime keeps
-serving people and instrukt's other work while it does.
+### Protected threads
 
-### Runtime capability
+Whatever its age or category, a thread is never deleted when:
 
-Archiving a thread is an optional capability a runtime adapter declares in
-instrukt's own terms, and a feature needing it is available only on a runtime
-that declares it (`project/instrukt/spec/feature/runtime/adapter`). Archiving a
-thread that is already archived counts as done.
+- a person pinned it;
+- a standing responsibility holds it through a current binding, standing runtime
+  binding or manual reservation; or
+- work associates it with a non-terminal todo, including that todo's recorded
+  creator session, role bindings and execution claim.
 
-How configuration treats a window set on a runtime whose adapter cannot
-archive is `project/instrukt/spec/feature/configuration/layered-configuration`'s.
-The runner's dispatch, event work and other maintenance do not depend on
-thread retention. A runtime that is unreachable during a pass leaves its
-eligible threads for a later pass.
+Work owns which todos are non-terminal and their recorded session identities
+(`project/instrukt/spec/domain/work`). Standing binding ownership is
+`project/instrukt/spec/feature/runner/procedure-standing-agent`.
+Creator protection uses the neutral recorded session ID; it performs no prose
+parsing or relay resolution.
 
-### Mechanical work
+The protection and capture conditions cover every thread affected by a native
+deletion, including any children the runtime deletes with a parent. A deletion
+whose affected set cannot meet the conditions is deferred. The adapter rechecks
+the relevant runtime observation before mutation; a changed observation keeps
+the thread for a later pass. The runner never finishes a thread to make it
+eligible for retention.
 
-The sweep runs on runner invocations beside the runner's other mechanical
-maintenance, after dispatch and event work, so no pickup, event reaction or
-other command waits on it; an `instrukt tick` returns once its own sweep is
-done. It starts no agent session, sends no agent a message and
-emits no event. It keeps no record of its own: which threads are eligible is
-read again on every pass from the runtime, the work record and the runner's
-standing bindings (`sdlc/policy/state-storage`). The runner's diagnostics show
-what each pass archived and each archive that failed, with its cause.
+### Bounded maintenance and failures
+
+Each pass attempts a bounded number of deletions, longest quiet first, leaving
+the backlog for later passes. Dispatch, event reactions and unrelated commands
+do not wait on maintenance. A tick that owns a pass returns its outcome within
+its wait; work that cannot fit that wait follows
+`sdlc/principle/architectural-defaults`.
+
+An unreadable standing or work protection answer withholds deletion; an
+unreadable project inventory withholds that project's deletion. A failed purge
+does not count as success. The runtime owns confirmation of deletion and
+native cleanup; request acceptance alone does not establish reclaimed disk
+space. Unavailability leaves the thread for retry. Unsupported capability and
+failed, deferred or completed outcomes remain distinguishable to the operator.
+
+Maintenance adds no agent session, message or event. Any retained bookkeeping
+has runner ownership and write isolation under `sdlc/policy/state-storage`;
+background writes share no work-record writer lock.
 
 ## Use cases
 
-### UC-TR1: Long-quiet finished threads leave the thread list on their own
+### UC-TR1: A developer releases finished runtime work while preserving dialogue
 
 ```gherkin
-Given a developer has set a retention window on their computer
-And a registered project has a finished thread that has been quiet for longer than that window
-When the runner next runs its maintenance there
-Then that thread is archived without anyone asking for it
-But a thread the developer pinned stays in the thread list
-And a standing responsibility's thread stays in the thread list
-And a thread bound to a todo that is not yet delivered or withdrawn stays in the thread list
-And a thread that was active more recently than the window stays in the thread list
+Given a developer enabled retention on their computer
+And their registered project has finished human–agent dialogue quiet beyond the shared retention window
+When maintenance considers that thread
+Then the runner selects it for deletion only after history confirms durable capture of its latest dialogue
+But the runner keeps it if capture is missing, stale or failed
+And the runner keeps it if it is pinned, held by a standing responsibility or associated with open work
+And renewed activity keeps it until the quiet window has elapsed again
 ```
 
 ## Known caveats
 
-- Native child threads that the runtime omits from a project's listing are not
-  archived.
-- The occurrence threads of a recurring task stay bound to their task while it
-  stays active, so they are kept for as long as the task recurs.
-- Company homes are not registered projects, and their conversation sessions
-  are outside the sweep.
+- A runtime can expose fewer threads than its private store contains. Threads
+  outside its retention inventory are outside the sweep.
+- Company homes outside registered-project discovery remain outside this sweep;
+  company history capture does not authorize widening project discovery.
+- Cold conversation history contains no tool output, diffs, reasoning or pure
+  A2A communication. Compact behavioral facts belong to a separate extractor
+  under its own contract, not a copy of that execution detail in history.
+  The history capability preserves dialogue text, not a resumable runtime.
+- Native deletion and physical file compaction are different outcomes. Native
+  runtime cleanup can release content before its database file shrinks.
+- Native provider transcript storage, retention settings and separate cleanup
+  are outside this retention capability.
 
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/domain/runtime](../../domain/runtime.md)
 - [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
-- [project/instrukt/spec/feature/runner/session-continuity](session-continuity.md)
+- [project/instrukt/spec/feature/runner/history](history.md)
+- [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)

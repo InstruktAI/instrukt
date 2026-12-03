@@ -37,7 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str = "schema_version: 9\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 10\nrunner: {runtime: t3}\nagents: {}\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -45,7 +45,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 9\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
+        "schema_version: 10\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
     );
     let own = project(
         &env,
@@ -280,7 +280,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     // validation reads it converted and names the upgrade boundary, which
     // brings it to the current schema with every setting kept.
     let env = TestEnv::new();
-    let global = "schema_version: 8\nrunner: {runtime: t3}\nticks: 'off'\nmodules:\n  blueprint: true\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n";
+    let global = include_str!("../fixtures/global-before-purge.yaml");
     write_global(&env, global);
     let repo = project(
         &env,
@@ -290,14 +290,51 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 8 inspected as 9; `instrukt install` converts it");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 10; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
-    env.upgrade().success();
+    // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
+    let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    let refused_tick = env.run(repo.path(), ["tick"]).failure();
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    assert_eq!(
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
+        global
+    );
+
+    let upgraded = env
+        .run(env.home(), ["install", "--module", "blueprint", "--json"])
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&upgraded.get_output().stdout).unwrap();
+    let notices: Vec<String> = report["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| shown(&env, n.as_str().unwrap().as_bytes()))
+        .filter(|n| n.contains("instrukt.yaml"))
+        .collect();
+    insta::assert_json_snapshot!(notices, @r#"
+    [
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 10; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+    ]
+    "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     let machine: serde_yaml_ng::Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
+    assert!(machine["runner"].get("archive_finished_after").is_none());
+    assert_eq!(
+        machine["runner"]["purge_finished_after"].as_str(),
+        Some("off")
+    );
+    let read_purge = env
+        .run(
+            repo.path(),
+            ["config", "get", "--global", "runner.purge_finished_after"],
+        )
+        .success();
+    insta::assert_snapshot!(stdout(&env,&read_purge),@"off");
     assert_eq!(
         machine["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
@@ -309,10 +346,38 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
         @"Settle it the machine's way."
     );
-    // A tick reads the converted configuration as before: with both of its
-    // modules off it names that, not the schema.
-    let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &tick), @"instrukt: `instrukt tick` serves the todos and events modules, and both are off; switch on `modules.todos` or `modules.events`");
+    // The converted preference is inert: a wake-up on it runs no retention
+    // pass. Only a deliberate current-model patch admits the shared
+    // destructive window.
+    let retention = || -> serde_yaml_ng::Value {
+        let status = env
+            .run(repo.path(), ["events", "status", "--json"])
+            .success();
+        serde_json::from_slice::<serde_yaml_ng::Value>(&status.get_output().stdout).unwrap()
+            ["thread_retention"]
+            .clone()
+    };
+    // A tick reads the converted configuration as before and runs no retention pass.
+    env.run(repo.path(), ["tick"]).success();
+    // Status reports retention only once it is enabled, has run a pass or
+    // holds outstanding work: here it does neither.
+    assert!(retention().is_null());
+    let revision = read(&["config", "get", "--global", "--revision"]);
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            revision.trim(),
+            "--yaml",
+            "{runner: {purge_finished_after: 90d}} ",
+        ],
+    )
+    .success();
+    insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"90d");
+    assert_eq!(retention()["enabled"].as_bool(), Some(true));
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();
     env.run(repo.path(), ["config", "validate"]).success();
@@ -417,11 +482,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 10 is newer than this instrukt supports (9); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 11 is newer than this instrukt supports (10); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 10, newer than this instrukt supports (9); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 11, newer than this instrukt supports (10); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);

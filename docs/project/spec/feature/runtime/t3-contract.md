@@ -30,12 +30,25 @@ leading `v`, accepts stable releases only, and uses the repository's green-check
 PR automerge policy. This pin identifies instrukt's tested dependency; it
 neither installs nor constrains the T3 version a person runs.
 
-The CI runner acquires `t3-<version>-linux-x64.tar.gz` and `SHA256SUMS` from
-the same release tag. Before extraction or execution it verifies the archive's
-SHA-256 against that filename's checksum entry. Missing or ambiguous checksum
-entries, a digest mismatch, unavailable assets, and execution failures fail the
-check visibly. The downloaded executable is the sole T3 used by this check; an
-installed executable never substitutes for it.
+The evaluation acquires the host platform's release archive and `SHA256SUMS`
+from the same release tag, using the supported asset selection in
+`crates/instrukt-cli/tests/support/t3_contract.rs`. Before extraction or execution
+it verifies the archive's SHA-256 against that filename's checksum entry.
+Missing or ambiguous checksum entries, a digest mismatch, unavailable assets,
+and execution failures fail the check visibly. The downloaded executable is
+the sole T3 used by this check; an installed executable never substitutes for it.
+
+Purge support is qualified by the consumed native contract in
+`project/instrukt/spec/feature/runtime/t3`. A stable candidate is evaluated
+through this same isolated release suite before the verified pin changes.
+The result records the disposable server's authenticated advertised identity
+and the behavior exercised on that platform. These are qualification evidence
+under `project/instrukt/spec/domain/runtime`, not executable attestation.
+Source inspection selects a candidate; actual release execution qualifies it.
+The candidate evaluation builds normal production admission with the staged
+candidate pin in disposable source inputs before verified-pin promotion. It
+uses the same suite and result, without an admission bypass or a separate
+qualification registry. No evaluated pin changes a person's vendor runtime.
 
 ### Native launch, live projection, and project-table agreement
 
@@ -68,6 +81,8 @@ the owners of the required behavior.
 | Server persistence migrations, `apps/server/src/persistence/Migrations.ts` and `apps/server/src/persistence/Migrations/`, and their projection writer, `apps/server/src/orchestration-v2/ProjectionStore.ts` | Strictly non-live read-only reads: cold text extraction (`project/instrukt/spec/feature/runner/history`) and thread-retention projection confirmation (`project/instrukt/spec/feature/runner/thread-retention`). No live operational path consumes these tables. |
 | WebSocket contracts/handlers, native `ThreadLaunchService`, and project HTTP snapshot | Fixed native launch/replay, queued command dispatch, live thread projection observation (`orchestration.getThreadProjection`), captured project/model/modes, and existing-worktree placement in `project/instrukt/spec/feature/runtime/t3`. |
 | CLI entry and commands, `apps/server/scripts/cli.ts` and `apps/server/src/cli/` | Unattended runtime operations and evidence in `project/instrukt/spec/feature/runtime/t3`. |
+| Authenticated environment descriptor types and producer, `packages/contracts/src/environment.ts`, `server.ts`, `ServerEnvironment.ts`, and release build-version packaging | The vendor identity mapping in `project/instrukt/spec/feature/runtime/t3`. The result records the descriptor actually returned by the disposable server; source packaging explains its provenance but supplies no execution evidence. |
+| Native deletion planning, `ThreadDeletion.ts`, `Orchestrator.ts` with its command-receipt replay, `EffectWorker.ts`, `ProjectionMaintenance.ts` with its retention of receipts and `thread.deleted` events, command receipts, command-attributed events and fork-transfer projections | Observation, submission under the runtime-derived retention identity, receipt replay, deleted-target attribution, the bounded outstanding-cleanup read and cleanup evidence under `project/instrukt/spec/feature/runtime/t3`. The check exercises native management operations; it never deletes native database rows itself. |
 
 ### Isolation and real evidence
 
@@ -97,19 +112,20 @@ interfaces and real CLI boundaries, without widening implementation visibility:
 | Evidence | Required check |
 | --- | --- |
 | CLI grammar | Help accepts the consumed start/title, provider/model, worktree/branch, send, list/project/JSON, show/message-window, and session issue/revoke options. Grammar evidence is distinct from successful model execution. |
-| Discovery and readiness | The real runtime descriptor, short-lived read-scoped token issue/revoke, and negotiated `server.getConfig` response pass production readiness acquisition and shape validation. Unready provider facts remain unready; no successful provider login or quota observation is invented. Revocation is checked, including denial of reuse of the revoked credential. The same response's provider instances decode into configured agent runtimes and their homes (`project/instrukt/spec/feature/publication/agent-entrypoints`). |
+| Discovery and readiness | The real runtime descriptor, short-lived read-scoped token issue/revoke, and authenticated `server.getConfig` response pass production readiness acquisition and consumed-shape validation. The existing result also records the authenticated advertised release, normalized OS/architecture and protocol facts used by optional purge qualification under `project/instrukt/spec/domain/runtime` and `project/instrukt/spec/feature/runtime/t3`. Unready providers stay unready; token revocation and configured provider-home decoding keep their existing checks. |
 | Thread identity and state | Provider-free thread creation supplies real list, show, and `orchestration.getThreadProjection` responses. The adapter decodes identity, title/key, project, status, native activity, settled/archive, and available workspace metadata; the tested fixture determines expected values. Unknown-thread responses retain failure meaning. |
 | Accepted input and idempotent dispatch | Authenticated WebSocket `orchestration.dispatchCommand` with a retained command ID and native CLI queue delivery are checked against a deferred run for queued acceptance, replay without a duplicate, native `createdBy:"user"` stamp, and live message/run observation via `orchestration.getThreadProjection` — verifying that the production live adapter completes without reading `statev2.sqlite`. |
-| Non-live cold text source and thread retention | The cold text source opens the real migrated database read-only and validates the thread and message tables it consumes; `instrukt history extract` retains the fixture thread with its user messages and nothing else, and an unchanged second extraction loads nothing. Thread retention decodes finished, quiet, pinned, and latest-activity facts, validates its projection tables, and checks `orchestration.dispatchCommand` with `thread.archive` (including refusal of a second archive). |
+| Non-live cold dialogue | The production cold source reads the real migrated store read-only. Native management/deferred-input operations supply message-level provenance and input/run correlation. The check verifies their neutral translation and stable complete-conversation revisions; the real history request/outcome surface retains only qualifying dialogue. Repeating an unchanged completed extraction produces no new capture work. Provider-free observations do not prove provider-produced assistant completion or UI human interaction. |
+| Guarded thread purge | The check exercises production admission under `project/instrukt/spec/domain/runtime` before native submission, correlating the authenticated descriptor with the selected checksummed candidate asset and platform. Through that adapter it observes the native loss set, revalidates changed observations and dispatches `thread.delete` under the runtime-derived retention identity. After a restart, the identity re-derived from the same observation is the one the deleted root and its cascaded members are attributed to, from the command-attributed `thread.deleted` events and receipt; resubmitting that observation is refused as changed without dispatch, and a native duplicate dispatch of the identity adds no receipt or effect. While a root is still present, a held rejection under its derived identity replays through submission without effect, including after a restart. A changed observation derives another identity, and a deletion by a command outside the retention namespace is not attributed to retention. The read of retention-issued deletions with cleanup outstanding is bounded, reports when it is incomplete and distinguishes cleanup in progress, held by a native dependency such as a live fork, and failed. Acceptance, deletion and marker-plus-content-absence cleanup remain distinct, including native dependency deferral. Cascades and deleted fork-source release receive real checks where management operations can construct them; unconstructible surfaces are explicit exclusions. No provider execution or person's runtime is used. |
 
 Each disposable server start waits for the runtime descriptor to report that
 server's assigned port before connecting, including after a restart.
 
-The consumed expectations derive from the owning specs and adapter contract,
-not from copying every field of an upstream response. Additional upstream
-fields are acceptable where the adapter permits them. Release and migration
-numbers are result diagnostics; descriptor, protocol, and consumed shape
-determine adapter compatibility under `project/instrukt/spec/feature/runtime/t3`.
+The consumed expectations derive from the owning specs and adapter contract;
+additional upstream fields are acceptable where the adapter permits them.
+Universal live-spine readiness keeps release and migration numbers diagnostic.
+Optional purge qualification follows `project/instrukt/spec/domain/runtime`
+using the concrete mapping in `project/instrukt/spec/feature/runtime/t3`.
 
 ### Agreement of the fake with the real boundary
 
@@ -169,12 +185,18 @@ recorded pin is not a claim that its check completed or passed; the contract
 workflow also supports redispatch against the recorded branch after a failed
 dispatch.
 
-The result manifest records the evaluated instrukt revision, release tag,
-upstream SHA when resolved, archive name and digest, exercised surfaces, fake
-verification dispositions, exclusions, outcome, and operation-specific failure.
-The workflow retains it and diagnostic output on failure as well as success;
-credentials and conversation bodies are not diagnostics. Acquisition or harness
-failure remains distinguishable from an incompatible T3 response.
+The existing `release.json` and contract result correlate the evaluated
+Instrukt revision and candidate pin with the checksummed archive identity,
+authenticated server descriptor, normalized platform, protocol observations
+and behavior actually exercised. They retain fake verification dispositions,
+per-platform exclusions, outcome and operation-specific failure. A packaging
+manifest or successful acquisition alone supplies no native qualification.
+Each claimed admission platform requires its own actual suite result; a Linux
+result supplies no Darwin execution claim. These records are the existing
+qualification substrate, not another registry or an executable-attestation
+claim. The workflow retains the result and diagnostic output on failure as well
+as success. Credentials and conversation bodies are not diagnostics;
+acquisition/harness failure remains distinct from native incompatibility.
 
 ### Existing dependency-failure route and prerequisites
 
@@ -212,6 +234,16 @@ And it leaves the maintainer's runtime and home untouched
 ```
 
 ## Known caveats
+
+- Provider-free deletion evidence covers only loss sets and cleanup states
+  actually produced by native management operations. Provider-created forks,
+  subagents, assistant streaming and execution-payload revision changes retain
+  explicit exclusions when not exercised. A passing fake comparison supplies
+  no missing real-native evidence.
+- Release-suite compatibility and installed-server capability admission are
+  distinct. The adapter checks the running realization through its owned
+  contract; neither this result nor a version string asserts compatibility of
+  a different running server.
 
 - This supplies warning, not a gate on T3's own updater. A nightly promoted
   within the hour can reach stable before its check finishes. Only the newest

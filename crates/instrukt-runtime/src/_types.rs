@@ -286,24 +286,6 @@ impl Thread {
     }
 }
 
-/// A thread the runtime lists for a project and reports finished, as thread retention reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FinishedThread {
-    pub session: SessionRef,
-    pub finished_at: Option<Timestamp>,
-    pub latest_activity: Option<Timestamp>,
-    pub quiet: bool,
-    pub pinned: bool,
-}
-
-/// What an archive request found and did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArchiveOutcome {
-    Archived,
-    AlreadyArchived,
-    Changed,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: String,
@@ -330,7 +312,7 @@ pub enum Capability {
     InputConsumption,
     AssignmentEvidence,
     ConfiguredRuntimes,
-    Archive,
+    Purge,
 }
 
 impl fmt::Display for Capability {
@@ -345,7 +327,7 @@ impl fmt::Display for Capability {
             Self::InputConsumption => "input consumption observation",
             Self::AssignmentEvidence => "assignment evidence recovery",
             Self::ConfiguredRuntimes => "configured agent runtimes",
-            Self::Archive => "thread archiving",
+            Self::Purge => "guarded thread content purge",
         })
     }
 }

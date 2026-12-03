@@ -1,7 +1,7 @@
-//! The computer's thread-retention window, `runner.archive_finished_after`
+//! The computer's thread-retention window, `runner.purge_finished_after`
 //! (`project/instrukt/spec/feature/configuration/layered-configuration`;
 //! `project/instrukt/spec/feature/runner/thread-retention`): `off`, or how
-//! long a finished thread stays quiet before the runner archives it.
+//! long a finished thread stays quiet before the runner purges it.
 
 use jiff::{SignedDuration, Timestamp};
 use serde_yaml_ng::Value;
@@ -10,16 +10,55 @@ use super::_error::{Finding, FindingKind};
 use super::_schema::KeyFinding;
 
 /// The global-layer key that holds the retention window.
-pub const ARCHIVE_FINISHED_AFTER_KEY: &str = "runner.archive_finished_after";
+pub const PURGE_FINISHED_AFTER_KEY: &str = "runner.purge_finished_after";
 
 /// The value that switches thread retention off, and the key's default.
 pub(super) const OFF: &str = "off";
 
-/// The key's contract, as schema discovery prints it.
-pub(super) const WINDOW_CONTRACT: &str = "How long a finished runtime thread of a registered \
-     project stays quiet before the runner archives it: a whole number from 1 with a unit \
-     s, m, h, d or w naming a span instrukt can represent, or `off`, under which no thread \
-     is archived.";
+/// The single configuration-owned retention policy, shared by every category.
+struct RetentionPolicy {
+    days: i64,
+}
+const POLICY: RetentionPolicy = RetentionPolicy { days: 90 };
+impl RetentionPolicy {
+    fn window(&self) -> SignedDuration {
+        SignedDuration::from_secs(self.days * 24 * 60 * 60)
+    }
+    fn allowed_values(&self) -> Vec<String> {
+        let seconds = self.window().as_secs();
+        std::iter::once(OFF.to_owned())
+            .chain(
+                [
+                    ('s', 1),
+                    ('m', 60),
+                    ('h', 3600),
+                    ('d', 86400),
+                    ('w', 604800),
+                ]
+                .into_iter()
+                .filter(|(_, scale)| seconds % scale == 0)
+                .map(|(unit, scale)| format!("{}{unit}", seconds / scale)),
+            )
+            .collect()
+    }
+}
+pub(super) fn allowed_values() -> Vec<String> {
+    POLICY.allowed_values()
+}
+pub(super) fn window_contract() -> String {
+    format!(
+        "Destructive retention of finished and quiet work uses one shared {}-day window for every dialogue category; set {days}d (or an equivalent whole-unit span), or off to disable purge. Native purge also requires exact current capture, extraction completion and runtime admission.",
+        POLICY.days,
+        days = POLICY.days
+    )
+}
+
+pub(super) fn upgrade_notice() -> String {
+    format!(
+        "archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: {}d only when capture and extraction are available",
+        POLICY.days
+    )
+}
 
 /// The published grammar of the key, as a JSON Schema pattern; [`parse`]
 /// reads the same grammar and adds the representability bound.
@@ -28,9 +67,9 @@ pub(super) const WINDOW_PATTERN: &str = "^(off|[1-9][0-9]*[smhdw])$";
 /// What a retention window value says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetentionWindow {
-    /// No thread is archived.
+    /// No thread is purged.
     Off,
-    /// A finished thread quiet for at least this long is archived.
+    /// A finished thread quiet for at least this long is purged.
     After(SignedDuration),
 }
 
@@ -41,15 +80,20 @@ pub enum WindowRefusal {
     Grammar,
     /// A span longer than any two instants instrukt can tell apart.
     Unrepresentable,
+    Policy,
 }
 
 impl WindowRefusal {
-    fn reason(self) -> &'static str {
+    pub(super) fn reason(self) -> String {
         match self {
             Self::Grammar => {
-                "expected `off` or a whole number from 1 followed by s, m, h, d or w (as `7d`)"
+                "expected `off` or a whole number from 1 followed by s, m, h, d or w".into()
             }
-            Self::Unrepresentable => "expected a span instrukt can represent",
+            Self::Unrepresentable => "expected a span instrukt can represent".into(),
+            Self::Policy => format!(
+                "destructive retention requires the shared {days}-day policy; explicitly set {days}d or off",
+                days = POLICY.days
+            ),
         }
     }
 }
@@ -83,6 +127,9 @@ pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
         .map(SignedDuration::from_secs)
         .filter(|span| *span <= Timestamp::MAX.duration_since(Timestamp::MIN))
         .ok_or(WindowRefusal::Unrepresentable)?;
+    if span != POLICY.window() {
+        return Err(WindowRefusal::Policy);
+    }
     Ok(RetentionWindow::After(span))
 }
 
@@ -92,7 +139,7 @@ pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
 pub(super) fn admitted(value: Option<&Value>) -> Option<SignedDuration> {
     let raw = value?
         .get("runner")?
-        .get("archive_finished_after")?
+        .get("purge_finished_after")?
         .as_str()?;
     match parse(raw) {
         Ok(RetentionWindow::After(span)) => Some(span),
@@ -116,11 +163,10 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
 }
 
 /// Whether `finding` withholds thread retention on this computer: the
-/// selected runtime cannot archive threads while a window is set. Every
+/// selected runtime cannot purge threads while a window is set. Every
 /// other finding at the key is a finding of the machine layer.
 pub fn withholds_thread_retention(finding: &Finding) -> bool {
-    finding.key == ARCHIVE_FINISHED_AFTER_KEY
-        && finding.kind == FindingKind::RuntimeCapabilityMissing
+    finding.key == PURGE_FINISHED_AFTER_KEY && finding.kind == FindingKind::RuntimeCapabilityMissing
 }
 
 #[cfg(test)]
@@ -133,19 +179,17 @@ mod tests {
     }
 
     #[test]
-    fn a_count_of_days_is_that_many_whole_days() {
-        assert_eq!(
-            parse("7d"),
-            Ok(RetentionWindow::After(SignedDuration::from_hours(7 * 24)))
-        );
+    fn the_shared_policy_accepts_ninety_days_and_equivalent_units() {
+        for text in ["90d", "2160h", "129600m", "7776000s"] {
+            assert_eq!(parse(text), Ok(RetentionWindow::After(POLICY.window())));
+        }
     }
 
     #[test]
-    fn a_count_of_weeks_is_seven_days_each() {
-        assert_eq!(
-            parse("2w"),
-            Ok(RetentionWindow::After(SignedDuration::from_hours(14 * 24)))
-        );
+    fn shorter_and_longer_windows_cannot_split_the_shared_policy() {
+        for text in ["7d", "2w", "89d", "91d", "13w"] {
+            assert_eq!(parse(text), Err(WindowRefusal::Policy));
+        }
     }
 
     #[test]
@@ -185,7 +229,7 @@ mod tests {
     fn a_capability_finding_at_the_window_withholds_retention_and_a_shape_finding_does_not() {
         let at = |kind| Finding {
             document: "instrukt.yaml".into(),
-            key: ARCHIVE_FINISHED_AFTER_KEY.into(),
+            key: PURGE_FINISHED_AFTER_KEY.into(),
             kind,
             message: String::new(),
         };

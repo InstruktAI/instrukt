@@ -32,11 +32,23 @@ const MEMBERS: &str = "instrukt_fleet_members";
 const STREAM: &str = "INSTRUKT_FLEET";
 const RETIRED: &str = "fleet.membership.metadata";
 
-/// Computer `id` on `cluster`, with a project of its own.
-fn computer(cluster: &NatsServer, id: &str) -> Project {
+/// Computer `id` on `cluster`, with a project of its own. Its history is
+/// off: these scenarios read fleet membership and queries, and a wake-up
+/// would otherwise also arrange history maintenance writing the home.
+fn computer(cluster: &NatsServer, id: &str) -> anyhow::Result<Project> {
     let project = Project::new();
     fleet::join_cluster(&project.env, cluster, id);
-    project
+    let path = project.env.instrukt_home().join("instrukt.yaml");
+    let mut global: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path)?)?;
+    if let serde_yaml_ng::Value::Mapping(modules) = global
+        .entry("modules".into())
+        .or_insert_with(|| serde_yaml_ng::Value::Mapping(Default::default()))
+    {
+        modules.insert("history".into(), false.into());
+    }
+    std::fs::write(path, serde_yaml_ng::to_string(&global)?)?;
+    Ok(project)
 }
 
 /// `instrukt <args>` on `env`: its exit status, then stdout and stderr with
@@ -161,7 +173,7 @@ fn read_only_server(store: &Path, writer: &str, reader: &str) -> anyhow::Result<
 #[test]
 fn membership_reads_every_skewed_member_without_losing_compatibility_metadata() {
     let cluster = NatsServer::new();
-    let mut a = computer(&cluster, A);
+    let mut a = computer(&cluster, A).unwrap();
     a.env.set_env("INSTRUKT_NOW", NOW);
     let client = fleet::cluster_client(&a.env);
 
@@ -200,7 +212,7 @@ fn membership_reads_every_skewed_member_without_losing_compatibility_metadata() 
 
     // A key that may read the record but not provision it still reads it.
     let store = tempfile::tempdir().unwrap();
-    let (writer, reader) = (computer(&cluster, A), TestEnv::new());
+    let (writer, reader) = (computer(&cluster, A).unwrap(), TestEnv::new());
     fleet::computer(&reader, B);
     let guarded = read_only_server(
         store.path(),
@@ -228,7 +240,7 @@ fn membership_reads_every_skewed_member_without_losing_compatibility_metadata() 
 #[test]
 fn fleet_queries_complete_across_skewed_versions_within_a_series() {
     let cluster = NatsServer::new();
-    let a = computer(&cluster, A);
+    let a = computer(&cluster, A).unwrap();
     let client = fleet::cluster_client(&a.env);
     a.tick();
 
@@ -275,7 +287,7 @@ fn fleet_queries_complete_across_skewed_versions_within_a_series() {
 #[test]
 fn removal_is_gated_on_every_live_members_advertised_capabilities() {
     let mut cluster = NatsServer::new();
-    let a = computer(&cluster, A);
+    let a = computer(&cluster, A).unwrap();
     let client = fleet::cluster_client(&a.env);
     let mut assessments = String::new();
     let mut check = |state: &str| {
@@ -314,7 +326,7 @@ fn removal_is_gated_on_every_live_members_advertised_capabilities() {
 #[test]
 fn incompatible_peers_are_refused_naming_the_outdated_side() {
     let cluster = NatsServer::new();
-    let mut a = computer(&cluster, A);
+    let mut a = computer(&cluster, A).unwrap();
     a.env.set_env("INSTRUKT_NOW", NOW);
     let client = fleet::cluster_client(&a.env);
     a.tick();
@@ -409,7 +421,7 @@ fn incompatible_peers_are_refused_naming_the_outdated_side() {
 fn fleet_reads_on_a_home_an_earlier_release_left_behind_direct_to_instrukt_install() {
     use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
     let cluster = NatsServer::new();
-    let a = computer(&cluster, A);
+    let a = computer(&cluster, A).unwrap();
     // The machine configuration, with its cluster endpoint, as an earlier
     // release left it.
     let global = a.env.instrukt_home().join("instrukt.yaml");

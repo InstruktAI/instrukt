@@ -1,10 +1,11 @@
 //! The history store `state/history.db`
 //! (`project/instrukt/spec/feature/runner/history`, History store): its own
 //! SQLite file on the state database's machinery, written only under the
-//! history lock, the store's write-isolation unit. Opening it for writing
-//! brings a store of an earlier schema version forward and reclaims the
-//! space that freed; no history read or write opens the state database or
-//! takes its writer lock.
+//! history lock, the store's write-isolation unit. Only the upgrade boundary
+//! (`migrate`) brings an earlier schema forward and reclaims schema-freed
+//! space; ongoing maintenance opens current stores only, and reads use
+//! sidecar-free snapshots without migrating. No history read or write opens
+//! the state database or takes its writer lock.
 #[cfg(test)]
 use super::RetainedMessage;
 use super::{
@@ -78,12 +79,31 @@ CREATE VIEW history_search(id,title,body) AS
 CREATE TABLE history_reclaim (id INTEGER PRIMARY KEY CHECK(id=1));
 "#;
 
-/// The history store's schema: version 1 and the migration to version 2.
+/// The history store's schema: version 1, the migration to version 2, and
+/// the dialogue-selection, capture and maintenance tables after it.
 const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(1),
     create: V1,
-    migrations: &[Migration::Step(version_2)],
+    migrations: &[
+        Migration::Step(version_2),
+        Migration::Sql(V3),
+        Migration::Sql(
+            "CREATE TABLE history_maintenance(source TEXT PRIMARY KEY,next_due INTEGER NOT NULL);",
+        ),
+    ],
 };
+
+/// Version 3: dialogue selection, revision-specific capture and requested
+/// maintenance outcomes.
+const V3: &str = r#"
+CREATE TABLE history_captures (
+ source TEXT NOT NULL,native_id TEXT NOT NULL,selection TEXT NOT NULL,
+ complete INTEGER NOT NULL,coverage TEXT,PRIMARY KEY(source,native_id)
+);
+CREATE TABLE history_source_selections (source TEXT PRIMARY KEY,selection TEXT NOT NULL);
+CREATE TABLE history_selection_move (id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,after_id INTEGER,complete INTEGER NOT NULL);
+CREATE TABLE history_maintenance_outcomes (request TEXT PRIMARY KEY,outcome TEXT NOT NULL);
+"#;
 
 /// Version 2: every retained text stored once. In one transaction: each
 /// conversation is converted by the kind of its source; the earlier records and searchable text are removed; the index
@@ -144,12 +164,17 @@ pub(crate) fn store(home: &Home) -> Store {
     }
 }
 
-/// Takes the history lock and opens the store for writing, creating an
-/// absent one and reclaiming space a migration freed; an older store is
-/// refused, directing to `instrukt install`. The lock is held for as long as
-/// the handle lives; a second handle waits for it, in this process too.
-pub(super) fn open(home: &Home) -> Result<StoreDb, HistoryError> {
+/// Opens `state/history.db` for writing within maintenance's budget, creating
+/// an absent store and reclaiming space a migration freed; an older store is
+/// refused, directing to `instrukt install`. Dialogue-selection migration runs
+/// from maintenance's drain, after this returns.
+pub(super) fn open_with_budget(
+    home: &Home,
+    budget: &super::_maintenance::Budget,
+) -> Result<StoreDb, HistoryError> {
+    budget.check()?;
     let mut db = StoreDb::open(&store(home))?;
+    budget.check()?;
     reclaim(&mut db)?;
     Ok(db)
 }
@@ -165,7 +190,7 @@ pub(crate) fn migrate(home: &Home) -> Result<(), HistoryError> {
 /// Reclaims the space a migration freed while that is recorded pending,
 /// and records it done once the rewrite has committed. A failure leaves it
 /// pending for the next write-open.
-fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
+pub(super) fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     let pending: bool =
         db.conn()
             .query_row("SELECT EXISTS(SELECT 1 FROM history_reclaim)", [], |r| {
@@ -188,22 +213,33 @@ fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Opens the store for reading without the history lock, with `home`'s
-/// store access; an older store is refused, directing to `instrukt install`.
-/// A snapshot read never creates the store; `None` means it holds none. A
-/// live read creates an absent store through the write path first, and
-/// always returns it.
-pub(super) fn read(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    let store = store(home);
-    let access = home.opening().store_access();
-    if let Some(conn) = store.read(access)? {
-        return Ok(Some(conn));
-    }
-    if access == instrukt_core::home::StoreAccess::Snapshot {
+/// Strict query-only acquisition. The upgrade boundary advances the on-disk
+/// schema; maintenance finishes dialogue-selection migration and reclaims space.
+pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
+    let Some(conn) = snapshot(home)? else {
         return Ok(None);
+    };
+    let selected: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_selection_move WHERE complete=1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !selected {
+        return Err(HistoryError::MaintenanceRequired);
     }
-    drop(open(home)?);
-    read(home)
+    let reclaim: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM history_reclaim)", [], |row| {
+            row.get(0)
+        })?;
+    if reclaim {
+        return Err(HistoryError::MaintenanceRequired);
+    }
+    Ok(Some(conn))
+}
+
+/// Receipt reads remain available while dialogue migration is in progress.
+pub(super) fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> {
+    Ok(store(home).read(instrukt_core::home::StoreAccess::Snapshot)?)
 }
 
 /// The messages that carry a role of conversation `thread` from `source`,
@@ -224,7 +260,7 @@ pub(super) fn retained_messages(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::runtime::cold_text::Role;
     use instrukt_core::config::{NativeCapabilities, RuntimeDeclaration};
@@ -271,10 +307,10 @@ mod tests {
         true
     }
 
-    fn install_test_runtime() {
+    pub(in crate::history) fn install_test_runtime() {
         static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
             name: "t3",
-            archives_threads: true,
+            purges_threads: true,
             worktree_create: true,
             worktree_attach: true,
             cold_text_source: true,
@@ -302,7 +338,7 @@ mod tests {
     }
 
     fn found(home: &Home, query: &str) -> Vec<String> {
-        let mut found: Vec<String> = _store::search(home, query, 1000)
+        let mut found: Vec<String> = _store::search_in(&raw(&home.history_db_file()), query, 1000)
             .unwrap()
             .into_iter()
             .map(|m| m.conversation)
@@ -419,8 +455,8 @@ mod tests {
         // search reports them, and every earlier alias still finds its
         // conversation's document.
         for conversation in &held {
-            let found = _store::search(
-                &home,
+            let found = _store::search_in(
+                &db,
                 "Runtimetitle OR Transcripttitle OR Sourcetitle OR Othertitle",
                 10,
             )
@@ -436,10 +472,11 @@ mod tests {
                     &conversation.aliases
                 )
             );
-            let by_id = _store::show(&home, &conversation.source, &conversation.native_id).unwrap();
+            let by_id =
+                _store::show_in(&db, &conversation.source, &conversation.native_id).unwrap();
             for alias in &conversation.aliases {
                 assert_eq!(
-                    _store::show(&home, &conversation.source, alias).unwrap(),
+                    _store::show_in(&db, &conversation.source, alias).unwrap(),
                     by_id,
                     "{alias}"
                 );
@@ -466,14 +503,15 @@ mod tests {
         // Each shown mirror and imported document is its earlier document,
         // member for member and in order.
         for conversation in [transcript, sources, other] {
-            let shown = _store::show(&home, &conversation.source, &conversation.native_id).unwrap();
+            let shown =
+                _store::show_in(&db, &conversation.source, &conversation.native_id).unwrap();
             assert_eq!(shown.to_string(), conversation.document.to_string());
         }
         // The shown runtime document holds the earlier thread and messages,
         // in order, without the run, subagent and turn-item collections; a
         // message keeps its composer context without the terminal lines and
         // diff lines the composer captured.
-        let shown = _store::show(&home, &runtime.source, &runtime.native_id).unwrap();
+        let shown = _store::show_in(&db, &runtime.source, &runtime.native_id).unwrap();
         let members: Vec<&String> = shown.as_object().unwrap().keys().collect();
         assert_eq!(members, ["messages", "thread"]);
         assert_eq!(shown["thread"], runtime.document["thread"]);

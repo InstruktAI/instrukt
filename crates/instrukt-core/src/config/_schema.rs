@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 9;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 10;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -195,7 +195,7 @@ enum Shape {
     Identity,
     /// Paths inside a checkout (`regenerable`).
     Regenerable,
-    /// `off` or a retention window (`runner.archive_finished_after`).
+    /// `off` or a retention window (`runner.purge_finished_after`).
     RetentionWindow,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
@@ -325,7 +325,7 @@ fn schema() -> Node {
                 ("runtime", Leaf(GlobalOnly, Shape::Str)),
                 ("autostart", Leaf(Both, Shape::Autostart)),
                 (
-                    "archive_finished_after",
+                    "purge_finished_after",
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
             ]),
@@ -438,7 +438,7 @@ fn check_node(node: &Node, value: &Value, path: &str, layer: LayerKind, out: &mu
                     None => out.push(KeyFinding::new(
                         &child_path,
                         FindingKind::UnknownKey,
-                        "unknown key",
+                        if child_path=="runner.archive_finished_after" {"retired setting; configure runner.purge_finished_after explicitly to enable destructive retention"} else {"unknown key"},
                     )),
                 }
             }
@@ -809,7 +809,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             insert_at(&mut root, &["runner", "autostart"], Value::Bool(false));
             insert_at(
                 &mut root,
-                &["runner", "archive_finished_after"],
+                &["runner", "purge_finished_after"],
                 text(super::_thread_retention::OFF),
             );
         }
@@ -857,14 +857,14 @@ mod tests {
     }
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: true, archive_finished_after: 7d}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: true, purge_finished_after: 90d}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         requires: [todos]\n\
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {build: true}}\n";
-    const BOTH: &str = "schema_version: 9\nmodules: {blueprint: true, todos: false, events: true}\n\
+    const BOTH: &str = "schema_version: 10\nmodules: {blueprint: true, todos: false, events: true}\n\
         blueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 9\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| format!("schema_version: 10\nruntimes:\n  t3:\n{actions}");
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1010,7 +1010,7 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 9\nruntimes: {t3: {}}\n");
+            let mut doc = yaml("schema_version: 10\nruntimes: {t3: {}}\n");
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1028,7 +1028,11 @@ mod tests {
     /// Whether validation and the published global schema each admit
     /// `window` as the retention window.
     fn window_admitted(window: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 9\nrunner: {{archive_finished_after: {window}}}\n");
+        let doc = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}
+runner: {{purge_finished_after: {window}}}
+"
+        );
         (
             check(&yaml(&doc), LayerKind::Global).is_empty(),
             fits(&layer_json_schema(LayerKind::Global), &as_json(&doc)),
@@ -1037,7 +1041,7 @@ mod tests {
 
     #[test]
     fn validation_and_the_global_schema_admit_a_counted_window() {
-        assert_eq!(window_admitted("7d"), (true, true));
+        assert_eq!(window_admitted("90d"), (true, true));
     }
 
     #[test]
@@ -1202,7 +1206,7 @@ mod tests {
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 9\n")
+            yaml("schema_version: 10\n")
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(
@@ -1255,7 +1259,7 @@ mod tests {
                 ("ticks", N),
                 ("runner.notify", N),
                 ("runner.runtime", N),
-                ("runner.archive_finished_after", N),
+                ("runner.purge_finished_after", N),
                 ("github.api_url", N),
             ]
         );

@@ -1,11 +1,16 @@
 //! Commits a text read's conversations with the runtime-opaque source
 //! position.
 use super::{
+    _capture::{self, SelectionRevision},
     _earlier::MESSAGES,
+    _selection,
     _store::{self, Conversation, Place, StoredTime, Text},
     HistoryError,
 };
-use crate::runtime::cold_text::{ConversationText, SourcePosition};
+use crate::{
+    interfaces::ColdMembership,
+    runtime::cold_text::{ConversationText, SourcePosition},
+};
 use instrukt_core::{
     home::Home,
     state_db::{
@@ -15,7 +20,22 @@ use instrukt_core::{
 };
 use serde_json::json;
 
-pub(super) fn position(db: &StoreDb, source: &str) -> Result<Option<SourcePosition>, HistoryError> {
+pub(super) fn position(
+    db: &StoreDb,
+    source: &str,
+    selection: &SelectionRevision,
+) -> Result<Option<SourcePosition>, HistoryError> {
+    let previous: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT selection FROM history_source_selections WHERE source=?1",
+            [source],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if previous.as_deref() != Some(serde_json::to_string(selection)?.as_str()) {
+        return Ok(None);
+    }
     let stored: Option<String> = db
         .conn()
         .query_row(
@@ -29,27 +49,47 @@ pub(super) fn position(db: &StoreDb, source: &str) -> Result<Option<SourcePositi
         .transpose()
 }
 
-/// Retains each of `conversations`, a text read's batch: its row from its
-/// own record, when the batch carries it, and its messages added or
-/// updated, none removed; then commits them with `position`, the batch's.
-/// A conversation the store has not retained whose own record the batch
-/// lacks fails the batch.
+/// Select outside the transaction, then commit dialogue, coverage and progress together.
 pub(super) fn apply(
     home: &Home,
     db: &mut StoreDb,
     source: &str,
     conversations: Vec<ConversationText>,
     position: &SourcePosition,
+    membership: &dyn ColdMembership,
 ) -> Result<usize, HistoryError> {
     let computer = instrukt_core::machine::machine_id(home)?.to_string();
     let loaded = conversations.len();
-    db.write(|tx| -> Result<usize, HistoryError> {
-        for changed in conversations {
+    let selection = SelectionRevision::current(membership.revision());
+    let selected = conversations
+        .into_iter()
+        .map(|changed| {
+            let complete = changed.complete().cloned();
             let (conversation, record, messages) = changed.into_parts();
-            let texts = messages
+            let runtime = source
+                .split_once(':')
+                .ok_or_else(|| HistoryError::Source("cold source has no runtime identity".into()))?
+                .0;
+            let session =
+                instrukt_core::ids::SessionRef::parse(&format!("{runtime}:{conversation}"))
+                    .map_err(|e| HistoryError::Source(e.to_string()))?;
+            let messages = messages
+                .into_iter()
+                .map(|m| m.into_parts())
+                .collect::<Vec<_>>();
+            Ok((
+                conversation,
+                record,
+                complete,
+                _selection::select(_selection::classify(&session, messages, membership)),
+            ))
+        })
+        .collect::<Result<Vec<_>, HistoryError>>()?;
+    db.write(|tx| -> Result<usize, HistoryError> {
+        for (conversation, record, complete, selected) in selected {
+            let texts = selected.messages
                 .into_iter()
                 .map(|m| {
-                    let m = m.into_parts();
                     Ok(Text {
                         native_id: m.id,
                         role: serde_json::to_value(m.role)?.as_str().map(str::to_owned),
@@ -63,7 +103,12 @@ pub(super) fn apply(
                     })
                 })
                 .collect::<Result<Vec<_>, HistoryError>>()?;
-            match record {
+            let retained:Option<i64>=tx.query_row("SELECT id FROM history_conversations WHERE source=?1 AND native_id=?2",params![source,conversation.as_str()],|r|r.get(0)).optional()?;
+            if let Some(key)=retained && !selected.excluded.is_empty() {
+                _store::prune(tx,key,_store::Pruning {excluded:&selected.excluded,replacements:&[],remove_empty:!selected.human})?;
+            }
+            if selected.human {
+              match record {
                 Some(record) => _store::write_conversation(
                     tx,
                     source,
@@ -82,9 +127,12 @@ pub(super) fn apply(
                     },
                 )?,
                 None => _store::write_texts_of(tx, source, conversation.as_str(), &texts)?,
+              }
             }
+            _capture::write(tx,source,conversation.as_str(),&selection,complete.as_ref(),selected.human && selected.complete && complete.is_some())?;
         }
         tx.execute("INSERT INTO history_source_positions VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET position_json=excluded.position_json",params![source,serde_json::to_string(position)?])?;
+        tx.execute("INSERT INTO history_source_selections VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET selection=excluded.selection",params![source,serde_json::to_string(&selection)?])?;
         Ok(loaded)
     })
 }

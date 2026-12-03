@@ -85,7 +85,6 @@
     "project/instrukt/spec/feature/runner/event-consumers": {
       "UC-EC13": 2,
       "UC-EC2": 2,
-      "UC-EC3": 2,
       "UC-EC8": 8,
       "UC-EC9": 2
     },
@@ -100,14 +99,11 @@
     "project/instrukt/spec/feature/runner/event-transport": {
       "UC-ET3": 2,
       "UC-ET5": 2,
-      "UC-ET7": 5
+      "UC-ET7": 2
     },
     "project/instrukt/spec/feature/runner/github-webhook-normalization": {
       "UC-GH4": 2,
       "UC-GH8": 2
-    },
-    "project/instrukt/spec/feature/runner/history": {
-      "UC-HI1": 13
     },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
       "UC-IF19": 13,
@@ -123,13 +119,10 @@
     },
     "project/instrukt/spec/feature/runner/module-installation": {
       "UC-MI1": 3,
-      "UC-MI11": 3,
+      "UC-MI11": 2,
       "UC-MI12": 3,
       "UC-MI2": 13,
-      "UC-MI3": 8,
-      "UC-MI5": 8,
-      "UC-MI6": 2,
-      "UC-MI7": 2,
+      "UC-MI5": 4,
       "UC-MI8": 4
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {

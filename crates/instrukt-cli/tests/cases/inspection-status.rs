@@ -35,7 +35,7 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original = "schema_version: 8\nrunner: {runtime: t3}\n";
+    let original = "schema_version: 8\nrunner: {runtime: t3}\nmodules: {history: false}\n";
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
@@ -55,7 +55,7 @@ fn status_uses_compiled_capabilities_and_recognizes_native_caller_without_runtim
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -163,7 +163,7 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     first.write("instrukt.yaml","schema_version: 6\nproject: first\nmodules: {todos: true}\ngithub: {repository: example/project}\n");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let report = status(&env, first.path());
@@ -204,7 +204,7 @@ fn an_older_machine_configuration_is_refused_by_initialization_and_left_as_found
     let refused = env
         .run(env.home(), ["config", "init", "--global"])
         .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 9; migrate it with `instrukt install`");
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 10; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 
@@ -250,6 +250,16 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
         "INSTRUKT_LOG_DIR",
         env.path("inspection-logs").to_str().unwrap(),
     );
+    // UC-MI1's Given: todos, events and history off.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let before = filesystem(&env.path(""));
     env.run(env.home(), ["install", "--check", "--json"])
         .success();
@@ -269,7 +279,7 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     drop(StateDb::open(&home).unwrap());
     std::fs::write(
         home.global_config(),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -298,7 +308,7 @@ fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     documented::sync(&env, &foreign);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let first = status(&env, env.home());

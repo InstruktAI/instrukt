@@ -53,6 +53,8 @@ struct RuntimeState {
 struct Snapshot {
     providers: Vec<Provider>,
     settings: Settings,
+    #[serde(default)]
+    environment: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -637,6 +639,30 @@ fn acquire(home: &Home, env: &Env) -> Result<Snapshot, RuntimeError> {
     }
 }
 
+pub(crate) fn purge_realization(
+    home: &Home,
+    env: &Env,
+) -> Result<(serde_json::Value, String), RuntimeError> {
+    let location = crate::_t3_home::T3Home::discover(home, env);
+    let descriptor = location.descriptor();
+    let generation = || -> Result<String, RuntimeError> {
+        let bytes = std::fs::read(&descriptor)
+            .map_err(|_| refused("cannot read the addressed server generation"))?;
+        let modified = std::fs::metadata(&descriptor)
+            .and_then(|metadata| metadata.modified())
+            .map_err(|_| refused("cannot read the addressed server generation"))?;
+        Ok(instrukt_runtime::reference(
+            format!("{}:{modified:?}", instrukt_runtime::reference(&bytes)).as_bytes(),
+        ))
+    };
+    let before = generation()?;
+    let snapshot = acquire(home, env)?;
+    if generation()? != before {
+        return Err(refused("the addressed server changed during observation"));
+    }
+    Ok((snapshot.environment, before))
+}
+
 struct FrameStream {
     stream: TcpStream,
     written: usize,
@@ -747,6 +773,51 @@ pub(crate) fn get_thread_projection(
         }
     }
 
+    one_shot_read(
+        &endpoint,
+        NativeRead {
+            tag: "orchestration.getThreadProjection",
+            operation: "thread projection",
+            payload,
+            timeout,
+        },
+    )
+}
+
+struct NativeRead {
+    tag: &'static str,
+    operation: &'static str,
+    payload: serde_json::Value,
+    timeout: Duration,
+}
+
+pub(crate) fn get_thread_family(
+    home: &Home,
+    env: &Env,
+    thread: &str,
+) -> Result<serde_json::Value, RuntimeError> {
+    let endpoint = server_endpoint(home, env)?;
+    one_shot_read(
+        &endpoint,
+        NativeRead {
+            tag: "orchestration.getThreadFamily",
+            operation: "thread family",
+            payload: json!({"threadId":thread}),
+            timeout: TIMEOUT,
+        },
+    )
+}
+
+fn one_shot_read(
+    endpoint: &url::Url,
+    request: NativeRead,
+) -> Result<serde_json::Value, RuntimeError> {
+    let NativeRead {
+        tag,
+        operation,
+        payload,
+        timeout,
+    } = request;
     // Reserve REVOKE_TIMEOUT for cleanup, clamped with issue/RPC to the caller budget.
     let deadline = Instant::now() + timeout;
     let revoke_reserve = REVOKE_TIMEOUT.min(timeout / 3);
@@ -760,10 +831,10 @@ pub(crate) fn get_thread_projection(
         .saturating_sub(revoke_reserve)
         .max(Duration::from_millis(200));
     let result = rpc_within(
-        &endpoint,
+        endpoint,
         &token.secret,
-        "orchestration.getThreadProjection",
-        "thread projection",
+        tag,
+        operation,
         payload,
         remaining_for_rpc,
         &mut || Ok(()),

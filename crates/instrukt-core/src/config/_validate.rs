@@ -701,7 +701,7 @@ pub(super) fn thread_retention_unavailable(effective: &Value) -> Option<KeyFindi
     let features = &[Feature::ThreadRetention];
     let unavailable = availability(chosen, features)?;
     Some(KeyFinding::new(
-        super::_thread_retention::ARCHIVE_FINISHED_AFTER_KEY,
+        super::_thread_retention::PURGE_FINISHED_AFTER_KEY,
         FindingKind::RuntimeCapabilityMissing,
         unavailable.describe(features),
     ))

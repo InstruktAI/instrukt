@@ -5,7 +5,10 @@
 //! text from those rows through the `history_search` view.
 #[cfg(test)]
 use super::RetainedMessage;
-use super::{_db, HistoryError, Match};
+use super::{
+    _inspection::{self, Budget, Readiness},
+    HistoryError, Match,
+};
 #[cfg(test)]
 use crate::runtime::cold_text::Role;
 use instrukt_core::{
@@ -61,9 +64,21 @@ impl From<jiff::Timestamp> for StoredTime {
 }
 
 pub(super) fn search(home: &Home, query: &str, limit: usize) -> Result<Vec<Match>, HistoryError> {
-    let Some(db) = _db::read(home)? else {
-        return Ok(Vec::new());
-    };
+    let query = query.to_owned();
+    Ok(_inspection::query(
+        home,
+        &mut Budget::new(std::time::Duration::from_secs(5)),
+        Readiness::Dialogue,
+        move |db| search_in(db, &query, limit),
+    )?
+    .unwrap_or_default())
+}
+
+pub(super) fn search_in(
+    db: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<Match>, HistoryError> {
     let mut stmt = db.prepare("SELECT c.computer,c.source,c.native_id,c.title,c.parent,c.aliases,snippet(history_fts,1,'','', '…',24),c.limitations FROM history_fts JOIN history_conversations c ON c.id=history_fts.rowid WHERE history_fts MATCH ?1 ORDER BY rank,c.source,c.native_id LIMIT ?2")?;
     let rows = stmt.query_map(params![query, limit as u64], |r| {
         Ok((
@@ -80,6 +95,7 @@ pub(super) fn search(home: &Home, query: &str, limit: usize) -> Result<Vec<Match
     rows.map(|row| {
         let (computer, source, conversation, title, parent, aliases, excerpt, limitations) = row?;
         Ok(Match {
+            company: None,
             store_computer: String::new(),
             computer,
             source,
@@ -97,9 +113,22 @@ pub(super) fn search(home: &Home, query: &str, limit: usize) -> Result<Vec<Match
 /// The retained document of `conversation`, by native identity or archive
 /// alias, with each text that has a place in it back in that place.
 pub(super) fn show(home: &Home, source: &str, conversation: &str) -> Result<Value, HistoryError> {
-    let Some(db) = _db::read(home)? else {
-        return Err(HistoryError::Source("conversation not retained".into()));
-    };
+    let source = source.to_owned();
+    let conversation = conversation.to_owned();
+    _inspection::query(
+        home,
+        &mut Budget::new(std::time::Duration::from_secs(5)),
+        Readiness::Dialogue,
+        move |db| show_in(db, &source, &conversation),
+    )?
+    .ok_or_else(|| HistoryError::Source("conversation not retained".into()))
+}
+
+pub(super) fn show_in(
+    db: &Connection,
+    source: &str,
+    conversation: &str,
+) -> Result<Value, HistoryError> {
     let mut statement=db.prepare("SELECT id,native_id,document FROM history_conversations WHERE source=?1 AND (native_id=?2 OR EXISTS(SELECT 1 FROM json_each(aliases) WHERE value=?2)) ORDER BY native_id=?2 DESC LIMIT 2")?;
     let found = statement
         .query_map(params![source, conversation], |r| {
@@ -118,7 +147,7 @@ pub(super) fn show(home: &Home, source: &str, conversation: &str) -> Result<Valu
             "archive alias is ambiguous; use a retained conversation id".into(),
         ));
     }
-    document_of(&db, *key, serde_json::from_str(document)?)
+    document_of(db, *key, serde_json::from_str(document)?)
 }
 
 /// `document`, the stored document of conversation `key`, with each of its
@@ -202,6 +231,45 @@ fn key(db: &Connection, source: &str, native_id: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// Removes only positively excluded retained messages; unknown records stay.
+pub(super) struct Pruning<'a> {
+    pub excluded: &'a [String],
+    pub replacements: &'a [(String, String)],
+    pub remove_empty: bool,
+}
+
+pub(super) fn prune(tx: &Transaction<'_>, key: i64, pruning: Pruning<'_>) -> rusqlite::Result<()> {
+    let Pruning {
+        excluded,
+        replacements,
+        remove_empty,
+    } = pruning;
+    unindex(tx, key)?;
+    for id in excluded {
+        tx.execute(
+            "DELETE FROM history_messages WHERE conversation=?1 AND native_id=?2",
+            params![key, id],
+        )?;
+    }
+    for (id, text) in replacements {
+        tx.execute(
+            "UPDATE history_messages SET text=?3 WHERE conversation=?1 AND native_id=?2",
+            params![key, id, text],
+        )?;
+    }
+    let empty: bool = tx.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM history_messages WHERE conversation=?1)",
+        [key],
+        |r| r.get(0),
+    )?;
+    if remove_empty && empty && !excluded.is_empty() {
+        tx.execute("DELETE FROM history_conversations WHERE id=?1", [key])?;
+    } else {
+        index(tx, key)?;
+    }
+    Ok(())
+}
+
 /// Writes `c`, a conversation of `source`, and its texts, and replaces its
 /// index entry. An existing row is updated in place and keeps its key; a
 /// new row takes `key` when one is given. A retained text `c` does not
@@ -212,7 +280,23 @@ pub(super) fn write_conversation(
     key_for_new: Option<i64>,
     c: &Conversation,
 ) -> Result<(), HistoryError> {
-    let aliases = serde_json::to_string(&c.aliases)?;
+    let retained_aliases: Option<String> = tx
+        .query_row(
+            "SELECT aliases FROM history_conversations WHERE source=?1 AND native_id=?2",
+            params![source, c.native_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut aliases = retained_aliases
+        .map(|value| serde_json::from_str::<Vec<String>>(&value))
+        .transpose()?
+        .unwrap_or_default();
+    for alias in &c.aliases {
+        if !aliases.contains(alias) {
+            aliases.push(alias.clone());
+        }
+    }
+    let aliases = serde_json::to_string(&aliases)?;
     let limitations = serde_json::to_string(&c.limitations)?;
     let key = match key(tx, source, &c.native_id)? {
         Some(key) => {

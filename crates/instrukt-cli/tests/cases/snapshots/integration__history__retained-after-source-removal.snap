@@ -1,24 +1,9 @@
 ---
 source: crates/instrukt-cli/tests/cases/history.rs
-assertion_line: 772
 expression: document
 ---
 {
   "messages": [
-    {
-      "id": "message-child",
-      "threadId": "child",
-      "role": "assistant",
-      "createdAt": "2026-11-08T10:00:00.000Z",
-      "updatedAt": "2026-11-08T10:00:00.000Z",
-      "streaming": false,
-      "runId": null,
-      "nodeId": null,
-      "attachments": [],
-      "createdBy": "agent",
-      "creationSource": "provider",
-      "text": "Keep the jewels searchable."
-    },
     {
       "id": "native-assistant-message",
       "threadId": "child",
@@ -113,31 +98,7 @@ expression: document
           }
         ]
       },
-      "text": "Useritemtoken text."
-    },
-    {
-      "id": "delegated-task-report",
-      "threadId": "child",
-      "runId": null,
-      "nodeId": null,
-      "role": "user",
-      "createdAt": "2026-11-08T10:30:00.000Z",
-      "updatedAt": "2026-11-08T10:30:00.000Z",
-      "streaming": false,
-      "attachments": [],
-      "createdBy": "agent",
-      "creationSource": "server",
-      "notification": {
-        "source": {
-          "kind": "delegated_task",
-          "taskIds": [
-            "node-fixture"
-          ]
-        },
-        "outcome": "completed",
-        "summary": "Background work finished"
-      },
-      "text": "Background command completed: Delegatedresulttoken done."
+      "text": "Updatedhumantoken request."
     }
   ],
   "thread": {

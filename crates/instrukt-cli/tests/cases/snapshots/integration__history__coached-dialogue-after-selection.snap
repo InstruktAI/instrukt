@@ -1,0 +1,37 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+assertion_line: 144
+expression: coached
+---
+{
+  "messages": [
+    {
+      "id": "answer",
+      "role": "assistant",
+      "createdBy": "agent",
+      "creationSource": "provider",
+      "runId": "human-run",
+      "text": "Humangoldtoken answer."
+    },
+    {
+      "id": "human",
+      "role": "user",
+      "createdBy": "user",
+      "creationSource": "web",
+      "runId": "human-run",
+      "text": "Humangoldtoken request."
+    },
+    {
+      "id": "unattributed",
+      "role": "user",
+      "createdBy": null,
+      "creationSource": null,
+      "runId": null,
+      "text": "Unknowngoldtoken legacy text."
+    }
+  ],
+  "thread": {
+    "id": "coached",
+    "historyOrigin": "native"
+  }
+}

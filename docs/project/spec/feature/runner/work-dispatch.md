@@ -228,18 +228,21 @@ the runner dispatches that todo no further, and a reservation it already made
 resolves to that retained conversation.
 
 A command of a switched-off module refuses and names the door: `todo` names
-`modules.todos`; `sessions` and `tick` refuse only
-when both `modules.todos` and `modules.events` are off, and then name both;
-with either on, they serve that module's work. Conversation demand, a
-company home's declared connector
+`modules.todos`; `sessions` refuses only when both `modules.todos` and
+`modules.events` are off, and then names both; with either on, it serves that
+module's work. Conversation demand, a company home's declared connector
 (`project/instrukt/spec/feature/company/conversations`), admits `sessions` as
 well, to list the sessions conversations start and resolve their starts, and
-its refusal then names that declaration too; it does not admit `tick`. `run`
-serves those two modules, history and conversations: it refuses only when
-todos, events and history are off and there is no conversation demand, and
-then names the three switches and the connector declaration. `install` and `ticks status` always
-work; `eval report` needs no switch and reports only the records it can access:
-this computer's and those of the computers that answer it
+its refusal then names that declaration too; it does not admit `tick`. `tick`
+also serves history maintenance and configured retention: it refuses only when
+todos, events and history are off and `runner.purge_finished_after` is not
+configured, and then names the three switches and that setting. `run` serves
+those modules, configured retention and conversations: it refuses only when
+todos, events and history are off, retention is not configured and there is no
+conversation demand, and then names the three switches, the retention setting
+and the connector declaration. `install` and `ticks status` always work;
+`eval report` needs no switch and reports only the records it can access: this
+computer's and those of the computers that answer it
 (`project/instrukt/spec/feature/work/eval-report`).
 
 ## Use cases

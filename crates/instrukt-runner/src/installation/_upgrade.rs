@@ -129,6 +129,8 @@ fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
     [
         Store::state(home),
         crate::history::store(home),
+        crate::history::requests_store(home),
+        crate::thread_retention::store(home),
         crate::requested_review::store(home),
         crate::review::observation_store(home),
     ]
@@ -351,12 +353,17 @@ fn converted(document: &PendingDocument) -> String {
         to = document.to,
         "a machine-owned configuration document moved to this build's schema version"
     );
-    format!(
+    let mut text = format!(
         "migrated {} from schema_version {} to {}",
         document.path.display(),
         document.from,
         document.to
-    )
+    );
+    if let Some(notice) = &document.notice {
+        text.push_str("; ");
+        text.push_str(notice);
+    }
+    text
 }
 
 /// Writes an owner-only (`0700`/`0600`) backup under
@@ -512,4 +519,22 @@ fn backup_destination(home: &Home, backup_dir: &Path, source: &Path) -> PathBuf 
     backup_dir
         .join("state")
         .join(source.file_name().unwrap_or(source.as_os_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn upgrade_boundary_declares_history_requests_and_thread_retention_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let files: BTreeSet<_> = stores(&home, &[]).into_iter().map(|s| s.file).collect();
+        for f in [
+            home.history_db_file(),
+            home.history_requests_db_file(),
+            home.thread_retention_db_file(),
+        ] {
+            assert!(files.contains(&f), "missing {}", f.display());
+        }
+    }
 }
