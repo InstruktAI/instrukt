@@ -28,41 +28,24 @@ sign-in`) matching their canonical email address.
 
 ## Steps
 
-1. **Construct the site's MCP endpoint URL.**
-   - For Instrukt-hosted ERPNext sites, use
+1. **Form the site's MCP endpoint URL.**
+   - Instrukt-hosted ERPNext sites:
      `https://<company>.erpnext.instrukt.ai/api/v2/mcp`, where `<company>` is
      the company's site key.
-   - For self-hosted or custom-domain ERPNext sites, use
+   - Self-hosted or custom-domain ERPNext sites:
      `https://<site-fqdn>/api/v2/mcp`.
-2. **Probe OAuth capabilities live.** Run `instrukt mcp discover` against the
-   `/api/v2/mcp` URL per
-   `general/procedure/company-onboarding/service-connection`. Each ERPNext site
-   is its own OAuth issuer (`https://<site-fqdn>`):
-   - **Dynamic Client Registration supported (Bucket A):** declare
-     `speaker_login: sign-in` with no client entry.
-   - **Dynamic Client Registration disabled (Bucket B):** declare a dedicated
-     OAuth client for that site (platform operator only, via `sign_in.client` or
-     a host client pinned to that site's exact `issuer`). Each site's
-     pre-registered client is scoped to that site alone rather than shared
-     across companies.
-   - **Issuer-return acceptance:** if `instrukt mcp discover` reports
-     `iss_parameter_supported` absent, state the exposure to the operator or
-     administrator and declare `sign_in.accept_return_without_issuer: true` only
-     after they accept it (`general/policy/leadership`).
-3. **Verify ingress, declare the server, and validate.** Run
-   `instrukt mcp check-ingress`, apply the `mcp.<server>` declaration with
-   `instrukt config patch` using `speaker_login: sign-in`, and validate with
-   `instrukt config validate` per
-   `general/procedure/company-onboarding/service-connection`.
-4. **Record in company knowledge and prove per-person sign-in.** Record ERPNext
-   and what the company uses it for in the company's knowledge documents per
-   `general/procedure/company-onboarding/service-connection`, keeping site URLs,
-   OAuth settings, and credentials out of the repository. Confirm the server
-   appears in `instrukt mcp list`, then prove it through a person's first
-   request (or an administrator's `instrukt mcp list-tools` in an admin direct
-   message): the person completes their one-time ERPNext sign-in with the
-   ERPNext account matching their canonical messaging workspace email, and
-   ERPNext enforces their site roles on every tool call.
+2. **Apply per-site issuer scope during generic connection.** Each ERPNext site
+   acts as its own OAuth authorization server (`https://<site-fqdn>`): any
+   pre-registered OAuth client used when Dynamic Client Registration is disabled
+   is scoped to that single site rather than shared across companies. Run
+   discovery (`instrukt mcp discover`), ingress verification, `speaker_login:
+   sign-in` declaration, validation, company-knowledge recording, and proof
+   through `general/procedure/company-onboarding/service-connection`.
+3. **Verify per-person role enforcement on proof.** During proof under
+   `general/procedure/company-onboarding/service-connection`, each person signs
+   in with the ERPNext user account matching their canonical messaging workspace
+   email; the site's MCP server executes every tool call under that user's
+   ERPNext roles and permissions.
 
 ## Outputs
 

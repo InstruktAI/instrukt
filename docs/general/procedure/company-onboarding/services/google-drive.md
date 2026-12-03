@@ -30,47 +30,29 @@ workspace shows for them.
 
 ## Steps
 
-1. **Resolve and probe the remote MCP endpoint.** Find Google Drive's official
-   remote Streamable HTTP MCP URL from current vendor documentation (using the
-   Official MCP Registry only as a discovery lead,
-   `general/principle/grounding`), then run `instrukt mcp discover` against it
-   per `general/procedure/company-onboarding/service-connection`.
-2. **Attach or register the shared host OAuth client.** Run
-   `instrukt mcp clients` to check whether this host already declares a shared
-   global `mcp_clients.<name>` entry whose pinned `issuer` matches the
-   authorization server reported by `instrukt mcp discover`:
-   - **Matching host client exists:** declare the company's Google Drive server
-     with `speaker_login: sign-in` and `sign_in.client_ref` naming that host
-     client per `general/procedure/company-onboarding/service-connection`.
-   - **No matching host client exists (platform operator only):** declare the
-     shared host OAuth client once in global `mcp_clients.<name>` (storing its
-     secret through `instrukt secrets set`), read its single shared return
-     address via `instrukt mcp clients`, and lead the operator one action at a
-     time to configure the client in Google Auth Platform — registering that
-     return address and enabling *"Use this client for an AI-powered agent"*.
-     Their part is done when Google Auth Platform shows the client saved with
-     the return address and AI-agent setting enabled. Reference the host client
-     from the company's declaration via `sign_in.client_ref`. In a
-     company-admin direct message, tell the administrator cleanly that the
-     platform operator must register the host Google OAuth client once before
-     Google Drive can be attached.
-3. **Complete one-time Google Workspace Admin Console trust approval.** Give the
+1. **Apply the Google Auth Platform AI-agent setting during client
+   registration.** Follow
+   `general/procedure/company-onboarding/service-connection` to resolve Google
+   Drive's remote Streamable HTTP MCP URL, probe it with `instrukt mcp discover`,
+   and attach or register the host OAuth client. When the platform operator
+   creates or updates the Google OAuth client in `Google Auth Platform >
+   Clients`, lead them one action at a time to register the host's shared return
+   address from `instrukt mcp clients` and enable *"Use this client for an
+   AI-powered agent"*. Their part is done when Google Auth Platform shows the
+   client saved with the return address and AI-agent setting enabled.
+2. **Complete one-time Google Workspace Admin Console trust approval.** Give the
    company's Google Workspace administrator the non-secret Google OAuth Client
    ID (from `instrukt mcp list` or `instrukt mcp clients`) and lead them one
-   action at a time to mark that Client ID as **Trusted** in Google Workspace
-   Admin Console (`Security > Access and data control > API controls > App
-   access control`). Their part is done when Admin Console shows the Client ID
-   as Trusted.
-4. **Record in company knowledge and prove per-person sign-in.** Record Google
-   Drive and what the company uses it for (including any company folder or
-   document-mapping conventions) in the company's knowledge documents per
-   `general/procedure/company-onboarding/service-connection`, keeping endpoint
-   URLs, Client IDs, and secrets out of the repository. Verify ingress with
-   `instrukt mcp check-ingress`, validate with `instrukt config validate`,
-   confirm the declaration with `instrukt mcp list`, and prove access under a
-   person's own Google Workspace email login (`speaker_login: sign-in`). Each
-   person's Drive visibility and write access follow Google Drive's own sharing
-   permissions for their account.
+   action at a time to mark that Client ID as **Trusted** under
+   `Security > Access and data control > API controls` (`App access control`).
+   Their part is done when Admin Console lists the Client ID as **Trusted**.
+3. **Finish declaration, company knowledge, and per-person proof.** Complete
+   ingress checks, `speaker_login: sign-in` declaration, validation,
+   company-knowledge recording (including any company document-mapping
+   conventions), and proof through
+   `general/procedure/company-onboarding/service-connection`. Each person's
+   Drive visibility and write access follow Google Drive's sharing permissions
+   for their Google Workspace account.
 
 ## Outputs
 
@@ -85,18 +67,17 @@ workspace shows for them.
 ## Recovery
 
 - **People hit an unverified-app or admin-blocked consent screen during
-  sign-in.** The Google OAuth Client ID is not yet marked Trusted in the
-  company's Google Workspace Admin Console: repeat step 3 with the non-secret
+  sign-in.** The Google OAuth Client ID is not yet marked **Trusted** in the
+  company's Google Workspace Admin Console: repeat step 2 with the non-secret
   Client ID from `instrukt mcp clients` and have the person retry sign-in.
 - **OAuth authorization fails with a client or redirect error.** Verify that the
   host client's shared return address from `instrukt mcp clients` matches the
-  authorized redirect URI in Google Auth Platform and that *"Use this client for
-  an AI-powered agent"* is enabled on that client.
-- **A person signed in with the wrong Google account.** End their sign-in (via
-  sign-out in conversation or `instrukt mcp sign-out` per
-  `general/procedure/company-onboarding/service-connection`) and have them sign
-  in again with the Google Workspace account matching their canonical messaging
-  workspace email.
+  authorized redirect URI in `Google Auth Platform > Clients` and that *"Use
+  this client for an AI-powered agent"* is enabled on that client.
+- **A person signed in with the wrong Google account.** End their sign-in per
+  `general/procedure/company-onboarding/service-connection`
+  (`instrukt mcp sign-out`) and have them sign in again with the Google
+  Workspace account matching their canonical messaging workspace email.
 - **A person can sign in but cannot view or write a folder.** Google Drive
   enforces per-account folder and file sharing permissions; route the sharing
   adjustment to the area owner recorded in company knowledge.
