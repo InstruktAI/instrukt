@@ -298,6 +298,7 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
             connector: "slack",
             conversation: "C1",
             member: "Steven",
+            email: Some("steven@example.com"),
             is_admin: false,
             is_direct: false,
             at: None,

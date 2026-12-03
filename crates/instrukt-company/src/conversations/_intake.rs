@@ -7,7 +7,7 @@ use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
 
-use super::_envelopes::framed;
+use super::_envelopes::{FramedInput, framed};
 use super::_store::{COMPANY_SCOPE_CONVERSATION, Stage, company_key, key, micros};
 use super::{ConversationError, LOG_TARGET, envelopes};
 
@@ -332,36 +332,38 @@ pub fn captured(
     let row = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT sender_name,written_at,sender_is_admin,is_direct FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                "SELECT sender_name,sender_email,written_at,sender_is_admin,is_direct FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
                 params![company.as_str(), connector, unread.conversation, unread.message],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i32>(2)? != 0,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
                         r.get::<_, i32>(3)? != 0,
+                        r.get::<_, i32>(4)? != 0,
                     ))
                 },
             )
             .map_err(state::sql(path))
         })?
         .ok_or_else(|| ConversationError::Refused("the received message is gone".into()))?;
-    let (name, written_at, is_admin, is_direct) = row;
+    let (name, sender_email, written_at, is_admin, is_direct) = row;
     let name = name
         .ok_or_else(|| ConversationError::Refused("the message's sender is not admitted".into()))?;
     let written_at: Timestamp = written_at
         .parse()
         .map_err(|e: jiff::Error| ConversationError::Refused(e.to_string()))?;
-    let (token, content) = framed(
+    let (token, content) = framed(&FramedInput {
         connector,
-        &unread.conversation,
-        &name,
+        conversation: &unread.conversation,
+        sender: &name,
+        sender_email: sender_email.as_deref(),
         is_admin,
         is_direct,
         written_at,
         text,
-        &Accompanying::default(),
-    )?;
+        accompanying: &Accompanying::default(),
+    })?;
     let context = serde_json::to_string(&accompanying)?;
     let first_content=state.read(|conn,path|conn.query_row("SELECT content FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 ORDER BY admission_position LIMIT 1",params![company.as_str(),connector,unread.conversation],|row|row.get::<_,Option<String>>(0)).map_err(state::sql(path)))?.flatten();
     let first_text = first_content.as_deref().and_then(|content| {

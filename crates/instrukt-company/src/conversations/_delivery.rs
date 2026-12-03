@@ -15,7 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use std::path::PathBuf;
 
 use super::_availability::{retire_notices, unavailable};
-use super::_envelopes::framed;
+use super::_envelopes::{FramedInput, framed};
 use super::_intake::{context_exclusions, conversation_title};
 use super::_store::{
     COMPANY_OWNED_MESSAGES, Conversation, Message, Stage, remember_delivery, set_message_failure,
@@ -236,16 +236,17 @@ fn prepare_delivery(
     let written_at: Timestamp = written_at
         .parse()
         .map_err(|error: jiff::Error| ConversationError::Refused(error.to_string()))?;
-    let (boundary, base_content) = framed(
-        &c.connector,
-        &next.conversation,
-        &sender,
+    let (boundary, base_content) = framed(&FramedInput {
+        connector: &c.connector,
+        conversation: &next.conversation,
+        sender: &sender,
+        sender_email: sender_email.as_deref(),
         is_admin,
         is_direct,
         written_at,
         text,
-        &accompanying,
-    )?;
+        accompanying: &accompanying,
+    })?;
     let content = match c.session_scope {
         SessionScope::Conversation => base_content,
         SessionScope::Company => {
