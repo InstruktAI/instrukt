@@ -413,23 +413,57 @@ autonomous exchanges do not become dialogue merely by sharing a qualifying
 thread. Unestablished provenance admits no new automated content and supplies
 no evidence for destructive migration.
 
-The maintenance executor is the sole writer of retained dialogue, source
-positions, capture confirmations and owner-side migrations. A periodic pass
-runs independently of live dispatch, input delivery and notifications; the
-long-lived runner supervises it, and scheduled ticks run bounded due work
-without requiring the long-lived runner. Each batch has a bounded source read,
-released before the local history transaction. Cancellation and budget expiry
-leave committed progress available to the next pass. Cadence and batch limits
-are code-owned maintenance parameters, not per-thread configuration.
+The upgrade boundary (`instrukt install` and live `instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`) is the sole writer
+of schema migrations on an existing older `state/history.db`, running
+backup-first under `state/history.lock` and immediately reclaiming space that
+schema migration freed. The history maintenance executor is the sole ongoing
+writer of retained dialogue, source positions, capture confirmations,
+maintenance outcomes, bounded resumable dialogue-selection pruning
+(`history_selection_move`) and post-pruning or resumed reclamation, and creates
+an absent store at the current schema; it never migrates an existing store at
+an earlier schema version. A periodic pass runs independently of live dispatch,
+input delivery and notifications; the long-lived runner supervises it, and
+scheduled ticks run bounded due work without requiring the long-lived runner.
+Each batch has a bounded source read, released before the local history
+transaction. Cancellation and budget expiry leave committed progress available
+to the next pass. Cadence and batch limits are code-owned maintenance
+parameters, not per-thread configuration.
 
 Explicit extraction records an idempotent request before a maintenance
 executor acts. Its caller receives completion or failure within its wait, or
 a durable receipt whose outcome can be read afterwards. A command can arrange
 an executor when no long-lived runner exists; it does not become a history
 writer or hold a history lock while waiting. Search, lookup and receipt reads
-are read-only. A store requiring migration or an unfinished dialogue-selection
-migration is reported with the owner-maintenance door, rather than migrated by
-its reader. This writer separation follows `sdlc/policy/state-storage`.
+are read-only. Two refusal doors stay distinct:
+
+- **Earlier schema version (or an interrupted write's rollback journal on a
+  snapshot read):** refused immediately before waiting for the store's lock by
+  every non-boundary reader and writer — search, lookup, explicit extraction,
+  receipt reads, capture queries, maintenance and host-side company search —
+  directing to `instrukt install` (owner-side `instrukt install` for a hosted
+  company).
+- **Current schema with unfinished dialogue-selection pruning or pending
+  reclamation:** reported by search, lookup and host-side company search with
+  the owner-maintenance door (`instrukt history extract`), without migrating or
+  compacting on read; explicit extraction records a request and receipt reads
+  remain readable while dialogue-selection pruning runs.
+
+History commands and hosted-home reads classify their home opening under the
+CLI opening contract (`project/instrukt/spec/feature/configuration/owned-files`):
+`search`, `show`, `extraction` and hosted company handles open with
+`Opening::Quiet` (refusing older machine-owned configuration and behind stores,
+reading stores through sidecar-free snapshots with no locks or sidecars);
+`extract` and private `maintain` enter with `Opening::Quiet` so a disabled
+module refuses without touching files or locks, and transition to
+`Opening::Write` only once admitted with `modules.history` on. None of these
+commands suppresses the history tracing destination (outside
+`strict_inspection`), so private maintenance emits its contracted operation
+summaries and failure diagnostics without conversation content while read-only
+store and home inspection remains sidecar-free. Retention execution reads
+likewise use `Opening::Quiet`, whereas diagnostic `events status` keeps its
+caller's `Opening::Diagnostic`. This writer and opening separation follows
+`sdlc/policy/state-storage`.
 
 ### Capture confirmation
 
@@ -508,33 +542,50 @@ how many there are.
 ### Cold maintenance state
 
 The stores below follow `sdlc/policy/state-storage`. Each has one home scope,
-owner-only permissions, refusal of store/sidecar symlinks, forward schema
-migration by its writer and a bounded lock wait. Company stores move with the
-company home; a host reader never migrates them.
+owner-only permissions, refusal of store/sidecar symlinks, a bounded lock wait
+and declaration to the backup-first upgrade boundary
+(`project/instrukt/spec/feature/runner/module-installation`) for lock-free
+copy-free inspection (`instrukt install --check`) and backup-first schema
+migration (`instrukt install` and live `instrukt backup restore`). A brand-new
+absent store is created at the current schema by its writer; an existing store
+at an earlier schema version is refused by every non-boundary reader and writer
+directing to `instrukt install` before waiting for its lock — including the
+derived retention store, which is never silently dropped or rebuilt on a behind
+schema. Company stores move with the company home; a host reader never upgrades
+or migrates them.
 
 | State | Nature and loss cost | Writer and write isolation | Lifecycle |
 | --- | --- | --- | --- |
-| `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Runner history maintenance only; its own SQLite WAL unit, separate from foreground requests, retention and work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Migration removes only positively established A2A and records pending reclamation atomically; reclamation resumes under this lock. |
-| `state/history-requests.db` and `state/history-requests.lock` | Authoritative explicit extraction requests and receipt identities; loss loses an accepted request. | Foreground extraction-request commands only; a separate SQLite WAL unit. Maintenance reads requests without writing it and commits their outcomes in `history.db`. | Requests coalesce per source while outstanding; foreground commands prune requests with acknowledged terminal outcomes. Maintenance prunes orphaned outcomes after their request has retired. Neither store is an append-only request log. |
-| `state/thread-retention.db` and `state/thread-retention.lock` | Derived: the last published pass outcome, from which status and cause-change reporting resume. It holds no intent, eligibility or command record; loss hides status until the next pass, can repeat an unchanged cause once and can drop one cleanup-completion notice. The lock serializes one home's passes. | Retention maintenance only; a separate SQLite WAL unit. No history reader or synchronous work command writes it. | One outcome, replaced by each pass. |
+| `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Upgrade boundary for schema migration and schema-freed reclamation on an existing older store; runner history maintenance for creation when absent, ongoing capture, dialogue-selection pruning and post-pruning/resumed reclamation. Both serialize under `state/history.lock`, separate from foreground requests, retention and work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Schema migrations run backup-first at the upgrade boundary; dialogue-selection pruning removes only positively established A2A in maintenance and records pending reclamation atomically; reclamation resumes under this lock. |
+| `state/history-requests.db` and `state/history-requests.lock` | Authoritative explicit extraction requests and receipt identities; loss loses an accepted request. | Upgrade boundary for schema migration on an existing older store; foreground extraction-request commands for creation when absent, request recording and terminal-receipt retirement. Both serialize under `state/history-requests.lock`. Maintenance reads requests without writing it and commits their outcomes in `history.db`. | Declared to the upgrade boundary (carries its forward schema migration). Requests coalesce per source while outstanding; foreground commands prune requests with acknowledged terminal outcomes. Maintenance prunes orphaned outcomes after their request has retired. Neither store is an append-only request log. |
+| `state/thread-retention.db` and `state/thread-retention.lock` | Derived: the last published pass outcome, from which status and cause-change reporting resume. It holds no intent, eligibility or command record; loss hides status until the next pass, can repeat an unchanged cause once and can drop one cleanup-completion notice. The lock serializes one home's passes. | Upgrade boundary for schema migration on an existing older store; retention maintenance for creation when absent and replacing the pass outcome. Both serialize under `state/thread-retention.lock`. No history reader or synchronous work command writes it. | Declared to the upgrade boundary under the same backup-first and behind-schema refusal contract for any future schema change. One outcome, replaced by each pass. |
 
-Migration classification uses retained structured evidence and company's
-historical membership answer, never disappearance from the source. Unknown
-and imported human history stays. Selection, retained texts, index changes and
-reclamation progress commit together under the existing history migration
-contract; native runtime stores remain read-only. Compaction holds only the
-history unit and runs in maintenance, outside caller waits. No history path
-opens the state database or uses work's writer lock.
+SQLite schema migration (`user_version` forward steps and reclamation of space
+those steps freed) runs only at the upgrade boundary under `state/history.lock`
+after the pre-migration backup. Dialogue-selection A2A pruning runs in history
+maintenance in bounded resumable batches (`history_selection_move`) using
+retained structured evidence and company's historical membership answer, never
+disappearance from the source. Unknown and imported human history stays.
+Selection, retained texts, index changes and reclamation progress commit
+together; native runtime stores remain read-only. Post-pruning or resumed
+compaction holds only the history unit and runs in maintenance, outside caller
+waits. No history path opens the state database or uses work's writer lock.
 
-Host search obtains company-scoped locations through company's host catalog
-and uses the sidecar-free inspection primitive from the state-store
-infrastructure. It checks the stored schema and selection/reclamation state before
-querying, performs no in-memory migration, and opens no writing history path.
-It processes companies individually under a bounded resource and caller
-budget, reporting unavailable, incompatible or over-budget stores separately.
-Snapshot acquisition reads the database and committed WAL; it does not use
-immutable mode on a changing live database. Snapshot cost is proportional to
-that store's database and WAL, not only to the returned matches.
+Host search obtains company-scoped locations opened with `Opening::Quiet`
+through company's host catalog and uses the sidecar-free snapshot reader from
+the state-store infrastructure (`Store::read(StoreAccess::Snapshot)` under
+bounded memory, concurrency and time budgets). It applies the store's uniform
+schema admission rules before querying — reporting an older schema or snapshot
+rollback journal with the owner-side `instrukt install` door, a newer or
+below-baseline schema with its upgrade/unsupported door, and a current-schema
+store with unfinished dialogue-selection pruning or pending reclamation with
+the owner-maintenance door — performs no in-memory or on-disk migration, and
+opens no writing history path. It processes companies individually under a
+bounded resource and caller budget, reporting unavailable, incompatible or
+over-budget stores separately. Snapshot acquisition reads the database and
+committed WAL; it does not use immutable mode on a changing live database.
+Snapshot cost is proportional to that store's database and WAL, not only to the
+returned matches.
 <!-- /planned:cold-history-and-thread-purge -->
 
 ### Role-bearing assignments
