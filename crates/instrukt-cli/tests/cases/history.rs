@@ -359,25 +359,36 @@ fn human_dialogue_survives_source_removal_and_disable() {
                     .is_some_and(|detail| !detail.is_empty())
         })
     };
+    use instrukt_runner::history::{ExtractionOutcome, ExtractionStatus};
     std::fs::write(&clock, "2026-12-01T13:00:00Z").unwrap();
     env.set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
     let failed_out = env.run(env.home(), ["history", "extract", "--json"]);
-    let mut failed_report: Value = serde_json::from_slice(&failed_out.get_output().stdout).unwrap();
-    let failed_receipt = failed_report["receipt"].as_str().unwrap().to_owned();
+    let mut failed_report: ExtractionOutcome =
+        serde_json::from_slice(&failed_out.get_output().stdout).unwrap();
+    let failed_receipt = failed_report.receipt.to_string();
     common::wait_until(
         "failed extraction receipt after source removal",
         Duration::from_secs(30),
         || {
-            if failed_report["state"] == "failed" {
+            if matches!(
+                &failed_report.status,
+                ExtractionStatus::Failed { detail } if !detail.is_empty()
+            ) {
                 return true;
             }
-            assert_eq!(failed_report["state"], "pending", "{failed_report}");
+            assert!(
+                matches!(failed_report.status, ExtractionStatus::Pending),
+                "{failed_report:?}"
+            );
             let result = env.run(
                 env.home(),
                 ["history", "extraction", &failed_receipt, "--json"],
             );
             failed_report = serde_json::from_slice(&result.get_output().stdout).unwrap();
-            failed_report["state"] == "failed"
+            matches!(
+                &failed_report.status,
+                ExtractionStatus::Failed { detail } if !detail.is_empty()
+            )
         },
     );
     common::wait_until(
