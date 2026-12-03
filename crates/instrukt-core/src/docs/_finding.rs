@@ -128,6 +128,9 @@ codes! {
     /// snippet may not reference: references run upward only, from a
     /// specific body toward the generic one.
     ReferenceDirection => "reference-direction-invalid",
+    SkillSource => "skill-source-invalid",
+    SkillReference => "skill-reference-invalid",
+    SkillConfig => "skill-config-unresolved",
 
     // Baselines
     BaselineLineInvalid => "baseline-line-invalid",
@@ -226,7 +229,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    pub(super) fn new(path: impl Into<PathBuf>, code: FindingCode, value: Option<String>) -> Self {
+    pub(crate) fn new(path: impl Into<PathBuf>, code: FindingCode, value: Option<String>) -> Self {
         Self {
             path: path.into(),
             code,

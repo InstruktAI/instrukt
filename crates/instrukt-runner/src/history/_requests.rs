@@ -370,7 +370,15 @@ mod tests {
             ..store(&home)
         };
         let first = record_request(&mut StoreDb::open(&earlier).unwrap(), "source", None).unwrap();
-        let mut db = StoreDb::open(&store(&home)).unwrap();
+        assert!(matches!(
+            StoreDb::open(&store(&home)),
+            Err(instrukt_core::state_db::StoreError::Behind {
+                found: 1,
+                known: 2,
+                ..
+            })
+        ));
+        let mut db = StoreDb::open_migrating(&store(&home)).unwrap();
         let finished = BTreeSet::from([first.as_str().to_owned()]);
         let second = record_request(&mut db, "source", Some(&finished)).unwrap();
         let held = read_requests(db.conn())

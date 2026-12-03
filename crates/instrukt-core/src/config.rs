@@ -25,6 +25,7 @@ mod _identity;
 mod _interpolate;
 mod _layer;
 mod _llm;
+mod _machine;
 mod _mcp;
 mod _merge;
 mod _migrate;
@@ -37,6 +38,7 @@ mod _root;
 mod _runtime;
 mod _schema;
 mod _secrets;
+mod _skill_values;
 mod _thread_retention;
 mod _validate;
 mod _webhooks;
@@ -74,8 +76,8 @@ pub use _generation::{
 };
 pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
 pub use _identity::{
-    COMPANY_NAME_KEY, CompanyIdentity, CompanyName, CompanyNameError, IdentityFinding,
-    company_identity,
+    COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
+    CompanyNameError, IdentityFinding, catalog_owner, company_identity,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
@@ -86,6 +88,7 @@ pub use _llm::{
     DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
     MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, withholds_llm,
 };
+pub use _machine::{MachineMigration, PendingDocument, Uninspected, machine_migration};
 pub use _mcp::{
     McpClient, McpServer, McpSignIn, SignInClient, SignInIdentity, SpeakerLogin,
     admitted_address as mcp_address_admitted,
@@ -108,6 +111,7 @@ pub use _schema::{
     COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, LayerKind, PROJECT_SCHEMA_VERSION,
     SHIPPED_BLUEPRINT_ENGINES, describe_schema, editor_schema, layer_json_schema,
 };
+pub use _skill_values::SkillValues;
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
     connector_procedure_finding, connector_role_procedure_finding, validate, validate_local,
@@ -132,7 +136,7 @@ pub use _secrets::{
 /// signature.
 pub fn project_slug(repo_root: &Path) -> Result<Option<ProjectSlug>, ConfigError> {
     let layer = Layer::Project(repo_root.to_path_buf());
-    let home = Home::at_user_home(repo_root.into()).for_inspection();
+    let home = Home::at_user_home(repo_root.into());
     let path = repo_root.join(CONFIG_FILE_NAME);
     let Some(value) = _layer::inspect_layer(&home, &layer)?.value else {
         return Ok(None);

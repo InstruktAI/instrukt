@@ -251,9 +251,9 @@ mod tests {
     #[test]
     fn streaming_tar_zstd_age_round_trip_and_corrupt_db_abort() {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
-        std::fs::write(home.global_config(), "schema_version: 9\n").unwrap();
+        std::fs::write(home.global_config(), "schema_version: 10\n").unwrap();
         std::fs::write(home.secrets_file(), "TOP_SECRET=value123\n").unwrap();
         let db_path = home.state_dir().join("instrukt.db");
         let conn = Connection::open(&db_path).unwrap();

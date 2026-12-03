@@ -2,6 +2,7 @@
 expanded:
   - project/instrukt/concept/purpose
   - project/instrukt/policy/shared-workflows
+  - project/instrukt/policy/deployment-authority
   - project/instrukt/principle/one-home-per-concern
 listed:
   - project/instrukt/spec/verification-substrate

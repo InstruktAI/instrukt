@@ -383,7 +383,11 @@ gives.
 - **Operator status surface:** `instrukt events status` shows each connector's
   connection state, conversations with pending messages or answers, and failures
   with their real cause, without conversation text or credentials. A connector
-  no running runner hosts is shown as stopped. Unresolved conditions — including
+  no running runner hosts is shown as stopped. While the state database cannot
+  be read, the connection state of a connector a running runner hosts, the
+  pending conversations and the failures are shown as unavailable, with the
+  state database's finding
+  (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
   an addressed turn whose retries exhausted or that finished idle without
   replying, a start that stays unresolved, a key conflict, or an archived
   session — appear there, never disclosed to the member.
@@ -471,6 +475,20 @@ An interrupted scan resumes its saved window and provider page before
 covering the interval since that window began. Scan failures and older
 missed messages are visible to the operator without posting a diagnostic in
 the conversation.
+### Company knowledge source-format admission
+
+Knowledge-proposal admission uses the ordinary company project source model:
+company-owned taxonomy snippets, `docs/project/index.yaml` and the optional
+`docs/project/schema.yaml`. Publication supplies the knowledge-source
+classification; the company context retains the recorded-speaker, proposal
+and whole-head admission rules of `project/instrukt/spec/domain/company`.
+The root `AGENTS.md` remains the explicit rendered-entrypoint case of that
+contract. Source-format adaptation grants no additional settings, credential,
+runtime, generated-output or role authority.
+
+Independent review and integration remain the existing proposal route
+(`project/instrukt/spec/feature/runner/pull-request-review`), rather than a new
+path-based permission policy.
 
 ## Use cases
 
@@ -699,6 +717,15 @@ Given a company member addresses the company's agent in a connected channel
 When the addressed turn exhausts retries on failure or finishes idle without publishing an explicit reply
 Then the member receives a standard user-facing error reply in that conversation without internal causes or runtime diagnostics
 And the unresolved failure cause is recorded on the operator status surface without disclosing conversation text
+```
+
+### UC-CV27: The operator sees which conversation facts are unknown while the state database cannot be read
+
+```gherkin
+Given a computer with declared company connectors, one of them hosted by the running runner, and a state database an earlier release left behind
+When the operator checks events status
+Then the hosted connector's connection state, the pending conversations and the failures are shown as unavailable, with the state database's finding
+And a connector that no running runner hosts is still shown as stopped
 ```
 
 ## Known caveats

@@ -38,6 +38,8 @@ mod delivery_cycle;
 mod dependencies_and_holds;
 #[path = "cases/docs-repositories.rs"]
 mod docs_repositories;
+#[path = "cases/domain-plugin.rs"]
+mod domain_plugin;
 #[path = "cases/editor-schemas.rs"]
 mod editor_schemas;
 #[path = "cases/eval-report.rs"]

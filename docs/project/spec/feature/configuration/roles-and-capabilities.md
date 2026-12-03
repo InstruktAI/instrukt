@@ -125,14 +125,13 @@ among them, is refused it whatever its class, naming the operator's door,
 and nothing is created
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 
-`instrukt docs units` and `instrukt docs budget` belong to the Documentation
-family as `docs-read`, beside the read forms of the renderings: `docs render
---check`, `docs render --plugin --check`, `docs plugin --check` and `docs plugin
---validate`. Their object is the checkout the caller stands in. The budget
-check is read-only, repository-local and untraced; its offline input and output
-contract is publication's
-(`project/instrukt/spec/feature/publication/compressed-units`).
-`docs render --plugin`, like `docs render` and `docs plugin`, is `docs-write`.
+`instrukt docs units`, `instrukt docs budget` and `instrukt docs render --check`
+belong to the Documentation family as `docs-read`. Their object is the checkout
+the caller stands in. The budget check is read-only, repository-local and
+untraced; its offline input and output contract is publication's
+(`project/instrukt/spec/feature/publication/compressed-units`). Writing
+`instrukt docs render` is `docs-write`. Skill plumbing follows Publication
+commands below.
 
 Scope is always authored as `own` or `any`. `any` reaches every object the
 action addresses and adds no exemption to that object's invariants. `own`
@@ -224,6 +223,21 @@ inline changes none. Current role configuration supplies its grants and model
 preferences; configuration edits do not rewrite an assignment's recorded role,
 todo, home or placement.
 
+On a home an earlier release left behind, every command resolves its
+caller's assignment from the older state as found
+(`project/instrukt/spec/feature/work/state-database`) and reads the machine's
+configuration for it converted in memory, migrating nothing, so a known
+assignment stays known. The upgrade boundary (`instrukt install` and
+`instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`) admits or refuses
+its caller by that assignment's grants and the company-session rule, as on a
+current home, before it backs anything up or migrates anything. Role-aware
+help lists what the assignment permits, and the diagnostic reads are admitted
+by its grants and report the older home
+(`project/instrukt/spec/feature/configuration/owned-files`). Any other command
+whose admission or work reads the older state or an older machine document
+refuses with the `instrukt install` door, whatever its grants.
+
 ### Shipped bundles and role entries
 
 `crates/instrukt-core/src/config/shipped/agents.yaml` is the single source of
@@ -302,6 +316,14 @@ conversation sessions; none of the three is an undeclared-procedure finding. Con
 inspection shows the effective class, expanded grants, selection and App
 reference without secrets. Procedure names remain open: an unconfigured
 declared role uses `default` rather than being rejected as an unknown role.
+### Publication commands
+
+Hidden skill plumbing uses the existing repository-local docs-write action in
+every mode. Ordinary company-project discovery and reading retain the existing
+docs-read action and object checks, without an embedded-base read surface.
+Hiding help grants nothing. Neither operation changes role grants, company
+speaker admission, assignment scope or source ownership
+(`project/instrukt/spec/domain/configuration`).
 
 ## Use cases
 
@@ -342,6 +364,21 @@ Given a focused author holding code-commit at own, bound to its assigned worktre
 When it commits there
 Then the hook runs its commit triggers are admitted
 But a hook run it starts outside its assigned worktree is refused before it runs, with its reporting path
+```
+
+### UC-RCAP5: The upgrade boundary admits its caller by the caller's own grants on a home an earlier release left behind
+
+```gherkin
+Given a home whose state and machine configuration an earlier release left behind, with assignments recorded for agents' sessions
+When a focused agent whose role lacks installation-write runs instrukt install
+Then it is refused by its grants, as on a current home, and nothing is backed up or migrated
+And the refusal does not direct it to run instrukt install
+When a focused agent whose role holds installation-write runs instrukt install
+Then it is admitted, as on a current home
+When a focused agent asks for help or runs instrukt config validate
+Then its help lists only what its own role permits, and the validation is admitted by that role's grants, as on a current home
+But when a session whose assignment names a company runs instrukt backup restore
+Then it is refused naming the operator's door, and nothing is restored or migrated
 ```
 
 ## Known caveats

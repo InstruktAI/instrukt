@@ -30,6 +30,7 @@ use crate::commands::{
     mcp, repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
+use instrukt_core::home::Opening;
 
 /// Context engineering for coding agents.
 #[derive(Debug, Parser)]
@@ -97,6 +98,12 @@ enum Command {
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),
     /// Converge/check machine backup timer and module infrastructure across adopted projects; repair with the same command.
+    ///
+    /// It is also the upgrade of a home an earlier release left behind: owned
+    /// stores and machine configuration older than this build, which every
+    /// other command refuses and the diagnostic reads report, are backed up
+    /// under the home's `backups/` and then migrated, and only then is a
+    /// registered runner service restarted onto the migrated home.
     Install(runner::InstallArgs),
     /// Encrypted offsite backup, generation listing and guarded restore of this instrukt home.
     Backup(backup::BackupArgs),
@@ -129,7 +136,7 @@ fn run() -> ExitCode {
         Ok(matches) => matches,
         Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
             let result = (|| -> anyhow::Result<Option<clap::Error>> {
-                let ctx = Ctx::inspection()?;
+                let ctx = Ctx::open(Opening::Quiet)?;
                 let Some((assignment, caps)) = authorization::caller(&ctx)? else {
                     return Ok(None);
                 };
@@ -158,7 +165,7 @@ fn run() -> ExitCode {
         return code;
     }
     if let Command::Status(args) = &cli.command {
-        return match Ctx::inspection().and_then(|mut ctx| {
+        return match Ctx::open(Opening::Diagnostic).and_then(|mut ctx| {
             let caller_error = match authorization::check(&ctx, &matches) {
                 Ok(()) => None,
                 Err(error) if error.is::<authorization::PermissionRefused>() => return Err(error),
@@ -171,7 +178,7 @@ fn run() -> ExitCode {
         };
     }
     let mut activated = if matches!(&cli.command,Command::Webhooks(args) if args.managed()) {
-        let mut ctx = match Ctx::inspection() {
+        let mut ctx = match Ctx::open(Opening::Quiet) {
             Ok(ctx) => ctx,
             Err(error) => return report(&error),
         };
@@ -205,29 +212,11 @@ fn run() -> ExitCode {
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
     let company_init = authorization::company_init(&matches);
-    let mut ctx = match if let Some(ctx) = activated.take() {
-        Ok(ctx)
-    } else if deferred_patch
-        || company_init
-        || matches!(
-            &cli.command,
-            Command::Backup(_) | Command::Company(_) | Command::IsSafe(_)
-        )
-        || authorization::strict_inspection(&matches)
-        || authorization::untraced(&matches)
-    {
-        Ctx::inspection()
-    } else if authorization::state_inspection(&matches) {
-        // A documentation read, and its admission, inspect the state database.
-        Ctx::inspection()
-    } else if authorization::read_only(&matches)
-        || authorization::repository_local(&matches)
-        || authorization::deferred_writing(&matches)
-    {
-        Ctx::configuration_read()
-    } else {
-        Ctx::from_process()
-    } {
+    let opening = match authorization::opening(&matches) {
+        Ok(opening) => opening,
+        Err(error) => return report(&error),
+    };
+    let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
     };
@@ -238,14 +227,30 @@ fn run() -> ExitCode {
         },
         _ => None,
     };
-    if authorization::read_only(&matches)
-        && !authorization::repository_local(&matches)
-        && !matches!(
-            &cli.command,
-            Command::Install(_) | Command::Backup(_) | Command::Workspace(_) | Command::IsSafe(_)
-        )
-    {
+    // The diagnostic reads report what an older machine-owned document
+    // converts to; every other read refuses it instead. The reads that show
+    // the agents file report a recognised copy of earlier shipped defaults,
+    // which the next writing command removes.
+    let diagnostic = opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_));
+    let shows_agents = authorization::read_only(&matches)
+        && matches.subcommand().is_some_and(|(name, args)| {
+            name == "agents"
+                || (name == "config"
+                    && (args.subcommand_name() == Some("show")
+                        || args
+                            .subcommand_matches("get")
+                            .is_some_and(|get| get.get_flag("agents"))))
+        });
+    if diagnostic || shows_agents {
         let notice_result = (|| -> anyhow::Result<()> {
+            if shows_agents
+                && let Some(notice) = instrukt_core::config::Agents::inspection_notice(&ctx.home)?
+            {
+                eprintln!("instrukt: {notice}");
+            }
+            if !diagnostic {
+                return Ok(());
+            }
             let mut layers = vec![instrukt_core::config::Layer::Global];
             // A read naming its owning project reads that project's layer,
             // wherever the caller stands; one this computer does not record is
@@ -259,17 +264,6 @@ fn run() -> ExitCode {
             };
             if let Some(root) = root {
                 layers.push(instrukt_core::config::Layer::Project(root));
-            }
-            if matches.subcommand().is_some_and(|(name, args)| {
-                name == "agents"
-                    || (name == "config"
-                        && (args.subcommand_name() == Some("show")
-                            || args
-                                .subcommand_matches("get")
-                                .is_some_and(|get| get.get_flag("agents"))))
-            }) && let Some(notice) = instrukt_core::config::Agents::inspection_notice(&ctx.home)?
-            {
-                eprintln!("instrukt: {notice}");
             }
             for layer in layers {
                 if let Some(notice) =
@@ -310,7 +304,7 @@ fn run() -> ExitCode {
         Err(error) => return report(&error),
     }
     if matches!(&cli.command, Command::Workspace(args) if args.writes()) {
-        ctx.home = ctx.home.for_writing();
+        ctx.home = ctx.home.opened(Opening::Write);
         if let Err(error) = (|| -> anyhow::Result<()> {
             instrukt_core::config::Agents::converge_file(&ctx.home)?;
             instrukt_core::config::Configuration::load(&ctx.home, None)?;
@@ -320,7 +314,7 @@ fn run() -> ExitCode {
         }
     }
     if deferred_patch || company_init {
-        ctx.home = ctx.home.for_writing();
+        ctx.home = ctx.home.opened(Opening::Write);
         if !agents_patch && let Err(error) = instrukt_core::config::Agents::converge_file(&ctx.home)
         {
             return report(&error.into());

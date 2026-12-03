@@ -279,7 +279,7 @@ fn best_effort_revoke_token(
     refresh_token: Option<&str>,
     access_token: &str,
 ) {
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let Ok(Some(read)) = StateRead::open(&inspection) else {
         return;
     };
@@ -467,7 +467,7 @@ pub(crate) fn resolve_sign_in_login(
         })?;
     let person = email.to_lowercase();
     let sign_in_cfg = server.sign_in.clone().unwrap_or_default();
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let ingress_url_opt = global.ingress_url()?;
 
@@ -1641,7 +1641,7 @@ fn try_refresh_login(
 
     const RENEWAL_LEASE_SECS: i64 = 90;
     let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let (generation, subject, existing_access, existing_refresh, needs_refresh) = loop {
         let now = Timestamp::now();
         let now_str = now.to_string();

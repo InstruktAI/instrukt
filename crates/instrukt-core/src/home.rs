@@ -22,10 +22,73 @@ pub enum HomeError {
     HomeUnset,
     #[error("development execution requires a distinct INSTRUKT_HOME")]
     DevelopmentNeedsIsolation,
+    #[error(
+        "development builds refuse to run against the live home {}; use `scripts/dev-instrukt` or set INSTRUKT_HOME to an isolated directory",
+        live.display()
+    )]
+    DevelopmentLiveHome { live: PathBuf },
 }
 
-/// Paths into one home. Holds no open resources; creating one touches
-/// nothing on disk.
+/// How one command opens the home, decided once per command by its catalog
+/// owner. Owners never read the command: they read the opening's
+/// properties ([`Opening::older_documents`], [`Opening::store_access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// A command that writes: older machine-owned documents and owned stores
+    /// behind this build are refused; stores are read live; the entry writes.
+    Write,
+    /// A command that only reads, live: refuses what is behind, writes nothing.
+    Read,
+    /// A read that leaves stores and their side files as found: refuses what
+    /// is behind and reads stores from a sidecar-free image. A command that
+    /// learns after admission that it writes turns writing then.
+    Quiet,
+    /// The diagnostic reads: older machine-owned documents read converted in
+    /// memory, stores from a sidecar-free image; nothing is ever migrated.
+    Diagnostic,
+    /// The upgrade boundary (`instrukt install`, `instrukt backup restore`):
+    /// reads older documents converted in memory until it has migrated them,
+    /// and reads stores live.
+    Boundary,
+}
+
+/// What a read does with a machine-owned document older than this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderDocuments {
+    /// Refuse it, naming the `instrukt install` door.
+    Refuse,
+    /// Read it converted in memory; nothing is written.
+    ConvertInMemory,
+}
+
+/// How a lock-free read reaches an owned store's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreAccess {
+    /// Through SQLite on disk, seeing later commits.
+    Live,
+    /// Through an in-memory image that leaves the file and its side files as
+    /// found.
+    Snapshot,
+}
+
+impl Opening {
+    pub fn older_documents(self) -> OlderDocuments {
+        match self {
+            Self::Diagnostic | Self::Boundary => OlderDocuments::ConvertInMemory,
+            Self::Write | Self::Read | Self::Quiet => OlderDocuments::Refuse,
+        }
+    }
+
+    pub fn store_access(self) -> StoreAccess {
+        match self {
+            Self::Quiet | Self::Diagnostic => StoreAccess::Snapshot,
+            Self::Write | Self::Read | Self::Boundary => StoreAccess::Live,
+        }
+    }
+}
+
+/// Paths into one home, with the [`Opening`] its command opened it with.
+/// Holds no open resources; creating one touches nothing on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
     user_home: PathBuf,
@@ -33,8 +96,7 @@ pub struct Home {
     state_dir: PathBuf,
     machine_user_home: PathBuf,
     development: bool,
-    inspection: bool,
-    state_read_only: bool,
+    opening: Opening,
 }
 
 // Resolve an existing ancestor even when first use has not created the
@@ -52,17 +114,35 @@ fn canonical_location(path: &Path) -> PathBuf {
 impl Home {
     /// The home of the user whose `HOME` the process runs with.
     pub fn from_env() -> Result<Self, HomeError> {
-        match std::env::var_os("HOME") {
-            Some(home) if !home.is_empty() => {
-                let mut selected = Self::at_user_home(PathBuf::from(home));
-                if let Some(root) = std::env::var_os("INSTRUKT_HOME").filter(|s| !s.is_empty()) {
-                    selected.root = PathBuf::from(root);
+        Self::from_env_with(
+            crate::BUILD,
+            std::env::var_os("HOME").map(PathBuf::from),
+            std::env::var_os("INSTRUKT_HOME").map(PathBuf::from),
+            std::env::var_os("INSTRUKT_DEVELOPMENT").as_deref() == Some(std::ffi::OsStr::new("1")),
+        )
+    }
+
+    fn from_env_with(
+        build: crate::BuildIdentity,
+        home: Option<PathBuf>,
+        instrukt_home: Option<PathBuf>,
+        development: bool,
+    ) -> Result<Self, HomeError> {
+        match home {
+            Some(home) if !home.as_os_str().is_empty() => {
+                let mut selected = Self::at_user_home(home);
+                if let Some(root) = instrukt_home.filter(|s| !s.as_os_str().is_empty()) {
+                    selected.root = root;
                     selected.state_dir = canonical_location(&selected.root.join("state"));
                 }
-                if std::env::var_os("INSTRUKT_DEVELOPMENT").as_deref()
-                    == Some(std::ffi::OsStr::new("1"))
+                let live = selected.machine_user_home.join(HOME_DIR_NAME);
+                if build == crate::BuildIdentity::Development
+                    && crate::fsx::path_under(&selected.root, &live)
                 {
-                    if selected.root == selected.machine_user_home.join(HOME_DIR_NAME) {
+                    return Err(HomeError::DevelopmentLiveHome { live });
+                }
+                if development {
+                    if crate::fsx::path_under(&selected.root, &live) {
                         return Err(HomeError::DevelopmentNeedsIsolation);
                     }
                     selected.user_home = selected.root.join("user");
@@ -83,35 +163,19 @@ impl Home {
             state_dir: canonical_location(&root.join("state")),
             root,
             development: false,
-            inspection: false,
-            state_read_only: false,
+            opening: Opening::Write,
         }
     }
 
-    /// Select nonmutating owned-configuration reads for this invocation.
-    pub fn for_inspection(&self) -> Self {
+    /// This home as a command opened with `opening` reaches it.
+    pub fn opened(&self, opening: Opening) -> Self {
         let mut home = self.clone();
-        home.inspection = true;
-        home.state_read_only = true;
+        home.opening = opening;
         home
     }
-    pub fn for_writing(&self) -> Self {
-        let mut home = self.clone();
-        home.inspection = false;
-        home.state_read_only = false;
-        home
-    }
-    pub fn for_configuration_read(&self) -> Self {
-        let mut home = self.clone();
-        home.inspection = true;
-        home.state_read_only = false;
-        home
-    }
-    pub fn is_state_read_only(&self) -> bool {
-        self.state_read_only
-    }
-    pub fn is_inspection(&self) -> bool {
-        self.inspection
+
+    pub fn opening(&self) -> Opening {
+        self.opening
     }
 
     pub fn machine_user_home(&self) -> &Path {
@@ -539,5 +603,82 @@ mod tests {
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());
         }
+    }
+
+    #[test]
+    fn development_builds_refuse_live_home_and_symlinks_into_it() {
+        use crate::BuildIdentity::{Development, Release};
+        let scratch = tempfile::tempdir().unwrap();
+        let user_home = scratch.path().canonicalize().unwrap().join("user");
+        let live = user_home.join(".instrukt");
+        std::fs::create_dir_all(&live).unwrap();
+
+        // Unset INSTRUKT_HOME targets $HOME/.instrukt -> refused in dev build.
+        let err =
+            Home::from_env_with(Development, Some(user_home.clone()), None, false).unwrap_err();
+        assert!(
+            matches!(err, HomeError::DevelopmentLiveHome { .. }),
+            "{err}"
+        );
+
+        // Explicit $HOME/.instrukt and child path inside it -> refused in dev build.
+        assert!(matches!(
+            Home::from_env_with(
+                Development,
+                Some(user_home.clone()),
+                Some(live.clone()),
+                false
+            ),
+            Err(HomeError::DevelopmentLiveHome { .. })
+        ));
+        assert!(matches!(
+            Home::from_env_with(
+                Development,
+                Some(user_home.clone()),
+                Some(live.join("nested")),
+                false
+            ),
+            Err(HomeError::DevelopmentLiveHome { .. })
+        ));
+
+        // Symlink pointing to $HOME/.instrukt -> refused in dev build.
+        let alias = scratch.path().join("alias-to-live");
+        std::os::unix::fs::symlink(&live, &alias).unwrap();
+        assert!(matches!(
+            Home::from_env_with(Development, Some(user_home.clone()), Some(alias), false),
+            Err(HomeError::DevelopmentLiveHome { .. })
+        ));
+
+        // Isolated INSTRUKT_HOME (including sibling `.instrukt-dev`) -> allowed.
+        let isolated = user_home.join(".instrukt-dev");
+        let ok = Home::from_env_with(
+            Development,
+            Some(user_home.clone()),
+            Some(isolated.clone()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok.root(), isolated.as_path());
+        assert!(!ok.is_development());
+
+        // INSTRUKT_DEVELOPMENT=1 with isolated INSTRUKT_HOME keeps dev user_home semantics.
+        let dev = Home::from_env_with(
+            Development,
+            Some(user_home.clone()),
+            Some(isolated.clone()),
+            true,
+        )
+        .unwrap();
+        assert!(dev.is_development());
+        assert_eq!(dev.user_home(), isolated.join("user").as_path());
+
+        // Release builds allow live home when INSTRUKT_DEVELOPMENT is unset,
+        // and refuse it when INSTRUKT_DEVELOPMENT=1.
+        let release = Home::from_env_with(Release, Some(user_home.clone()), None, false).unwrap();
+        assert_eq!(release.root(), live.as_path());
+        assert!(matches!(
+            Home::from_env_with(Release, Some(user_home), None, true),
+            Err(HomeError::DevelopmentNeedsIsolation)
+        ));
     }
 }

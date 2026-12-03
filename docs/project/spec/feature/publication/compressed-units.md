@@ -47,26 +47,24 @@ defaulting to `baseline` when omitted:
 | `everything` | Every delivered snippet of that position. |
 
 A position's compression scope governs only snippets belonging to that
-position; a domain without `index.yaml` has no source in compression scope. In
-the legacy company adapter, `docs/index.yaml` carries no compression-scope
-setting and selects each `expanded` company document with its required reads.
-Its composition is owned by
-`project/instrukt/spec/feature/publication/agent-entrypoints`; this scope
-setting applies to the documentation positions above.
+position; a domain without `index.yaml` has no source in compression scope.
+Company-owned knowledge uses the ordinary project position. Company composition
+consumes source-position eligibility through
+`project/instrukt/spec/domain/publication`; it introduces no company-only
+scope rule or source path.
 
-A source's unit lives in the repository that holds the source: the
-repository that owns its position for a snippet, the company's repository
-for a company document. Every doc-owning repository keeps its units the same
+A source's unit lives in the repository that owns its ordinary position.
+The company's project units stay company-owned; release-base units stay with
+their release source rather than becoming company-owned copies. Every doc-owning repository keeps its units the same
 way, in one place outside every documentation position, each at the source's
 own path relative to `docs/`. A checkout anywhere, a fresh clone, a worktree,
 a company container or a CI runner, therefore renders with the same units
 offline. A unit lies outside every documentation position, so it is no
-snippet (`project/instrukt/spec/domain/docs`), and it is no company document
-(`project/instrukt/spec/feature/publication/agent-entrypoints`).
+snippet (`project/instrukt/spec/domain/docs`).
 
-A position index carries only its selection and compression scope, and a
-company index carries only its selection; no digest, model or other fact about
-a unit is written into either.
+A position index carries only its selection and compression scope; no digest,
+model or other fact about a unit is written into it. A company uses the
+ordinary project index.
 
 ### What a unit holds
 
@@ -82,10 +80,13 @@ a unit is written into either.
 
 ### Current, stale, missing, orphaned
 
-A repository's in-scope sources are the union of each documentation position's
-sources selected by its compression scope (and, in a company repository, its
-`expanded` company documents with their required reads). Every in-scope source
-and every file in the repository's place for units without a unit finding
+A repository's in-scope sources are the union of each ordinary documentation
+position's sources selected by its compression scope. Only the CI company-skill
+renderer obtains release-base source values through
+`project/instrukt/spec/domain/publication`; normal company repository inspection
+and entrypoints operate on company-owned project sources without the base.
+Every in-scope source and every file in the repository's place for units without
+a unit finding
 (`project/instrukt/spec/domain/publication`) falls into exactly one of four
 mutually exclusive unit states; any unit or path carrying a unit finding is
 reported as a finding instead of standing in `current`, `stale`, or `missing`:
@@ -113,11 +114,13 @@ of a company plugin's skill
 
 - **Position scope precedence.** When the rendered documentation position sets
   compression scope `off`, the rendering holds every source in prose and
-  carries no legend. Otherwise (and for company renderings), each source held
-  in full is replaced by its current, structurally admissible unit framed under
-  its canonical id or company document path when the source's owning position
-  does not set compression scope `off`; a source whose owning position sets
-  `off` is held in prose.
+  carries no legend. Otherwise each source held in full is replaced by its
+  current, structurally admissible unit framed under its canonical id when its
+  owning position does not set compression scope `off`; a source whose owning
+  position sets `off` is held in prose. The company project index is the
+  controlling rendered position for the complete CI company skill; a normal
+  local company entrypoint contains only company-owned project sources.
+  Publication's final output map supplies actual full-prose locations.
 - **Stale and missing fall back, one source at a time.** A source whose unit
   is stale or missing is held in its full prose. That decision is taken for
   that source alone, changes how no other source is rendered, is no finding,
@@ -181,6 +184,16 @@ retain the complete content checks, while home reads distinguish a broken
 cached unit from an authoritative position-index error. A unit with a finding
 never stands in for its source.
 
+### Authored framing delivery
+
+Publication's authored release reading asset supplies Navigation and Notation
+text across final output kinds; the source home, selected regions and final
+placement are `project/instrukt/spec/feature/publication/domain-plugin`.
+The notation and unit-state decisions stay with this spec. The CI company
+skill uses its internal packaged prose map; normal company entrypoints use
+only company-project sources and ordinary local locations under
+`project/instrukt/spec/domain/publication`. The common reading asset is not
+company-base content.
 ### Inspecting units
 
 An agent or a pipeline asks instrukt, in a repository's checkout, which of
@@ -189,10 +202,11 @@ command, like the renderings'. It reads that checkout's files alone: no home,
 publication, database, configuration or network is needed, and a fresh clone
 with the binary is enough. It writes nothing.
 
-- It names each source whose unit is stale or missing, with the source's
-  canonical id or company document path, the source's file, where its unit
-  belongs, and the digest of its current delivered prose, which is the
-  source digest a renewed unit declares.
+- It names each ordinary source whose unit is stale or missing with its
+  canonical id, source file, unit destination and current delivered-prose digest,
+  which a renewed unit declares. Local company inspection uses company-project
+  sources only; it neither lists nor inspects the embedded base. Explicit CI
+  skill inputs follow `project/instrukt/spec/domain/publication`.
 - It names each orphaned unit, and each finding of the Structural rules above
   that it can establish from the checkout.
 - When every source that needs a unit has a current one and nothing is
@@ -211,10 +225,12 @@ home's global index: the digest of the snippet's delivered prose and, when
 the snippet has a unit, the source digest the unit declares and the digest
 of the unit's body. They are computed once, by the sync that publishes the
 commit, and read from there afterwards. The index holds these facts and no
-verdict on whether a unit is current. A company's knowledge is not published
-(`project/instrukt/spec/feature/configuration/company-homes`); its units carry
-their own source digests in its repository.
-
+verdict on whether a unit is current.
+Company-owned ordinary project knowledge uses the same publication lineage.
+The embedded base remains read-only CI company-skill input, identified by its
+release/source provenance, never normal knowledge publication or another
+company's publication claim
+(`project/instrukt/spec/domain/publication`).
 Which units the eval fingerprint covers is
 `project/instrukt/spec/feature/publication/eval-fingerprint`'s.
 
@@ -299,6 +315,21 @@ And the agent reads that domain on demand again
 Then every baseline source is held in prose and no legend appears
 ```
 
+### UC-CU7: An operator's company skill carries its knowledge compressed under the company's own compression decision
+
+```gherkin
+Given an operator keeps a company's knowledge in its repository, and the company's skill carries the release's company base, which ships no compressed units, before it
+And the company's index includes its baseline sources in compression scope
+And one company source has a current compressed unit, while another company source's unit is stale
+When the company's skill is rendered
+Then the main file holds the company source with a current unit as that unit, and the unit points to the source's full prose in a file inside the skill
+And the company source whose unit is stale is held in prose
+And the base sources are held in prose
+And the notation's legend appears once before the first unit
+When the company's index turns compression off
+And the company's skill is rendered again
+Then every base and company source is held in prose and no legend appears
+```
 ## Known caveats
 
 - instrukt decides whether a unit is current and structurally admissible,

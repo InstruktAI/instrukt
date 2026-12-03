@@ -12,7 +12,7 @@ fn focused_reviewer() -> TestEnv {
         .success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
@@ -746,6 +746,89 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     company-reply:own, safety-check:any
     "
     );
+}
+
+// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP5
+#[test]
+fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grants() {
+    use instrukt_core::state_db::rusqlite::{Connection, params};
+    let env = TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let older = "schema_version: 8\nrunner: {runtime: t3}\n";
+    std::fs::write(&global, older).unwrap();
+    let db_file = env.instrukt_home().join("state/instrukt.db");
+    {
+        let db = Connection::open(&db_file).unwrap();
+        db.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v45.sql"
+        ))
+        .unwrap();
+        db.pragma_update(None, "user_version", 45).unwrap();
+        for (key, home, role, session) in [
+            ("author", "platform", "knowledge-author", "t3:author"),
+            ("assessor", "platform", "config-assessor", "t3:assessor"),
+            ("assistance", "company:acme", "company-agent", "t3:company"),
+        ] {
+            db.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES (?1,'sdlc/procedure/handler',?2,1,?1,?3,?4,'{}',?5)",
+                params![key, home, env.home().to_string_lossy(), format!(r#"{{"role":"{role}"}}"#), session],
+            )
+            .unwrap();
+        }
+    }
+    let run = |session: &str, args: &[&str]| {
+        env.instrukt(env.home())
+            .env("T3CODE_THREAD_ID", session)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let as_found = || {
+        let version: u32 = Connection::open(&db_file)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        (std::fs::read_to_string(&global).unwrap(), version)
+    };
+    let backups = env.instrukt_home().join("backups");
+    let shown =
+        |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(global.to_str().unwrap(), "[GLOBAL]");
+
+    // A focused agent without installation-write is refused by its grants;
+    // nothing is backed up or migrated, and no door to install is named.
+    let refused = run("author", &["install", "--module", "blueprint"]);
+    assert!(!refused.status.success());
+    insta::assert_snapshot!(shown(&refused.stderr), @"instrukt: role `knowledge-author` (focused) cannot perform installation-write on install with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact");
+    assert_eq!(as_found(), (older.to_owned(), 45));
+    assert!(!backups.exists());
+
+    // Its help and its validation are what its own role permits.
+    let help_behind = run("author", &["--help"]);
+    assert!(help_behind.status.success());
+    let validated = run("author", &["config", "validate", "--global"]);
+    assert!(validated.status.success());
+    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 9; `instrukt install` converts it");
+
+    // A company's session is refused restore with the operator's door.
+    let restore = run("company", &["backup", "restore", "--yes"]);
+    assert!(!restore.status.success());
+    insta::assert_snapshot!(shown(&restore.stderr), @"instrukt: home backup is the operator's: this session's recorded assignment is company `acme`'s, so `instrukt backup restore` is refused whatever its role, and nothing was changed; ask the operator to run home backup");
+    assert_eq!(as_found(), (older.to_owned(), 45));
+    assert!(!backups.exists());
+
+    // A focused agent holding installation-write is admitted.
+    let admitted = run("assessor", &["install", "--module", "blueprint"]);
+    assert!(
+        admitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+
+    // The help it got on the home left behind is the help it gets on the
+    // current home.
+    let help_current = run("author", &["--help"]);
+    assert_eq!(help_behind.stdout, help_current.stdout);
 }
 
 /// The state database of `env`'s instrukt home, opened directly.

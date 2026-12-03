@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass, field
 from typing import cast
 
+from home_versions import HomeVersions, home_versions
+
 
 @dataclass
 class Unit:
@@ -70,6 +72,11 @@ def stop(unit: Unit) -> None:
         unit.pid = None
 
 
+# What the home held at each start of each unit, kept across reloads that
+# drop and recreate the unit.
+LAUNCHES: dict[str, list[HomeVersions]] = {}
+
+
 def start(unit: Unit) -> None:
     stop(unit)
     if unit.timer:
@@ -78,6 +85,7 @@ def start(unit: Unit) -> None:
     if not unit.argv:
         return
     unit.starts += 1
+    LAUNCHES.setdefault(" ".join(unit.argv), []).append(home_versions(unit.environment))
     pid = os.fork()
     if pid == 0:
         os.execve(unit.argv[0], unit.argv, dict(os.environ, **unit.environment))
@@ -216,6 +224,7 @@ def handle(args: list[str], folder: str, units: dict[str, Unit], state: dict[str
         result["pid"] = unit.pid if unit is not None else None
         result["enabled"] = unit is not None and unit.enabled
         result["starts"] = unit.starts if unit is not None else 0
+        result["launches"] = LAUNCHES.get(" ".join(unit.argv), []) if unit is not None else []
         result["environment"] = unit.environment if unit is not None else {}
     elif operation == "list-units":
         result["stdout"] = "".join(

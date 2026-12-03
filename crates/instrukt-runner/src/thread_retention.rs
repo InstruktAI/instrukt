@@ -200,7 +200,7 @@ pub struct Status {
     pub retained: _store::Retained,
 }
 pub fn status(home: &Home) -> Result<Status, RetentionError> {
-    let enabled = match Admitted::load(&home.for_inspection()) {
+    let enabled = match Admitted::load(home) {
         Ok(candidate) => Some(candidate.generation.thread_retention().is_some()),
         Err(error) => {
             tracing::warn!(event="thread_retention_admission_unavailable",%error);
@@ -261,7 +261,7 @@ impl Pass {
             outcomes: Vec::new(),
             cleanup: None,
         };
-        let runtime = Admitted::load(&self.home.for_inspection())?
+        let runtime = Admitted::load(&self.home.opened(instrukt_core::home::Opening::Quiet))?
             .generation
             .global()
             .runner_runtime()
@@ -480,12 +480,13 @@ impl Pass {
         report: &mut Report,
         deadline: Instant,
     ) -> Result<Facts, Outcome> {
-        let candidate = Admitted::load(&self.home.for_inspection()).map_err(|error| {
-            tracing::warn!(event="thread_retention_admission_unavailable",%error);
-            Outcome::Deferred {
-                cause: Deferral::Unavailable,
-            }
-        })?;
+        let candidate = Admitted::load(&self.home.opened(instrukt_core::home::Opening::Quiet))
+            .map_err(|error| {
+                tracing::warn!(event="thread_retention_admission_unavailable",%error);
+                Outcome::Deferred {
+                    cause: Deferral::Unavailable,
+                }
+            })?;
         let admitted = &candidate.generation;
         let window = admitted.thread_retention().ok_or(Outcome::Off)?;
         let cutoff = now.checked_sub(window).map_err(|_| Outcome::Deferred {
@@ -553,7 +554,7 @@ impl Pass {
             }
         }
         let mut protected = crate::standing::held_sessions(
-            &RunnerState::new(&self.home.for_inspection()),
+            &RunnerState::new(&self.home.opened(instrukt_core::home::Opening::Quiet)),
             adapter.runtime_name(),
         )
         .map_err(|error| {

@@ -1,4 +1,5 @@
-//! Compile the release-authored sources owned by publication and configuration.
+//! Compile the release-authored sources owned by publication and configuration,
+//! and the binary's build identity.
 
 use std::env;
 use std::fs;
@@ -8,8 +9,10 @@ use std::path::Path;
 const BASE: &str = "docs/domain/company-base";
 const UNITS: &str = "docs/_compressed/domain/company-base";
 const OVERVIEW: &str = "docs/_assets/company-home/company.md";
+const READING: &str = "docs/_assets/publication/knowledge-reading.md";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    release_identity()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut paths = Vec::new();
     inventory(&root, BASE, &mut paths)?;
@@ -75,6 +78,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cargo::rustc-env=INSTRUKT_COMPANY_OVERVIEW={}",
         overview.display()
     )?;
+
+    // The one authored generic reading guidance publication consumes; a
+    // link in its place is no release asset.
+    let reading = root.join(READING);
+    if !fs::symlink_metadata(&reading)
+        .map_err(|error| source_error(READING, error))?
+        .is_file()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{READING}: release asset is not a regular file"),
+        )
+        .into());
+    }
+    fs::read_to_string(&reading).map_err(|error| source_error(READING, error))?;
+    track(&reading)?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_KNOWLEDGE_READING={}",
+        reading.display()
+    )?;
+    Ok(())
+}
+
+/// Release build identity: `INSTRUKT_RELEASE_BUILD=1`, which only CI release
+/// automation sets, on the release profile without debug assertions. Any
+/// other request for it fails the build; without it the binary is a
+/// development build.
+fn release_identity() -> Result<(), Box<dyn std::error::Error>> {
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-check-cfg=cfg(instrukt_release_build)"
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rerun-if-env-changed=INSTRUKT_RELEASE_BUILD"
+    )?;
+    if env::var_os("INSTRUKT_RELEASE_BUILD").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let profile = env::var("PROFILE").unwrap_or_default();
+    if profile != "release" || env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+        return Err(format!(
+            "INSTRUKT_RELEASE_BUILD=1 requires the release profile without debug assertions (got PROFILE={profile:?})"
+        )
+        .into());
+    }
+    writeln!(io::stdout(), "cargo::rustc-cfg=instrukt_release_build")?;
     Ok(())
 }
 

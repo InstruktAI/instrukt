@@ -12,8 +12,6 @@ use super::{
     _earlier::{self, Current, Earlier},
     _store, HistoryError,
 };
-#[cfg(test)]
-use instrukt_core::state_db::Read;
 use instrukt_core::{
     home::Home,
     state_db::{
@@ -157,7 +155,7 @@ fn version_2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn store(home: &Home) -> Store {
+pub(crate) fn store(home: &Home) -> Store {
     Store {
         name: "the history store",
         file: home.history_db_file(),
@@ -166,16 +164,9 @@ fn store(home: &Home) -> Store {
     }
 }
 
-/// Takes the history lock and opens the store for writing: brought to the
-/// current schema version and the space that freed reclaimed, in that
-/// order. The lock is held for as long as the handle lives; a second handle
-/// waits for it, in this process too.
-#[cfg(test)]
-pub(super) fn open(home: &Home) -> Result<StoreDb, HistoryError> {
-    open_with_budget(home, &super::_maintenance::Budget::new())
-}
-
-/// [`open`] within maintenance's budget. Dialogue-selection migration runs
+/// Opens `state/history.db` for writing within maintenance's budget, creating
+/// an absent store and reclaiming space a migration freed; an older store is
+/// refused, directing to `instrukt install`. Dialogue-selection migration runs
 /// from maintenance's drain, after this returns.
 pub(super) fn open_with_budget(
     home: &Home,
@@ -186,6 +177,14 @@ pub(super) fn open_with_budget(
     budget.check()?;
     reclaim(&mut db)?;
     Ok(db)
+}
+
+/// The upgrade boundary's open of the history store: brought to the current
+/// schema version, then the space that freed reclaimed, in that order.
+pub(crate) fn migrate(home: &Home) -> Result<(), HistoryError> {
+    let mut db = StoreDb::open_migrating(&store(home))?;
+    reclaim(&mut db)?;
+    Ok(())
 }
 
 /// Reclaims the space a migration freed while that is recorded pending,
@@ -214,8 +213,8 @@ pub(super) fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Strict query-only acquisition. Maintenance alone advances the on-disk
-/// schema, finishes dialogue-selection migration and reclaims space.
+/// Strict query-only acquisition. The upgrade boundary advances the on-disk
+/// schema; maintenance finishes dialogue-selection migration and reclaims space.
 pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
     let Some(conn) = snapshot(home)? else {
         return Ok(None);
@@ -272,7 +271,7 @@ pub(super) fn retained_messages(
     source: &str,
     thread: &str,
 ) -> Result<Option<Vec<RetainedMessage>>, HistoryError> {
-    let Some(Read::Current(conn)) = store(home).read(true)? else {
+    let Some(conn) = store(home).read(instrukt_core::home::StoreAccess::Snapshot)? else {
         return Ok(None);
     };
     _store::messages(&conn, source, thread)
@@ -432,7 +431,7 @@ mod tests {
             panic!("the fixture holds four conversations");
         };
 
-        drop(open(&home).unwrap());
+        migrate(&home).unwrap();
 
         let db = raw(&file);
         assert_eq!(

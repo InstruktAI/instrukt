@@ -23,6 +23,12 @@ use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
 pub use _head_verdicts::HeadVerdictWork;
+
+/// The review evidence and review publication stores of `home`, as this
+/// context declares them to the upgrade boundary.
+pub fn stores(home: &Home) -> Vec<instrukt_core::state_db::Store> {
+    vec![_store::store(home), _published::store(home)]
+}
 pub use _moment::Moment;
 #[cfg(test)]
 pub(crate) use _publication::BODY_LIMIT;

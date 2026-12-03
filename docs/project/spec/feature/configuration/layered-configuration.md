@@ -542,7 +542,7 @@ carries `schema_version`, `company` and the keys the layer rules permit in a
 company home; any other key there is a finding naming the key. It combines with
 no layer: a read with `--company <name>` answers from that document alone. It
 is validated, patched, revision-checked and migrated like a layer document, and
-as a machine-owned file its conversion is persisted by writing paths
+as a machine-owned file it converts only at the upgrade boundary
 (`project/instrukt/spec/feature/configuration/owned-files`).
 
 ### Effective configuration
@@ -649,10 +649,12 @@ as an invalid `backup` declaration withholding only home backup).
   that kind's version, so documents of the other kinds stay current as written
   (`sdlc/policy/backward-compatibility-hygiene`: a shape read across a
   multi-version fleet moves once its slowest reader has caught up).
-- Every configuration path converts older configuration before schema refusal
-  or skip, preserving its settings. Which path persists a conversion, the
-  machine's layer on writing paths and a committed project layer only in a
-  commit, follows `project/instrukt/spec/feature/configuration/owned-files`.
+- An older document converts with its settings preserved. Which path
+  converts it follows `project/instrukt/spec/feature/configuration/owned-files`:
+  the machine's documents only at the upgrade boundary, every other path but
+  the diagnostic reads refusing them with the `instrukt install` door; a
+  committed project layer in memory on every path, and persisted only in a
+  commit.
 - A document already at its kind's current version is left untouched.
 
 <!-- planned:cold-history-and-thread-purge -->
@@ -707,6 +709,12 @@ or number. Its UTF-8 percent-encoded value qualifies the source's ordinary
 produce a client error with no relay. Other names remain occurrences. Ingress
 records `inbound_delivery: state` as producer metadata independently of payload
 text. Pending-state replacement is owned by procedure-event-delivery.
+### Static skill values
+
+The runtime-action vocabulary remains owned here. The shipped generic skill
+value set covers that vocabulary; its isolated resolver and missing-key
+behavior are `project/instrukt/spec/feature/configuration/interpolation`.
+It creates no user configuration key, layer or runtime-selection fallback.
 
 ## Use cases
 
@@ -857,8 +865,9 @@ Then validation reports the offending setting and configuration writes refuse it
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting
   (`project/instrukt/spec/feature/publication/editor-schemas`).
-- Every entry path migrates older configuration before refusal or skip. All
-  commands refuse a newer schema version. For a project's layer they print the
+- An older machine document is refused, directing to `instrukt install`, on
+  every path but the upgrade boundary and the diagnostic reads; a committed
+  project layer is read converted. All commands refuse a newer schema version. For a project's layer they print the
   command that installs the current instrukt,
   `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`.
   A machine layer of a newer schema cannot be loaded: every command names

@@ -425,21 +425,6 @@ fn an_index_selecting_nothing_renders_the_generated_line_alone() {
 }
 
 #[test]
-fn a_project_layer_declaring_company_repository_renders_the_company_index() {
-    let plan = rendered(Committed::of(&[
-        (
-            CONFIG_FILE_NAME,
-            "schema_version: 6\nproject: company-acme\ncompany_repository: true\n",
-        ),
-        ("docs/index.yaml", "expanded: []\nlisted: []\n"),
-    ]));
-    assert_eq!(plan.findings, []);
-    assert_eq!(plan.notices, []);
-    let written: Vec<&Path> = plan.writes.iter().map(|file| file.path.as_path()).collect();
-    assert_eq!(written, [Path::new(AGENTS_FILE)]);
-}
-
-#[test]
 fn any_other_project_layer_stays_a_project_whatever_docs_holds() {
     let plan = rendered(Committed::of(&[
         (CONFIG_FILE_NAME, LAYER),
@@ -503,6 +488,24 @@ fn a_root_rendering_is_removed_only_without_an_index() {
     assert_eq!(found.writes, []);
     assert_eq!(found.removals, Vec::<PathBuf>::new());
     assert_eq!(found.findings.len(), 1);
+}
+
+#[test]
+fn an_unmigrated_company_home_keeps_the_rendering_it_committed() {
+    // The prior release's company home: no root document, a flat entry
+    // index, and the root rendering it committed.
+    let unmigrated = rendered(Committed::of(&[
+        ("docs/index.yaml", "expanded: [company.md]\n"),
+        ("docs/company.md", "# Acme\n"),
+        (AGENTS_FILE, &earlier_rendering()),
+    ]));
+    assert_eq!(unmigrated.writes, []);
+    assert_eq!(unmigrated.removals, Vec::<PathBuf>::new());
+    assert_eq!(unmigrated.findings, []);
+
+    // Without that index, a root rendering in a root-less tree is removed.
+    let bare = rendered(Committed::of(&[(AGENTS_FILE, &earlier_rendering())]));
+    assert_eq!(bare.removals, [PathBuf::from(AGENTS_FILE)]);
 }
 
 #[test]

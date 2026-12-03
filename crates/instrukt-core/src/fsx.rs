@@ -27,11 +27,37 @@ pub use _fence::{
 };
 
 /// Fences the locations the startup environment names in
-/// [`FENCE_VARIABLE`] for the rest of this process. Called once, first, by
-/// the binary; a record it names that cannot be opened stops the binary
-/// before it does anything.
+/// [`FENCE_VARIABLE`], together with the automatic development-build fence on
+/// `$HOME/.instrukt` and `$HOME/.local/bin/instrukt` for non-release builds,
+/// for the rest of this process. Called once, first, by the binary; a record
+/// it names that cannot be opened stops the binary before it does anything.
 pub fn fence(env: &crate::config::Env) -> Result<(), FenceRecordUnavailable> {
-    _fence::install(&env.write_fence())
+    let dev_roots = dev_build_fence_roots(crate::BUILD, env);
+    _fence::install_with_dev_roots(&env.write_fence(), &dev_roots)
+}
+
+fn dev_build_fence_roots(build: crate::BuildIdentity, env: &crate::config::Env) -> Vec<PathBuf> {
+    if build == crate::BuildIdentity::Release {
+        return Vec::new();
+    }
+    let Some(home) = env.get("HOME").filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    vec![
+        home.join(crate::home::HOME_DIR_NAME),
+        home.join(".local").join("bin").join("instrukt"),
+    ]
+}
+
+/// Whether `candidate` itself or what it resolves to (following symbolic links,
+/// resolving existing ancestors, and accounting for case-folding volumes) lies
+/// at or under `root`.
+pub(crate) fn path_under(candidate: &Path, root: &Path) -> bool {
+    _fence::path_under(candidate, root)
 }
 
 /// Whether this process refused a write at its fence: the binary then ends
@@ -59,7 +85,7 @@ pub fn fence_active() -> bool {
 /// [`std::fs::write`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::write(path, contents)
 }
 
@@ -113,14 +139,14 @@ pub fn set_permissions(
     path: impl AsRef<Path>,
     permissions: std::fs::Permissions,
 ) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::set_permissions(path, permissions)
 }
 
 /// [`File::create`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     File::create(path)
 }
 
@@ -128,7 +154,7 @@ pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
 /// no admission: [`File::open`] reads.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn open(options: &OpenOptions, path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     options.open(path)
 }
 
@@ -287,7 +313,7 @@ fn admit_database(path: &Path, flags: rusqlite::OpenFlags) -> rusqlite::Result<(
         touched.extend([sidecar("-wal"), sidecar("-shm")]);
     }
     for file in touched {
-        _fence::admit(&file).map_err(|error| {
+        _fence::admit_in_place(&file).map_err(|error| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
                 Some(error.to_string()),

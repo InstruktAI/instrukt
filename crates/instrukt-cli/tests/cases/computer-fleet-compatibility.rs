@@ -415,3 +415,75 @@ fn incompatible_peers_are_refused_naming_the_outdated_side() {
     assert_eq!(missing["missing_capabilities"], json!(["fleet.later.lock"]));
     assert_eq!(missing["diagnostic"], CAPABILITY_REFUSED);
 }
+
+// spec: project/instrukt/spec/feature/runner/computer-fleet-compatibility UC-CFC5
+#[test]
+fn fleet_reads_on_a_home_an_earlier_release_left_behind_direct_to_instrukt_install() {
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    let cluster = NatsServer::new();
+    let a = computer(&cluster, A).unwrap();
+    // The machine configuration, with its cluster endpoint, as an earlier
+    // release left it.
+    let global = a.env.instrukt_home().join("instrukt.yaml");
+    let current = std::fs::read_to_string(&global).unwrap();
+    let older = current.replacen(
+        &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+        &format!("schema_version: {}\n", GLOBAL_SCHEMA_VERSION - 1),
+        1,
+    );
+    assert_ne!(older, current);
+    std::fs::write(&global, older).unwrap();
+    let files = || {
+        let mut files = std::collections::BTreeMap::new();
+        let mut pending = vec![a.env.instrukt_home()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
+    };
+    let before = files();
+
+    let mut refusals = String::new();
+    for args in [
+        &["fleet", "check-removal", RETIRED][..],
+        &["fleet", "check-removal", RETIRED, "--json"],
+        &["fleet", "members"],
+    ] {
+        let (status, stdout, stderr) = run(&a.env, args).unwrap();
+        refusals.push_str(&format!(
+            "{}: exit {status:?}\nstdout: {stdout:?}\n{}\n",
+            args.join(" "),
+            stderr
+                .replace(global.to_str().unwrap(), "[GLOBAL]")
+                .replace(
+                    &format!("schema_version {}", GLOBAL_SCHEMA_VERSION - 1),
+                    "schema_version [OLDER]"
+                )
+                .replace(
+                    &format!("current {GLOBAL_SCHEMA_VERSION}"),
+                    "current [CURRENT]"
+                )
+        ));
+    }
+    insta::assert_snapshot!(refusals, @r#"
+    fleet check-removal fleet.membership.metadata: exit Some(1)
+    stdout: ""
+    instrukt: [GLOBAL] has schema_version [OLDER], older than the current [CURRENT]; migrate it with `instrukt install`
+
+    fleet check-removal fleet.membership.metadata --json: exit Some(1)
+    stdout: ""
+    instrukt: [GLOBAL] has schema_version [OLDER], older than the current [CURRENT]; migrate it with `instrukt install`
+
+    fleet members: exit Some(1)
+    stdout: ""
+    instrukt: [GLOBAL] has schema_version [OLDER], older than the current [CURRENT]; migrate it with `instrukt install`
+    "#);
+    assert_eq!(files(), before);
+}

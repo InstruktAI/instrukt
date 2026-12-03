@@ -351,7 +351,7 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
     std::fs::create_dir_all(home.path().join(".instrukt")).unwrap();
     std::fs::write(
         home.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 9\nmodules:\n  todos: false\n",
+        "schema_version: 10\nmodules:\n  todos: false\n",
     )
     .unwrap();
     std::fs::write(

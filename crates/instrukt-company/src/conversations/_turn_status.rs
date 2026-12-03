@@ -274,7 +274,7 @@ mod tests {
 
     fn test_home() -> (tempfile::TempDir, Home) {
         let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         (dir, home)
     }
 

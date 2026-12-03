@@ -135,14 +135,21 @@ be absent outside that runtime and does not change runtime selection.
   declared by its connector (`project/instrukt/spec/domain/company`);
   blueprint, work, workflow, runner and company read the
   keys and module switches governing their capabilities; the flavor's
-  procedures run the checks the project documents. Configuration migration
-  precedes refusal or skip on every path; configuration owns its ordering and conversion.
+  procedures run the checks the project documents. Configuration owns its
+  documents' conversion and the order they convert in. A machine-owned document
+  converts only when the upgrade boundary invokes that operation; every other
+  path refuses an older one, directing to `instrukt install`, except the
+  diagnostic reads, which read it converted in memory
+  (`project/instrukt/spec/feature/configuration/owned-files`). A committed
+  project layer converts in memory, and in a commit.
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
   each also addressing a company home with `--company <name>`, and `get` and
   `patch` addressing the agents file with `--agents`;
-  the migration operation every entry path invokes before refusal or skip; the
+  the machine-configuration migration the upgrade boundary (`instrukt
+  install`, `instrukt backup restore`) invokes, and the check by which every
+  other entry path refuses an older machine-owned document; the
   configuration schema type the editor schema of `instrukt.yaml` is generated
   from (`project/instrukt/spec/feature/publication/editor-schemas`); a
   read-only offline defaults-only project-layer configuration view constructed
@@ -253,8 +260,8 @@ The workspace command family enters with side-effect-free owned-configuration
 and state inspection. Reads retain that mode through completion, including
 diagnostics, with no file logger, configuration conversion, lock creation or
 database write. Refused admission retains it as well. Admitted mutations
-transition only the home to writing and converge machine-owned configuration
-through its owner before taking the workspace lock; they do not converge the
+transition only the home to writing, and an older machine-owned document
+refuses them through its owner before they take the workspace lock; they do not converge the
 invoking checkout's layer or open a writing work-record session. The CLI
 startup adapter owns this ordering; workspace owns no configuration migration
 or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
@@ -267,6 +274,40 @@ supplies a role, never a model preference. Global runtime entries carry native a
 instructions, resolved by `@config`; instrukt executes no instruction prose. `get --revision` prints the layer revision; `get --json` renders
 JSON.
 
+### Prepared company-home source consumption
+
+The company-home source contract supplies the prepared company-owned overview
+as embedded read-only authored data
+(`project/instrukt/spec/feature/configuration/company-homes`).
+Repository consumes that source for new-home generation and publication selects
+it under the ordinary project model for the new home's project-only local
+knowledge. It is distinct from the compiler's company-base skill input; shared
+base instructions are not seeded into a local baseline. Existing company corpus
+conversion is not a generation operation.
+
+### Shipped skill values and committed metadata
+
+Configuration owns a read-only skill-value resolver whose source is authored
+generic value data compiled with the release. It uses the runtime agent-action
+key vocabulary owned by
+`project/instrukt/spec/feature/configuration/layered-configuration` and is
+complete over those action keys. Lookup returns shipped text as data or a typed
+refusal naming an absent key. It accepts no environment, caller identity,
+selected runtime, home or override layer and performs no environment/session
+interpolation.
+
+Docs consumes this interface for standalone key validation and substitution.
+Publication defines no generic values. Local read-time lookup and committed
+entrypoint restrictions remain the separate contracts of
+`project/instrukt/spec/feature/configuration/interpolation` and
+`project/instrukt/spec/feature/publication/agent-entrypoints`.
+
+Configuration's typed project-document interface decodes committed identity and
+catalog initialization metadata from root bytes supplied by publication. That
+read validates the supplied document without loading, migrating or writing
+machine settings. Publication receives the declared company identity or
+project/repository-owner metadata and its findings; remotes, folders and process
+state supply no identity.
 ### Aggregates
 
 #### Company home (aggregate)
@@ -297,8 +338,8 @@ JSON.
   and repository's company home adoption carries that decision out
   (`project/instrukt/spec/domain/repository`). `instrukt config init
   --company <name>` writes the settings document alone. Changed by `patch` and
-  the secrets commands; converted and migrated like a layer document on every
-  writing path; never deleted by instrukt.
+  the secrets commands; converted and migrated like a layer document, at the
+  upgrade boundary only (`project/instrukt/spec/feature/configuration/owned-files`); never deleted by instrukt.
 
 #### Layer document (aggregate)
 
@@ -318,8 +359,9 @@ JSON.
   project layer is created with the company skeleton, holding `project:
   company-<name>`, `company_repository: true`, `company_name` with the name
   generation was given, `modules.todos: false` and `review.automatic: true`;
-  changed by `patch`; migrated before refusal or skip on every entry path when
-  an older schema is found; never deleted by instrukt.
+  changed by `patch`; read converted in memory on every path when an older
+  schema is found, and converted in a commit
+  (`project/instrukt/spec/feature/configuration/owned-files`); never deleted by instrukt.
 - **The `company_repository` declaration:** `true` makes the repository a
   company's; `false`, `null` or no key leaves it an ordinary project; any other
   value is a finding naming the key.
@@ -355,10 +397,10 @@ This is source preparation for new homes. Existing company facts remain
 owned and authored in their company's repository.
 
 The release carries these authored bytes without placing them into a
-company repository. The consumer that activates generation determines their
-ordinary project-source placement and index selection through repository's
+company repository. Company-home generation places them as an ordinary
+project source and selects them in the project index through repository's
 adoption operation. Supplying this source changes no generation decision,
-serving home, settings, proposal admission or current skeleton output.
+serving home, settings or proposal admission.
 
 ### Domain events emitted
 
@@ -374,7 +416,7 @@ This context emits no events.
 
 ## Use cases
 
-- **layered-configuration** — `project/instrukt/spec/feature/configuration/layered-configuration` — a machine's settings and a project's settings combine, a cloned project cannot decide what runs on the machine, and older documents keep working.
+- **layered-configuration** — `project/instrukt/spec/feature/configuration/layered-configuration` — a machine's settings and a project's settings combine, a cloned project cannot decide what runs on the machine, and older documents are converted, a machine's by `instrukt install`.
 - **company-homes** — [project/instrukt/spec/feature/configuration/company-homes](../feature/configuration/company-homes.md) — a company is added to a computer as its own home, each company's secrets stay in its own home, and its people's own tool logins are kept with their email addresses.
 - **configuration-editing** — `project/instrukt/spec/feature/configuration/configuration-editing` — settings are created, read and changed without losing a concurrent change or writing an invalid document.
 - **roles-and-capabilities** — [project/instrukt/spec/feature/configuration/roles-and-capabilities](../feature/configuration/roles-and-capabilities.md) — class, scoped action grants, bundles, assignment-based object resolution, focused enforcement and awareness help.
@@ -400,8 +442,9 @@ This context emits no events.
   machine-local layer, home handle, or admitted runner state, failing closed on
   unreadable, company-settings, or invalid/newer-schema documents) for
   publication's offline runtime entrypoint budget check (`instrukt docs
-  budget`). Publication also invokes configuration’s migration operation; it is
-  a callable contract, not a configuration key. What a project publishes
+  budget`). Publication is refused by configuration, with the `instrukt install` door,
+  while the machine's documents are older; that check is a callable contract,
+  not a configuration key. What a project publishes
   follows from its `docs/general/` and `docs/domain/<x>/` positions, never from
   a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project

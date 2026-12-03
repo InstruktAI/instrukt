@@ -49,7 +49,7 @@ enum Command {
 
 pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let env = wiring::environment(ctx)?;
-    let config = Configuration::load_global(&ctx.home.for_inspection())?;
+    let config = Configuration::load_global(&ctx.home)?;
     let runtime = config.runner_runtime()?;
     let session = config.caller(&env)?;
     let adapter = crate::runtimes::adapter(runtime.name(), &env)?;

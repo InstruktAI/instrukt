@@ -47,6 +47,14 @@ An absent runtime, entry or operation fails lookup visibly; no facade or runtime
 is silently chosen. These context-dependent aliases remain invalid in compiled
 agent files; procedures retrieve them on demand. A native child's ending is
 runtime delivery, with no instruction or instrukt-produced input.
+### Shipped skill lookup
+
+Skill publication requests a read-only shipped value resolver from
+configuration. It accepts the existing directive vocabulary and returns the
+release's static generic values or an explicit missing-key finding. It loads
+no effective project/global configuration, environment or caller identity and
+never writes configuration. Ordinary local reads above keep their effective
+configuration semantics (`project/instrukt/spec/domain/configuration`).
 
 ### Caller identity
 
