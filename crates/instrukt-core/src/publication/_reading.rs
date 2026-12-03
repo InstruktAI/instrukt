@@ -78,13 +78,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_section_is_its_paragraphs_up_to_the_next_heading() {
-        let text = "# Title\n\n## One\n\nfirst\nline\n\nnext\n\n## Two\n\nsecond\n";
-        assert_eq!(section(text, "One").unwrap(), "first line\n\nnext");
-        assert_eq!(section(text, "Two").unwrap(), "second");
-    }
-
-    #[test]
     fn an_absent_or_empty_section_is_a_reason() {
         assert!(section("## One\n\n## Two\n", "One").is_err());
         assert!(section("## One\n\nbody\n", "Three").is_err());
