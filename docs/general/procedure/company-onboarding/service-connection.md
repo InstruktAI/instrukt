@@ -65,6 +65,10 @@ repository.
    works from these documents and from what `instrukt mcp list` shows it
    (`general/procedure/company-assistance`).
 3. **Discover each service's remote MCP server and auth mode.**
+   - Check `general/procedure/company-onboarding/services/overview`: when a
+     guide exists for the service, read it alongside this procedure for the
+     service's endpoint convention, OAuth client settings, and one-time vendor
+     administrator handoffs.
    - Use the Official MCP Registry (`https://registry.modelcontextprotocol.io/v0.1/servers`)
      and the service's own current vendor documentation to find its official
      remote Streamable HTTP MCP URL (`general/principle/grounding`, solution
@@ -90,8 +94,9 @@ repository.
          required `issuer`, `id`, and optional `secret` referencing
          `~/.instrukt/secrets.env`), materialize and read its single shared
          return address via `instrukt mcp clients`, register that return
-         address at the vendor (for Google Workspace / Drive, enable *"Use
-         this client for an AI-powered agent"* in Google Auth Platform), and
+         address at the vendor (applying any vendor-specific client settings in
+         the service's guide under
+         `general/procedure/company-onboarding/services/overview`), and
          then reference it via `sign_in.client_ref`. As a company agent in an
          admin DM, do not invent secrets or touch global config — tell the
          admin cleanly that the platform operator must register a host OAuth
@@ -151,13 +156,11 @@ repository.
      with `--company <name>` for company-only secrets) from `--from-file` or
      redirected stdin; never ask for secrets in conversation, commit them, or
      print them (`sdlc/policy/security-awareness`).
-   - **Google Workspace / Google Drive:** give the company's Google Workspace
-     administrator the non-secret Google OAuth Client ID (from
-     `instrukt mcp list` / `instrukt mcp clients`) and direct them to mark that
-     Client ID as **Trusted** in Google Workspace Admin Console
-     (`Security > Access and data control > API controls > App access control`)
-     so employees do not hit unverified-app or policy blocks on their one-time
-     sign-in.
+   - **Vendor-specific admin approval:** where a service has a guide under
+     `general/procedure/company-onboarding/services/overview`, complete any
+     one-time vendor administrator approval it names (such as trusting a shared
+     OAuth Client ID in the company's workspace admin console) so people do not
+     hit unverified-app or policy blocks on their one-time sign-in.
 8. **Validate the home.** Run `instrukt config validate --company <name>`.
    Validation checks only this computer's own configuration and secrets; it
    never inspects another computer.
@@ -215,3 +218,8 @@ repository.
   the service's to grant.
 - **A service no longer answers as the company.** Run steps 3 to 9 for that
   service: its documentation may name a new address or way to log in.
+
+## See Also
+
+- [general/procedure/company-onboarding/overview](overview.md)
+- [general/procedure/company-onboarding/services/overview](services/overview.md)

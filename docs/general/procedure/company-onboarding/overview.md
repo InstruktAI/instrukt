@@ -77,7 +77,9 @@ onboarded company runs step 11, then step 7, then step 10.
    take the answers as the company's facts:
    - What is the company called?
    - What does it do, and how do its people work?
-   - Who owns it and who organizes its work, with each one's email address?
+   - Who owns it, who organizes its work, and who owns operational areas (such
+     as business operations, HR, accounts, and platform administration), with
+     each person's canonical email address?
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
@@ -130,10 +132,15 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
-   Record the company's purpose, work, people, documented service routes and
-   access rules there. Author company-owned facts and instructions for the
-   local project selection; do not copy shared manuals into it. Apply `general/policy/snippet-value-contract`, validate the
-   documents, render/check the root entrypoint and commit the reviewed source.
+   Record the company's purpose, work, people, area ownership, documented
+   service routes and access rules there. Identify every person and area owner
+   by their canonical email address — recording who owns business operations,
+   HR, accounts, and platform administration — so the company's agent routes
+   requests and escalations directly to the right person without relying on
+   first names or display names. Author company-owned facts and instructions
+   for the local project selection; do not copy shared manuals into it. Apply
+   `general/policy/snippet-value-contract`, validate the documents,
+   render/check the root entrypoint and commit the reviewed source.
    For an existing flat company corpus, retain its current outputs while its
    owner prepares and independently reviews the ordinary sources and compatible
    binary/workflow pins. Follow the shipping release's upgrade guide; no
@@ -169,10 +176,15 @@ onboarded company runs step 11, then step 7, then step 10.
    the services.
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
-   read `general/procedure/company-onboarding/service-connection`
-   and run it for the services the intake named. Tell each person to sign in
-   to a service with the account whose email address their messaging
-   workspace shows for them.
+   read `general/procedure/company-onboarding/service-connection` (and any
+   matching guide in `general/procedure/company-onboarding/services/overview`)
+   and run it for every company-enabled core service — including services
+   provisioned by their own procedures during onboarding as well as external
+   services named in the intake — so each enabled service is declared in the
+   company's `mcp` configuration and appears in `instrukt mcp list`. Every
+   person signs in to each service under their own account
+   (`speaker_login: sign-in`) whose canonical email address matches what their
+   messaging workspace shows for them.
 7. **Install what the company needs.** Make sure this computer publishes the
    procedure for the role `company-agent` by reading
    `general/procedure/company-assistance`. When it is not found, clone the docs
@@ -288,5 +300,6 @@ onboarded company runs step 11, then step 7, then step 10.
 ## See Also
 
 - [general/procedure/company-onboarding/service-connection](service-connection.md)
+- [general/procedure/company-onboarding/services/overview](services/overview.md)
 - [general/procedure/company-assistance](../company-assistance.md)
 - [general/procedure/technical-coordinator](../technical-coordinator.md)
