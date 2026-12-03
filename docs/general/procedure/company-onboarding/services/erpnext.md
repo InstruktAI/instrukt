@@ -42,9 +42,9 @@ sign-in`) matching their canonical email address.
      `speaker_login: sign-in` with no client entry.
    - **Dynamic Client Registration disabled (Bucket B):** declare a dedicated
      OAuth client for that site (platform operator only, via `sign_in.client` or
-     a host client pinned to that site's exact `issuer`). Because each ERPNext
-     site is its own issuer, each site's pre-registered client is scoped to that
-     site alone rather than shared across companies.
+     a host client pinned to that site's exact `issuer`). Each site's
+     pre-registered client is scoped to that site alone rather than shared
+     across companies.
    - **Issuer-return acceptance:** if `instrukt mcp discover` reports
      `iss_parameter_supported` absent, state the exposure to the operator or
      administrator and declare `sign_in.accept_return_without_issuer: true` only

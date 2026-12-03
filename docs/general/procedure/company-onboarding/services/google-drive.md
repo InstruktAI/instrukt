@@ -60,8 +60,7 @@ workspace shows for them.
    action at a time to mark that Client ID as **Trusted** in Google Workspace
    Admin Console (`Security > Access and data control > API controls > App
    access control`). Their part is done when Admin Console shows the Client ID
-   as Trusted, preventing unverified-app or third-party access policy blocks on
-   each person's one-time sign-in.
+   as Trusted.
 4. **Record in company knowledge and prove per-person sign-in.** Record Google
    Drive and what the company uses it for (including any company folder or
    document-mapping conventions) in the company's knowledge documents per
