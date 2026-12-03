@@ -125,6 +125,22 @@ All Committizen types are allowed.
   The authoring session owns acting on its review verdict — remediation,
   re-review routing and recovery; the verdict itself is the reviewer's.
 
+### Generated documentation CI writer
+
+A reviewed post-merge shared workflow may directly commit generated skill
+outputs, their catalog projection and compressed units to the default branch.
+This is a bounded exception to the integrator-only writer and exact-candidate
+admission rules above, never authority for an agent or an arbitrary CI job.
+The workflow uses a dedicated minimal-privilege GitHub App and actor-scoped
+ruleset bypass, refuses changes outside its declared generated paths, and
+consumes a released shared workflow under `sdlc/policy/ci-pipeline-conventions`.
+The App bypass withdraws prior required-check and `instrukt/review` coverage
+from the new mechanical SHA. A CI environment flag alone grants no authority.
+Ordinary authored changes retain the reviewed integrator path. Local hooks,
+generation and integration render entrypoints only; CI alone writes skills
+and their catalog. Enabling this exception in an external repository remains
+that repository owner's reviewed rollout.
+
 ## Rationale
 
 The committing agent owns the explanation of the change; the platform owns its
@@ -158,6 +174,13 @@ that invite the author to imitate platform output (`general/principle/priming`).
   (or a named disposition file on an unchanged head) keeps review input
   durable and visibly untrusted, while keeping the reviewer's assignment
   strictly coordinates-only so author framing cannot masquerade as mandate.
+
+The generated-output exception puts the mechanical publication at one writer
+without making CI an author of knowledge or an unbounded default-branch actor.
+Its explicit withdrawn coverage and path confinement keep the accepted exposure
+visible; applying ordinary authored-change admission to those new mechanical
+SHAs would recreate the conflicting writer sequence.
+
 
 ## Scope
 

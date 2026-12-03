@@ -58,7 +58,7 @@ fn layer(home: &Home, layer: &Layer, errors: &mut Vec<Value>) -> Option<LayerIns
 }
 /// Inspect local state and supplied adapter facts without publishing, locking or writing.
 pub fn inspect(request: &Request<'_>) -> Report {
-    let home = request.home.for_inspection();
+    let home = request.home.opened(crate::home::Opening::Diagnostic);
     let mut machine_errors = Vec::new();
     let global = layer(&home, &Layer::Global, &mut machine_errors);
     let findings = if global.as_ref().is_some_and(|v| v.present) {
@@ -87,6 +87,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
             failure,
             crate::state_db::StateDbError::Newer { .. }
                 | crate::state_db::StateDbError::Older { .. }
+                | crate::state_db::StateDbError::Behind { .. }
         ) {
             machine_errors.push(error(&home.state_db_file(), failure));
             machine["errors"] = json!(machine_errors);

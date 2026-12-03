@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/agent-entrypoints.rs
+expression: "format!(\"{}{}\", stdout(&env, &checked),\nshown(&env, &checked.get_output().stderr))"
+---
+AGENTS.md: docs/project/index.yaml selects `general/policy/commits`, which is no document of the company's own project knowledge; a company's entrypoint holds only its own documents, so remove the entry; the file is left as it is until then

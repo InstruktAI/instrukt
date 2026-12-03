@@ -60,7 +60,7 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         socket_activation,
         prepared,
     } = request;
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let computer = machine_id(home)?;
     let ingress = Configuration::load_global(&inspection)?.ingress()?;
     if ingress.computer != computer {
@@ -336,7 +336,12 @@ impl Declaring {
 
     /// Persist a pending conversion of the declaring home's documents
     /// before publication; only a verified, valid delivery reaches it.
-    fn migrate(&self, writing: &Home) -> Result<Configuration, instrukt_core::config::ConfigError> {
+    /// The declaring home's configuration as a writing path reads it: an
+    /// older machine-owned document is refused, never converted.
+    fn require_current(
+        &self,
+        writing: &Home,
+    ) -> Result<Configuration, instrukt_core::config::ConfigError> {
         match self.kind {
             HomeKind::Project => Configuration::load(writing, self.checkout.as_deref()),
             HomeKind::Company => {
@@ -360,7 +365,7 @@ fn declaring(home: &Home, kind: HomeKind, slug: ProjectSlug) -> Result<Declaring
             ),
         )
     };
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     match kind {
         HomeKind::Project => {
             let records = PublishedRecord::load_all(home).map_err(|_| unreadable())?;
@@ -566,7 +571,7 @@ fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
         iss,
     };
 
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = match Configuration::load_global(&inspection) {
         Ok(config) => config,
         Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
@@ -727,9 +732,9 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
         }
     };
     let result = (|| -> Result<(), crate::transport::TransportError> {
-        let writing = home.for_writing();
-        // Only a verified, valid delivery reaches the writing migration boundary.
-        declaring.migrate(&writing)?;
+        let writing = home.opened(instrukt_core::home::Opening::Write);
+        // Only a verified, valid delivery reaches the writing check.
+        declaring.require_current(&writing)?;
         crate::transport::EventTransport::from_config(&declaring.transport)?
             .publish_claimed(&event, &claim)?;
         Ok(())

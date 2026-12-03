@@ -64,7 +64,7 @@ impl Computer {
         };
         std::fs::write(
             self.env.instrukt_home().join("instrukt.yaml"),
-            format!("schema_version: 9\nmodules: {{events: true}}\nrunner: {{runtime: t3}}\n{declaration}"),
+            format!("schema_version: 10\nmodules: {{events: true}}\nrunner: {{runtime: t3}}\n{declaration}"),
         )
         .unwrap();
     }

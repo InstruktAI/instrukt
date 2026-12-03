@@ -73,7 +73,11 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 runtimes: crate::runtimes::registry(),
                 company: crate::wiring::company(),
             };
-            let mut accepted = history::request(&ctx.home.for_writing(), &env, &sources)?;
+            let mut accepted = history::request(
+                &ctx.home.opened(instrukt_core::home::Opening::Write),
+                &env,
+                &sources,
+            )?;
             let receipt = accepted.receipt.clone();
             arrange(ctx)?;
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -95,7 +99,10 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 std::thread::sleep(Duration::from_millis(50));
             };
             if result.status.terminal()
-                && let Err(error) = history::acknowledge(&ctx.home.for_writing(), &receipt)
+                && let Err(error) = history::acknowledge(
+                    &ctx.home.opened(instrukt_core::home::Opening::Write),
+                    &receipt,
+                )
             {
                 tracing::warn!(event="history_request_retirement_deferred",%receipt,%error);
             }
@@ -112,8 +119,12 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 runtimes: crate::runtimes::registry(),
                 company: crate::wiring::company(),
             };
-            while history::maintain(&ctx.home.for_writing(), &env, &sources, ctx.clock.now())?
-                == history::Maintenance::Pending
+            while history::maintain(
+                &ctx.home.opened(instrukt_core::home::Opening::Write),
+                &env,
+                &sources,
+                ctx.clock.now(),
+            )? == history::Maintenance::Pending
             {}
         }
         Command::Search {

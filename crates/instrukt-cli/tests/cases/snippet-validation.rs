@@ -50,7 +50,7 @@ fn snippet(taxonomy: &str, extra: &str, body: &str) -> String {
 
 /// The machine's runtime mapping: one agent CLI, `claude`, that dispatch
 /// defaults may name.
-const MACHINE: &str = "schema_version: 9\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 10\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// A repository declaring project `demo` that publishes the `acme` domain,
 /// on a machine whose runtime mapping can start `claude`.
@@ -114,7 +114,7 @@ fn valid_tree(repo: &Repo) {
     )
     .write(
         "docs/domain/acme/index.yaml",
-        "description: The acme way of working.\nexpanded: [acme/policy/rules]\n\
+        "description: The acme way of working.\nskill: false\nexpanded: [acme/policy/rules]\n\
              listed: [acme/procedure/listen, acme/procedure/work/overview]\n",
     )
     .write(
@@ -183,13 +183,38 @@ fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
 #[test]
-fn documentation_that_keeps_the_contract_validates_successfully() {
+fn standalone_prerequisites_are_checked_before_reference_sections_are_removed() {
     let env = TestEnv::new();
     let repo = project(&env);
-    valid_tree(&repo);
-    let run = validate(&env, &repo, &[]);
-    assert!(run.success, "{}", run.err);
-    insta::assert_snapshot!("clean_run", run.out);
+    repo.write(
+        "docs/general/index.yaml",
+        "expanded: [general/concept/base]\n",
+    )
+    .write("docs/general/concept/base.md", &snippet("concept", "", ""))
+    .write(
+        "docs/domain/acme/index.yaml",
+        "description: Acme knowledge.\nexpanded: [acme/concept/root]\n",
+    )
+    .write(
+        "docs/domain/acme/concept/root.md",
+        &referring("concept", "- acme/concept/dependency\n", ""),
+    )
+    .write(
+        "docs/domain/acme/concept/dependency.md",
+        &referring("concept", "- general/concept/base\n", "")
+            .replace("## Why", "<!-- @config: missing.generic -->\n\n## Why"),
+    )
+    .write(
+        "docs/domain/local/index.yaml",
+        "description: Local knowledge.\nskill: false\nexpanded: [local/concept/work]\n",
+    )
+    .write(
+        "docs/domain/local/concept/work.md",
+        &referring("concept", "- general/concept/base\n", ""),
+    );
+    let run = validate(&env, &repo, &["--json"]);
+    assert!(!run.success, "{}{}", run.out, run.err);
+    insta::assert_snapshot!("standalone_prerequisite_findings", run.out);
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
@@ -658,10 +683,18 @@ fn a_snippet_naming_another_by_its_path_is_reported_with_the_path() {
 // spec: project/instrukt/spec/feature/docs/position-index UC-PI1
 #[test]
 fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
+    // Bytes that are no text: a misplaced index is reported from its path
+    // without being read.
+    const NOT_TEXT: &[u8] = &[0xff, 0xfe, 0x00, 0x9f];
     let env = TestEnv::new();
     let repo = project(&env);
     valid_tree(&repo);
+    // A company's repository validates by the same ordinary position rules.
     repo.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: demo\ncompany_repository: true\n",
+    )
+    .write(
         "docs/general/principle/root.md",
         &snippet("principle", "", ""),
     )
@@ -704,6 +737,7 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
         "description: Invalid selection.\nskill: [false]\n",
     )
     .write("docs/domain/acme/policy/index.yaml", "listed: []\n");
+    std::fs::write(repo.path().join("docs/index.yaml"), NOT_TEXT).unwrap();
     let run = validate(&env, &repo, &[]);
     assert!(!run.success, "{}", run.err);
     insta::assert_snapshot!("index_findings", run.out);
@@ -722,42 +756,6 @@ fn a_publisher_is_told_a_domain_has_no_index_and_the_run_does_not_fail() {
     let run = validate(&env, &repo, &[]);
     assert!(run.success, "{}{}", run.out, run.err);
     insta::assert_snapshot!("domain_without_index", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/position-index UC-PI3
-#[test]
-fn an_operator_validating_a_companys_repository_is_told_nothing_about_its_index() {
-    // Bytes that are no text: validation that opened the file before deciding
-    // what it is would fail to read it.
-    const NOT_TEXT: &[u8] = &[0xff, 0xfe, 0x00, 0x9f];
-    let env = TestEnv::new();
-    // A clone of a generated company repository: its committed project layer
-    // declares it a company's, and its documents are the company's own.
-    let clone = env.git_repo("acme-company");
-    clone
-        .write(
-            "instrukt.yaml",
-            &format!(
-                "schema_version: {}\nproject: company-acme\ncompany_repository: true\n",
-                instrukt_core::config::PROJECT_SCHEMA_VERSION
-            ),
-        )
-        .write(
-            "docs/about.md",
-            "# About Acme\n\nAcme builds bicycles to order.\n",
-        );
-    std::fs::write(clone.path().join("docs/index.yaml"), NOT_TEXT).unwrap();
-    clone.commit("the company's repository");
-    let company = validate(&env, &clone, &[]);
-    assert!(company.success, "{}{}", company.out, company.err);
-    insta::assert_snapshot!("company_index_left_alone", company.out);
-
-    let repo = project(&env);
-    valid_tree(&repo);
-    std::fs::write(repo.path().join("docs/index.yaml"), NOT_TEXT).unwrap();
-    let project = validate(&env, &repo, &[]);
-    assert!(!project.success, "{}", project.err);
-    insta::assert_snapshot!("project_index_at_no_position", project.out);
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV2

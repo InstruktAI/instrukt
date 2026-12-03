@@ -67,7 +67,7 @@ repos:
       # workspace's manifest, lock file and toolchain and clippy configuration.
       - id: cargo-fmt
         name: cargo fmt
-        files: &rust ^(crates/|tests/support/|docs/domain/sdlc/workflow/|docs/domain/company-base/|docs/_compressed/domain/company-base/|docs/_assets/company-home/company\.md$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$)
+        files: &rust ^(crates/|tests/support/|docs/domain/sdlc/workflow/|docs/domain/company-base/|docs/_compressed/domain/company-base/|docs/_assets/company-home/company\.md$|docs/_assets/publication/knowledge-reading\.md$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$)
         entry: scripts/commit-check.py
         args: [--pattern, *rust, --run, cargo fmt --all -- --check, --]
         language: system

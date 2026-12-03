@@ -75,7 +75,6 @@
 //! under the position's [`heading`] with every snippet's headings demoted
 //! ([`demote_headings`]).
 
-mod _company;
 mod _corpus;
 mod _directives;
 mod _finding;
@@ -91,6 +90,7 @@ mod _render;
 mod _retrieval;
 mod _schema;
 mod _selection;
+mod _standalone;
 pub(crate) use _selection::responsibilities;
 mod _text;
 mod _transfer;
@@ -98,10 +98,6 @@ mod _validate;
 
 use std::path::PathBuf;
 
-pub(crate) use _company::{
-    CompanyDocument, CompanyFrontmatter, CompanyPath, CompanyReference, CompanyText, company_body,
-    company_document, company_paths, company_references,
-};
 pub use _corpus::{
     BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, Version, View,
 };
@@ -128,6 +124,10 @@ pub use _schema::{
 pub use _selection::{
     Entry, InFull, Listing, Named, Selection, closure_command, demote_headings,
     domain_reference_line, heading, reference_line,
+};
+pub use _standalone::{
+    CompanyBody, DomainBody, StandaloneBody, StandaloneDocument, StandalonePosition,
+    StandaloneRequest, StandaloneSelection, admit_standalone, resolve_skill_values,
 };
 pub use _text::Directive;
 pub use _transfer::{TransferOutcome, transfer_pending};

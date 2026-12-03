@@ -206,6 +206,13 @@ symlink entries (`sdlc/policy/security-awareness`).
   and directs the operator to re-run `instrukt backup restore --from <key>` (or
   `--into <dir>`). Rollback staging and moved sidecars are deleted only once
   the entire swap commits.
+
+- **Restored schemas:** After a live-home swap, what restore brought back is
+  upgraded at the upgrade boundary
+  (`project/instrukt/spec/feature/runner/module-installation`): a store or
+  machine-owned document older than this build is backed up and migrated
+  before restore finishes. An alternate target keeps the archived schemas as
+  they were.
 - **Alternate target (`--into <dir>`):** When `<dir>` resolves outside the
   active instrukt home, extracts the verified backup contents into `<dir>`
   without acquiring or modifying the live instrukt home.
@@ -281,6 +288,7 @@ Given an operator has a validated encrypted home backup in remote storage and ho
 When the operator restores into a stopped home or an alternate target directory and confirms overwrite
 Then disk headroom is verified before staging, the archive is decrypted and safely extracted, every restored SQLite database passes full integrity verification before the destination is modified, and temporary staging is cleaned up
 And restoring into an alternate directory leaves the live home untouched
+And when the restored home is one an earlier release left behind, restoring into the live home backs it up and migrates it before restore finishes, while an alternate directory keeps it as it was
 But when the operator attempts to restore into a live home while instrukt services hold active locks
 Then restore refuses before modifying the destination and names the options to stop services or restore into an alternate directory
 And when the archive fails decryption, contains unsafe paths, fails database integrity verification or the operator declines overwrite confirmation

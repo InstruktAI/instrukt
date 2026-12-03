@@ -256,7 +256,7 @@ pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCod
     after_help = "Scheduler locations: SYSTEMD_UNIT_PATH selects the native systemd search path (the running manager must include the first explicit absolute directory). INSTRUKT_LAUNCH_AGENTS_DIR selects an absolute plist directory, default ~/Library/LaunchAgents; alternate directories are loaded explicitly and are not login-scanned automatically. INSTRUKT_CRONTAB_FILE selects an absolute file-only table, never account registration; unset uses the executing user's native crontab."
 )]
 pub struct InstallArgs {
-    /// Compare desired and actual infrastructure without changing packages, services or data.
+    /// Compare desired and actual infrastructure, and report pending upgrades, without changing packages, services or data; nonzero while anything is unmet or pending.
     #[arg(long)]
     check: bool,
     /// Limit convergence to an enabled module's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
@@ -272,12 +272,26 @@ pub struct InstallArgs {
 pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let module = args.module.as_deref().and_then(Module::from_key);
     let conversations = args.module.as_deref() == Some("conversations");
-    let report = with_installation(ctx, args.check, module, |request| {
+    // The upgrade boundary, admitted before anything was written: it backs
+    // up and migrates first, then enters writing on a current home, and
+    // convergence restarts a registered runner service onto it.
+    let upgraded = if args.check {
+        instrukt_runner::installation::Upgraded::default()
+    } else {
+        let upgraded = with_installation(ctx, false, module, |request| {
+            instrukt_runner::installation::upgrade(request)
+        })?;
+        ctx.turn_writing()?;
+        upgraded
+    };
+    let mut report = with_installation(ctx, args.check, module, |request| {
         instrukt_runner::installation::converge(&instrukt_runner::installation::Request {
             conversations,
+            migrated: upgraded.migrated,
             ..request.clone()
         })
     })?;
+    report.notices.splice(0..0, upgraded.notices);
     let healthy = report.healthy();
     if args.json {
         ctx.out.json(&report)?;
@@ -363,6 +377,8 @@ where
         github: ctx.github.as_ref(),
         now: ctx.clock.now(),
         company: Some(company.as_ref()),
+        module_stores: crate::wiring::module_stores(&ctx.home)?,
+        migrated: false,
     })
     .map_err(Into::into)
 }

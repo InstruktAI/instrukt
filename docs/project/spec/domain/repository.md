@@ -233,10 +233,10 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
     publication keeps at the top of the files it describes.
   - Adoption publishes and claims nothing; its claims report only reads.
   - Running it again on an adopted repository changes nothing.
-  - In a company repository
-    (`project/instrukt/spec/domain/configuration`), adoption writes no
-    `docs/project/`, no project index and no schema copy: the repository's
-    documentation is the company's knowledge.
+- Company sources use the ordinary project model. New-home
+    generation receives the prepared company overview from configuration's
+    read-only company-home source contract. Existing adoption seeds no starter
+    over company facts and performs no semantic source conversion.
 - **Identifier:** the repository.
 - **Lifecycle:** created by `instrukt init`; completed by a later run when a
   part is missing.
@@ -329,6 +329,22 @@ records preparation and build review evidence; repository owns no per-commit
 notes ref or direct-main review exemption. Only the integrator advances main
 through the verified candidate gate.
 
+### Company generation consumer
+
+Creation writes the ordinary company project skeleton supplied by the company
+source contract and invokes publication's entrypoint-only operation on the
+company-owned project selection. Shared company-base instructions enter only
+CI skill delivery, not the new home's root entrypoint or local unit inventory.
+No copy of that base is seeded. Creation renders no skill or catalog. Root
+commit composition, creation intent, generation lock, identity and resumption
+retain this context's
+adoption contract.
+
+Existing adoption preserves authored sources and converts no company prose
+into taxonomy. An unready target's
+source findings preserve prior instructions and publication. Preparing those
+sources is its repository's reviewed operational change
+(`project/instrukt/spec/feature/configuration/company-homes`).
 ### Domain events emitted
 
 None. Hook runs start other contexts' commands directly.

@@ -41,7 +41,7 @@ can promote to Tier 2 (isolated container) under
 | Settings document | `company.yaml` in the home folder | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`. |
 | Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton: the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 | Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
-| Company knowledge | The company's documents in the home's `docs/` folder, and the index `docs/index.yaml` that selects from them | Optional. What every agent working for the company starts with, rendered into the home's committed `AGENTS.md` and, on request, into the company's skill, which also holds a document's `visibility` to its rules. It references only the company's own documents (`project/instrukt/spec/feature/publication/agent-entrypoints`, `project/instrukt/spec/feature/publication/company-plugin`), and it is never published to the computer's documentation (`project/instrukt/spec/feature/publication/project-publication`). |
+| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
 
 - A folder under `companies/` without a valid settings document is not a
@@ -82,17 +82,15 @@ can promote to Tier 2 (isolated container) under
   adding the company is refused, naming the folder; nothing in it, and nothing
   on GitHub, is changed.
 
-- **One skeleton.** The repository is created holding the company skeleton:
-  the home's committed project layer and the ignore file of this spec (The
-  home), the company's knowledge index with its documents folder, the
-  committed `AGENTS.md` rendered from them
-  (`project/instrukt/spec/feature/publication/agent-entrypoints`), and the
-  company's skill with the catalog that lists it, rendered from them
-  (`project/instrukt/spec/feature/publication/company-plugin`). The skeleton
-  comes from one source and is the same for every company except where the
-  company's identity enters it. It holds nothing that writes the repository's
-  default branch on its own: that branch has one writer
-  (`general/policy/commits`).
+- **One skeleton.** A NEW repository receives the prepared company-owned
+  overview through the ordinary project source/index/schema, committed identity,
+  ignores and rendered root entrypoint. Configuration owns the prepared overview;
+  repository generation performs identity substitution and placement. Shared
+  base instructions stay release-owned, never seeded as company copies.
+  Generation writes no skill or catalog and starts no publication workflow;
+  those follow `project/instrukt/spec/domain/publication` and
+  `project/instrukt/policy/shared-workflows`. Existing creation intent/resumption,
+  administrator and GitHub sequencing remain the generation contract.
 - **Ready when it ends.** Whether the repository was created or checked out
   by contract, the home holds a valid settings document naming the company
   and instrukt's hook sections, and the computer has published it as the
@@ -104,10 +102,10 @@ can promote to Tier 2 (isolated container) under
   same, automatic review is withheld there and reported as every project
   layer's is (`project/instrukt/spec/feature/configuration/layered-configuration`,
   `project/instrukt/spec/feature/runner/pull-request-review`).
-- **The company's knowledge stays the company's.** Publishing the home
-  publishes none of the company's documents to the computer's documentation,
-  so no agent working elsewhere on the computer reads them
-  (`project/instrukt/spec/feature/publication/project-publication`).
+- **Ordinary company publication.** Company-owned project knowledge follows
+  `project/instrukt/spec/feature/publication/project-publication`. The release
+  base remains separate read-only source data; configuration grants no extra
+  publication claim or cross-company access.
 - **From anywhere.** The operator, and an agent session acting for the
   operator whose role grants adding a company, add one with the same result
   from any working directory on the computer, a company's home included; the
@@ -131,9 +129,8 @@ project source; shared reading, routing and knowledge-maintenance
 instructions come from the authored base defined in
 `project/instrukt/spec/feature/publication/company-plugin`.
 
-Preparing those sources changes no generation decision, serving home or
-current knowledge format. Generation activates the ordinary company source
-through publication's company-output consumer contract; it uses the same
+Preparing those sources changes no generation decision or serving home.
+Generation places the ordinary company source through publication's company-output consumer contract; it uses the same
 shared base and seeds no independently maintained copy of its instructions.
 
 ### What stays out of the repository
@@ -306,7 +303,6 @@ Then no repository and no home is created, and the operator is told the organisa
 But when the company already has a home on the computer
 Then nothing of it is changed, and the operator is told the home exists
 ```
-
 ### UC-CH6: Give another computer an existing company's home
 
 ```gherkin
@@ -316,12 +312,11 @@ When their agent adds the company by its key
 Then the computer holds the company's home as the checkout of that repository, ready as a project like any other with no step taken by hand
 And nothing of the repository on GitHub is changed
 ```
-
 ## Known caveats
 
-- A company home publishes no documentation of its own. An agent working
-  there starts with the global agent files, the home's rendered `AGENTS.md`
-  and the assignment it is given.
+- A company agent starts with the committed entrypoint and its assignment.
+  Ordinary company-owned project publication and reads follow their
+  publication/docs owners without company-base; settings and secrets remain local.
 - instrukt reads a company home as it stands. A company's repository is
   created, and its home checked out, when the company is added (Generation);
   from then on the home is kept current as every adopted project's checkout

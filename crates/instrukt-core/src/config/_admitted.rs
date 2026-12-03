@@ -980,7 +980,7 @@ mod tests {
         use std::io::Write as _;
         crate::config::_runtime::install_fixture();
         let dir = scratch("read-once");
-        let home = Home::at_user_home(dir.clone()).for_inspection();
+        let home = Home::at_user_home(dir.clone()).opened(crate::home::Opening::Diagnostic);
         let machine = home.global_config();
         std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
         let schema = super::super::GLOBAL_SCHEMA_VERSION;

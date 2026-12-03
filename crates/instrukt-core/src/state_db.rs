@@ -6,11 +6,13 @@
 //! instrukt is its only writer. Every write runs while the process holds
 //! the per-computer writer lock `~/.instrukt/state/writer.lock`; SQLite's
 //! own locking is not the serialization contract. Opening for writing
-//! creates an empty database at its baseline version, or applies the
-//! pending migrations past it, each in its own transaction that also sets
-//! `PRAGMA user_version`; a reader of older state first takes that same
-//! migration path. A database below the baseline, or newer than this build
-//! knows, is refused.
+//! creates an absent database and brings it to the current version in one
+//! transaction. A database older than this build is refused for reading and
+//! writing with the `instrukt install` door; only the upgrade boundary
+//! applies its pending migrations, each in its own transaction that also
+//! sets `PRAGMA user_version`. Caller resolution alone reads older state as
+//! found. A database below the baseline, or newer than this build knows, is
+//! refused.
 //!
 //! The work context owns the file, its migrations and the work tables; the
 //! runner context owns the runner tables. Both reach the file through this
@@ -36,7 +38,7 @@ pub use rusqlite;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::fsx::{FsError, LockGuard};
-use crate::home::Home;
+use crate::home::{Home, StoreAccess};
 
 /// How long a writer waits for another instrukt process holding the
 /// writer lock.
@@ -79,6 +81,15 @@ pub enum StateDbError {
         path: PathBuf,
         found: u32,
         baseline: u32,
+    },
+    #[error(
+        "the state database at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
+        path.display()
+    )]
+    Behind {
+        path: PathBuf,
+        found: u32,
+        known: u32,
     },
     #[error("{} is a symbolic link; link the instrukt home or state/ directory instead", path.display())]
     Symlink { path: PathBuf },
@@ -140,6 +151,16 @@ pub enum StoreError {
         found: u32,
         baseline: u32,
     },
+    #[error(
+        "{store} at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
+        path.display()
+    )]
+    Behind {
+        store: &'static str,
+        path: PathBuf,
+        found: u32,
+        known: u32,
+    },
     #[error("{} is a symbolic link; link the instrukt home or state/ directory instead", path.display())]
     Symlink { path: PathBuf },
     #[error(transparent)]
@@ -150,6 +171,15 @@ pub enum StoreError {
         path: PathBuf,
         message: String,
     },
+    /// A rollback journal an interrupted write left, which only opening
+    /// the store through SQLite recovers: a writer, a live read and the
+    /// upgrade boundary recover it, and a reader that reads the files itself
+    /// refuses it with this door.
+    #[error(
+        "{store} at {} holds the rollback journal of an interrupted write; run `instrukt install` to recover it",
+        path.display()
+    )]
+    RollbackPending { store: &'static str, path: PathBuf },
 }
 
 impl StoreError {
@@ -187,9 +217,13 @@ impl From<StoreError> for StateDbError {
                 found,
                 baseline,
             },
+            StoreError::Behind {
+                path, found, known, ..
+            } => Self::Behind { path, found, known },
             StoreError::Symlink { path } => Self::Symlink { path },
             StoreError::Lock(error) => Self::Lock(error),
-            ref invalid @ StoreError::Invalid { ref path, .. } => Self::Invalid {
+            ref invalid @ (StoreError::Invalid { ref path, .. }
+            | StoreError::RollbackPending { ref path, .. }) => Self::Invalid {
                 message: invalid.to_string(),
                 path: path.clone(),
             },
@@ -220,27 +254,21 @@ pub enum StoreLock {
     Exclusive(PathBuf, Duration),
 }
 
-/// Which copy of a store a migration brings forward.
-#[derive(Debug, Clone, Copy)]
-enum Image {
-    /// The store's file itself: the new version is durable.
-    File,
-    /// An in-memory image, such as an inspection read's copy of the file;
-    /// the file keeps its version.
-    Memory,
-}
-
-/// What reading a store found when it holds a schema.
-pub enum Read {
-    /// A connection at the store's current schema version.
-    Current(Connection),
-    /// The store is at an older schema version; it is brought forward
-    /// through [`StoreDb::open`] before it is read.
-    Behind,
+/// What an open or read does with a store at or above its baseline and
+/// older than this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    /// Refuse it, directing to `instrukt install`: every ordinary read and
+    /// write.
+    Refuse,
+    /// Take it as found: caller resolution reads it, the upgrade boundary
+    /// migrates it.
+    Admit,
 }
 
 impl Store {
-    fn state(home: &Home) -> Self {
+    /// The state database (`state/instrukt.db` under `state/writer.lock`).
+    pub fn state(home: &Home) -> Self {
         Self {
             name: STATE_DATABASE,
             file: home.state_db_file(),
@@ -255,9 +283,11 @@ impl Store {
     }
 
     /// Refuses a stored schema version `found` of the file at `path` that
-    /// is newer than this build knows or below its baseline; `0` is a store
-    /// not created yet.
-    fn admit(&self, path: &Path, found: u32) -> Result<(), StoreError> {
+    /// is newer than this build knows or below its baseline, and one older
+    /// than this build unless `behind` admits it; `0` is a store not created
+    /// yet. The one owner of the version rule for every read, open and
+    /// inspection.
+    fn admit(&self, path: &Path, found: u32, behind: Behind) -> Result<(), StoreError> {
         let known = self.version();
         if found > known {
             return Err(StoreError::Newer {
@@ -275,29 +305,49 @@ impl Store {
                 baseline: self.schema.baseline.get(),
             });
         }
+        if found != 0 && found < known && behind == Behind::Refuse {
+            return Err(StoreError::Behind {
+                store: self.name,
+                path: path.to_path_buf(),
+                found,
+                known,
+            });
+        }
         Ok(())
     }
 
-    /// The schema version the store's file holds, read without migrating it
-    /// or taking its lock; `None` when no file exists yet. A process that
-    /// has not opened the file through SQLite reads an in-memory image, as
-    /// [`Store::read`] does with `snapshot`; one that has reads it from a
-    /// live connection that permits queries only.
+    /// The migration an existing store owes before this build can use it:
+    /// `Some((found, known))` for one at or above its baseline and older than
+    /// this build, `None` when it is absent, not created yet or current. A
+    /// newer store, or one below its baseline, is refused.
+    pub fn pending(&self) -> Result<Option<(u32, u32)>, StoreError> {
+        let Some(found) = self.stored_schema()? else {
+            return Ok(None);
+        };
+        self.admit(&self.file, found, Behind::Admit)?;
+        let known = self.version();
+        Ok((found != 0 && found < known).then_some((found, known)))
+    }
+
+    /// The schema version the store's file holds, read without migrating it,
+    /// taking its lock or copying it; `None` when no file exists yet. A
+    /// process that has not opened the file through SQLite reads the version
+    /// from the file's header and its write-ahead log, within the subset of
+    /// SQLite's file format `project/instrukt/spec/feature/work/state-database`
+    /// declares, creating no side file; one that has reads it from a live
+    /// connection that permits queries only.
     pub fn stored_schema(&self) -> Result<Option<u32>, StoreError> {
         let path = &self.file;
         refuse_database_links(self.name, path)?;
         if !path.exists() {
             return Ok(None);
         }
-        let conn = match _snapshot::read(self.name, path)? {
-            Some(conn) => conn,
-            None => {
-                let conn = open_live(self.name, path)?;
-                conn.pragma_update(None, "query_only", true)
-                    .map_err(StoreError::sqlite(self.name, path))?;
-                conn
-            }
-        };
+        if let Some(found) = _snapshot::user_version(self.name, path)? {
+            return Ok(Some(found));
+        }
+        let conn = open_live(self.name, path)?;
+        conn.pragma_update(None, "query_only", true)
+            .map_err(StoreError::sqlite(self.name, path))?;
         stored_version(&conn, self.name, path).map(Some)
     }
 
@@ -325,58 +375,93 @@ impl Store {
     }
 
     /// Opens the store for reading without its lock; `None` when no file
-    /// (or no schema) exists yet, which is empty state. With `snapshot`, an
-    /// existing file is read without opening it on disk or creating
-    /// sidecars, and older state is brought forward in memory only — unless
-    /// this process has opened the file through SQLite, which then reads it
-    /// live and permits queries only. A live read finds older state
-    /// [`Read::Behind`]. A newer store is refused.
-    pub fn read(&self, snapshot: bool) -> Result<Option<Read>, StoreError> {
+    /// (or no schema) exists yet, which is empty state. The connection
+    /// permits queries only and nothing is migrated, on disk or in memory: a
+    /// store older than this build is refused with the `instrukt install`
+    /// door, as are a newer one and one below its baseline. A
+    /// [`StoreAccess::Snapshot`] read takes an in-memory image without
+    /// opening the file on disk or creating side files, unless this process
+    /// has opened it through SQLite, which then reads it live; a
+    /// [`StoreAccess::Live`] read opens it through SQLite. Either refuses a
+    /// store before SQLite opens it, when this process has not opened it,
+    /// except that a Live read of a store holding an interrupted write's
+    /// rollback journal opens it through SQLite first, which rolls the
+    /// journal back, and refuses it after that; a Snapshot read refuses such
+    /// a store with [`StoreError::RollbackPending`].
+    pub fn read(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
+        self.read_with(access, Behind::Refuse)
+    }
+
+    /// Opens the store for reading as found: as [`Store::read`], except that
+    /// a store older than this build, at or above its baseline, is read as
+    /// it stands. Caller resolution reads this way, and only what every
+    /// version from the baseline on holds unchanged.
+    pub fn read_as_found(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
+        self.read_with(access, Behind::Admit)
+    }
+
+    fn read_with(
+        &self,
+        access: StoreAccess,
+        behind: Behind,
+    ) -> Result<Option<Connection>, StoreError> {
         let path = &self.file;
         refuse_database_links(self.name, path)?;
         if !path.exists() {
             return Ok(None);
         }
-        let copied = if snapshot {
-            _snapshot::read(self.name, path)?
-        } else {
-            None
+        let copied = match access {
+            StoreAccess::Snapshot => _snapshot::read(self.name, path)?,
+            StoreAccess::Live => match _snapshot::user_version(self.name, path) {
+                Ok(Some(0)) => return Ok(None),
+                Ok(Some(found)) => {
+                    self.admit(path, found, behind)?;
+                    None
+                }
+                // SQLite's own open below rolls an interrupted write's
+                // journal back; its version is admitted after that.
+                Ok(None) | Err(StoreError::RollbackPending { .. }) => None,
+                Err(error) => return Err(error),
+            },
         };
-        let image = copied.is_some();
-        let mut conn = match copied {
+        let conn = match copied {
             Some(conn) => {
                 configure(&conn, self.name, path)?;
                 conn
             }
             None => open_live(self.name, path)?,
         };
+        conn.pragma_update(None, "query_only", true)
+            .map_err(StoreError::sqlite(self.name, path))?;
         let found = stored_version(&conn, self.name, path)?;
         if found == 0 {
             return Ok(None);
         }
-        self.admit(path, found)?;
-        if image {
-            migrate_store(&mut conn, self, Image::Memory)?;
-        } else if found < self.version() {
-            return Ok(Some(Read::Behind));
-        }
-        if snapshot {
-            conn.pragma_update(None, "query_only", true)
-                .map_err(StoreError::sqlite(self.name, path))?;
-        }
-        Ok(Some(Read::Current(conn)))
+        self.admit(path, found, behind)?;
+        Ok(Some(conn))
     }
 }
 
 /// A live connection to the store at `path`, without its lock. It is
 /// opened for writing, as every holder of the file opens it, so that the
-/// open never reads the file outside SQLite to admit it at the fence.
+/// open never reads the file outside SQLite to admit it at the fence. Every
+/// caller permits queries only, and leaves the store's files as it found
+/// them: a write-ahead log it found is left for a writer to checkpoint, and
+/// one SQLite creates for it is removed again when it closes.
 fn open_live(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
+    let found_log = _snapshot::sidecar(path, "-wal").exists();
     let conn = crate::fsx::open_database(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(StoreError::sqlite(store, path))?;
+    if found_log {
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .map_err(StoreError::sqlite(store, path))?;
+    }
     configure(&conn, store, path)?;
     Ok(conn)
 }
@@ -434,9 +519,36 @@ pub struct StoreDb {
 }
 
 impl StoreDb {
-    /// Takes the store's lock and opens its file, creating it and applying
-    /// every pending migration.
+    /// Takes the store's lock and opens its file, creating an absent store at
+    /// its current version; an existing store older than this build is
+    /// refused with the `instrukt install` door, before its lock is waited
+    /// for. A store holding an interrupted write's rollback journal is
+    /// opened under its lock instead, which rolls the journal back, and is
+    /// refused there.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
+        Self::open_with(store, Behind::Refuse)
+    }
+
+    /// Takes the store's lock, opens its file and applies every pending
+    /// migration: the upgrade boundary's open.
+    pub fn open_migrating(store: &Store) -> Result<Self, StoreError> {
+        Self::open_with(store, Behind::Admit)
+    }
+
+    fn open_with(store: &Store, behind: Behind) -> Result<Self, StoreError> {
+        // A store this build refuses is refused before its lock is waited
+        // for, which an earlier release's running process may hold, also
+        // when this process has already opened it, as caller resolution
+        // does; the check under the lock below stays the authority.
+        // An interrupted write's journal is rolled back by the open below,
+        // which then admits the version under the lock.
+        if behind == Behind::Refuse {
+            match store.stored_schema() {
+                Ok(Some(found)) => store.admit(&store.file, found, behind)?,
+                Ok(None) | Err(StoreError::RollbackPending { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let lock = match &store.lock {
             StoreLock::Reentrant(file) => {
                 Held::Reentrant(WriterLock::acquire_file(store.name, file)?)
@@ -457,7 +569,7 @@ impl StoreDb {
         let mut conn = crate::fsx::open_database(&path, OpenFlags::default())
             .map_err(StoreError::sqlite(store.name, &path))?;
         let found = stored_version(&conn, store.name, &path)?;
-        store.admit(&path, found)?;
+        store.admit(&path, found, behind)?;
         // SQLite gives the files it keeps beside the database the database's
         // own permissions; protecting the database first protects them too.
         protect(&path)?;
@@ -465,7 +577,7 @@ impl StoreDb {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
-        migrate_store(&mut conn, store, Image::File)?;
+        migrate_store(&mut conn, store)?;
         Ok(Self {
             conn,
             path,
@@ -533,8 +645,9 @@ pub struct StateDb {
 }
 
 impl StateDb {
-    /// Takes the writer lock and opens `home`'s database, creating it and
-    /// applying every pending migration.
+    /// Takes the writer lock and opens `home`'s database, creating it at
+    /// the current version when absent; an older one is refused with the
+    /// `instrukt install` door before the lock is waited for.
     pub fn open(home: &Home) -> Result<Self, StateDbError> {
         Ok(Self {
             db: StoreDb::open(&Store::state(home))?,
@@ -569,7 +682,9 @@ impl StateDb {
     }
 }
 
-/// A current-schema reader; older owned state migrates under its writer lock.
+/// A reader of the state database without the writer lock. It never
+/// migrates: older state is refused, except for caller resolution, which
+/// reads it as found.
 #[derive(Debug)]
 pub struct StateRead {
     conn: Connection,
@@ -577,21 +692,27 @@ pub struct StateRead {
 }
 
 impl StateRead {
-    /// Opens `home`'s database for reading; `None` when no database (or no
-    /// schema) exists yet, which is empty state.
+    /// Opens `home`'s database for reading with the store access of `home`'s
+    /// opening; `None` when no database (or no schema) exists yet, which is
+    /// empty state.
     pub fn open(home: &Home) -> Result<Option<Self>, StateDbError> {
         let store = Store::state(home);
-        match store.read(home.is_state_read_only())? {
-            None => Ok(None),
-            Some(Read::Current(conn)) => Ok(Some(Self {
+        Ok(store.read(home.opening().store_access())?.map(|conn| Self {
+            conn,
+            path: store.file,
+        }))
+    }
+
+    /// Opens `home`'s database as found, for caller resolution
+    /// ([`Store::read_as_found`]).
+    pub fn open_as_found(home: &Home) -> Result<Option<Self>, StateDbError> {
+        let store = Store::state(home);
+        Ok(store
+            .read_as_found(home.opening().store_access())?
+            .map(|conn| Self {
                 conn,
                 path: store.file,
-            })),
-            Some(Read::Behind) => {
-                drop(StateDb::open(home)?);
-                Self::open(home)
-            }
-        }
+            }))
     }
 
     pub fn path(&self) -> &Path {
@@ -638,45 +759,58 @@ fn stored_version(conn: &Connection, store: &'static str, path: &Path) -> Result
         .map_err(StoreError::sqlite(store, path))
 }
 
-/// Creates an empty store at its baseline version, or applies each of
-/// `store`'s migrations past the stored version, each in its own
-/// transaction that sets `user_version` too. Only a change of the store's
-/// file is reported as the store moving to a new version.
-fn migrate_store(conn: &mut Connection, store: &Store, image: Image) -> Result<(), StoreError> {
+/// Creates a store not created yet at its baseline and brings it to the
+/// current version in one transaction, so a reader finds it either empty or
+/// current; or applies each of `store`'s migrations past the stored version,
+/// each in its own transaction that sets `user_version` too. Each change is
+/// recorded.
+fn migrate_store(conn: &mut Connection, store: &Store) -> Result<(), StoreError> {
     let path = &store.file;
     let sql = StoreError::sqlite(store.name, path);
     let found = stored_version(conn, store.name, path)?;
-    store.admit(path, found)?;
+    store.admit(path, found, Behind::Admit)?;
     let baseline = store.schema.baseline.get();
     let create = (found == 0).then_some((baseline, Migration::Sql(store.schema.create)));
-    let later = store
+    let later: Vec<(u32, &Migration)> = store
         .schema
         .migrations
         .iter()
         .enumerate()
         .skip(found.saturating_sub(baseline) as usize)
-        .map(|(index, migration)| (baseline + index as u32 + 1, migration));
-    for (version, migration) in create.iter().map(|(v, m)| (*v, m)).chain(later) {
+        .map(|(index, migration)| (baseline + index as u32 + 1, migration))
+        .collect();
+    let steps: Vec<(u32, &Migration)> = create
+        .iter()
+        .map(|(version, migration)| (*version, migration))
+        .chain(later)
+        .collect();
+    let batches: Vec<&[(u32, &Migration)]> = if found == 0 {
+        vec![steps.as_slice()]
+    } else {
+        steps.chunks(1).collect()
+    };
+    for batch in batches.into_iter().filter(|batch| !batch.is_empty()) {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(&sql)?;
-        match migration {
-            Migration::Sql(script) => tx.execute_batch(script),
-            Migration::Step(step) => step(&tx),
+        for (_, migration) in batch {
+            match migration {
+                Migration::Sql(script) => tx.execute_batch(script),
+                Migration::Step(step) => step(&tx),
+            }
+            .map_err(&sql)?;
         }
-        .map_err(&sql)?;
+        let version = batch[batch.len() - 1].0;
         tx.pragma_update(None, "user_version", version)
             .map_err(&sql)?;
         tx.commit().map_err(&sql)?;
-        if let Image::File = image {
-            tracing::info!(
-                event = "state_db_migrated",
-                store = store.name,
-                path = %path.display(),
-                version,
-                "a store moved to a new schema version"
-            );
-        }
+        tracing::info!(
+            event = "state_db_migrated",
+            store = store.name,
+            path = %path.display(),
+            version,
+            "a store moved to a new schema version"
+        );
     }
     Ok(())
 }
@@ -694,7 +828,7 @@ fn migrate(conn: &mut Connection, path: &Path) -> Result<(), StateDbError> {
         file: path.to_path_buf(),
         ..Store::state(&Home::at_user_home(PathBuf::from("/")))
     };
-    Ok(migrate_store(conn, &store, Image::Memory)?)
+    Ok(migrate_store(conn, &store)?)
 }
 
 /// Inspect an existing SQLite store; the connection permits queries only.

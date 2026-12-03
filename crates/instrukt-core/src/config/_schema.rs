@@ -864,7 +864,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {build: true}}\n";
-    const BOTH: &str = "schema_version: 9\nmodules: {blueprint: true, todos: false, events: true}\n\
+    const BOTH: &str = "schema_version: 10\nmodules: {blueprint: true, todos: false, events: true}\n\
         blueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 9\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| format!("schema_version: 10\nruntimes:\n  t3:\n{actions}");
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1010,7 +1010,7 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 9\nruntimes: {t3: {}}\n");
+            let mut doc = yaml("schema_version: 10\nruntimes: {t3: {}}\n");
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1206,7 +1206,7 @@ runner: {{purge_finished_after: {window}}}
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 9\n")
+            yaml("schema_version: 10\n")
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(

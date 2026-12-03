@@ -113,14 +113,14 @@ mod tests {
 
     fn machine(text: &str) -> (tempfile::TempDir, Home, Revision) {
         let root = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(root.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(root.path().to_path_buf());
         std::fs::create_dir_all(home.global_config().parent().unwrap()).unwrap();
         std::fs::write(home.global_config(), text).unwrap();
         let revision = Revision::of(text.as_bytes());
         (root, home, revision)
     }
 
-    const MACHINE: &str = "schema_version: 9\n";
+    const MACHINE: &str = "schema_version: 10\n";
 
     fn admit(
         home: &Home,
@@ -207,7 +207,7 @@ mod tests {
 
     /// A machine layer that declares `homes`, and a lookup that would
     /// refuse any owner it were asked about.
-    const DECLARED: &str = "schema_version: 9\ngithub: {org: homes}\n";
+    const DECLARED: &str = "schema_version: 10\ngithub: {org: homes}\n";
     const REFUSING: Stub = Stub(Ok(AccountKind::Personal));
 
     #[test]
@@ -226,11 +226,14 @@ mod tests {
     fn a_machine_layer_without_an_owner_validates() {
         let (_root, home, _revision) = machine(MACHINE);
         assert_eq!(
-            super::super::validate(&home.for_inspection(), &Layer::Global)
-                .unwrap()
-                .iter()
-                .filter(|finding| finding.key == GITHUB_ORG_KEY)
-                .count(),
+            super::super::validate(
+                &home.opened(crate::home::Opening::Diagnostic),
+                &Layer::Global,
+            )
+            .unwrap()
+            .iter()
+            .filter(|finding| finding.key == GITHUB_ORG_KEY)
+            .count(),
             0
         );
     }

@@ -317,7 +317,7 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
             Vec::new(),
         )?));
     };
-    let records = RunnerState::new(&home.for_inspection()).read(|conn, path| {
+    let records = RunnerState::new(&home.opened(instrukt_core::home::Opening::Quiet)).read(|conn, path| {
         let mut query = conn.prepare(
             "SELECT c.company,c.semantic_key,c.session,coalesce(b.request,c.request),1 FROM connected_conversations c LEFT JOIN runtime_bindings b ON b.semantic_key=c.semantic_key AND b.session=c.session WHERE c.session IS NOT NULL
              UNION SELECT c.company,b.semantic_key,b.session,b.request,b.accepted FROM runtime_bindings b LEFT JOIN connected_conversations c ON c.semantic_key=b.semantic_key WHERE b.kind='conversation' AND b.session IS NOT NULL
@@ -435,8 +435,9 @@ fn confined(home: &Home, company: &ProjectSlug) -> Result<Home, ConversationErro
             "hosted history state is outside its company home".into(),
         ));
     }
-    Configuration::load_company(&home.for_inspection(), company)?;
-    Ok(Home::at_user_home(located).for_inspection())
+    let quiet = home.opened(instrukt_core::home::Opening::Quiet);
+    Configuration::load_company(&quiet, company)?;
+    Ok(Home::at_user_home(located).opened(instrukt_core::home::Opening::Quiet))
 }
 
 pub(super) fn hosted(home: &Home) -> Result<Vec<HostedHistoryHome>, ConversationError> {

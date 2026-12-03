@@ -1,6 +1,7 @@
 //! Retains source conversations locally and answers searches with explicit source failures.
 mod _capture;
 mod _db;
+pub(crate) use _db::{migrate, store};
 mod _earlier;
 mod _fleet;
 mod _host;

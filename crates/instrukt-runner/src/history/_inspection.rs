@@ -1,7 +1,7 @@
 //! Bound sidecar-free inspection without teaching history SQLite/WAL recovery.
 use super::{_db, HistoryError};
 use instrukt_core::{
-    home::Home,
+    home::{Home, Opening},
     state_db::rusqlite::{Connection, InterruptHandle},
 };
 use std::{
@@ -119,7 +119,7 @@ pub(super) fn query<T: Send + 'static>(
         _ => home.history_db_file(),
     })?;
     let permit = Permit::acquire()?;
-    let home = home.for_inspection();
+    let home = home.opened(Opening::Quiet);
     let (send, receive) = mpsc::channel();
     let worker = std::thread::Builder::new()
         .name("history-inspection".into())

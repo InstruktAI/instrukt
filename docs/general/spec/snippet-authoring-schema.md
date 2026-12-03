@@ -102,6 +102,11 @@ absent from the global file and found only through `instrukt docs index`.
 What each rendering carries — the global agent files, `instrukt docs get
 --domain <x>`, the project's root `AGENTS.md` — is owned by
 `general/policy/agent-artifact-governance`.
+### Company source position
+
+Company-owned knowledge follows the ordinary project position above: taxonomy,
+path-derived identities, its index and optional schema. There is no separate
+company snippet or index grammar.
 
 ### `schema.yaml` and section shape
 
@@ -275,11 +280,9 @@ It never decides who may read a snippet (`general/policy/artifact-scope`).
 `docs/_compressed/` is no position. It holds one compressed unit per source
 selected by the source's own position scope, at the source's path relative to
 `docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
-`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`). The legacy
-company adapter selects expanded company documents and their required reads
-without a compression setting on `docs/index.yaml`, retaining each document's
-own path below the units folder.
-
+`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`).
+Company-owned sources follow the ordinary project position and unit paths.
+There is no separate company unit-path family.
 A unit's frontmatter carries exactly `source_sha256`, the digest
 `instrukt docs units` names for its source, and `model`, its authoring model.
 Its body follows `general/spec/agent-shorthand`. No index names a unit;

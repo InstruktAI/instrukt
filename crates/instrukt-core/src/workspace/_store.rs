@@ -250,7 +250,7 @@ impl<'a> Workspaces<'a> {
         change: Change,
         now: Timestamp,
     ) -> Result<Mutation, Error> {
-        if self.home.is_inspection() {
+        if self.home.opening() != crate::home::Opening::Write {
             return Err(Error::InspectionOnly);
         }
         let lock = fsx::confined(&self.home.state_dir(), Path::new(WORKSPACE_LOCK_FILE_NAME))?;

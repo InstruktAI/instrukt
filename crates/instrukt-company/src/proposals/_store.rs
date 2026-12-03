@@ -10,7 +10,7 @@ use std::time::Duration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::state_db::{Read, Schema, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{Schema, Store, StoreDb, StoreError, StoreLock};
 
 const NAME: &str = "the knowledge-proposal store";
 
@@ -96,7 +96,7 @@ pub(super) fn read(
     company: &ProjectSlug,
 ) -> Result<BTreeMap<String, Recorded>, StoreError> {
     let store = store(home, company);
-    let Some(Read::Current(conn)) = store.read(true)? else {
+    let Some(conn) = store.read(instrukt_core::home::StoreAccess::Snapshot)? else {
         return Ok(BTreeMap::new());
     };
     let sql = |source| StoreError::Sqlite {

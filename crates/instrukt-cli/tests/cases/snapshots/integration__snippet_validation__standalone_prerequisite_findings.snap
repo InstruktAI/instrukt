@@ -1,0 +1,16 @@
+---
+source: crates/instrukt-cli/tests/cases/snippet-validation.rs
+expression: run.out
+---
+[
+  {
+    "path": "docs/domain/acme/concept/dependency.md",
+    "code": "skill-reference-invalid",
+    "value": "general/concept/base: missing or outside the declared body; dependency chain: acme/concept/root -> acme/concept/dependency"
+  },
+  {
+    "path": "docs/domain/acme/concept/dependency.md",
+    "code": "skill-config-unresolved",
+    "value": "missing.generic: `missing.generic` does not exist: no `missing` in the configuration"
+  }
+]

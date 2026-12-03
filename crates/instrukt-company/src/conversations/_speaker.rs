@@ -62,12 +62,10 @@ impl SpeakerError {
 /// (default `company-agent`), in its company's home; the record names no procedure.
 pub fn conversation_assignment(
     home: &Home,
+    db: &instrukt_core::state_db::StateRead,
     caller: &SessionRef,
 ) -> Result<Option<instrukt_core::capabilities::Assignment>, instrukt_core::state_db::StateDbError>
 {
-    let Some(db) = instrukt_core::state_db::StateRead::open(home)? else {
-        return Ok(None);
-    };
     let row = db
         .conn()
         .query_row(

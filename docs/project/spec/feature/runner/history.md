@@ -174,9 +174,10 @@ log.
 The history lock `state/history.lock` is the store's write-isolation unit
 (`sdlc/policy/state-storage`). Every history write runs while its process holds
 it: a catch-up section, bringing a store of an earlier schema version
-forward, or reclaiming the space that freed. A reader of a store that is at
-the current schema version takes no lock. A reader that finds an earlier
-schema version takes the write path, and with it the lock, before it reads.
+forward at the upgrade boundary, or reclaiming the space that freed. A reader of a store that is at
+the current schema version takes no lock. A reader or writer that finds an
+earlier schema version is refused, directing to `instrukt install`, before it
+waits for the lock.
 Work's writes never wait on the history lock. No history read or write opens
 the state database or takes its writer lock.
 
@@ -219,7 +220,9 @@ that conversation's own record fails its batch, which commits nothing. The
 store also records whether space a migration freed is still to be reclaimed.
 
 A store at an earlier schema version is brought to the current one in place
-when it is opened for writing, in one transaction under the history lock,
+by the upgrade boundary
+(`project/instrukt/spec/feature/runner/module-installation`), in one
+transaction under the history lock,
 before anything else is written. Every retained conversation keeps its key,
 its source and native identity, its computer, title, parent, archive aliases
 and limitations. Its document and its messages come from what the earlier
@@ -353,8 +356,9 @@ And the search changes no company's store and needs no shared company search bus
   long another process waits to acquire it; it bounds neither step, whose
   migration takes as long as removing the earlier records needs and whose
   reclamation grows with the data that remains. While the migration runs the
-  store is still at its earlier version, so every history operation takes the
-  write path and fails visibly when its wait ends, a search included. While
+  store is still at its earlier version, so every history operation is
+  refused, directing to `instrukt install`, without waiting for the lock, a
+  search included. While
   reclamation runs the store is current, and a reader takes no lock when the
   store is current: then a document lookup and a search's own read succeed,
   an extraction fails visibly when its wait ends, and a search returns what
