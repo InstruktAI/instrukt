@@ -21,13 +21,14 @@ default, the global layer with `--global` and a company home's document with
 
 | Verb | Does |
 | --- | --- |
-| `init` | creates the layer document with the current `schema_version` and defaults when it is absent; `--company <name>` creates that company's home folder and its document (`project/instrukt/spec/feature/configuration/company-homes`); the project layer's `project` is the primary worktree's folder name normalized to a slug, including when invoked in a linked worktree. An empty normalized slug is refused, directing the caller to `instrukt init --slug <slug>`. An existing document is not overwritten; it is migrated when older (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+| `init` | creates the layer document with the current `schema_version` and defaults when it is absent; `--company <name>` creates that company's home folder and its document (`project/instrukt/spec/feature/configuration/company-homes`); the project layer's `project` is the primary worktree's folder name normalized to a slug, including when invoked in a linked worktree. An empty normalized slug is refused, directing the caller to `instrukt init --slug <slug>`. An existing document is not overwritten. An older project layer is migrated (`project/instrukt/spec/feature/configuration/layered-configuration`); an older machine-owned document is refused with the `instrukt install` door and left as found (`project/instrukt/spec/feature/configuration/owned-files`). |
 | `get [<path>]` | answers the value at a dotted path, or the whole document without a path, from the effective configuration (the global layer with `--global`, a company home's document with `--company <name>`), interpolated (`project/instrukt/spec/feature/configuration/interpolation`). A scalar value prints bare. A path that does not exist fails non-zero, naming the missing segment. |
 | `patch --revision <rev>` | applies a merge patch to the addressed layer (below). |
 | `schema [<path>]` | shows what the addressed document can declare, from the types validation reads (Schema, below). |
 | `validate` | reports the addressed layer's findings (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 
-Configuration migration precedes refusal or skip on every verb, not only init.
+Every verb refuses an older machine-owned document with the `instrukt install`
+door, and `validate` reads it converted in memory.
 Owned-file evolution and protected secret commands are
 `project/instrukt/spec/feature/configuration/owned-files`.
 
@@ -242,8 +243,10 @@ But when that normalization yields an empty project identity
 Then initialization is refused and the developer is directed to `instrukt init --slug <slug>`
 But when configuration already exists at the current schema
 Then it is kept as it was
-But when existing configuration has an older schema
+But when an existing project configuration has an older schema
 Then it is migrated to the current schema with every setting preserved
+But when an existing machine configuration has an older schema
+Then initialization is refused naming `instrukt install` and the machine configuration is left as found
 But when existing configuration has a newer schema
 Then initialization is refused and prints the command that installs the current instrukt
 ```

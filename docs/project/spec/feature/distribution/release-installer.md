@@ -125,14 +125,18 @@ intact download of what that release published, not who published it.
 
 ### Upgrade
 
-Upgrading is running the installer again. With no channel or version it
-installs the latest `stable` release; selecting `edge` installs the current
-rolling `edge` build; with `--version` it installs that explicit `stable`
-release, older or newer. When the binary in the install directory already
-matches the target `stable` version or current rolling `edge` build, the
-installer says so and changes nothing; when a newer green `main` revision has
-refreshed `edge`, re-running for `edge` replaces the older binary atomically. A
-failed upgrade leaves the previous binary in place.
+Upgrading is running the installer again, then `instrukt install`, which
+backs up and migrates what the earlier release left in the home; until then
+every other command refuses it, naming `instrukt install`, except the
+diagnostic reads module-installation names
+(`project/instrukt/spec/feature/runner/module-installation`). With no channel
+or version the installer installs the latest `stable` release; selecting
+`edge` installs the current rolling `edge` build; with `--version` it installs
+that explicit `stable` release, older or newer. When the binary in the install
+directory already matches the target `stable` version or current rolling
+`edge` build, the installer says so and changes nothing; when a newer green
+`main` revision has refreshed `edge`, re-running for `edge` replaces the older
+binary atomically. A failed upgrade leaves the previous binary in place.
 
 ## Use cases
 

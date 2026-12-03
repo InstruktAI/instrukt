@@ -38,7 +38,8 @@ mod tests {
     fn golden_v8_global_document_migrates_losslessly_to_v9_configuration() {
         crate::config::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::at_user_home(dir.path().to_path_buf()).for_inspection();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
         let recipient = age::x25519::Identity::generate().to_public().to_string();
         let golden_v8 = format!(
             "\

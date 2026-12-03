@@ -2,6 +2,28 @@
 
 ## 0.1.0
 
+### Upgrading a home is an explicit `instrukt install`
+
+After installing a new release, run `instrukt install` on each computer
+before anything else. Until it has run, every other command refuses owned
+state and machine configuration an earlier release left behind, naming the
+file, its version and `instrukt install`; nothing converts on first use any
+more. The diagnostic reads (`instrukt status`, `instrukt events status`,
+`instrukt ticks status`, `instrukt config validate` and
+`instrukt install --check`) report what is pending, and `--check` exits
+nonzero while anything is. `instrukt install` first writes an owner-only
+backup of what it is about to migrate under
+`~/.instrukt/backups/pre-migrate-<time>/`, then migrates, and only then
+restarts a registered runner service onto the migrated home. Remove a
+backup yourself once the upgrade is verified; instrukt never reads or prunes
+them. `instrukt backup restore` into the live home does the same for what it
+restored.
+
+Development builds — every build not made by CI release automation — refuse
+the live home `~/.instrukt` and never write into it or into the installed
+`~/.local/bin/instrukt`; run a checkout through `scripts/dev-instrukt` or an
+isolated `INSTRUKT_HOME`.
+
 ### Messaging on NATS; Redis is gone
 
 Events, fleet queries, history's merged search and sign-in returns travel over
@@ -851,20 +873,18 @@ conversation prints its `thread` and `messages` without the `runs`,
 `subagents` and `turnItems` collections. Conversations an earlier import
 retained keep their document and are found by the same text as before.
 
-The first history operation after upgrading, on each computer, converts
-`state/history.db` in place and then rewrites it to free the space the
-dropped records held, holding the history lock throughout; on a large store
-each step takes a while. While the conversion runs, every history command
-fails once its wait for the lock times out. Once the conversion has
+`instrukt install` after upgrading, on each computer, backs `state/history.db`
+up, converts it in place and then rewrites it to free the space the dropped
+records held, holding the history lock throughout; on a large store each step
+takes a while, and the backup needs free disk the size of the store. While the conversion runs, every history command
+is refused at once, directing to `instrukt install`, without waiting for the
+lock. Once the conversion has
 committed, `history show` and the search's own read work again while the
 rewrite continues; `history extract` still times out, and `history search`
 returns what is retained and reports its catch-up as failed. The runner retries its extraction throughout. What the
-store held of tool records, runs and subagents is dropped by the conversion
-and nothing restores it. To keep a copy, take one before installing the new
-build, while the store is still in its earlier shape, with SQLite's online
-backup, which is safe while instrukt uses the store:
-
-    sqlite3 ~/.instrukt/state/history.db ".backup '/path/to/history-before-upgrade.db'"
+store held of tool records, runs and subagents is dropped by the conversion,
+and only the backup `instrukt install` writes first still holds the store in
+its earlier shape.
 
 ### Worktree reclamation: declared regenerable output
 

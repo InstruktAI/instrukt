@@ -139,12 +139,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     // `Home::runner_admission_file`.
     let runner = crate::state::read_runner_admission(request.home)?
         .map(crate::state::RunnerAdmission::into_json);
-    let conversations = request
-        .company
-        .map(|company| company.status(request.home, request.now))
-        .transpose()
-        .map_err(|e| inspection_error("conversations", e))?
-        .unwrap_or(serde_json::Value::Null);
+    let conversations = conversations_status(request)?;
     Ok(serde_json::json!({
         "runner": runner,
         "workers": workers,
@@ -159,8 +154,22 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     }))
 }
 
+/// The hosted company's conversations section; while the state database
+/// cannot be read the company shows what is unavailable
+/// (`project/instrukt/spec/feature/company/conversations`).
+fn conversations_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
+    Ok(request
+        .company
+        .map(|company| company.status(request.home, request.now))
+        .transpose()
+        .map_err(|e| inspection_error("conversations", e))?
+        .unwrap_or(serde_json::Value::Null))
+}
+
 pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
-    let home = request.home.for_inspection();
+    let home = request
+        .home
+        .opened(instrukt_core::home::Opening::Diagnostic);
     let request = &Request {
         home: &home,
         ..request.clone()
@@ -169,10 +178,12 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         Ok(status) => status,
         Err(InstallationError::State(crate::state::StateError::Db(
             error @ (instrukt_core::state_db::StateDbError::Newer { .. }
-            | instrukt_core::state_db::StateDbError::Older { .. }),
-        ))) => {
-            serde_json::json!({"state_database": {"path": home.state_db_file(), "reason": error.to_string()}})
-        }
+            | instrukt_core::state_db::StateDbError::Older { .. }
+            | instrukt_core::state_db::StateDbError::Behind { .. }),
+        ))) => serde_json::json!({
+            "state_database": {"path": home.state_db_file(), "reason": error.to_string()},
+            "conversations": conversations_status(request)?,
+        }),
         Err(error) => return Err(error),
     };
     let runner = status["runner"].take();

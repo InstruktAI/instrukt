@@ -206,14 +206,14 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
 | `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
-| `state/writer.lock` | the per-computer writer lock (the database's write-isolation unit), held for each local state-database write transaction, including migration before an older-state read; current-schema readers, network waits and reactions run outside it | taken again by the next writer |
-| `state/reflection.lock` | the per-computer lock serializing the runner's GitHub reflection passes; it briefly takes the writer lock for each local commit of what reflection learned, always in reflection → writer order; todo commands and current-schema local readers never acquire it; older-state readers first take the locked migration path | taken again by the next reflection |
+| `state/writer.lock` | the per-computer writer lock (the database's write-isolation unit), held for each local state-database write transaction, including the upgrade boundary's migrations; readers, network waits and reactions run outside it | taken again by the next writer |
+| `state/reflection.lock` | the per-computer lock serializing the runner's GitHub reflection passes; it briefly takes the writer lock for each local commit of what reflection learned, always in reflection → writer order; todo commands and local readers never acquire it | taken again by the next reflection |
 | `state/withdrawal.lock` | the per-computer lock a withdrawal command holds from before it records or resumes its intent (`withdrawal_intents`) until it closes it or returns, across its git and filesystem release and outside the writer lock, so a recorded intent no command holds is told apart from one in progress; an intent a refusal keeps stays recorded after the command releases the lock; taken before the writer lock and released when the withdrawal finishes | taken again by the next withdrawal |
 | `state/delivered-release.lock` | the per-computer lock work holds while it releases a delivered todo's worktree and work branch; taken without waiting and by no command (`project/instrukt/spec/feature/work/todos`) | taken again by the next release |
 | `state/company-generation/<key>/` | a company home adoption under way: the creation intent naming the owning organisation, the repository, the company's name and its GitHub administrator, written once its prerequisites are checked and before anything on GitHub is changed; the staging checkouts holding the new repository's root commit and the home's clone before it moves into place (`project/instrukt/spec/domain/repository`) | must be preserved while it exists: the next `instrukt init --company <key>` resumes it, and removes it once the home is in place |
 | `state/company-generation.lock` | the lock under which company home adoptions take turns, held for one run of `instrukt init --company` across its GitHub calls and git transfers | taken again by the next adoption |
 | `state/history.db` | the history store (SQLite, WAL; `-wal` and `-shm` beside it): retained conversations with their documents, their messages and the full-text index over titles and message text, and each source's extraction position; schema in `project/instrukt/spec/feature/runner/history` | must be preserved: only conversations still held by a source can be extracted again |
-| `state/history.lock` | the history store's write-isolation unit, held for each history write — a catch-up section, bringing a store of an earlier schema version forward and reclaiming the space that freed, which a reader that finds such a store does before it reads. No history read or write takes the writer lock | taken again by the next history write |
+| `state/history.lock` | the history store's write-isolation unit, held for each history write — a catch-up section, bringing a store of an earlier schema version forward at the upgrade boundary and reclaiming the space that freed; a reader that finds such a store is refused, directing to `instrukt install`. No history read or write takes the writer lock | taken again by the next history write |
 | `state/runner.lock` | the lock serializing runner invocations | taken again by the next runner |
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
@@ -228,6 +228,10 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/workspace.lock` | per-home advisory lock serializing mutating workspace commands (`project/instrukt/spec/domain/workspace`, declared below) | taken again by the next mutating workspace command |
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
+
+`backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
+before it migrates anything, kept until the operator removes them
+(`project/instrukt/spec/feature/runner/module-installation`).
 
 
 
@@ -454,7 +458,7 @@ flowchart LR
   K[checkout] --> Q{primary checkout?}
   Q -- yes --> C
   Q -- no --> P[return to git]
-  C --> M[configuration migration before any refusal]
+  C --> M[refused while the machine's configuration is older]
   M --> F[validate and render main, units checked; claim and compare general, domain and project positions with their units]
   F --> G[patch global index by owner, with lineage facts]
   G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of general]
@@ -835,7 +839,7 @@ commit.
 
 ```mermaid
 flowchart LR
-  C[configuration: global backup + company conversion] --> R[runner: instrukt backup run under backup.lock]
+  C[configuration: global backup + current company documents] --> R[runner: instrukt backup run under backup.lock]
   R --> S["instrukt-core::state_db online backup + quick_check"]
   S --> P["stream tar -> zstd -> age X25519 -> 0700 staging"]
   P --> U["S3 client (plain framing): PutObject/Multipart -> _staging/<key>"]

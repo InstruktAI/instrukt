@@ -39,24 +39,14 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
-        .success();
+        .failure();
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(!report["notices"].as_array().unwrap().is_empty());
+    assert!(!report["findings"].as_array().unwrap().is_empty());
     let report = status(&env, env.home());
     assert_eq!(report["machine"]["schema_version"], 8);
-    env.run(env.home(), ["config", "get", "--global", "--json"])
-        .success();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert!(!env.instrukt_home().join("locks").exists());
     assert!(!env.instrukt_home().join("agents.yaml").exists());
-    env.run(env.home(), ["config", "init", "--global"])
-        .success();
-    let current: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    assert_eq!(
-        current["schema_version"].as_u64(),
-        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
-    );
 }
 // spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS3
 #[test]
@@ -205,41 +195,17 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn revision_from_old_inspection_is_accepted_by_the_next_atomic_writing_command() {
+fn an_older_machine_configuration_is_refused_by_initialization_and_left_as_found() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
     let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
-    let revision = env
-        .run(env.home(), ["config", "get", "--global", "--revision"])
-        .success();
-    let revision = String::from_utf8_lossy(&revision.get_output().stdout)
-        .trim()
-        .to_owned();
+    let refused = env
+        .run(env.home(), ["config", "init", "--global"])
+        .failure();
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 9; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-    env.run(
-        env.home(),
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            &revision,
-            "--yaml",
-            "ticks: on",
-        ],
-    )
-    .success();
-    let value: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(
-        value["schema_version"].as_u64(),
-        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
-    );
-    insta::assert_json_snapshot!(value["ticks"].as_str(), @r#"
-"on"
-"#);
 }
 
 fn filesystem(

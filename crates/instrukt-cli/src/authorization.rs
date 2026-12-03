@@ -1,6 +1,7 @@
 //! One command/action catalog shared by admission and role-aware help.
 use crate::{context::Ctx, wiring};
 use clap::{ArgMatches, Command};
+use instrukt_core::home::Opening;
 use instrukt_core::{
     capabilities::{Action, Assignment, Capabilities, RoleClass, Scope},
     config::{Agents, Configuration},
@@ -27,7 +28,10 @@ pub fn caller(ctx: &Ctx) -> anyhow::Result<Option<Recorded>> {
 /// not an assignment is recorded for it, with its recorded assignment and
 /// that role's grants.
 pub fn caller_identity(ctx: &Ctx) -> anyhow::Result<(Option<SessionRef>, Option<Recorded>)> {
-    let inspection = ctx.home.for_inspection();
+    // Caller resolution reads the machine's configuration converted in
+    // memory whatever the command's opening, so a known assignment stays
+    // known on a home an earlier release left behind.
+    let inspection = ctx.home.opened(instrukt_core::home::Opening::Diagnostic);
     let env = wiring::environment(ctx)?;
     let config = Configuration::load_global(&inspection)?;
     let session = config.caller(&env)?;
@@ -145,12 +149,42 @@ pub fn repository_local(matches: &ArgMatches) -> bool {
     )
 }
 
-/// The documentation reads, as the catalog classifies them: they inspect the
-/// state database, so an older one is read through its migrated in-memory
-/// image and the file stays as found
-/// (`project/instrukt/spec/feature/work/state-database`).
-pub fn state_inspection(matches: &ArgMatches) -> bool {
-    action(&command_path(matches).0) == Some(Action::DocsRead)
+/// How each command opens the home (`instrukt_core::home::Opening`),
+/// decided here once from the catalog: the diagnostic reads read older
+/// configuration converted in memory; the upgrade boundary reaches admission
+/// before anything writes or refuses; quiet reads leave stores and their
+/// side files as found; other reads refuse older state; everything else
+/// writes. A path without an action mapping is a catalog defect, refused
+/// rather than given a default.
+pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
+    use Opening::*;
+    let (path, leaf) = command_path(matches);
+    if action(&path).is_none() {
+        anyhow::bail!(
+            "command `{}` has no action mapping; report this catalog defect",
+            path.join(" ")
+        );
+    }
+    Ok(match path.as_slice() {
+        ["status"] | ["events", "status"] | ["ticks", "status"] | ["config", "validate"] => {
+            Diagnostic
+        }
+        ["install"] if leaf.get_flag("check") => Diagnostic,
+        ["install"] | ["backup", "restore"] => Boundary,
+        ["events", "dead-letters"]
+        | ["config", "patch"]
+        | ["backup", "list" | "run"]
+        | ["company", ..]
+        | ["is-safe"]
+        | ["workspace", ..]
+        | [
+            "docs",
+            "render" | "plugin" | "units" | "budget" | "index" | "get" | "schema" | "validate",
+        ] => Quiet,
+        ["init"] if company_init(matches) => Quiet,
+        _ if read_only(matches) || repository_local(matches) || deferred_writing(matches) => Read,
+        _ => Write,
+    })
 }
 
 /// Commands entering without a file logger. Workspace mutations initialize it
@@ -185,7 +219,7 @@ fn root_project(ctx: &Ctx) -> anyhow::Result<Option<instrukt_core::ids::ProjectS
 /// clients` lists read-only in an admin's direct message and materializes
 /// registrations for the local operator
 /// (`project/instrukt/spec/feature/runner/mcp-access`). They enter reading
-/// and turn writing themselves ([`crate::context::Ctx::enter_writing`]).
+/// and turn writing themselves ([`crate::context::Ctx::turn_writing`]).
 pub fn deferred_writing(matches: &ArgMatches) -> bool {
     command_path(matches).0 == ["mcp", "clients"]
 }

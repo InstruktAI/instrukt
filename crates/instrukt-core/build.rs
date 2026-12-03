@@ -1,4 +1,5 @@
-//! Compile the release-authored sources owned by publication and configuration.
+//! Compile the release-authored sources owned by publication and configuration,
+//! and the binary's build identity.
 
 use std::env;
 use std::fs;
@@ -10,6 +11,7 @@ const UNITS: &str = "docs/_compressed/domain/company-base";
 const OVERVIEW: &str = "docs/_assets/company-home/company.md";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    release_identity()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut paths = Vec::new();
     inventory(&root, BASE, &mut paths)?;
@@ -75,6 +77,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cargo::rustc-env=INSTRUKT_COMPANY_OVERVIEW={}",
         overview.display()
     )?;
+    Ok(())
+}
+
+/// Release build identity: `INSTRUKT_RELEASE_BUILD=1`, which only CI release
+/// automation sets, on the release profile without debug assertions. Any
+/// other request for it fails the build; without it the binary is a
+/// development build.
+fn release_identity() -> Result<(), Box<dyn std::error::Error>> {
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-check-cfg=cfg(instrukt_release_build)"
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rerun-if-env-changed=INSTRUKT_RELEASE_BUILD"
+    )?;
+    if env::var_os("INSTRUKT_RELEASE_BUILD").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let profile = env::var("PROFILE").unwrap_or_default();
+    if profile != "release" || env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+        return Err(format!(
+            "INSTRUKT_RELEASE_BUILD=1 requires the release profile without debug assertions (got PROFILE={profile:?})"
+        )
+        .into());
+    }
+    writeln!(io::stdout(), "cargo::rustc-cfg=instrukt_release_build")?;
     Ok(())
 }
 

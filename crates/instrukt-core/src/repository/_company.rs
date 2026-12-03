@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn a_home_whose_repository_holds_no_project_layer_is_not_synced() {
         let root = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(root.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(root.path().to_path_buf());
         let key = ProjectSlug::parse("globex").unwrap();
         // A repository made before generation: a README and nothing else.
         let home_dir = home.company_dir(&key);

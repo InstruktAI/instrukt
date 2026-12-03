@@ -1942,7 +1942,7 @@ mod tests {
         }
 
         let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(root.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(root.path().to_path_buf());
         let checkout = home.company_dir(&instrukt_core::ids::ProjectSlug::parse("acme").unwrap());
         instrukt_core::fsx::create_dir_all(&checkout).unwrap();
         let mut db = StateDb::open(&home).unwrap();

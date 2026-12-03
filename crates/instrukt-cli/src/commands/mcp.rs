@@ -84,7 +84,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             // The local operator's listing materializes registrations: it
             // writes. An admin's direct message stays a read.
             if !is_session {
-                ctx.enter_writing()?;
+                ctx.turn_writing()?;
             }
             let clients = if let Some(ref company) = asked {
                 mcp::list_company_clients(&ctx.home, company, is_session, Timestamp::now())?
@@ -360,7 +360,7 @@ fn require_operator_or_admin_dm(
         .into());
     }
     let env = wiring::environment(ctx)?;
-    let runtime = Configuration::load_global(&ctx.home.for_inspection())?.runner_runtime()?;
+    let runtime = Configuration::load_global(&ctx.home)?.runner_runtime()?;
     let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
     let speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
         .map_err(map_speaker_error)?
@@ -380,7 +380,7 @@ fn require_operator_or_admin_dm(
 /// The caller the selected runtime's caller identity names, with the
 /// company its recorded assignment works for.
 fn caller(ctx: &Ctx) -> anyhow::Result<Caller> {
-    let inspection = ctx.home.for_inspection();
+    let inspection = ctx.home.clone();
     let config = Configuration::load_global(&inspection)?;
     let session = config.caller(&wiring::environment(ctx)?)?;
     let company = authorization::caller(ctx)?.and_then(|(assignment, _)| assignment.company);
@@ -406,7 +406,7 @@ fn speak(ctx: &Ctx, caller: &Caller, view: &mut View) -> anyhow::Result<()> {
         return Ok(());
     };
     let env = wiring::environment(ctx)?;
-    let runtime = Configuration::load_global(&ctx.home.for_inspection())?.runner_runtime()?;
+    let runtime = Configuration::load_global(&ctx.home)?.runner_runtime()?;
     let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
     view.speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
         .map_err(map_speaker_error)?;

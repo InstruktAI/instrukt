@@ -47,6 +47,7 @@ pub use _intake::{
 };
 pub use _ports::Ports;
 pub use _relay::{ANSWER_OPERATOR_BOUND, Accepted, relay_state, split};
+pub use _replies_db::store as replies_store;
 pub use _replies_db::{
     QueuedReply, has_uningested_replies, ingest_explicit_replies, queue_explicit_reply,
 };
@@ -55,8 +56,8 @@ pub use _speaker::{
     speaker_within,
 };
 pub use _status::{
-    ConnectionState, ConnectorStatus, ConversationStatus, Status, connector_state, status,
-    status_at,
+    ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, connector_state,
+    status, status_at,
 };
 pub use _store::{COMPANY_SCOPE_CONVERSATION, company_key, key, outstanding};
 pub use _turn_status::{

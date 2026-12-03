@@ -343,18 +343,17 @@ impl Agents {
 
     /// The effective selection: the admitted one when served, else the file
     /// merged over the shipped defaults, or the shipped defaults when there
-    /// is no file. A writing home first brings the file to its current state
-    /// ([`Self::converge_file`]); an inspection home writes and removes
-    /// nothing.
+    /// is no file. A home opened for writing first brings the file to its
+    /// current state ([`Self::converge_file`]); any other opening writes and
+    /// removes nothing.
     pub fn load(home: &Home) -> Result<Self, ConfigError> {
         if let Some(admitted) = super::_admitted::served(home) {
             return Ok(admitted.agents().clone());
         }
-        if home.is_inspection() {
+        if home.opening() != crate::home::Opening::Write {
             let existing = read_existing(&home.agents_file())?;
             return Self::from_documents(existing);
         }
-        super::_layer::migrate_if_needed(home, &super::Layer::Global)?;
         Self::converge_file(home)?;
         let existing = read_existing(&home.agents_file())?;
         Self::from_documents(existing)

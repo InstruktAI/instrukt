@@ -14,3 +14,6 @@ AGENTS.override.md
 *.swp
 *.swo
 *~
+
+# Python bytecode the test stand-ins leave beside their shared helper.
+__pycache__/
