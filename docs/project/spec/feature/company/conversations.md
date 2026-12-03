@@ -412,11 +412,11 @@ gives.
 <!-- planned:company-email-obo-and-outreach -->
 ### Direct outreach and target discovery
 
-Alongside `instrukt company reply` (which remains strictly for replying within
-an admitted conversation of the current turn), an active company conversation
-session may discover reachable targets and send direct outreach messages within
-its own company and connector, riding the company conversation and explicit
-reply outbox home with no separate messaging queue
+Alongside `instrukt company reply` (which remains dedicated to explicit replies
+into conversations the session's binding already admits), an active company
+conversation session may discover reachable targets and send direct outreach
+messages within its own company and connector, riding the company conversation
+and explicit reply outbox home with no separate messaging queue
 (`project/instrukt/principle/one-home-per-concern`,
 `project/instrukt/design/architecture/homes`):
 
@@ -438,8 +438,10 @@ reply outbox home with no separate messaging queue
 - **Ordinary conversation continuity:** Unlike private platform notices such as
   MCP sign-in links, an outreach message posted via `instrukt company message`
   is an ordinary post from the company's agent in that direct message or
-  channel, so a member's reply there reaches the agent as a normal addressed
-  turn with the outreach message visible as conversation context.
+  channel, so when a member addresses the agent in that conversation under the
+  connector's addressing rules (any reply in a direct message; a tagged message
+  in a channel), it reaches the agent as a normal addressed turn with the
+  outreach message visible as conversation context.
 
 <!-- /planned:company-email-obo-and-outreach -->
 ### What a person experiences
@@ -804,7 +806,7 @@ Then the command is refused
 Given an active company conversation session is bound to a company's connector
 When the agent sends a direct outreach message addressed to a workspace member by canonical email or to a reachable channel by name
 Then the message is posted to that member's direct-message conversation or to that channel under the same company and connector
-And a member replying in that conversation reaches the company's agent as a normal turn
+And a member addressing the agent in that conversation under the connector's addressing rules reaches the company's agent as a normal turn with the outreach message visible as conversation context
 But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
 Then the command is refused naming the unresolved target and nothing is posted
 ```
