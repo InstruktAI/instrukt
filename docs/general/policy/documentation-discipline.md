@@ -94,17 +94,17 @@ restart, then check the logs` is directive. One string reaching a human and an
   (`sdlc/procedure/lifecycle/work/review-commits`).
 
   Every check is reviewer judgment, never prose scanning. Documentation curation
-  and mechanical edits that leave rule semantics unchanged and add nothing to an
-  ambient set — demoting an `index.yaml` entry from `expanded` to `listed`,
-  removing an `index.yaml` entry,
-  reordering index entries, relocating snippets, removing dead or obsolete
-  snippets, wiring `Required reads` on non-expanded snippets, typos, formatting,
-  and link repairs — change neither what a snippet establishes nor what it
-  directs; `instrukt docs validate` checks structural validity (references,
-  schema, and closure overlap) and they owe no independent review
-  (`general/policy/commits`). Promoting a snippet into an ambient set
-  (`expanded`, `listed`, `agents`, or a `Required read` on an `expanded`
-  snippet) remains subject to independent review
+  and mechanical edits that leave rule semantics unchanged and do not expand
+  any ambient set — demoting an `index.yaml` entry from `expanded` to `listed`,
+  removing an `index.yaml` entry, reordering index entries, relocating snippets,
+  removing dead or obsolete snippets, wiring `Required reads` on snippets
+  outside every `expanded` closure, typos, formatting, and link repairs —
+  change neither what a snippet establishes nor what it directs;
+  `instrukt docs validate` checks structural validity (references, schema, and
+  closure overlap) and they owe no independent review
+  (`general/policy/commits`). Adding or promoting a snippet into an ambient set
+  (`expanded`, `listed`, `agents`, or the transitive `Required reads` closure
+  of an `expanded` snippet) remains subject to independent review
   (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
   and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published

@@ -128,8 +128,10 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     authority.
 11. **Decide what the position's `index.yaml` carries.** A snippet reaches
     agents through `expanded`, `listed` or `agents` in its position's
-    `index.yaml`, or through another snippet's required reads; every other
-    snippet on disk is discovered on demand through `instrukt docs index`.
+    `index.yaml`, through a procedure's `activation_trigger` (rendered
+    automatically in its position without an `index.yaml` entry), or through
+    another snippet's required reads; every other snippet on disk is discovered
+    on demand through `instrukt docs index`.
     Every `expanded` entry, with its whole closure, and every `listed` line is
     ambient — read by every agent the position reaches (`docs/general/` on
     every adopting computer, `docs/domain/<x>/` on every domain entry, and
