@@ -1,11 +1,14 @@
 //! History is exercised against fixture source stores in temporary homes.
 #![allow(clippy::unwrap_used, reason = "isolated CLI fixtures")]
 
-use crate::common;
-use crate::fixtures::history as fixture;
-use common::TestEnv;
-use serde_json::Value;
 use std::time::Duration;
+
+use serde_json::Value;
+
+use instrukt_runner::history::{ExtractionOutcome, ExtractionStatus};
+
+use crate::common::{self, TestEnv};
+use crate::fixtures::history as fixture;
 
 /// Removes the history store and its sidecars, so the next history operation
 /// creates it.
@@ -359,7 +362,6 @@ fn human_dialogue_survives_source_removal_and_disable() {
                     .is_some_and(|detail| !detail.is_empty())
         })
     };
-    use instrukt_runner::history::{ExtractionOutcome, ExtractionStatus};
     std::fs::write(&clock, "2026-12-01T13:00:00Z").unwrap();
     env.set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
     let failed_out = env.run(env.home(), ["history", "extract", "--json"]);
