@@ -38,6 +38,7 @@ mod _root;
 mod _runtime;
 mod _schema;
 mod _secrets;
+mod _skill_values;
 mod _thread_retention;
 mod _validate;
 mod _webhooks;
@@ -75,8 +76,8 @@ pub use _generation::{
 };
 pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
 pub use _identity::{
-    COMPANY_NAME_KEY, CompanyIdentity, CompanyName, CompanyNameError, IdentityFinding,
-    company_identity,
+    COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
+    CompanyNameError, IdentityFinding, catalog_owner, company_identity,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
@@ -110,6 +111,7 @@ pub use _schema::{
     COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, LayerKind, PROJECT_SCHEMA_VERSION,
     SHIPPED_BLUEPRINT_ENGINES, describe_schema, editor_schema, layer_json_schema,
 };
+pub use _skill_values::SkillValues;
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
     connector_procedure_finding, connector_role_procedure_finding, validate, validate_local,

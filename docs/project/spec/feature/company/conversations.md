@@ -475,6 +475,20 @@ An interrupted scan resumes its saved window and provider page before
 covering the interval since that window began. Scan failures and older
 missed messages are visible to the operator without posting a diagnostic in
 the conversation.
+### Company knowledge source-format admission
+
+Knowledge-proposal admission uses the ordinary company project source model:
+company-owned taxonomy snippets, `docs/project/index.yaml` and the optional
+`docs/project/schema.yaml`. Publication supplies the knowledge-source
+classification; the company context retains the recorded-speaker, proposal
+and whole-head admission rules of `project/instrukt/spec/domain/company`.
+The root `AGENTS.md` remains the explicit rendered-entrypoint case of that
+contract. Source-format adaptation grants no additional settings, credential,
+runtime, generated-output or role authority.
+
+Independent review and integration remain the existing proposal route
+(`project/instrukt/spec/feature/runner/pull-request-review`), rather than a new
+path-based permission policy.
 
 ## Use cases
 

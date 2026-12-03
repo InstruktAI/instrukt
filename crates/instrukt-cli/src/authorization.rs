@@ -61,7 +61,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["bugs", "suppressions" | "list"] => TodoRead,
         ["bugs", "report"] => BugReport,
         ["bugs", "suppress" | "unsuppress"] => TodoWrite,
-        ["docs", "fold" | "render" | "plugin"] => DocsWrite,
+        ["docs", "fold" | "render" | "skills"] => DocsWrite,
         [
             "docs",
             "index" | "get" | "schema" | "validate" | "units" | "budget",
@@ -145,7 +145,7 @@ pub fn company_init(matches: &ArgMatches) -> bool {
 pub fn repository_local(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
+        ["docs", "render" | "skills" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
     )
 }
 
@@ -192,7 +192,7 @@ pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
 pub fn untraced(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "plugin" | "units" | "budget"] | ["workspace", ..]
+        ["docs", "render" | "skills" | "units" | "budget"] | ["workspace", ..]
     )
 }
 
@@ -300,9 +300,7 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
     let (path, leaf) = command_path(matches);
     let action = if path == ["install"] && leaf.get_flag("check") {
         Some(Action::InstallationRead)
-    } else if path == ["docs", "render"] && leaf.get_flag("check")
-        || path == ["docs", "plugin"] && (leaf.get_flag("check") || leaf.get_flag("validate"))
-    {
+    } else if path == ["docs", "render"] && leaf.get_flag("check") {
         Some(Action::DocsRead)
     } else {
         action(&path)

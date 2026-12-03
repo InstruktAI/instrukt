@@ -194,12 +194,9 @@ person.
     defect of the part, not an outage.
   - A head is an admitted proposal only when every commit it adds to the
     company's canonical branch is a proposal, and the paths it changes are
-    only the company's knowledge as its owners define it (the company's
-    documents and its index,
-    `project/instrukt/spec/feature/configuration/company-homes`, The home;
-    a company document as
-    `project/instrukt/spec/feature/publication/agent-entrypoints` defines one)
-    and the root `AGENTS.md` rendered from them. One commit or one path
+    only the company's knowledge as publication classifies it (Knowledge
+    source classification, below) and the root `AGENTS.md` rendered from
+    it. One commit or one path
     outside that leaves the whole head waiting for a person.
 - **Identifier:** Company and commit.
 - **Lifecycle:** Recorded by this context's recording operation, which the
@@ -209,6 +206,14 @@ person.
   local branch, remote-tracking branch or worktree's `HEAD` holds it. A commit
   not yet pushed therefore stays current for as long as a branch or worktree
   carries it.
+### Knowledge source classification
+
+The proposal admission core consumes publication's ordinary company source
+classification and separately retains its explicit rendered root entrypoint
+case. The source-format input covers company-owned project taxonomy sources,
+project index and optional schema; it admits neither base release-data edits
+nor arbitrary generated/configuration/runtime paths. Existing company identity,
+recorded speaker/admin, proposal evidence and whole-head invariants apply.
 
 ## Ubiquitous language
 

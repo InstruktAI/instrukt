@@ -125,14 +125,13 @@ among them, is refused it whatever its class, naming the operator's door,
 and nothing is created
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 
-`instrukt docs units` and `instrukt docs budget` belong to the Documentation
-family as `docs-read`, beside the read forms of the renderings: `docs render
---check`, `docs render --plugin --check`, `docs plugin --check` and `docs plugin
---validate`. Their object is the checkout the caller stands in. The budget
-check is read-only, repository-local and untraced; its offline input and output
-contract is publication's
-(`project/instrukt/spec/feature/publication/compressed-units`).
-`docs render --plugin`, like `docs render` and `docs plugin`, is `docs-write`.
+`instrukt docs units`, `instrukt docs budget` and `instrukt docs render --check`
+belong to the Documentation family as `docs-read`. Their object is the checkout
+the caller stands in. The budget check is read-only, repository-local and
+untraced; its offline input and output contract is publication's
+(`project/instrukt/spec/feature/publication/compressed-units`). Writing
+`instrukt docs render` is `docs-write`. Skill plumbing follows Publication
+commands below.
 
 Scope is always authored as `own` or `any`. `any` reaches every object the
 action addresses and adds no exemption to that object's invariants. `own`
@@ -317,6 +316,14 @@ conversation sessions; none of the three is an undeclared-procedure finding. Con
 inspection shows the effective class, expanded grants, selection and App
 reference without secrets. Procedure names remain open: an unconfigured
 declared role uses `default` rather than being rejected as an unknown role.
+### Publication commands
+
+Hidden skill plumbing uses the existing repository-local docs-write action in
+every mode. Ordinary company-project discovery and reading retain the existing
+docs-read action and object checks, without an embedded-base read surface.
+Hiding help grants nothing. Neither operation changes role grants, company
+speaker admission, assignment scope or source ownership
+(`project/instrukt/spec/domain/configuration`).
 
 ## Use cases
 

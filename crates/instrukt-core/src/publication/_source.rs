@@ -49,23 +49,6 @@ pub(super) fn root_document_on_disk(root: &Path) -> Result<Option<Vec<u8>>, std:
     }
 }
 
-/// Whether the working tree at `root` holds nothing at `rel`, the place of an
-/// entry index: no file there and no link at or above it, as
-/// [`EntryIndex::Absent`] states for a view.
-pub(super) fn entry_index_absent_on_disk(root: &Path, rel: &str) -> Result<bool, std::io::Error> {
-    let mut at = root.to_path_buf();
-    for part in rel.split('/') {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
-            Ok(_) => {}
-            Err(err) if gone(&err) => return Ok(true),
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(!std::fs::symlink_metadata(&at)?.is_file())
-}
-
 /// The project a sync publishes.
 #[derive(Debug, Clone)]
 pub(super) struct Project {
@@ -181,6 +164,27 @@ impl ReadIssues<'_> {
 }
 
 impl Committed {
+    /// Skill inputs plus output state — the skills folder, the catalog and
+    /// each earlier rendering's manifest whose version an entry carries
+    /// forward — with ignored source links still confined.
+    pub(super) fn working_tree_skills(root: &Path) -> Result<Self, PublicationError> {
+        let mut tree = Self::working_tree_places(
+            root,
+            Places {
+                folder: super::_plugin::SKILLS,
+                files: &[super::_plugin::CATALOG],
+                earlier_manifests: true,
+            },
+        )?;
+        for boundary in [CONFIG_FILE_NAME, "docs"] {
+            let above = links_at_or_above(root, boundary)?;
+            if above.is_empty() {
+                tree.links.extend(links_inside(root, boundary)?);
+            }
+            tree.links.extend(above);
+        }
+        Ok(tree)
+    }
     /// Reads the files of `commit` in the repository at `repo`.
     pub(super) fn read(repo: &Path, commit: &CommitSha) -> Result<Self, PublicationError> {
         let listing = git::run_bytes(
@@ -582,12 +586,16 @@ pub(super) struct Places<'a> {
     /// The folder, without a trailing `/`.
     pub folder: &'a str,
     pub files: &'a [&'a str],
+    /// Whether every earlier rendering's plugin manifest is read too.
+    pub earlier_manifests: bool,
 }
 
 impl Places<'_> {
-    /// Whether `path` is the file, or lies inside the folder.
+    /// Whether `path` is one of the files, an earlier rendering's manifest
+    /// where those are read, or lies inside the folder.
     fn holds(&self, path: &str) -> bool {
         self.files.contains(&path)
+            || (self.earlier_manifests && super::_plugin::is_earlier_manifest(path))
             || path
                 .strip_prefix(self.folder)
                 .is_some_and(|rest| rest.starts_with('/'))
@@ -782,6 +790,7 @@ mod tests {
             Places {
                 folder: "plugins/acme",
                 files: &[".claude-plugin/marketplace.json"],
+                earlier_manifests: false,
             },
         )
         .unwrap();

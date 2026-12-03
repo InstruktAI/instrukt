@@ -301,7 +301,7 @@ three positions:
 docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
-docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope (and each expanded company document), at the source's path relative to docs/
+docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope, at the source's path relative to docs/
 ```
 
 Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
@@ -331,8 +331,7 @@ A command that fails ends with one readable line on stderr, `instrukt: `
 and then what failed, where, and what to run when there is a door; it is
 printed once and the exit status is non-zero. An error's causes follow it
 on that line, each once; findings that read as a list are joined with `; `.
-A command that meant to act and could not — a writing `docs render` or
-`docs plugin` left with findings, a converging `install` left incomplete, `docs get` with a
+A command that meant to act and could not — a writing `docs render` left with findings, a converging `install` left incomplete, `docs get` with a
 configured value it could not resolve, `docs schema` with findings, a
 `history search` that could not reach every computer — ends the same way,
 after its output, exit status 1; its line points at what that output holds
@@ -340,9 +339,9 @@ in the mode it was asked for, text or JSON.
 
 A command whose job is to report findings keeps its report as its output
 and adds no line: its exit status says there are findings. `config
-validate`, `docs validate`, `docs render --check`, `docs plugin --check`,
-`docs plugin --validate`, `docs units`, `docs budget`, `install --check`,
-`specs coverage --check` and `fleet check-removal` exit 1 with findings (for
+validate`, `docs validate`, `docs render --check`, `docs units`, `docs budget`,
+`install --check`, `specs coverage --check` and `fleet check-removal` exit 1
+with findings (for
 `fleet check-removal`, whenever removal is unsafe, including an unconfigured,
 unusable, unreachable or refusing cluster store); `docs units` exits 3 when it
 names only stale, missing or orphaned compressed units, and 0 when there is
@@ -465,6 +464,14 @@ flowchart LR
   H --> J[refresh editor schemas and modelines]
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
+### Knowledge output composition
+
+CI standalone skills compose admitted ordinary sources and explicit release
+data; local company entrypoints select only company-owned ordinary project
+knowledge. Both use committed identity and common generic framing through
+`project/instrukt/design/architecture/knowledge-publication`.
+CI skill publication is separate from local entrypoint rendering and home sync;
+candidate reproduction consumes only the entrypoint operation.
 
 ### Compress
 
@@ -527,7 +534,7 @@ new crate dependency participates. Repository adoption requests publication's
 agent material through the same consumer operation it uses for the company
 skeleton (`project/instrukt/spec/domain/repository`).
 Configuration's prepared new-home overview is separate release source data
-under `project/instrukt/spec/domain/configuration`; generation activation
+under `project/instrukt/spec/domain/configuration`; company-home generation
 consumes it without changing existing company-owned facts.
 
 ### Read
