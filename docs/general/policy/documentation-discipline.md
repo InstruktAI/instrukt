@@ -104,7 +104,8 @@ restart, then check the logs` is directive. One string reaching a human and an
   closure overlap) and they owe no independent review
   (`general/policy/commits`). Adding or promoting a snippet into an ambient set
   (`expanded`, `listed`, `agents`, or the transitive `Required reads` closure
-  of an `expanded` snippet) remains subject to independent review
+  of an `expanded` snippet) — other than demoting an existing entry from
+  `expanded` to `listed` — remains subject to independent review
   (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
   and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
