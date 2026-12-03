@@ -47,6 +47,7 @@ enum Command {
 }
 pub fn run(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let enabled = if matches!(args.command, Command::Maintain) {
+        instrukt_core::config::Configuration::load_global(&ctx.home)?;
         history::enabled(&ctx.home)?
     } else {
         instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?
@@ -68,16 +69,13 @@ pub fn run(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         Command::Extract { json } => {
+            ctx.turn_writing()?;
             let env = crate::wiring::environment(ctx)?;
             let sources = history::Sources {
                 runtimes: crate::runtimes::registry(),
                 company: crate::wiring::company(),
             };
-            let mut accepted = history::request(
-                &ctx.home.opened(instrukt_core::home::Opening::Write),
-                &env,
-                &sources,
-            )?;
+            let mut accepted = history::request(&ctx.home, &env, &sources)?;
             let receipt = accepted.receipt.clone();
             arrange(ctx)?;
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -99,10 +97,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 std::thread::sleep(Duration::from_millis(50));
             };
             if result.status.terminal()
-                && let Err(error) = history::acknowledge(
-                    &ctx.home.opened(instrukt_core::home::Opening::Write),
-                    &receipt,
-                )
+                && let Err(error) = history::acknowledge(&ctx.home, &receipt)
             {
                 tracing::warn!(event="history_request_retirement_deferred",%receipt,%error);
             }
@@ -114,17 +109,14 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             return render_extraction(ctx, &result, json);
         }
         Command::Maintain => {
+            ctx.turn_writing_global()?;
             let env = crate::wiring::environment(ctx)?;
             let sources = history::Sources {
                 runtimes: crate::runtimes::registry(),
                 company: crate::wiring::company(),
             };
-            while history::maintain(
-                &ctx.home.opened(instrukt_core::home::Opening::Write),
-                &env,
-                &sources,
-                ctx.clock.now(),
-            )? == history::Maintenance::Pending
+            while history::maintain(&ctx.home, &env, &sources, ctx.clock.now())?
+                == history::Maintenance::Pending
             {}
         }
         Command::Search {

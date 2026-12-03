@@ -203,6 +203,8 @@ fn human_dialogue_survives_source_removal_and_disable() {
             .is_empty()
     );
     assert!(!env.instrukt_home().join("state/history.db").exists());
+    let history_log = env.log_dir().join("history.log");
+    let _ = std::fs::remove_file(&history_log);
     env.run(env.home(), ["tick"]).success();
     let mut retained = None;
     common::wait_until(
@@ -220,6 +222,12 @@ fn human_dialogue_survives_source_removal_and_disable() {
             retained = Some(found);
             true
         },
+    );
+    assert!(
+        std::fs::metadata(&history_log)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false),
+        "private history maintain must write contracted tracing output to history.log"
     );
     let retained = retained.unwrap();
     let source_id = retained["matches"][0]["source"].as_str().unwrap();
@@ -329,6 +337,10 @@ fn human_dialogue_survives_source_removal_and_disable() {
         serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap(),
         completed
     );
+    // Private `history maintain` stays independent of any broken project layer in `cwd` (L1).
+    let broken = env.git_repo("broken-cwd");
+    broken.write("instrukt.yaml", "invalid: [unclosed\n");
+    env.run(broken.path(), ["history", "maintain"]).success();
     drop(native);
     source.remove();
     assert_eq!(
@@ -343,6 +355,25 @@ fn human_dialogue_survives_source_removal_and_disable() {
     insta::assert_json_snapshot!("retained-after-source-removal", document);
     let config = env.instrukt_home().join("instrukt.yaml");
     let original = std::fs::read_to_string(&config).unwrap();
+    let agents = env.instrukt_home().join("agents.yaml");
+    let requests_db = env.instrukt_home().join("state/history-requests.db");
+    // Older global config refuses private `history maintain` with `instrukt install`
+    // without touching `agents.yaml` (C-3).
+    let _ = std::fs::remove_file(&agents);
+    std::fs::write(
+        &config,
+        "schema_version: 9\nrunner: {runtime: t3}\nmodules: {history: true}\n",
+    )
+    .unwrap();
+    let older_maintain = env.run(broken.path(), ["history", "maintain"]).failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&older_maintain.get_output().stderr)
+            .replace(config.to_str().unwrap(), "[GLOBAL]"),
+        @"instrukt: [GLOBAL] has schema_version 9, older than the current 10; migrate it with `instrukt install`"
+    );
+    assert!(!agents.exists());
+    // Disabled `modules.history` refuses before turning writing (no `agents.yaml` or request DB).
+    let _ = std::fs::remove_file(&requests_db);
     let mut disabled: Value = serde_yaml_ng::from_str(&original).unwrap();
     disabled["modules"]["history"] = Value::Bool(false);
     std::fs::write(&config, serde_yaml_ng::to_string(&disabled).unwrap()).unwrap();
@@ -357,6 +388,7 @@ fn human_dialogue_survives_source_removal_and_disable() {
             String::from_utf8_lossy(&failure.get_output().stderr)
         );
     }
+    assert!(!agents.exists() && !requests_db.exists());
     std::fs::write(&config, original).unwrap();
     assert_eq!(
         search(&env, "Updatedhumantoken")["matches"][0]["conversation"],
