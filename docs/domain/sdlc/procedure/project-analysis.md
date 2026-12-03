@@ -293,9 +293,12 @@ discoverable through `instrukt docs index`.
 **Case 5 — a former master exists: an `AGENTS.master.md` kept at the repository's root or in a subfolder as the source of the `AGENTS.md` beside it.**
 No entrypoint is rendered from it, so what it holds reaches no agent through
 the project's rendering. Move its `## Purpose` into the project's purpose
-snippet and anything else it holds into snippets the index selects, then
-delete the file. A document under `docs/` that the index selects stays where
-it is, whatever its name.
+snippet (named first in `expanded`) and move anything else it holds into
+appropriate snippets under `docs/project/`, selecting in
+`docs/project/index.yaml` only the ambient set (`expanded` baseline rules and
+earned `listed` extension-point fills / ambient pointers) while leaving
+reference snippets to `instrukt docs index`, then delete the file. A document
+under `docs/` that the index selects stays where it is, whatever its name.
 
 **Anomaly — both `.instrukt/adopted/AGENTS.md` (or a hand-authored `AGENTS.md`) and a substantive runtime-specific instruction file exist.**
 When the configured runtime loads both into the same session, two authored
