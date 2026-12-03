@@ -309,15 +309,20 @@ fn start_commit_with_a_held_project_hook(
         &hook,
         format!(
             "#!/usr/bin/env python3\n\
-             import os, select, signal\n\
-             LOCK = {lock_literal}\n\
+             from __future__ import annotations\n\
+             import os\n\
+             import select\n\
+             import signal\n\
+             from types import FrameType\n\
+             from typing import NoReturn\n\
+             LOCK: str | None = {lock_literal}\n\
              ENTERED = {entered_literal}\n\
              RELEASE = {release_literal}\n\
              wake_r, wake_w = os.pipe()\n\
              os.set_blocking(wake_r, False)\n\
              os.set_blocking(wake_w, False)\n\
              signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)\n\
-             def cleanup(signum, _frame=None):\n\
+             def cleanup(signum: int, _frame: FrameType | None = None) -> NoReturn:\n\
              \x20   if LOCK is not None:\n\
              \x20       try:\n\
              \x20           os.unlink(LOCK)\n\
