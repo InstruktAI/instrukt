@@ -269,10 +269,6 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/thread-retention.db`, `state/thread-retention.lock` | retention's last published pass outcome, derived, separate from history and work, and declared to the backup-first upgrade boundary; it records no intent before a native deletion; ownership and lifecycle in `project/instrukt/spec/domain/runner` | the next retention pass |
 <!-- /planned-change:cold-history-and-thread-purge -->
 
-`backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
-before it migrates anything, kept until the operator removes them
-(`project/instrukt/spec/feature/runner/module-installation`).
-
 
 
 
