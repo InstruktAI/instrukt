@@ -260,7 +260,7 @@ pub(super) fn retained_messages(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::runtime::cold_text::Role;
     use instrukt_core::config::{NativeCapabilities, RuntimeDeclaration};
@@ -307,7 +307,7 @@ mod tests {
         true
     }
 
-    fn install_test_runtime() {
+    pub(in crate::history) fn install_test_runtime() {
         static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
             name: "t3",
             purges_threads: true,
