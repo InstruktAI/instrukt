@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context as _;
-use instrukt_core::home::Home;
+use instrukt_core::home::{Home, Opening};
 
 use crate::clock::Clock;
 use crate::output::Output;
@@ -22,34 +22,13 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn from_process() -> anyhow::Result<Self> {
-        Self::load(false)
-    }
-    pub fn inspection() -> anyhow::Result<Self> {
-        Self::load(true)
-    }
-    pub fn configuration_read() -> anyhow::Result<Self> {
-        let mut ctx = Self::load(true)?;
-        ctx.home = ctx.home.for_configuration_read();
-        Ok(ctx)
-    }
-    /// Turns a context built for reading into a writing one, for a command
-    /// that learns only after its context exists that it writes: the home
-    /// writes, and the owned configuration is brought current as on any
-    /// writing entry. Its GitHub access keeps the home it was built with.
-    pub fn enter_writing(&mut self) -> anyhow::Result<()> {
-        self.home = self.home.for_writing();
-        enter_writing(&self.home, &self.cwd)
-    }
-    fn load(inspection: bool) -> anyhow::Result<Self> {
-        let home = Home::from_env()?;
-        let home = if inspection {
-            home.for_inspection()
-        } else {
-            home
-        };
+    /// The context of a command that opens the home as `opening` reaches it
+    /// (`authorization::opening`). A command opened for writing enters
+    /// writing before anything else.
+    pub fn open(opening: Opening) -> anyhow::Result<Self> {
+        let home = Home::from_env()?.opened(opening);
         let cwd = std::env::current_dir().context("cannot read the working directory")?;
-        if !inspection {
+        if opening == Opening::Write {
             enter_writing(&home, &cwd)?;
         }
         let clock = Clock::from_process()?;
@@ -63,10 +42,20 @@ impl Ctx {
             receiver: None,
         })
     }
+
+    /// Turns a context opened otherwise into a writing one, for a command
+    /// that learns only once admitted that it writes: the home is opened for
+    /// writing and the writing entry runs. Its GitHub access keeps the home
+    /// it was built with.
+    pub fn turn_writing(&mut self) -> anyhow::Result<()> {
+        self.home = self.home.opened(Opening::Write);
+        enter_writing(&self.home, &self.cwd)
+    }
 }
 
-/// Every writing command enters with current owned configuration, before its
-/// module's refusal or unchanged-work decision.
+/// The writing entry: the agents file brought to its current state and the
+/// configuration loaded, which refuses an older machine-owned document with
+/// the `instrukt install` door (`project/instrukt/spec/feature/configuration/owned-files`).
 fn enter_writing(home: &Home, cwd: &std::path::Path) -> anyhow::Result<()> {
     instrukt_core::config::Agents::converge_file(home)?;
     instrukt_core::config::Configuration::load_at(home, cwd)?;

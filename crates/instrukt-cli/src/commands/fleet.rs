@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use instrukt_core::config::Configuration;
+use instrukt_core::config::{ConfigError, Configuration};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_runner::computer_fleet::{
     self, Blocking, Capability, Compatibility, LastSeen, MembersUnread, RemovalView, Unopened,
@@ -48,9 +48,15 @@ fn capability(value: &str) -> Result<Capability, String> {
 }
 
 pub fn run(args: FleetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let fleet = Configuration::load_global(&ctx.home)
-        .map_err(Unopened::Unusable)
-        .and_then(|config| computer_fleet::open(&config));
+    let fleet = match Configuration::load_global(&ctx.home) {
+        // A machine configuration an earlier release left behind is refused
+        // as every ordinary read refuses it, with the `instrukt install`
+        // door: it says nothing about the cluster store.
+        Err(error @ ConfigError::OlderSchema { .. }) => return Err(error.into()),
+        loaded => loaded,
+    }
+    .map_err(Unopened::Unusable)
+    .and_then(|config| computer_fleet::open(&config));
     match args.command {
         FleetCommand::Members { json } => members(ctx, fleet, json),
         FleetCommand::CheckRemoval { capability, json } => {

@@ -385,7 +385,7 @@ fn the_limit_counts_characters_not_bytes() {
 
 fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, instrukt_core::home::Home) {
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
@@ -410,9 +410,15 @@ fn a_conversation_session_is_recognised_from_its_binding_before_it_starts() {
     let session: SessionRef = "t3:thread-before-start".parse().unwrap();
     let (_root, home) = bound_before_start(&session);
     let acme = ProjectSlug::parse("acme").unwrap();
-    let assignment = super::conversation_assignment(&home, &session)
-        .unwrap()
-        .expect("the bound session is the conversation's");
+    let assignment = super::conversation_assignment(
+        &home,
+        &instrukt_core::state_db::StateRead::open_as_found(&home)
+            .unwrap()
+            .unwrap(),
+        &session,
+    )
+    .unwrap()
+    .expect("the bound session is the conversation's");
     assert_eq!(assignment.company, Some(acme.clone()));
     assert_eq!(assignment.role.as_str(), COMPANY_AGENT_ROLE);
     assert!(
@@ -432,9 +438,15 @@ fn a_session_no_binding_names_is_no_conversations() {
     let (_root, home) = bound_before_start(&"t3:thread-before-start".parse().unwrap());
     let other: SessionRef = "t3:someone-else".parse().unwrap();
     assert!(
-        super::conversation_assignment(&home, &other)
-            .unwrap()
-            .is_none()
+        super::conversation_assignment(
+            &home,
+            &instrukt_core::state_db::StateRead::open_as_found(&home)
+                .unwrap()
+                .unwrap(),
+            &other,
+        )
+        .unwrap()
+        .is_none()
     );
     let adapter = StubAdapter::with_thread(stub_thread(&other, SessionState::Running));
     assert!(matches!(super::speaker(&home, &other, &adapter), Ok(None)));
@@ -445,7 +457,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
     let active_session: SessionRef = "t3:thread-active".parse().unwrap();
     let retired_session: SessionRef = "t3:thread-retired".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
@@ -569,7 +581,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
 fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_failures() {
     let session: SessionRef = "t3:thread-retry".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
     let mut db = StateDb::open(&home).unwrap();
     let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
@@ -694,7 +706,7 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
 fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
     let session: SessionRef = "t3:thread-evict".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
     let mut db = StateDb::open(&home).unwrap();
     let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
@@ -795,7 +807,7 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
 fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
     let session: SessionRef = "t3:thread-lead5".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
     let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {

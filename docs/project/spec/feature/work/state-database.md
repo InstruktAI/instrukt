@@ -97,9 +97,8 @@ meaning and the writes of the conversation tables.
   runs out reflects nothing that run, and the next tick tries again. Commands
   that write the record take only the writer lock, mark reflection pending and
   return without touching GitHub or the reflection lock. Lock order is always
-  reflection → writer. Current-schema local readers take neither lock. Readers
-  of an older database enter the same migration path under the writer lock
-  before consuming it, except status inspection and documentation reads.
+  reflection → writer. Local readers take neither lock and never
+  migrate.
 - A withdrawal holds the per-computer withdrawal lock
   `~/.instrukt/state/withdrawal.lock` from before it records its intent
   (`withdrawal_intents`) until it has committed or abandoned it, or returned
@@ -163,37 +162,80 @@ adapter; an actor as JSON text, one of
 
 - `PRAGMA user_version` is the schema version. instrukt ships an ordered
   sequence of migrations and owns every one of them.
-- Opening the database for writing applies each pending migration in its own
-  transaction under the writer lock, and sets `user_version` in that same
-  transaction. Opening older owned state for reading first performs that same
-  locked migration, then opens a current-schema reader. Current-schema reads
-  do not migrate or take the writer lock.
 - The schema starts from a baseline version, owned by the state database's
   schema declaration: a database not created yet is created at the baseline
-  in one transaction. Version numbers continue from the baseline; each
-  later version is one migration.
+  and brought to the current version in one open for writing, under the
+  writer lock. Version numbers continue from the baseline; each later version
+  is one migration.
 - A database below the baseline is refused for reading and writing; the
-  refusal names the file and its version. A status command reports it as a
-  finding while still reporting independently readable sections, and changes
-  nothing on disk.
+  refusal names the file and its version.
+- A database at or above the baseline and older than the current version is
+  refused for reading and writing, before a writer waits for the writer lock,
+  except for the caller resolution below; nothing in it or beside it changes,
+  and the refusal names both versions and directs to `instrukt install`.
+  When such a database also holds the rollback journal of an interrupted
+  write, its version is read only after SQLite has rolled the journal back
+  to the last committed state: a writer takes the writer lock and opens it
+  through SQLite, a live reader opens it through SQLite without the lock,
+  and the database is refused after that.
+  Readers take no lock, permit queries only and never migrate, on disk or in
+  memory.
+- Migrating such a database belongs to the upgrade boundary alone:
+  `instrukt install`, and `instrukt backup restore` into the live home
+  (`project/instrukt/spec/feature/runner/module-installation`, which owns the
+  backup taken first). Each pending migration runs in its own transaction
+  under the writer lock and sets `user_version` in that same transaction.
+- Every command resolves its caller's recorded assignment from such a
+  database as found, before it does anything else
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`):
+  with the store access its command reads stores with, permitting queries
+  only, taking no lock and migrating nothing, on disk or in memory.
+  Assignment resolution reads only what every version from the baseline on
+  holds unchanged.
 - A database whose version is newer than the running instrukt knows is
-  refused for writing; the refusal names both versions and prints the command
-  that installs the current instrukt. A status command reads an older database
-  through a migrated in-memory image and changes nothing on disk, and reports a
-  newer one as a finding while still reporting independently readable sections.
-  Neither `instrukt status` nor `instrukt events status` takes the writer lock
-  or changes the database, WAL or shared-memory files.
+  refused for reading and writing; the refusal names both versions and prints
+  the command that installs the current instrukt.
+- `instrukt status`, `instrukt events status` and `instrukt install --check`
+  report an older database with the `instrukt install` door, a newer one with
+  the installer command, and one below the baseline naming its file and
+  version, while still reporting the sections other stores answer. None of
+  them takes the writer lock or changes the database, WAL or shared-memory
+  files. `instrukt ticks status`, a diagnostic read of the machine's
+  configuration (`project/instrukt/spec/feature/configuration/owned-files`),
+  reports no store: it refuses an older database as every other read does.
 - Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
   and `docs schema`, with their caller's admission, the todo-existence lookup
-  and a `--target` lookup — read an older database the same way, through a
-  migrated in-memory image: they take no writer lock and leave the database
-  and its sidecars as found. The todo-existence lookup reads that way for
-  every caller.
+  and a `--target` lookup — take no writer lock and leave the database and its
+  sidecars as found; an older database is refused for them as for every read.
+- A reader that must learn a store's version, or take an image of it, without
+  opening the store through SQLite reads the store's files itself within this
+  subset of SQLite's file format (<https://www.sqlite.org/fileformat2.html>)
+  and refuses everything outside it:
+  - **Database file.** Empty, which is an empty store, or beginning with a
+    100-byte header whose first 16 bytes are `SQLite format 3\0`. The schema
+    version is the big-endian `user_version` at offset 60 of page 1.
+  - **Write-ahead log.** Absent or empty, or a 32-byte header with magic
+    `0x377f0682` or `0x377f0683`, format version `3007000`, a power-of-two page
+    size from 512 to 65536 and a valid header checksum. Frames count in order
+    while their salts match the header's and their checksums chain; the first
+    frame that does not ends the log. Only the frames up to the last commit
+    frame are committed, and the last committed image of page 1 carries the
+    version.
+  - **Rollback journal.** Absent or all zero. Any other journal is waited for
+    while its writer holds the database's lock. A journal an interrupted write
+    left is refused, naming the store and the `instrukt install` door: only
+    an open through SQLite rolls it back, and `instrukt install`, a writer and
+    a live read each open the store that way.
+  - **Shared memory.** Never read; only probed for a writer's lock.
 
-
+  A file that changes while it is read is read again, for a bounded time. A
+  header or frame outside the subset, a read error other than the end of a
+  file, or files that do not settle within that time refuse the read, naming
+  the store and the retry door. Everything beyond the version is read
+  by SQLite itself, from the image in memory.
 - A process that has opened the database through SQLite, such as the runner,
-  reads it through SQLite from then on, also where a status or documentation
-  read takes the in-memory image elsewhere.
+  reads it through SQLite from then on, also where another reader takes an
+  image of the store.
 
 ### Work tables
 
@@ -1174,9 +1216,16 @@ But a link to an individual database file or sidecar is refused with the directo
 
 ```gherkin
 Given the computer has a state database from another release
-When the operator inspects status
-Then newer state is reported with the installer command while configuration is still shown
-And a write against newer state is refused with the installer command
+When the operator inspects status while the state database is one an earlier release left behind
+Then it is reported with the instrukt install door and nothing on disk changes
+And the sections other sources answer are still shown
+When an ordinary command reads or writes the work record
+Then it is refused naming instrukt install, without waiting for the writer lock or changing the database
+When the operator runs instrukt install
+Then the state database is at the current schema with every retained record
+But when the state database is from a newer release
+Then status reports it with the installer command while configuration is still shown
+And a write against it is refused with the installer command
 ```
 
 ### UC-SD5: Local work and runner writes proceed while GitHub reflection is in flight

@@ -21,7 +21,7 @@ use instrukt_core::machine::{MachineId, existing_machine_id, machine_id};
 use jiff::Timestamp;
 
 pub use _archive::{ARCHIVE_EXTENSION, StagedArchive, StagingDir, archive_filename};
-pub use _restore::{IdentityInput, RestoreOptions, RestoreReport, restore};
+pub use _restore::{IdentityInput, ModuleStores, RestoreOptions, RestoreReport, restore};
 pub use _standing::{STALENESS_THRESHOLD, Standing, check_staleness_on_wake, events_status_json};
 pub use _state::{BackupOutcome, BackupState, STATE_SCHEMA_VERSION};
 pub use _storage::{
@@ -350,6 +350,10 @@ pub enum BackupError {
     Storage(String),
     #[error("{0}")]
     Failed(String),
+    #[error("cannot name the restored home's stores: {0}")]
+    ModuleStores(#[source] instrukt_core::config::ConfigError),
+    #[error("restored, but its upgrade failed: {0}")]
+    Upgrade(#[source] Box<crate::installation::MigrationError>),
     #[error("{primary} (additionally failed to write backup bookkeeping: {bookkeeping})")]
     FailedWithBookkeepingError {
         primary: String,

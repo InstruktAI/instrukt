@@ -168,7 +168,7 @@ fn check_company_agent_scope(
 ) -> anyhow::Result<Option<ProjectSlug>> {
     const DOOR: &str = "ask in a direct message as a workspace administrator, or have the local operator run the command outside any session";
 
-    let inspection = ctx.home.for_inspection();
+    let inspection = ctx.home.clone();
     let global = Configuration::load_global(&inspection)?;
     let env = wiring::environment(ctx)?;
     let Some(session) = global.caller(&env)? else {
@@ -385,7 +385,7 @@ fn patch(
         // The document is read exactly as the patch below reads it; a
         // document that cannot be
         // read refuses the patch rather than being judged empty.
-        let inspection = ctx.home.for_inspection();
+        let inspection = ctx.home.clone();
         let existing = config::inspect_layer(&inspection, &layer)?;
         let existing_mcp = existing.value().and_then(|doc| doc.get("mcp"));
         if let Some(mcp_patch) = map.get(Value::String("mcp".into())) {

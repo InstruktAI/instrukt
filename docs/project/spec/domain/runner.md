@@ -722,6 +722,14 @@ blocking conditions (including an unconfigured, unusable, unreachable, or
 refusing cluster store) with no trailing `instrukt:` stderr line, exiting `0`
 when removal is safe and `1` when unsafe, with invalid capability syntax
 rejected as a usage error (`project/instrukt/design/architecture/overview`).
+On a home whose machine-owned configuration an earlier release left behind,
+both are ordinary reads
+(`project/instrukt/spec/feature/configuration/owned-files`): each refuses
+before reading the record, with one `instrukt:` stderr line naming the file,
+its version and the `instrukt install` door, and exit status `1`. That
+refusal is not about the cluster store: `instrukt fleet members` does not
+present it as an unusable endpoint, and `instrukt fleet check-removal` writes
+no assessment and reports no blocking condition for it.
 
 A responder or membership write that cannot reach the cluster store retries:
 `instrukt run`'s responder in its own thread, and `instrukt tick` at its next
@@ -743,16 +751,14 @@ losing it costs nothing: the next attempt records the failure again.
 
 
 The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
-responder, `instrukt tick`'s fleet step, membership writes, the evaluation
-report's asking and `instrukt fleet`'s membership reads — write nothing into
-the state database: the transport they
+responder, `instrukt tick`'s fleet step, membership writes and the evaluation
+report's asking — write nothing into the state database: the transport they
 use keeps no reachability record, and whether the store can be reached
 shows in their failure files instead: `state/computer-fleet.json`, and the
-history responder's under the runner's workers. The one exception is an answer read from a
-state database older than this build's schema, which first brings it to the
-current schema once under the writer lock, as every read of an older database
-does (`project/instrukt/spec/feature/work/state-database`). Beyond that they
-never wait on, or hold, the writer lock that work commands wait on
+history responder's under the runner's workers. A state database older than this build's
+schema is refused, directing to `instrukt install`, as every read of an older
+database is (`project/instrukt/spec/feature/work/state-database`). They never
+wait on, or hold, the writer lock that work commands wait on
 (`sdlc/policy/state-storage`, Write isolation). Events, the fleet query,
 history and sign-in returns reach NATS.
 Whether the cluster endpoint serves the fleet query for this computer's key

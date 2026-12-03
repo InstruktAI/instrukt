@@ -1470,7 +1470,7 @@ pub(crate) fn read_existence_state(
     home: &Home,
     project: &ProjectSlug,
 ) -> Result<(Vec<LocalItem>, ProviderState), WorkError> {
-    Store::new(&home.for_inspection(), project).existence()
+    Store::new(&home.opened(instrukt_core::home::Opening::Quiet), project).existence()
 }
 
 /// Writes every row of `item` inside `tx`: the `todos` row first, then the

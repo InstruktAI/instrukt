@@ -23,8 +23,9 @@ Every sync that publishes recomputes the eval fingerprint
 and regenerates the editor schemas and modelines in the project's primary
 worktree, which `instrukt init` also writes through the same operation.
 Publication never reads another project's repository, keeps no registry of
-projects, and after configuration migration converges: it writes only what is
-missing or different, whether or not main has moved. It
+projects, and converges: it writes only what is missing or different, whether
+or not main has moved. A sync is refused, directing to `instrukt install`,
+while configuration reports the machine's documents older than this build. It
 does not own the snippet model, `index.yaml` and `schema.yaml`, validation or
 retrieval, the configuration it reads, or the git hooks that trigger it.
 
@@ -374,7 +375,8 @@ means what its source means.
   (`project/instrukt/spec/feature/publication/instrukt-status`).
 - **Allowed dependencies** — docs (snippet model, `index.yaml` and
   `schema.yaml` model, validation, as customer); configuration (project slug,
-  runtime choice, its migration operation, and the configuration schema type
+  runtime choice, its check that the machine's documents are current, and the
+  configuration schema type
   the editor schema of `instrukt.yaml` is generated from, as customer);
   for `instrukt status` only, repository (hook-section state, as customer);
   runtime (the configured agent runtimes and their homes read through the
@@ -827,8 +829,8 @@ This context emits no events.
   validation reads nothing under `docs/` and leaves the company's knowledge
   to publication.
 - **configuration** — Customer / Supplier. Configuration supplies the project
-  slug, the runtime choice and the migration operation invoked before
-  publication.
+  slug, the runtime choice and the check, made before publication, that the
+  machine's documents are current.
 - **configuration** (company identity) — Customer / Supplier. Configuration
   supplies the company identity a company repository's committed project layer
   declares, read from a tree's project-layer document, with its finding.

@@ -75,7 +75,7 @@ not permission for an upstream module to depend on its consumer.
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
-| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and the check that the machine's configuration is current |
 | configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Module switch and engine selection |

@@ -7,7 +7,7 @@ use crate::common;
 use crate::fixtures::conversing::{COMPANY, Company, patch_company, wait, wait_for_binding};
 use crate::fixtures::documented;
 use crate::fixtures::slack::Fate;
-use instrukt_company::conversations::{self, STANDARD_ERROR_REPLY};
+use instrukt_company::conversations::{self, FailureStatus, STANDARD_ERROR_REPLY};
 use instrukt_connector_slack::{SLACK_MESSAGE_LIMIT, TURN_AWAY, UNAVAILABLE, WORKING};
 use instrukt_runner::transport::EventScope;
 
@@ -2516,6 +2516,8 @@ fn a_relay_restart_keeps_the_unavailable_interval() {
     wait("this runner's cause", || {
         retained_conversations(&c)
             .relay_failure
+            .as_ref()
+            .and_then(FailureStatus::cause)
             .is_some_and(|cause| cause != "an earlier cause")
     });
     assert_eq!(relay_since(&c), Some(outage_at.to_string()));
@@ -3356,7 +3358,8 @@ fn events_status_names_the_missing_slack_scope() {
     });
     assert!(c.conversations().connectors.iter().any(|row| {
         row.failure
-            .as_deref()
+            .as_ref()
+            .and_then(FailureStatus::cause)
             .is_some_and(|cause| cause.contains("channels:read"))
     }));
     assert_eq!(c.slack.connections(), 0);
@@ -3536,7 +3539,7 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     assert_eq!(
         c.runtime.provider(&second),
-        instrukt_core::config::Agents::load(&home.for_inspection())
+        instrukt_core::config::Agents::load(&home.opened(instrukt_core::home::Opening::Diagnostic))
             .unwrap()
             .profiles[&profile]
             .instance
@@ -4008,9 +4011,18 @@ fn a_slow_stop_revocation_is_bounded_and_leaves_no_child() {
 // Poll the same durable status the operator's CLI formats without launching
 // a fresh command on each observation. The runner under test is still a
 // separate process, and assertions about the operator surface use the CLI.
-fn retained_conversations(c: &Company) -> instrukt_company::conversations::Status {
+fn retained_conversations(c: &Company) -> crate::fixtures::conversing::Conversations {
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
-    conversations::status(&home).unwrap()
+    let status = conversations::status(&home).unwrap();
+    crate::fixtures::conversing::Conversations {
+        relay_failure: status.relay_failure,
+        connectors: status.connectors,
+        // The state database reads in these tests.
+        conversations: status.conversations.unwrap(),
+        missed_messages: status.missed_messages,
+        read_back_failures: status.read_back_failures,
+        read_back_channel_gaps: status.read_back_channel_gaps,
+    }
 }
 
 fn answers_recorded(c: &Company) -> bool {
@@ -4189,7 +4201,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
 
     let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     // Add a custom standing role `specialist` under `roles:` in agents.yaml.
-    let home = instrukt_core::home::Home::at_user_home(c.env.home().into()).for_writing();
+    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     let agents_path = home.root().join("agents.yaml");
     let agents_text = instrukt_core::config::SHIPPED_AGENTS.replace(
         "roles:\n",
@@ -4274,6 +4286,9 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
     assert_eq!(role_recorded, "specialist");
     let assignment = conversations::conversation_assignment(
         &home,
+        &instrukt_core::state_db::StateRead::open_as_found(&home)
+            .unwrap()
+            .unwrap(),
         &instrukt_core::ids::SessionRef::parse(&format!("t3:{native_session}")).unwrap(),
     )
     .unwrap()
@@ -5433,4 +5448,66 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
         .find(|row| row.conversation == "D26")
         .unwrap();
     insta::assert_snapshot!(row.failures.join("\n"), @"failed-turn retries exhausted without a reply");
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV27
+#[test]
+fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_database_cannot_be_read()
+ {
+    use crate::fixtures::conversing::{Company, company_home, slack_settings, wait};
+    use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
+    let mut c = Company::new("");
+    c.run();
+    wait("the hosted connector's connection", || {
+        c.slack.connections() == 1
+    });
+    // A connector declared while the runner runs is one no running runner
+    // hosts.
+    company_home(
+        &c.env,
+        "charlie",
+        APP_TOKEN,
+        BOT_TOKEN,
+        &slack_settings("{}", ""),
+    );
+    // The state database is one an earlier release left behind.
+    let db = c.env.instrukt_home().join("state/instrukt.db");
+    instrukt_core::state_db::rusqlite::Connection::open(&db)
+        .unwrap()
+        .pragma_update(
+            None,
+            "user_version",
+            instrukt_core::state_db::schema_version() - 1,
+        )
+        .unwrap();
+    let conversations = serde_json::to_string_pretty(&c.status()["conversations"])
+        .unwrap()
+        .replace(db.to_str().unwrap(), "[DB]");
+    insta::assert_snapshot!(conversations, @r#"
+{
+  "relay_failure": {
+    "unavailable": true
+  },
+  "connectors": [
+    {
+      "company": "acme",
+      "connector": "slack",
+      "state": "unavailable",
+      "failure": {
+        "unavailable": true
+      }
+    },
+    {
+      "company": "charlie",
+      "connector": "slack",
+      "state": "stopped",
+      "failure": {
+        "unavailable": true
+      }
+    }
+  ],
+  "conversations": null,
+  "state_database": "the state database at [DB] is at schema version 46, older than the 47 this instrukt requires; migrate it with `instrukt install`"
+}
+"#);
 }

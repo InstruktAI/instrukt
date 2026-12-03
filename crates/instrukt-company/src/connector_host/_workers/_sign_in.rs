@@ -71,7 +71,7 @@ fn pending_sign_ins(
     company: &ProjectSlug,
     key: &str,
 ) -> Option<(Vec<PendingLink>, Vec<PendingOutcome>)> {
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     match StateRead::open(&inspection) {
         Ok(Some(read)) => {
             let links = match read.conn().prepare(

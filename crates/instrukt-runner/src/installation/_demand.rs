@@ -131,7 +131,7 @@ pub(super) fn read(
         .transpose()?;
     for record in PublishedRecord::load_all(home)? {
         let result = (|| -> anyhow::Result<()> {
-            let config = if home.is_inspection() {
+            let config = if home.opening() == instrukt_core::home::Opening::Diagnostic {
                 if current_project.as_ref() == Some(&record.project) {
                     Configuration::load(home, current.as_deref())?
                 } else {
@@ -159,7 +159,9 @@ pub(super) fn read(
             }
             let repository = if todos {
                 demand.todos.push(record.project.to_string());
-                if home.is_inspection() && current_project.as_ref() != Some(&record.project) {
+                if home.opening() == instrukt_core::home::Opening::Diagnostic
+                    && current_project.as_ref() != Some(&record.project)
+                {
                     anyhow::ensure!(
                         config.github_repository()?.is_some(),
                         "missing recorded GitHub repository; run instrukt install"
@@ -214,7 +216,7 @@ pub(super) fn read(
             if let Some(unavailable) = config.unavailable(&features)? {
                 anyhow::bail!("{}", unavailable.describe(&features));
             }
-            if !home.is_inspection() {
+            if home.opening() != instrukt_core::home::Opening::Diagnostic {
                 config.record_project(&record.project, repository.as_deref())?;
             }
             if !sources.is_empty() {

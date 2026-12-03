@@ -125,11 +125,12 @@ fn target_workspace(
             reason: "target documentation needs its project".into(),
         })?;
     // A documentation read inspects the work record; it never migrates it.
-    let state =
-        StateRead::open(&home.for_inspection())?.ok_or_else(|| DocsError::ConfigUnresolved {
+    let state = StateRead::open(&home.opened(crate::home::Opening::Quiet))?.ok_or_else(|| {
+        DocsError::ConfigUnresolved {
             path: target.to_string(),
             reason: "target todo has no work record".into(),
-        })?;
+        }
+    })?;
     let recorded: bool = state
         .conn()
         .query_row(

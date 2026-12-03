@@ -14,7 +14,7 @@ use super::{
 use instrukt_core::{
     home::Home,
     state_db::{
-        Migration, Read, Schema, Store, StoreDb, StoreLock,
+        Migration, Schema, Store, StoreDb, StoreLock,
         rusqlite::{self, Connection, Transaction, params},
     },
 };
@@ -135,7 +135,7 @@ fn version_2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn store(home: &Home) -> Store {
+pub(crate) fn store(home: &Home) -> Store {
     Store {
         name: "the history store",
         file: home.history_db_file(),
@@ -144,14 +144,22 @@ fn store(home: &Home) -> Store {
     }
 }
 
-/// Takes the history lock and opens the store for writing: brought to the
-/// current schema version and the space that freed reclaimed, in that
-/// order. The lock is held for as long as the handle lives; a second handle
-/// waits for it, in this process too.
+/// Takes the history lock and opens the store for writing, creating an
+/// absent one and reclaiming space a migration freed; an older store is
+/// refused, directing to `instrukt install`. The lock is held for as long as
+/// the handle lives; a second handle waits for it, in this process too.
 pub(super) fn open(home: &Home) -> Result<StoreDb, HistoryError> {
     let mut db = StoreDb::open(&store(home))?;
     reclaim(&mut db)?;
     Ok(db)
+}
+
+/// The upgrade boundary's open of the history store: brought to the current
+/// schema version, then the space that freed reclaimed, in that order.
+pub(crate) fn migrate(home: &Home) -> Result<(), HistoryError> {
+    let mut db = StoreDb::open_migrating(&store(home))?;
+    reclaim(&mut db)?;
+    Ok(())
 }
 
 /// Reclaims the space a migration freed while that is recorded pending,
@@ -180,22 +188,19 @@ fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Opens the store for reading without the history lock. An inspection home
-/// reads an existing store as it is, an earlier schema version brought
-/// forward in memory only, and never creates or migrates it on disk; `None`
-/// means it holds no store. Any other home runs the write path first while
-/// the store is at an earlier schema version, creating the store when
-/// absent, and always returns it.
+/// Opens the store for reading without the history lock, with `home`'s
+/// store access; an older store is refused, directing to `instrukt install`.
+/// A snapshot read never creates the store; `None` means it holds none. A
+/// live read creates an absent store through the write path first, and
+/// always returns it.
 pub(super) fn read(home: &Home) -> Result<Option<Connection>, HistoryError> {
     let store = store(home);
-    if home.is_state_read_only() {
-        return Ok(match store.read(true)? {
-            Some(Read::Current(conn)) => Some(conn),
-            Some(Read::Behind) | None => None,
-        });
-    }
-    if let Some(Read::Current(conn)) = store.read(false)? {
+    let access = home.opening().store_access();
+    if let Some(conn) = store.read(access)? {
         return Ok(Some(conn));
+    }
+    if access == instrukt_core::home::StoreAccess::Snapshot {
+        return Ok(None);
     }
     drop(open(home)?);
     read(home)
@@ -212,7 +217,7 @@ pub(super) fn retained_messages(
     source: &str,
     thread: &str,
 ) -> Result<Option<Vec<RetainedMessage>>, HistoryError> {
-    let Some(Read::Current(conn)) = store(home).read(true)? else {
+    let Some(conn) = store(home).read(instrukt_core::home::StoreAccess::Snapshot)? else {
         return Ok(None);
     };
     _store::messages(&conn, source, thread)
@@ -372,7 +377,7 @@ mod tests {
             panic!("the fixture holds four conversations");
         };
 
-        drop(open(&home).unwrap());
+        migrate(&home).unwrap();
 
         let db = raw(&file);
         assert_eq!(

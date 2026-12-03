@@ -193,7 +193,7 @@ mod tests {
 
     fn home_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Home, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(root.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(root.path().to_path_buf());
         let dir = home.company_dir(&acme());
         std::fs::create_dir_all(&dir).unwrap();
         for (name, text) in files {

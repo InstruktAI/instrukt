@@ -74,14 +74,14 @@ fn findings_in_scope(
             // is this company's finding.
             let declared = match given.agents {
                 Some(agents) => Ok(agents.clone()),
-                None => super::Agents::load(&home.for_inspection()),
+                None => super::Agents::load(home),
             };
             super::_company::check_profiles(name, profiles, &declared, &mut found);
         }
         if value.get("connectors").is_some() {
             let declared = match given.agents {
                 Some(agents) => Ok(agents.clone()),
-                None => super::Agents::load(&home.for_inspection()),
+                None => super::Agents::load(home),
             };
             found.extend(connector_roles(home, name, value, declared.as_ref().ok()));
         }
@@ -108,7 +108,7 @@ fn findings_in_scope(
     if let Layer::Project(root) = layer {
         found.extend(code_on_github(root, value, global.as_ref())?);
         found.extend(super::_review::findings(
-            &home.for_inspection(),
+            home,
             root,
             value,
             global.as_ref(),
@@ -161,7 +161,7 @@ fn findings_in_scope(
         // is invalid leaves them unchecked.
         let declared = match given.agents {
             Some(agents) => Some(agents.clone()),
-            None => super::Agents::load(&home.for_inspection()).ok(),
+            None => super::Agents::load(home).ok(),
         };
         if let Some(agents) = declared {
             for (role, selection) in agents.roles {
@@ -416,7 +416,7 @@ pub(super) fn role_procedure_available(home: &Home, role_name: &str) -> bool {
     crate::ids::RoleName::parse(role_name)
         .ok()
         .is_some_and(|role| {
-            GlobalIndex::load_readable(&home.for_inspection())
+            GlobalIndex::load_readable(home)
                 .ok()
                 .flatten()
                 .is_some_and(|index| {
@@ -502,7 +502,6 @@ pub fn connector_procedure_finding(
 /// the inspection notice, and the next commit brings it current
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    super::_layer::migrate_if_needed(home, layer)?;
     let view = super::_layer::inspect_layer(home, layer)?;
     let path = view.path;
     let Some(value) = view.value else {
@@ -517,7 +516,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
-            let agents = super::Agents::load(&home.for_inspection()).ok();
+            let agents = super::Agents::load(home).ok();
             let mut reported_default = false;
             for (key, entry) in entries {
                 let Some(connector_name) = key.as_str() else {
@@ -569,7 +568,7 @@ pub fn validate_local(home: &Home, layer: &Layer) -> Result<Vec<Finding>, Config
     };
     let mut found = findings_in_scope(home, layer, &view.path, &value, false, Given::default())?;
     if layer.kind() == LayerKind::Global
-        && let Err(error) = super::Agents::load(&home.for_inspection())
+        && let Err(error) = super::Agents::load(home)
     {
         found.push(Finding {
             document: home.agents_file(),
@@ -1119,7 +1118,7 @@ connectors:
         crate::config::_connectors::install_fixture();
         crate::config::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.root()).unwrap();
         std::fs::write(
             home.global_config(),
