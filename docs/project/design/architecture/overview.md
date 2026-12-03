@@ -267,11 +267,11 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
 | `state/history-requests.db`, `state/history-requests.lock` | foreground extraction requests and receipts, separate from the maintenance writer and declared to the backup-first upgrade boundary; ownership and lifecycle in `project/instrukt/spec/domain/runner` | must be preserved while accepted requests are outstanding |
 | `state/thread-retention.db`, `state/thread-retention.lock` | retention's last published pass outcome, derived, separate from history and work, and declared to the backup-first upgrade boundary; it records no intent before a native deletion; ownership and lifecycle in `project/instrukt/spec/domain/runner` | the next retention pass |
+<!-- /planned-change:cold-history-and-thread-purge -->
 
 `backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
 before it migrates anything, kept until the operator removes them
 (`project/instrukt/spec/feature/runner/module-installation`).
-<!-- /planned-change:cold-history-and-thread-purge -->
 
 
 

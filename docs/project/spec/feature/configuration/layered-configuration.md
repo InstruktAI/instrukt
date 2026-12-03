@@ -661,10 +661,14 @@ The global schema's forward conversion consumes and removes the retired
 archive windows convert to purge off. A previously enabled archive window
 produces an upgrade diagnostic directing the operator to configure destructive
 retention explicitly; a visibility preference does not authorize deletion.
-All unrelated settings are preserved. Conversion follows the existing owned
-configuration write rules and changes neither per-thread state nor runtime
-content. Only the global schema advances for this setting change; project and
-company documents retain their own versions.
+All unrelated settings are preserved. Conversion persists on disk only at the
+upgrade boundary (`instrukt install` and live `instrukt backup restore`,
+`project/instrukt/spec/feature/configuration/owned-files`) and runs in memory on
+diagnostic reads (`instrukt config validate`), surfacing the explicit-enablement
+diagnostic on both while ordinary reads and scheduled ticks refuse an older
+global document directing to `instrukt install`; it changes neither per-thread
+state nor runtime content. Only the global schema advances for this setting
+change; project and company documents retain their own versions.
 <!-- /planned:cold-history-and-thread-purge -->
 
 ### Environment
@@ -731,18 +735,23 @@ And reading the runtime choice inside that project still answers the machine's o
 
 ```gherkin
 Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
-When they upgrade instrukt and read or validate configuration or run a scheduled tick
-Then their configuration is brought to the current schema with every setting kept
-And the commands that read it work as before
+When they upgrade instrukt and validate the configuration
+Then validation passes while noting that instrukt install converts the machine's configuration
+When they then run instrukt install
+Then their configuration is at the current schema with every setting kept
+And reading configuration and running a scheduled tick work as before
 ```
 <!-- change:cold-history-and-thread-purge -->
 ### UC-CL3: A developer keeps working after upgrading instrukt
 
 ```gherkin
 Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
-When they upgrade instrukt and read or validate configuration or run a scheduled tick
-Then their configuration is brought to the current schema with every supported setting kept
-And the commands that read supported settings work as before
+When they upgrade instrukt and validate the configuration
+Then validation passes while noting that instrukt install converts the machine's configuration
+And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
+When they then run instrukt install
+Then their configuration is at the current schema with every supported setting kept
+And reading configuration and running a scheduled tick work as before
 But an earlier archive preference does not enable destructive retention
 And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
 ```

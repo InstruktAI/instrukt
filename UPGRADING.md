@@ -2,6 +2,28 @@
 
 ## 0.1.0
 
+### Upgrading a home is an explicit `instrukt install`
+
+After installing a new release, run `instrukt install` on each computer
+before anything else. Until it has run, every other command refuses owned
+state and machine configuration an earlier release left behind, naming the
+file, its version and `instrukt install`; nothing converts on first use any
+more. The diagnostic reads (`instrukt status`, `instrukt events status`,
+`instrukt ticks status`, `instrukt config validate` and
+`instrukt install --check`) report what is pending, and `--check` exits
+nonzero while anything is. `instrukt install` first writes an owner-only
+backup of what it is about to migrate under
+`~/.instrukt/backups/pre-migrate-<time>/`, then migrates, and only then
+restarts a registered runner service onto the migrated home. Remove a
+backup yourself once the upgrade is verified; instrukt never reads or prunes
+them. `instrukt backup restore` into the live home does the same for what it
+restored.
+
+Development builds — every build not made by CI release automation — refuse
+the live home `~/.instrukt` and never write into it or into the installed
+`~/.local/bin/instrukt`; run a checkout through `scripts/dev-instrukt` or an
+isolated `INSTRUKT_HOME`.
+
 ### Messaging on NATS; Redis is gone
 
 Events, fleet queries, history's merged search and sign-in returns travel over
@@ -50,36 +72,52 @@ approval of its current PRD or task plan.
 This release separates retained dialogue from temporary runtime detail and
 requires explicit enablement for destructive retention.
 
-1. Before upgrading each operator or company environment, take a consistent
-   backup of its Instrukt home, including retained history. Use the existing
-   home-backup or SQLite online-backup
-   procedure; copying a live database file alone is insufficient. Keep runtime
-   retention off while checking the upgrade.
-2. Install the delivered Instrukt build, after the messaging steps above.
-   Configuration converts the earlier archive preference forward to
-   destructive retention off and preserves unrelated settings. An earlier enabled archive preference emits an
-   explicit-enablement diagnostic. A current configuration rejects the retired
-   archive key. Use `instrukt config schema` and
-   `instrukt config validate --global` for the current setting contract owned
-   by `project/instrukt/spec/feature/configuration/layered-configuration`.
-3. Run `instrukt install` and `instrukt install --check` in each environment
-   to reconcile periodic history demand. History-only installations use the
-   shared wake-up; with ticks off the operator must continue supplying wakes.
-   No company history search responder or shared history bus is required.
-4. Request owner maintenance with `instrukt history extract --json`. If it
-   returns a receipt, read it with `instrukt history extraction <receipt>
-   --json`. Maintenance alone migrates and compacts history. On a large store
-   it can take substantial time; compatible reads remain read-only, and a store
-   needing maintenance reports that door instead of migrating during search.
-   The migration removes positively established automated-only history and
-   preserves legacy imports and unknown provenance. Dialogue capture and
-   migration are distinct from runtime deletion.
-5. Check retained dialogue through `instrukt history search` and
+1. Install the release binary through the installer
+   (`project/instrukt/policy/deployment-authority`; development builds refuse
+   the live home `~/.instrukt`), after the messaging steps above. Keep
+   `runner.purge_finished_after` off while checking the upgrade. You may run
+   `instrukt install --check` and `instrukt config validate --global` first to
+   inspect pending upgrades and see the explicit-enablement diagnostic if
+   `runner.archive_finished_after` was previously enabled without mutating
+   anything.
+2. Run `instrukt install` in each operator and company environment before other
+   commands. The upgrade boundary first writes an automatic owner-only
+   pre-migration backup under `~/.instrukt/backups/pre-migrate-<time>/`, then
+   converts global configuration from schema 9 to 10 (retiring
+   `runner.archive_finished_after` to `runner.purge_finished_after: off`,
+   preserving unrelated settings, and surfacing the explicit-enablement
+   diagnostic if it was previously enabled), migrates `state/history.db` (and
+   reclaims the space schema migration freed) alongside any existing
+   `state/history-requests.db` and `state/thread-retention.db`, reconciles
+   periodic history wake-up and operator-only NATS demand (history-only
+   installations use the shared wake-up unless `ticks: off`; no company history
+   search responder or shared history bus is required), and restarts any
+   registered runner service only once every migration completes. Until
+   `instrukt install` finishes, ordinary commands refuse behind state and older
+   machine configuration directing to `instrukt install`. A current
+   configuration rejects the retired archive key; use `instrukt config schema`
+   and `instrukt config validate --global` for the current setting contract
+   owned by `project/instrukt/spec/feature/configuration/layered-configuration`.
+   Remove the pre-migration backup once the upgrade is verified.
+3. Request owner maintenance with `instrukt history extract --json` (and
+   inspect receipts with `instrukt history extraction <receipt> --json` if
+   pending), or wait for periodic maintenance. On a current-schema store,
+   history maintenance alone runs bounded resumable dialogue-selection A2A
+   pruning and post-pruning space reclamation. On a large store this can take
+   substantial time; compatible reads remain read-only, and a store with
+   unfinished dialogue-selection pruning or pending post-pruning reclamation
+   reports the owner-maintenance door (`instrukt history extract`) rather than
+   migrating or compacting on read. Dialogue-selection pruning removes
+   positively established automated-only history and preserves legacy imports
+   and unknown provenance. Dialogue capture and pruning are distinct from
+   runtime deletion.
+4. Check retained dialogue through `instrukt history search` and
    `instrukt history show`. Host administrators use `--hosted-companies` for
    company-attributed read-only search. An unavailable company is reported
-   individually. Optional `--computer` search is confined to the operator's
+   individually, keeping owner-side `instrukt install` and owner-maintenance
+   doors distinct. Optional `--computer` search is confined to the operator's
    private nodes. Company containers do not join that transport.
-6. Before explicitly enabling `runner.purge_finished_after`, independently
+5. Before explicitly enabling `runner.purge_finished_after`, independently
    evaluate the selected T3 release through the existing isolated contract
    suite. The verified pin is `crates/instrukt-runtime-t3/t3.version`;
    `project/instrukt/spec/feature/runtime/t3-contract` owns the check. The
@@ -104,13 +142,13 @@ To contain an issue, set destructive retention off; this prevents new deletion
 commands but does not undo accepted native effects. Instrukt keeps no local
 record of its deletion commands: T3's own command record holds each one, and
 later retention passes read accepted deletions and their cleanup from the
-runtime. A rollback to an older binary can require restoring the consistent pre-upgrade
-Instrukt backup: older builds may refuse forward-migrated stores. Do not run
-the old writer against the new stores or overwrite them while maintenance is
-active. Native deletion is irreversible through Instrukt; restoring cold text
-does not restore runtime execution. Native provider transcript homes and their
-retention settings remain outside this upgrade, and the backup protocol is
-unchanged.
+runtime. A rollback to an older binary can require restoring the pre-migration
+backup under `~/.instrukt/backups/pre-migrate-<time>/` (or an earlier offsite
+home backup): older builds refuse forward-migrated stores. Do not run the old
+writer against the new stores or overwrite them while maintenance is active.
+Native deletion is irreversible through Instrukt; restoring cold text does not
+restore runtime execution. Native provider transcript homes and their retention
+settings remain outside this upgrade, and the backup protocol is unchanged.
 
 ### Living workspaces and the plain-git clone cache
 
@@ -907,10 +945,16 @@ order:
 
 ### History keeps only human dialogue
 
-Follow the Cold dialogue and destructive runtime retention steps above before
-owner maintenance removes positively established automated-only history.
-Search and lookup no longer catch up, migrate or compact stores. Unknown and
-legacy imported human history keeps its identity, dialogue and searchability.
+Follow `Upgrading a home is an explicit \`instrukt install\`` and
+`Cold dialogue and destructive runtime retention` above: `instrukt install`
+writes the pre-migration backup under
+`~/.instrukt/backups/pre-migrate-<time>/`, brings `state/history.db` to the
+current schema in place and reclaims the space schema migration freed while
+ordinary history commands refuse immediately directing to `instrukt install`.
+Once the schema is current, owner maintenance (`instrukt history extract` or
+periodic maintenance) removes positively established automated-only history and
+reclaims post-pruning space while preserving unknown and legacy imported human
+history. Search and lookup never catch up, migrate or compact stores.
 
 ### Worktree reclamation: declared regenerable output
 
