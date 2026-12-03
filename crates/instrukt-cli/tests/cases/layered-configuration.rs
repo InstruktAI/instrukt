@@ -292,7 +292,32 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     insta::assert_snapshot!(stdout(&env, &validated), @"");
     insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 10; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
-    env.upgrade().success();
+    // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
+    let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    let refused_tick = env.run(repo.path(), ["tick"]).failure();
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    assert_eq!(
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
+        global
+    );
+
+    let upgraded = env
+        .run(env.home(), ["install", "--module", "blueprint", "--json"])
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&upgraded.get_output().stdout).unwrap();
+    let notices: Vec<String> = report["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| shown(&env, n.as_str().unwrap().as_bytes()))
+        .filter(|n| n.contains("instrukt.yaml"))
+        .collect();
+    insta::assert_json_snapshot!(notices, @r#"
+    [
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 10; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+    ]
+    "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     let machine: serde_yaml_ng::Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
@@ -332,10 +357,8 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
             ["thread_retention"]
             .clone()
     };
-    // A tick reads the converted configuration as before: with its scheduled
-    // modules off it names that, not the schema, and runs no retention pass.
-    let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &tick), @"instrukt: `instrukt tick` serves the todos, events and history modules, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`");
+    // A tick reads the converted configuration as before and runs no retention pass.
+    env.run(repo.path(), ["tick"]).success();
     // Status reports retention only once it is enabled, has run a pass or
     // holds outstanding work: here it does neither.
     assert!(retention().is_null());

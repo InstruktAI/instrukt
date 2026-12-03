@@ -101,7 +101,7 @@ pub struct ExtractionOutcome {
     pub observation_failure: Option<String>,
 }
 
-fn store(home: &Home) -> Store {
+pub(crate) fn store(home: &Home) -> Store {
     Store {
         name: "the history extraction-request store",
         file: home.history_requests_db_file(),
@@ -121,14 +121,21 @@ pub(super) fn requests(home: &Home) -> Result<Vec<(Receipt, String)>, HistoryErr
 }
 
 pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    let Some(db) = instrukt_core::state_db::inspect_file(&home.history_requests_db_file())? else {
-        return Ok(None);
-    };
-    let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != store(home).version() {
-        return Err(HistoryError::MaintenanceRequired);
-    }
-    Ok(Some(db))
+    Ok(store(home).read(instrukt_core::home::StoreAccess::Snapshot)?)
+}
+
+fn is_store_refusal(error: &HistoryError) -> bool {
+    use instrukt_core::state_db::StoreError;
+    matches!(
+        error,
+        HistoryError::Store(
+            StoreError::Behind { .. }
+                | StoreError::RollbackPending { .. }
+                | StoreError::Newer { .. }
+                | StoreError::Older { .. }
+                | StoreError::Symlink { .. }
+        )
+    )
 }
 
 fn read_requests(db: &Connection) -> Result<Vec<(Receipt, String)>, HistoryError> {
@@ -170,6 +177,7 @@ pub fn request(
     let finished = match finished {
         Ok(Some(receipts)) => Some(receipts),
         Ok(None) | Err(HistoryError::MaintenanceRequired) => Some(Default::default()),
+        Err(error) if is_store_refusal(&error) => return Err(error),
         Err(error) => {
             tracing::warn!(event="history_request_outcomes_unavailable",%error);
             None
@@ -222,10 +230,11 @@ pub fn extraction(home: &Home, receipt: &Receipt) -> Result<ExtractionOutcome, H
         return Err(HistoryError::Disabled);
     }
     let request = requests(home)?.into_iter().find(|(id, _)| id == receipt);
-    let outcome = outcome(home, receipt);
-    if let Ok(Some(outcome)) = outcome {
-        return Ok(outcome);
-    }
+    let outcome = match outcome(home, receipt) {
+        Ok(Some(outcome)) => return Ok(outcome),
+        Err(error) if is_store_refusal(&error) => return Err(error),
+        other => other,
+    };
     if let Some((_, source)) = request {
         let observation_failure = match outcome {
             Err(HistoryError::MaintenanceRequired) | Ok(None) => None,
@@ -370,6 +379,16 @@ mod tests {
             ..store(&home)
         };
         let first = record_request(&mut StoreDb::open(&earlier).unwrap(), "source", None).unwrap();
+        assert!(matches!(
+            inspect(&home),
+            Err(HistoryError::Store(
+                instrukt_core::state_db::StoreError::Behind {
+                    found: 1,
+                    known: 2,
+                    ..
+                }
+            ))
+        ));
         assert!(matches!(
             StoreDb::open(&store(&home)),
             Err(instrukt_core::state_db::StoreError::Behind {

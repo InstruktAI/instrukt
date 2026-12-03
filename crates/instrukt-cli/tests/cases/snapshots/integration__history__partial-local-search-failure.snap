@@ -6,6 +6,6 @@ expression: "partial[\"failures\"]"
   {
     "computer": "aaaaaaaaaaaaaaaa",
     "operation": "local_search",
-    "detail": "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+    "detail": "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it"
   }
 ]

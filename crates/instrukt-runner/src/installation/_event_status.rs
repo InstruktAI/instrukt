@@ -160,6 +160,18 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
                 .map_err(|error| inspection_error("thread retention", error))?;
         }
         Ok(_) => {}
+        Err(
+            error @ crate::thread_retention::RetentionError::Store(
+                instrukt_core::state_db::StoreError::Behind { .. }
+                | instrukt_core::state_db::StoreError::RollbackPending { .. }
+                | instrukt_core::state_db::StoreError::Newer { .. }
+                | instrukt_core::state_db::StoreError::Older { .. },
+            ),
+        ) => {
+            tracing::warn!(event="thread_retention_status_unavailable",%error);
+            status["thread_retention"] =
+                serde_json::json!({"state":"unavailable","detail":error.to_string()});
+        }
         Err(error) => {
             tracing::warn!(event="thread_retention_status_unavailable",%error);
             status["thread_retention"] = serde_json::json!({"state":"unavailable","detail":"retention state is unavailable; inspect this computer's retention logs"});
