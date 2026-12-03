@@ -20,6 +20,7 @@ pub use _declaration::{Declaration, Declared, Field, Rule};
 pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Clock, ConnectorError,
     ContextSnapshot, ConversationDisplay, DirectMessageError, DirectMessageReceipt, Earlier,
-    Incoming, Limits, Place, ReadBackCoverage, ReadBackError, ReadBackGap, ReadBackPage,
-    RefusalReason, Sender, Status,
+    Incoming, Limits, Place, ReachableChannel, ReachableMember, ReachableTargets, ReadBackCoverage,
+    ReadBackError, ReadBackGap, ReadBackPage, RefusalReason, ResolvedTarget, Sender, Status,
+    TargetError, TargetSpec,
 };
