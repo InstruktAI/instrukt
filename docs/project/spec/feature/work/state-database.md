@@ -1032,6 +1032,7 @@ of pruning. The relay prunes at most 100 expired receipts per pass.
 Migration 25 seeds the IDs of already delivered addressed messages.
 Older accompanying messages have no stored provider IDs to recover.
 
+<!-- planned-change:company-email-obo-and-outreach -->
 **`conversation_answers`** — retained ordered answer pieces (explicit replies
 ingested idempotently from `state/company-replies.db` under `turn = 'reply:<id>'`
 and terminal error replies under `turn = 'error:<message>'`). Key: the address,
@@ -1052,6 +1053,31 @@ time or the observed response time. No local id is invented when the response
 omits one. Failure remains visible until confirmed posting. The normal relay
 retries unconfirmed pieces in order, allowing duplicates when a prior
 successful effect was not recorded before a restart.
+<!-- change:company-email-obo-and-outreach -->
+**`conversation_answers`** — retained ordered answer and direct outreach pieces
+(explicit replies ingested idempotently from `state/company-replies.db` under
+`turn = 'reply:<id>'`, direct outreach ingested idempotently from
+`state/company-replies.db` under `turn = 'outreach:<id>'`, and terminal error
+replies under `turn = 'error:<message>'`). Key: the address, `turn` and `piece`.
+Columns: `text`, `admission_position`, `source_message` (nullable link to the
+originating `conversation_messages.message` for same-conversation addressed-turn
+replies and terminal errors; `NULL` for direct-operator explicit replies,
+cross-conversation explicit replies under `session_scope: company`, and direct
+outreach), `attempted_at`, `provider_post_id`, `posted_at` and `failure`. Every
+relay pass ingests all un-ingested rows from `state/company-replies.db` into
+`conversation_answers` before evaluating turn completion or idle-without-reply
+(failing closed on outbox read errors while allowing already-ingested pieces to
+post), and posts unposted outreach pieces whose destination has no
+`connected_conversations` binding without creating phantom bindings. The attempt
+timestamp records the most recent posting attempt for status; it imposes no
+uncertainty deadline. A NULL `posted_at` keeps a piece pending regardless of its
+age or prior outcome. Only a successful post response confirms acceptance, with
+the provider's optional opaque id and its posting time or the observed response
+time. No local id is invented when the response omits one. Failure remains
+visible until confirmed posting. The normal relay retries unconfirmed pieces in
+order, allowing duplicates when a prior successful effect was not recorded
+before a restart.
+<!-- /planned-change:company-email-obo-and-outreach -->
 
 Migration preserves text, order, admission associations, failures and confirmed
 posting times, with an unknown provider id for old confirmed pieces. Old reserved

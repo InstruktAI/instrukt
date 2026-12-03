@@ -243,6 +243,7 @@ write-isolation unit, taken only by that command
 records). Nothing re-creates the store: it is the only record of each
 requested reviewer's assignment and must be preserved.
 
+<!-- planned-change:company-email-obo-and-outreach -->
 Company conversation writes follow the same split-by-writer-and-waiter
 isolation as review state (`sdlc/policy/state-storage`) so synchronous
 agent-waited commands (`instrukt company reply`, `instrukt company status`,
@@ -255,6 +256,20 @@ proposals) never contend with background relay or runner writers on
 | `state/company-replies.db` | Authoritative explicit reply outbox; written exclusively by synchronous `instrukt company reply` (`company` context). Holds ordered explicit reply pieces with turn correlation before the background relay ingests them into `state/instrukt.db` (`project/instrukt/spec/domain/company`) | Lost explicit reply pieces not yet copied into the state database; must be preserved | Dedicated SQLite WAL store with its own write-isolation lock `state/company-replies.lock`; covered by home backup (`project/instrukt/spec/feature/runner/home-backup`) and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Background company relay reads lock-free via WAL snapshot and never writes this store; `instrukt company reply` opportunistically prunes aged confirmed-posted rows (`project/instrukt/spec/domain/company`). Scope: per-home |
 | `state/company-replies.lock` | Lock file serializing synchronous `instrukt company reply` writes to `state/company-replies.db` | Taken again by the next `instrukt company reply` | Exclusive advisory lock; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
 | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`company` context); single writer is `instrukt company status` (`project/instrukt/spec/domain/company`) | Low: working indicator degrades to the default calm line | Bounded single-record atomic JSON file written whole with symlink refusal and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file and ignores entries whose session or turn input identity does not match the active turn. Scope: per-home, excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`); at most one small file per conversation binding |
+<!-- change:company-email-obo-and-outreach -->
+Company conversation writes follow the same split-by-writer-and-waiter
+isolation as review state (`sdlc/policy/state-storage`) so synchronous
+agent-waited commands (`instrukt company reply`, `instrukt company message`,
+`instrukt company targets`, `instrukt company status`, `instrukt mcp`, admin-DM
+`instrukt config`, and `post-commit` knowledge proposals) never contend with
+background relay or runner writers on `state/writer.lock`:
+
+| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
+| --- | --- | --- | --- |
+| `state/company-replies.db` | Authoritative explicit reply and direct outreach outbox; written exclusively by synchronous `instrukt company reply` and `instrukt company message` (`company` context). Holds ordered explicit reply pieces (with turn correlation) and direct outreach pieces (with `NULL` turn correlation under `turn = 'outreach:<id>'`) before the background relay ingests them into `state/instrukt.db` (`project/instrukt/spec/domain/company`) | Lost explicit reply or outreach pieces not yet copied into the state database; must be preserved | Dedicated SQLite WAL store with its own write-isolation lock `state/company-replies.lock`; covered by home backup (`project/instrukt/spec/feature/runner/home-backup`) and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Background company relay reads lock-free via WAL snapshot and never writes this store; `instrukt company reply` and `instrukt company message` opportunistically prune aged confirmed-posted rows (`project/instrukt/spec/domain/company`). Scope: per-home |
+| `state/company-replies.lock` | Lock file serializing synchronous `instrukt company reply` and `instrukt company message` writes to `state/company-replies.db` | Taken again by the next `instrukt company reply` or `instrukt company message` | Exclusive advisory lock; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
+| `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`company` context); single writer is `instrukt company status` (`project/instrukt/spec/domain/company`) | Low: working indicator degrades to the default calm line | Bounded single-record atomic JSON file written whole with symlink refusal and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file and ignores entries whose session or turn input identity does not match the active turn. Scope: per-home, excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`); at most one small file per conversation binding |
+<!-- /planned-change:company-email-obo-and-outreach -->
 
 Home backup adds two bounded single-writer state files under `state/`, kept
 outside `state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`),

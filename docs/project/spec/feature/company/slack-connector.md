@@ -255,6 +255,7 @@ read from newest towards oldest, stopping once the eligible selection and
 whether earlier messages were left out are known. The read retains every page
 it already fetched for use if eligibility changes before delivery.
 
+<!-- planned-change:company-email-obo-and-outreach -->
 Each accompanying message carries its speaker and time; the agent's own posts
 are marked as its own. A speaker is named as a sender is, and in every message
 the connector supplies, the addressed one included, a mention is written as
@@ -269,6 +270,26 @@ and `unarchive`, `channel_convert_to_private`, `channel_convert_to_public`,
 `reminder_add`. Everything else is a message, in whatever form Slack records
 it: what a person or an integration wrote, and a form the connector does not
 know.
+<!-- change:company-email-obo-and-outreach -->
+Each accompanying message carries its speaker, canonical email address
+(lowercased) when Slack's user record supplies one (`None` for the agent's own
+posts and entries without a provider email), and time; the agent's own posts
+are marked as its own. The connector caches each user's `(name, email)` from
+the existing `users.info` reads (`users:read` and `users:read.email`), requiring
+no additional scopes or API calls. A speaker is named as a sender is, and in
+every message the connector supplies, the addressed one included, a mention is
+written as `@` and that person's name; nothing else in a text changes. A name
+Slack cannot give at that moment is written as the Slack id and holds no message
+back. Slack's own notices in a conversation accompany no message and do not
+count toward `context_messages`. A notice is what Slack itself writes about a
+conversation, and Slack marks it with one of these subtypes: the `channel_`
+and `group_` forms of `join`, `leave`, `topic`, `purpose`, `name`, `archive`
+and `unarchive`, `channel_convert_to_private`, `channel_convert_to_public`,
+`channel_posting_permissions`, `pinned_item`, `unpinned_item` and
+`reminder_add`. Everything else is a message, in whatever form Slack records
+it: what a person or an integration wrote, and a form the connector does not
+know.
+<!-- /planned-change:company-email-obo-and-outreach -->
 
 The question stays saved until the connector can read the earlier messages
 needed for delivery. When Slack cannot supply them, the connector retries and
@@ -372,6 +393,58 @@ and one read again after a restart, before what accompanies a message is
 captured and framed. The connector also keeps the channel and the time Slack
 gives each such message it posted.
 
+<!-- planned:company-email-obo-and-outreach -->
+### Reachable targets and direct outreach
+
+The Slack connector implements the provider-neutral target listing and target
+resolution contract of `project/instrukt/spec/domain/company` exclusively under
+the existing bot scopes declared in `### The Slack app` — requiring no
+additional scope (`im:write` is not added) and no reinstall of existing Slack
+apps:
+
+- **Target listing (`list_targets`):**
+  - Lists reachable channels by paginating `users.conversations`
+    (`types=public_channel,private_channel`, `exclude_archived=true`,
+    `limit=200`, with a hard page bound) under `channels:read` and
+    `groups:read`, returning every non-archived channel the bot belongs to with
+    `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
+  - Lists full workspace members by paginating `users.list` (`limit=200`, with
+    a hard page bound) under `users:read` and `users:read.email`, filtering
+    every user object through the exact full-member admission predicate of
+    `### Who is answered` (excluding deactivated accounts, bots, Slackbot,
+    guests, and external workspace users) and normalizing each supplied email
+    address to lowercase.
+- **Target resolution (`resolve_target`):**
+  - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
+    `users:read.email`, and verifies the returned user record through the
+    full-member admission predicate (`### Who is answered`). `users_not_found`,
+    deactivated users, bots, guests, and users outside the installed workspace
+    refuse as `TargetError::NotFound`. A verified full member resolves to their
+    Slack user ID as the opaque `conversation` target (`is_direct = true`).
+  - **Channel (`#channel`):** Paginates `users.conversations`
+    (`types=public_channel,private_channel`, `exclude_archived=true`) and
+    matches channel names case-insensitively, returning the channel ID
+    (`is_direct = false`) or refusing as `TargetError::NotFound` when the
+    channel does not exist, is archived, or the bot has not been invited to it.
+  - **Raw conversation identifier fallback:** Splits an optional
+    `<channel>/<thread_ts>` pair (validating `thread_ts` when present), checks
+    `conversations.info` under `channels:read`, `groups:read`, and `im:read`,
+    refuses archived or unjoined channels/groups (`is_member != true`), and for
+    direct-message channels (`is_im = true`) verifies `channel.user` through
+    `users.info` and the full-member admission predicate before admitting the
+    target.
+- **Ordinary DM and channel outreach posting:** Direct outreach posts through
+  the ordinary `### Posting` path (`chat.postMessage` with `markdown_text` and
+  no `instrukt_private` metadata) under the existing `chat:write` scope. When
+  the resolved `conversation` is a verified Slack user ID (from email
+  resolution), Slack routes `chat.postMessage(channel: <user_id>)` to that
+  member's 1:1 direct message channel natively without calling
+  `conversations.open`. Because no `instrukt_private` metadata is attached, the
+  outreach post remains visible as conversation context when a member addresses
+  the agent in that direct message or channel (`### What reaches the agent`).
+
+<!-- /planned:company-email-obo-and-outreach -->
+
 ## Use cases
 
 ### UC-SL1: Connect a company's Slack without exposing the computer
@@ -468,7 +541,14 @@ remain opaque to runner. No new required scope is introduced.
 - The agent's earlier answers come back among the accompanying messages as
   Slack returns their text, which can differ from what the agent wrote.
 - Multiple named Slack apps may serve one company home when declared under distinct `connectors.<name>` entries with `kind: slack`.
+<!-- planned-change:company-email-obo-and-outreach -->
 - Two people with the same name look alike to the agent.
+<!-- change:company-email-obo-and-outreach -->
+- Workspace members whose Slack records carry email addresses are distinguished
+  by canonical email in conversation envelopes; only entries whose provider
+  record carries no email address remain distinguished by display name or Slack
+  ID alone.
+<!-- /planned-change:company-email-obo-and-outreach -->
 - Slack does not promise the order in which it sends messages. A message that
   reaches instrukt after a later-written one of its conversation keeps its own
   turn: before the later one when that has not been delivered yet, after it
@@ -498,3 +578,7 @@ remain opaque to runner. No new required scope is introduced.
 - https://docs.slack.dev/reference/methods/conversations.replies/ — thread read-back with `include_all_metadata` and the applicable history scope.
 - https://docs.slack.dev/reference/methods/chat.postMessage/#post-to-a-direct-message-channel — a bot posts in its direct messages with a person by passing the person's user id as the channel, with `chat:write`.
 - https://docs.slack.dev/reference/methods/assistant.threads.setStatus/ — the status line: its text, its two-minute limit and its removal when the app replies.
+<!-- planned:company-email-obo-and-outreach -->
+- https://docs.slack.dev/reference/methods/users.list/ — paginated workspace user listing with `users:read` and `users:read.email`.
+- https://docs.slack.dev/reference/methods/users.lookupByEmail/ — email-to-user lookup under `users:read.email` (`users_not_found` when absent or deactivated).
+<!-- /planned:company-email-obo-and-outreach -->
