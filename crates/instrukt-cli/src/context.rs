@@ -51,6 +51,16 @@ impl Ctx {
         self.home = self.home.opened(Opening::Write);
         enter_writing(&self.home, &self.cwd)
     }
+
+    /// Turns a context opened otherwise into a writing one without reading any
+    /// project layer in `cwd`, loading the global layer before converging
+    /// `agents.yaml` so an older machine document is refused untouched.
+    pub fn turn_writing_global(&mut self) -> anyhow::Result<()> {
+        self.home = self.home.opened(Opening::Write);
+        instrukt_core::config::Configuration::load(&self.home, None)?;
+        instrukt_core::config::Agents::converge_file(&self.home)?;
+        Ok(())
+    }
 }
 
 /// The writing entry: the agents file brought to its current state and the

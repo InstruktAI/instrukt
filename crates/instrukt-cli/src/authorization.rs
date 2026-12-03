@@ -175,6 +175,10 @@ pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
         | ["config", "patch"]
         | ["backup", "list" | "run"]
         | ["company", ..]
+        | [
+            "history",
+            "search" | "show" | "extraction" | "extract" | "maintain",
+        ]
         | ["is-safe"]
         | ["workspace", ..]
         | [
@@ -232,7 +236,6 @@ pub fn strict_inspection(matches: &ArgMatches) -> bool {
             | ["ticks", "status"]
             | ["status"]
             | ["fleet", "members" | "check-removal"]
-            | ["history", _]
     ) || (path == ["install"] && leaf.get_flag("check"))
 }
 /// The owning project a work read names with `--project`: the project whose
