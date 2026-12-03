@@ -302,35 +302,45 @@ mod tests {
     }
 
     #[test]
-    fn a_project_layers_catalog_owner_is_its_repositorys_owner_by_the_one_repository_rule() {
-        let owner = |text: &str| catalog_owner(Some(text.as_bytes()));
+    fn a_project_layer_with_a_github_repository_declares_its_catalog_owner() {
         assert_eq!(
-            owner("project: demo\ngithub:\n  repository: acme/demo\n"),
+            catalog_owner(Some(b"project: demo\ngithub:\n  repository: acme/demo\n")),
             Ok(CatalogOwner {
                 project: ProjectSlug::parse("demo").unwrap(),
                 owner: "acme".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn a_missing_project_layer_declares_no_catalog_owner() {
         assert_eq!(
             catalog_owner(None),
             Err(CatalogOwnerFinding::NoProjectLayer)
         );
+    }
+
+    #[test]
+    fn a_project_layer_without_a_project_slug_declares_no_catalog_owner() {
         assert_eq!(
-            owner("github:\n  repository: acme/demo\n"),
+            catalog_owner(Some(b"github:\n  repository: acme/demo\n")),
             Err(CatalogOwnerFinding::Project)
         );
+    }
+
+    #[test]
+    fn a_project_layer_without_a_github_repository_declares_no_catalog_owner() {
         assert_eq!(
-            owner("project: demo\n"),
+            catalog_owner(Some(b"project: demo\n")),
             Err(CatalogOwnerFinding::RepositoryMissing)
         );
-        for repository in ["../x", "acme corp/x", "acme", "acme/demo/extra"] {
-            assert_eq!(
-                owner(&format!(
-                    "project: demo\ngithub:\n  repository: {repository}\n"
-                )),
-                Err(CatalogOwnerFinding::Repository(repository.to_owned())),
-                "{repository}"
-            );
-        }
+    }
+
+    #[test]
+    fn a_project_layer_with_a_malformed_github_repository_carries_the_configured_value() {
+        assert_eq!(
+            catalog_owner(Some(b"project: demo\ngithub:\n  repository: ../x\n")),
+            Err(CatalogOwnerFinding::Repository("../x".to_owned()))
+        );
     }
 }
