@@ -38,21 +38,27 @@ workspace shows for them.
    creates or updates the Google OAuth client in `Google Auth Platform >
    Clients`, lead them one action at a time to register the host's shared return
    address from `instrukt mcp clients` and enable *"Use this client for an
-   AI-powered agent"*. Their part is done when Google Auth Platform shows the
-   client saved with the return address and AI-agent setting enabled.
+   AI-powered agent"* per [Google's Drive MCP configuration
+   guide](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)
+   (which owns the required Google Cloud APIs, consent-screen scopes, and
+   AI-agent client requirement). Their part is done when Google Auth Platform
+   shows the client saved with the return address and AI-agent setting enabled.
 2. **Complete one-time Google Workspace Admin Console trust approval.** Give the
    company's Google Workspace administrator the non-secret Google OAuth Client
    ID (from `instrukt mcp list` or `instrukt mcp clients`) and lead them one
    action at a time to mark that Client ID as **Trusted** under
-   `Security > Access and data control > API controls` (`App access control`).
+   `Security > Access and data control > API controls` (`App access control`)
+   per [Google Workspace's App access control
+   guide](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data).
    Their part is done when Admin Console lists the Client ID as **Trusted**.
 3. **Finish declaration, company knowledge, and per-person proof.** Complete
    ingress checks, `speaker_login: sign-in` declaration, validation,
    company-knowledge recording (including any company document-mapping
    conventions), and proof through
    `general/procedure/company-onboarding/service-connection`. Each person's
-   Drive visibility and write access follow Google Drive's sharing permissions
-   for their Google Workspace account.
+   Drive visibility and write access inherit their Google Workspace account's
+   permissions and data governance controls ([Google's Drive MCP configuration
+   guide](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)).
 
 ## Outputs
 
@@ -68,12 +74,16 @@ workspace shows for them.
 
 - **People hit an unverified-app or admin-blocked consent screen during
   sign-in.** The Google OAuth Client ID is not yet marked **Trusted** in the
-  company's Google Workspace Admin Console: repeat step 2 with the non-secret
-  Client ID from `instrukt mcp clients` and have the person retry sign-in.
+  company's Google Workspace Admin Console ([Google Workspace App access
+  control](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data)):
+  repeat step 2 with the non-secret Client ID from `instrukt mcp clients` and
+  have the person retry sign-in.
 - **OAuth authorization fails with a client or redirect error.** Verify that the
   host client's shared return address from `instrukt mcp clients` matches the
   authorized redirect URI in `Google Auth Platform > Clients` and that *"Use
-  this client for an AI-powered agent"* is enabled on that client.
+  this client for an AI-powered agent"* is enabled on that client ([Google's
+  Drive MCP configuration
+  guide](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)).
 - **A person signed in with the wrong Google account.** End their sign-in per
   `general/procedure/company-onboarding/service-connection`
   (`instrukt mcp sign-out`) and have them sign in again with the Google
@@ -86,3 +96,5 @@ workspace shows for them.
 
 - [general/procedure/company-onboarding/overview](../overview.md)
 - [general/procedure/company-onboarding/service-connection](../service-connection.md)
+- https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
+- https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data

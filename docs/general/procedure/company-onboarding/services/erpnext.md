@@ -21,31 +21,40 @@ sign-in`) matching their canonical email address.
 - The preconditions of
   `general/procedure/company-onboarding/service-connection` hold (platform
   operator session, or verified company administrator direct message).
-- The company's ERPNext site is provisioned and reachable, serves Frappe's
-  built-in MCP endpoint (MCP enabled in System Settings and OAuth metadata
-  enabled in OAuth Settings), and holds ERPNext user accounts for the company's
-  people under the canonical email addresses their messaging workspace shows.
+- The company's ERPNext site runs Frappe v16 or later with the built-in MCP
+  server enabled (`System Settings > AI Agents > Enable MCP`, per [Frappe's MCP
+  guide](https://docs.frappe.io/framework/guides-integration/mcp)) and OAuth
+  metadata discovery enabled in `OAuth Settings` (`Show Auth Server Metadata`
+  and `Show Protected Resource Metadata`, per [Frappe's OAuth2
+  documentation](https://docs.frappe.io/framework/oauth2)).
+- The company's people hold enabled ERPNext user accounts under the canonical
+  email addresses their messaging workspace shows.
 
 ## Steps
 
-1. **Form the site's MCP endpoint URL.**
+1. **Form the site's MCP endpoint URL.** Frappe serves its built-in Streamable
+   HTTP MCP server at `/api/v2/mcp` ([Frappe's MCP
+   guide](https://docs.frappe.io/framework/guides-integration/mcp)):
    - Instrukt-hosted ERPNext sites:
      `https://<company>.erpnext.instrukt.ai/api/v2/mcp`, where `<company>` is
      the company's site key.
    - Self-hosted or custom-domain ERPNext sites:
      `https://<site-fqdn>/api/v2/mcp`.
-2. **Apply per-site issuer scope during generic connection.** Each ERPNext site
-   acts as its own OAuth authorization server (`https://<site-fqdn>`): any
-   pre-registered OAuth client used when Dynamic Client Registration is disabled
-   is scoped to that single site rather than shared across companies. Run
-   discovery (`instrukt mcp discover`), ingress verification, `speaker_login:
-   sign-in` declaration, validation, company-knowledge recording, and proof
-   through `general/procedure/company-onboarding/service-connection`.
+2. **Apply per-site issuer scope during generic connection.** Each Frappe site
+   acts as its own OAuth authorization server (`https://<site-fqdn>`, per
+   [Frappe's OAuth2 documentation](https://docs.frappe.io/framework/oauth2)):
+   any pre-registered OAuth client used when `Enable Dynamic Client
+   Registration` is disabled is scoped to that single site rather than shared
+   across companies. Run discovery (`instrukt mcp discover`), ingress
+   verification, `speaker_login: sign-in` declaration, validation,
+   company-knowledge recording, and proof through
+   `general/procedure/company-onboarding/service-connection`.
 3. **Verify per-person role enforcement on proof.** During proof under
    `general/procedure/company-onboarding/service-connection`, each person signs
    in with the ERPNext user account matching their canonical messaging workspace
-   email; the site's MCP server executes every tool call under that user's
-   ERPNext roles and permissions.
+   email; the site's MCP server applies that user's ERPNext permissions on every
+   tool call ([Frappe's MCP
+   guide](https://docs.frappe.io/framework/guides-integration/mcp)).
 
 ## Outputs
 
@@ -60,24 +69,29 @@ sign-in`) matching their canonical email address.
 
 ## Recovery
 
-- **The `/api/v2/mcp` endpoint returns 404 Not Found.** MCP is not enabled on
-  the site (`enable_mcp` in System Settings) or the site runs a Frappe version
-  without the built-in MCP server. Report the gap to the site administrator
-  before retrying discovery.
-- **Discovery fails to locate OAuth metadata.** The site's OAuth Settings do not
-  expose `/.well-known/oauth-protected-resource` or
-  `/.well-known/oauth-authorization-server`. Have the site administrator enable
-  OAuth metadata on the site and run `instrukt mcp discover` again.
+- **The `/api/v2/mcp` endpoint returns 404 Not Found.** MCP is disabled on the
+  site (`System Settings > AI Agents > Enable MCP`) or the site runs a Frappe
+  version earlier than v16 ([Frappe's MCP
+  guide](https://docs.frappe.io/framework/guides-integration/mcp)). Report the
+  gap to the site administrator before retrying discovery.
+- **Discovery fails to locate OAuth metadata.** The site's `OAuth Settings` do
+  not expose RFC 9728 / RFC 8414 metadata (`Show Protected Resource Metadata` /
+  `Show Auth Server Metadata`, per [Frappe's OAuth2
+  documentation](https://docs.frappe.io/framework/oauth2)). Have the site
+  administrator enable them and run `instrukt mcp discover` again.
 - **A person's sign-in or tool call is refused with 401 or 403.** Confirm the
-  person has an enabled ERPNext `User` under the exact canonical email address
-  shown in their messaging workspace and holds a role allowed MCP access on that
-  site. If they signed in under a different ERPNext account, end their sign-in
-  (via sign-out in conversation or `instrukt mcp sign-out` per
-  `general/procedure/company-onboarding/service-connection`) so their next
-  request signs in under the matching email.
+  person holds an enabled ERPNext `User` under the exact canonical email address
+  shown in their messaging workspace with permissions required on that site
+  ([Frappe's MCP
+  guide](https://docs.frappe.io/framework/guides-integration/mcp)). If they
+  signed in under a different ERPNext account, end their sign-in per
+  `general/procedure/company-onboarding/service-connection`
+  (`instrukt mcp sign-out`) so their next request signs in under the matching
+  email.
 
 ## See Also
 
 - [general/procedure/company-onboarding/overview](../overview.md)
 - [general/procedure/company-onboarding/service-connection](../service-connection.md)
-- https://docs.frappe.io/framework
+- https://docs.frappe.io/framework/guides-integration/mcp
+- https://docs.frappe.io/framework/oauth2
