@@ -30,6 +30,22 @@ sources validate. There is no automatic semantic converter.
    check/review coverage for its mechanical commits. Check the target's actual
    Actions result and generated output after integration/publication.
 
+For repositories that own a domain position:
+
+- **Default on:** domain positions are skill-enabled by default (`skill` in
+  `docs/domain/<domain>/index.yaml` defaults to `true`).
+- **Validation:** `instrukt docs validate` applies the standalone reference and
+  configured-value boundary to every skill-enabled domain and reports
+  `skill-source-invalid`, `skill-reference-invalid` and
+  `skill-config-unresolved` findings (for example, a Required read or See Also
+  entry naming something outside the domain's own body).
+- **Opting out:** set `skill: false` in a domain's `index.yaml` to keep it
+  local-only; it is neither published as a skill nor checked against the
+  standalone reference and configured-value boundary (as this repository's
+  `sdlc` domain does).
+- **Who writes output:** CI alone writes skill and catalog output under the
+  bounded exception in `general/policy/commits`.
+
 The shared-workflows and ERPNext adoption of this model is owned by those
 repositories.
 
