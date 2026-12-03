@@ -11,6 +11,9 @@ visibility: 'public'
   `instrukt --help` and read the commands your role has. An action that help
   does not offer you goes back to the dispatcher in your output, which can
   change the assignment.
+- **Read a CLI's `--help` before operating it.** When a domain, project, or
+  task names a CLI tool, read `<cli> --help` and `<cli> <subcommand> --help`
+  to discover its current commands, arguments, and flags before invoking it.
 <!-- planned:command-output-schemas -->
 - **Script the instrukt data you chain or filter.** When work chains instrukt
   commands or needs only part of what one reports, write a script against
@@ -69,7 +72,8 @@ visibility: 'public'
 ## Rationale
 
 Reading the help first means work is not planned around a command the role
-cannot run.
+cannot run. Reading a CLI's own `--help` gives its current commands, arguments,
+and flags directly from the executable.
 
 <!-- planned:command-output-schemas -->
 A script keeps what the commands print along the way out of context: the
