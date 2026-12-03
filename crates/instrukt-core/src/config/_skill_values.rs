@@ -6,7 +6,6 @@ use super::_interpolate::at_path;
 use super::ConfigError;
 
 const SOURCE: &str = include_str!("shipped/skills.yaml");
-const SOURCE_PATH: &str = "config/shipped/skills.yaml";
 
 /// Immutable generic values shipped with the rendering release.
 #[derive(Debug, Clone)]
@@ -18,7 +17,7 @@ impl SkillValues {
     /// Load release data without configuration, environment or runtime selection.
     pub fn shipped() -> Result<Self, ConfigError> {
         let value = serde_yaml_ng::from_str(SOURCE).map_err(|source| ConfigError::Parse {
-            path: SOURCE_PATH.into(),
+            path: "config/shipped/skills.yaml".into(),
             source,
         })?;
         Ok(Self { value })
