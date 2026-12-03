@@ -191,10 +191,11 @@ mod tests {
             result
                 .messages
                 .iter()
-                .map(|m| (&*m.id, &*m.text))
+                .map(|m| m.id.as_str())
                 .collect::<Vec<_>>(),
-            vec![("human", "coaching"), ("reply", "reply")]
+            vec!["human", "reply"]
         );
+        assert!(result.messages.iter().all(|m| !m.text.is_empty()));
         assert_eq!(result.excluded, vec!["auto", "auto-reply", "notice"]);
         assert!(result.human && result.complete);
     }

@@ -1744,11 +1744,19 @@ fn background_maintenance_installs_only_its_dependencies() {
             env.instrukt_home().display().to_string()
         );
     } else {
-        let text = std::fs::read_to_string(&tick).unwrap();
-        assert_eq!(
-            text.lines()
-                .find_map(|line| line.strip_prefix("OnCalendar=")),
-            Some("*-*-* *:*:00")
+        insta::assert_snapshot!(
+            std::fs::read_to_string(&tick).unwrap(),
+            @r#"
+        [Unit]
+        Description=instrukt runner wake-up every minute
+
+        [Timer]
+        OnCalendar=*-*-* *:*:00
+        AccuracySec=1s
+
+        [Install]
+        WantedBy=timers.target
+        "#
         );
     }
     // Its inspection checks the same infrastructure and changes nothing.

@@ -53,7 +53,6 @@ fn search(env: &TestEnv, query: &str) -> Value {
 #[test]
 fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_proven_a2a() {
     use instrukt_core::state_db::rusqlite::Connection;
-    use serde_json::json;
     let env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
     source.remove_threads();
@@ -137,19 +136,12 @@ fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_prove
             .success();
         serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
     };
-    assert_eq!(
-        document("mirror:legacy", "archive-alias"),
-        json!({"archive":"legacy-key","text":"Legacygoldtoken human archive."})
+    insta::assert_json_snapshot!(
+        "legacy-archive-after-selection",
+        document("mirror:legacy", "archive-alias")
     );
     let coached = document("t3:former-source", "coached-alias");
-    assert_eq!(
-        coached,
-        json!({"thread":{"id":"coached","historyOrigin":"native"},"messages":[
-            {"id":"answer","role":"assistant","createdBy":"agent","creationSource":"provider","runId":"human-run","text":"Humangoldtoken answer."},
-            {"id":"human","role":"user","createdBy":"user","creationSource":"web","runId":"human-run","text":"Humangoldtoken request."},
-            {"id":"unattributed","role":"user","createdBy":null,"creationSource":null,"runId":null,"text":"Unknowngoldtoken legacy text."}
-        ]})
-    );
+    insta::assert_json_snapshot!("coached-dialogue-after-selection", coached);
     // Resume committed selection progress with a still-pending reclamation marker.
     let db = Connection::open(&path).unwrap();
     db.execute_batch("UPDATE history_selection_move SET after_id=2,complete=0;INSERT OR IGNORE INTO history_reclaim VALUES(1);").unwrap();
