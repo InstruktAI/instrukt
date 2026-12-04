@@ -1972,7 +1972,8 @@ pub(super) fn should_gate_build_entry(autostart: &AutostartConfig, record: &Todo
 }
 
 /// Places an automatic build-entry hold on `record`, records `WorkGateHeld`,
-/// releases any open driver binding, and clears the execution claim.
+/// releases any open driver binding or role attempt, and clears the execution
+/// claim.
 pub(super) fn place_work_gate_hold(
     record: &mut TodoRecord,
     plan: Option<ContentDigest>,
@@ -2001,8 +2002,9 @@ pub(super) fn place_work_gate_hold(
         model_provenance: meta.model_provenance,
     });
     for binding in &mut record.bindings {
-        if binding.attempt.assignment == AssignmentKind::Driver
-            && binding.attempt.released_at.is_none()
+        if binding.attempt.released_at.is_none()
+            && (binding.attempt.assignment == AssignmentKind::Driver
+                || binding.is_open_role_attempt())
         {
             binding.attempt.released_at = Some(meta.now);
         }
@@ -2490,6 +2492,54 @@ mod tests {
         assert!(matches!(
             rec.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateReleased { plan: Some(p) }) if p == &plan
+        ));
+    }
+
+    #[test]
+    fn place_work_gate_hold_releases_open_role_attempt_alongside_driver_and_claim() {
+        let meta = gate_meta();
+        let plan = ContentDigest::of("plan-v1");
+        let mut rec = record("demo", 1, &[]);
+        rec.sequence = 5;
+        rec.bindings.push(driver_binding(false));
+        rec.bindings.push(super::super::Binding {
+            role: RoleName::parse("builder").unwrap(),
+            session: None,
+            worktree: Some(std::path::PathBuf::from("/tmp/wt")),
+            attempt: super::super::Attempt {
+                assignment: AssignmentKind::Workspace,
+                semantic_key: "instrukt:todo:demo/1:builder:1".into(),
+                number: 1,
+                ..Default::default()
+            },
+        });
+        rec.claim = Some(super::super::Claim {
+            machine: instrukt_core::machine::MachineId::parse("0123456789abcdef").unwrap(),
+            session: Some(instrukt_core::ids::SessionRef::parse("t3:orch-1").unwrap()),
+            at: jiff::Timestamp::UNIX_EPOCH,
+        });
+
+        place_work_gate_hold(&mut rec, Some(plan.clone()), &meta);
+
+        assert_eq!(
+            rec.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(rec.claim.is_none());
+        assert!(
+            !rec.bindings
+                .iter()
+                .any(super::super::Binding::is_open_role_attempt),
+            "automatic build-entry hold must leave no dangling open role attempt"
+        );
+        assert!(
+            rec.bindings
+                .iter()
+                .all(|b| b.attempt.released_at == Some(meta.now))
+        );
+        assert!(matches!(
+            rec.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: Some(p) }) if p == &plan
         ));
     }
 
