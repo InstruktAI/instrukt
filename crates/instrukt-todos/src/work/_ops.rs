@@ -2821,7 +2821,7 @@ mod tests {
     }
 
     #[test]
-    fn build_started_and_prepare_attempt_require_prd_approval_before_automatic_hold() {
+    fn build_started_requires_prd_approval_before_automatic_hold() {
         let (_dir, work, project, repo_dir) = work_fixture(
             "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
         );
@@ -2852,15 +2852,6 @@ mod tests {
             "Plan v1",
         )
         .unwrap();
-        // Record orchestrator claim so prepare_attempt reaches require_prd_approval.
-        let caller = instrukt_core::ids::SessionRef::parse("t3:orch-1").unwrap();
-        instrukt_runner::interfaces::Claims::record_claim(
-            &work,
-            &project,
-            &slug,
-            &instrukt_runner::interfaces::Claimant::Session(caller),
-        )
-        .unwrap();
 
         let err_stamp = work
             .stamp(
@@ -2872,21 +2863,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err_stamp, WorkError::Refused(_)));
-        let builder = RoleName::parse("builder").unwrap();
-        let err_attempt = work
-            .prepare_attempt(
-                &project,
-                &super::_attempts::AttemptRequest {
-                    todo: &slug,
-                    role: &builder,
-                    procedure: None,
-                    args: None,
-                    brief: "Build it.",
-                },
-            )
-            .unwrap_err();
-        assert!(matches!(err_attempt, WorkError::Refused(_)));
-        // Neither refusal placed an automatic build-entry hold before PRD approval.
+        // Refusal must not place an automatic build-entry hold before PRD approval.
         let view = work
             .show(
                 &project,
@@ -2907,17 +2884,18 @@ mod tests {
     }
 
     #[test]
-    fn prepare_attempt_builder_places_automatic_hold_and_releases_claim_when_work_disabled() {
-        let (_dir, work, project, _repo_dir) = work_fixture(
+    fn build_started_places_automatic_hold_and_releases_claim_for_fast_track_bug_when_work_disabled()
+     {
+        let (_dir, work, project, repo_dir) = work_fixture(
             "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
         );
-        let slug = TodoSlug::parse("fast-change").unwrap();
+        let slug = TodoSlug::parse("fast-bug").unwrap();
         work.create(
             &project,
             CreateRequest {
                 slug: slug.clone(),
-                content: "Small change.".into(),
-                kind: TodoKind::Change,
+                content: "Small bug.".into(),
+                kind: TodoKind::Bug,
                 icebox: false,
                 after: Vec::new(),
                 group: None,
@@ -2937,17 +2915,13 @@ mod tests {
             &instrukt_runner::interfaces::Claimant::Session(caller),
         )
         .unwrap();
-        let builder = RoleName::parse("builder").unwrap();
         let err = work
-            .prepare_attempt(
+            .stamp(
                 &project,
-                &super::_attempts::AttemptRequest {
-                    todo: &slug,
-                    role: &builder,
-                    procedure: None,
-                    args: None,
-                    brief: "Build it.",
-                },
+                &slug,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
             )
             .unwrap_err();
         assert!(matches!(err, WorkError::Refused(_)));
