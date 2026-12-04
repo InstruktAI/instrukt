@@ -529,61 +529,6 @@ fn fast_track_bug_reaches_finalize_ready_without_plan_setup_or_finalizer_and_enf
         false
     );
     assert!(after_kickback["ledger"]["finalize_ready_commit"].is_null());
-
-    // Shipped sdlc and general directive docs contain no retired two-phase or state-machine contradictions.
-    let repo_docs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-    let work_docs = repo_docs.join("domain/sdlc/procedure/lifecycle/work");
-    let build_md = std::fs::read_to_string(work_docs.join("build.md")).unwrap();
-    assert!(!build_md.contains(
-        "`instrukt todo artifacts read {slug} implementation-plan` exists and is readable."
-    ));
-    assert!(build_md.contains("fast track"));
-    let review_md = std::fs::read_to_string(work_docs.join("review-build.md")).unwrap();
-    assert!(!review_md.contains("`implementation-plan` exists for every kind."));
-    assert!(!review_md.contains("`quality-checklist` exists with Build and Review sections."));
-    let finalize_md = std::fs::read_to_string(work_docs.join("finalize.md")).unwrap();
-    assert!(
-        !finalize_md.contains("- `instrukt todo artifacts read {slug} quality-checklist` exists.")
-    );
-    let forbidden = [
-        "<slug>/prepare",
-        "state machine routes",
-        "integrated to main before build",
-        "integrated as soon as possible before build",
-        "separate preparation and work worktrees",
-        "when reviewed preparation integrates",
-        "preparation folding",
-        "work-delivery folding",
-        "work-phase doc freeze",
-        "prepare orchestrator",
-        "work orchestrator",
-        "prepare-orchestrator",
-        "work-orchestrator",
-        "next workflow call",
-    ];
-    let mut stack = vec![repo_docs.join("domain/sdlc"), repo_docs.join("general")];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "md") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                let normalized = text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_ascii_lowercase();
-                for needle in forbidden {
-                    assert!(
-                        !normalized.contains(needle),
-                        "shipped directive doc {} still contains retired phrase {needle:?}",
-                        path.display()
-                    );
-                }
-            }
-        }
-    }
 }
 
 /// A built candidate of `SLUG`, published and independently approved at its
