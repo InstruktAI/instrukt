@@ -96,11 +96,14 @@ The default is **skip unless justified**, not "produce when applicable."
   snippets that an always-on rule names at the moment it applies. A `listed`
   line and a procedure's `activation_trigger` are ambient too: each is one line
   in the context of every session its position reaches, earned only by knowledge
-  those agents need to know exists before a task names it. Each ambient
+  those agents need to know exists before a task names it — never by ADRs,
+  feature specs, subsystem designs, or a catalog of every snippet in a position
+  (all of which `instrukt docs index` already discovers on demand). Each ambient
   character is paid by every session that loads its position — for
   `docs/general/`, every session on every computer that adopts it; for a domain,
-  every session that loads that domain — and dilutes the attention every other
-  rule receives.
+  every session that loads that domain; for `docs/project/`, every session
+  landing in that repository — and dilutes the attention every other rule
+  receives.
 - **Genericity.** Asserting things true of every repository in the same
   language or framework. The global language policy already covers it.
 - **Vendor restatement.** Stating how a system we do not own behaves as if it
