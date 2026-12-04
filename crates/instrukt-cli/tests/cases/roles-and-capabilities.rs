@@ -686,6 +686,19 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         before_workspace.changed()
     );
 
+    // A company-assigned session is unconditionally refused `instrukt repo submit`
+    // regardless of role grants (`project/instrukt/spec/domain/company`).
+    let submit_refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["repo", "submit"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&submit_refused.get_output().stderr),
+        @"instrukt: company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit`: this session's recorded assignment is company `acme`'s, so `instrukt repo submit` is refused whatever its role, and nothing was recorded or emitted (`project/instrukt/spec/domain/company`)"
+    );
+
     // `instrukt company status` is admitted under `company-reply:own` for
     // `company-agent` (passing capability admission and reaching the
     // conversation-session check) and refused by capability admission for a

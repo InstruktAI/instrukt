@@ -174,6 +174,14 @@ pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts
     ))
 }
 
+/// Work's lock-free todo workspace/branch ownership lookup, wired
+/// unconditionally for ad-hoc submission and reclamation.
+pub fn todo_ownership(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::TodoWorkspaceOwnership>> {
+    _work::todo_ownership(ctx)
+}
+
 /// Work's command contract, for `instrukt todo work`'s deliberate
 /// pickup claim (workflow) and for work's own commands.
 pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {

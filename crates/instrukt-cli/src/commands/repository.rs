@@ -600,6 +600,11 @@ enum RepoCommand {
     /// session's todo assignment records; it takes no location. Prints each
     /// path removed and each declared path left with why.
     Reclaim,
+    /// Submit this clean, non-canonical linked ad-hoc worktree head for
+    /// integration (`project/instrukt/spec/feature/runner/worktree-submission`).
+    /// Takes no location argument; verifies Git and worktree-ownership facts,
+    /// records a durable submission, and emits `runner.worktree_submitted`.
+    Submit,
 }
 
 #[derive(Debug, clap::Args)]
@@ -637,7 +642,28 @@ pub fn run_repo(args: RepoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         RepoCommand::Commit(args) => commit(args, ctx),
         RepoCommand::Reclaim => reclaim(ctx),
+        RepoCommand::Submit => submit(ctx),
     }
+}
+
+/// `instrukt repo submit`: neutral ad-hoc worktree submission to the standing
+/// integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
+fn submit(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let env = crate::wiring::environment(ctx)?;
+    let ownership = crate::wiring::todo_ownership(ctx)?;
+    let submitted = instrukt_runner::worktree_submission::submit(
+        &ctx.home,
+        &ctx.cwd,
+        &env,
+        ownership.as_ref(),
+        ctx.clock.now(),
+    )?;
+    instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
+    ctx.out.line(&format!(
+        "submitted {} {} {} ({})",
+        submitted.project, submitted.branch, submitted.head, submitted.submission_id
+    ))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What would let a caller reclaim a todo worktree, by what its assignment

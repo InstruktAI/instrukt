@@ -148,6 +148,8 @@ mod work_dispatch;
 mod workflow_definition;
 #[path = "cases/worktree-reclamation.rs"]
 mod worktree_reclamation;
+#[path = "cases/worktree-submission.rs"]
+mod worktree_submission;
 
 #[cfg(feature = "t3-contract")]
 #[path = "cases/t3-contract.rs"]
