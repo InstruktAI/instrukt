@@ -675,10 +675,14 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
     assert!(has_origin("adhoc/active"));
     assert_eq!(submission_count(&env, "demo", &wt_active), 1);
 
-    // Release all three held conditions and run one final tick
+    // Release all three held conditions during an ordinary external origin outage:
+    // local worktrees and local branches are removed, while the unavailable origin
+    // keeps each submission active and owed for retry rather than retiring it.
     t3.flag("family-failure", false);
     std::fs::remove_file(wt_dirty.join("uncommitted.txt")).unwrap();
     repo.git(["worktree", "unlock", wt_locked.to_str().unwrap()]);
+    let origin_offline = env.path("origin-offline.git");
+    std::fs::rename(&origin, &origin_offline).unwrap();
     env.run(repo.path(), ["tick"]).success();
 
     for (wt, branch) in [
@@ -691,9 +695,32 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
             !has_local(branch),
             "released local branch {branch} must be deleted"
         );
+        assert_eq!(
+            submission_count(&env, "demo", wt),
+            1,
+            "transient origin failure must keep submission {branch} active for retry"
+        );
+    }
+
+    // Once origin returns, the next invocation completes the owed remote deletion
+    // and retires each settled submission.
+    std::fs::rename(&origin_offline, &origin).unwrap();
+    for branch in ["adhoc/dirty", "adhoc/locked", "adhoc/active"] {
+        assert!(
+            has_origin(branch),
+            "origin branch {branch} must still exist before retry"
+        );
+    }
+    env.run(repo.path(), ["tick"]).success();
+
+    for (wt, branch) in [
+        (&wt_dirty, "adhoc/dirty"),
+        (&wt_locked, "adhoc/locked"),
+        (&wt_active, "adhoc/active"),
+    ] {
         assert!(
             !has_origin(branch),
-            "released origin branch {branch} must be deleted"
+            "retried origin branch {branch} must be deleted"
         );
         assert_eq!(submission_count(&env, "demo", wt), 0);
     }
