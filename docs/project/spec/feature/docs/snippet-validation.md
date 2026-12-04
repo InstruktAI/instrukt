@@ -68,7 +68,10 @@ With todos enabled, only procedures the selected workflow dispatches must name
 a role declared by that workflow. Subscribed procedures are independent of that
 list, even when todos is enabled; events operate with their declared roles
 without enabling todos. Core declares the workflow-role lookup interface and
-the CLI wires its todos implementation. With todos off that lookup does not run.
+the CLI wires its todos implementation. That workflow-domain publication check
+and role-list lookup run only when the project explicitly declares
+`workflow.domain` or contains a non-subscribed project procedure declaring a
+`role`. With todos off that lookup does not run.
 
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
 `agents.yaml` under `project/instrukt/spec/feature/configuration/agent-selection`;

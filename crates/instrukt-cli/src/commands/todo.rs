@@ -1649,6 +1649,14 @@ fn fact(fact: &StampFact) -> String {
                 .map(|t| format!(" — {t}"))
                 .unwrap_or_default()
         ),
+        StampFact::WorkGateHeld { plan } => match plan {
+            Some(plan) => format!("work gate held — plan {plan}"),
+            None => "work gate held — fast track".to_owned(),
+        },
+        StampFact::WorkGateReleased { plan } => match plan {
+            Some(plan) => format!("work gate released — plan {plan}"),
+            None => "work gate released — fast track".to_owned(),
+        },
     }
 }
 

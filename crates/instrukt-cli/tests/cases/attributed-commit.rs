@@ -22,7 +22,7 @@ use rustix::process::Signal;
 
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
-use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 
 /// Emitted text with the test's temporary directory shown as `[TMP]`.
 fn shown(env: &TestEnv, bytes: &[u8]) -> String {
@@ -564,4 +564,99 @@ fn an_interrupted_commit_leaves_the_repository_as_it_was() {
     env.run(repo.path(), ["repo", "commit", "--message", MESSAGE])
         .success();
     insta::assert_snapshot!(commit_paths(&repo), @"new.rs");
+}
+
+// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC5
+#[test]
+fn canonical_branch_commits_follow_the_projects_todos_switch() {
+    let mut env = TestEnv::new();
+    configure_machine(&env);
+    env.set_env("T3CODE_THREAD_ID", "thread-9");
+    env.set_env("AGENT_EMAIL", "claude-agent@example.test");
+
+    // 1. Adopted project on canonical branch with default-on modules.todos: refused.
+    let adopted = env.git_repo("adopted");
+    adopted.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: adopted\n"),
+    );
+    adopted.commit("chore: adopt");
+    let head_before = adopted.head();
+    adopted.write("change.txt", "on main with todos on\n");
+    adopted.git(["add", "change.txt"]);
+    let refused = env
+        .run(
+            adopted.path(),
+            ["repo", "commit", "--message", MESSAGE, "--review"],
+        )
+        .failure();
+    assert_eq!(adopted.head(), head_before, "nothing was committed");
+    insta::assert_snapshot!(
+        stderr(&env, &refused),
+        @"instrukt: main is integrator-only while modules.todos is enabled; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration (or set modules.todos: false when this repository does not use an integrator)"
+    );
+
+    // 2. Adopted project with modules.todos: false on canonical branch: succeeds with
+    //    normal attribution and review-routing enforcement.
+    adopted.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: adopted\nmodules:\n  todos: false\n"
+        ),
+    );
+    adopted.git(["add", "instrukt.yaml"]);
+    // Review-routing choice is still required in an adopted project.
+    env.run(adopted.path(), ["repo", "commit", "--message", MESSAGE])
+        .failure();
+    assert_eq!(
+        adopted.head(),
+        head_before,
+        "missing review routing still refuses commit"
+    );
+    let committed = env
+        .run(
+            adopted.path(),
+            ["repo", "commit", "--message", MESSAGE, "--review"],
+        )
+        .success();
+    let sha = String::from_utf8(committed.get_output().stdout.clone()).unwrap();
+    assert_eq!(sha.trim_end(), adopted.head());
+    assert_ne!(adopted.head(), head_before);
+    insta::assert_snapshot!(
+        last_commit(&adopted),
+        @"
+    author: Test Developer <developer@example.test>
+    committer: Test Developer <developer@example.test>
+
+    Teach the parser nested lists
+
+    Nested lists were flattened; they now keep their depth.
+
+    Session: t3:thread-9
+    Human-Involved: false
+    "
+    );
+
+    // 3. Unadopted repository on canonical branch even with global modules.todos: true:
+    //    no integrator restriction blocks the commit.
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    std::fs::write(
+        &global_path,
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules:\n  todos: true\n"
+        ),
+    )
+    .unwrap();
+    let unadopted = env.git_repo("unadopted");
+    unadopted.write("README.md", "# unadopted\n");
+    unadopted.commit("init");
+    let unadopted_before = unadopted.head();
+    unadopted.write("work.txt", "direct on main\n");
+    unadopted.git(["add", "work.txt"]);
+    let unadopted_committed = env
+        .run(unadopted.path(), ["repo", "commit", "--message", MESSAGE])
+        .success();
+    let unadopted_sha = String::from_utf8(unadopted_committed.get_output().stdout.clone()).unwrap();
+    assert_eq!(unadopted_sha.trim_end(), unadopted.head());
+    assert_ne!(unadopted.head(), unadopted_before);
 }

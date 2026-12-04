@@ -187,6 +187,7 @@ pub(crate) fn flush(
     base: &str,
     board: Option<&BoardRef>,
     needs_you: bool,
+    preserve_remote_on_hold: bool,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending {
         let Some(issue) = ensure_issue(gh, item)? else {
@@ -198,15 +199,7 @@ pub(crate) fn flush(
         upload_artifacts(gh, item, issue)?;
         let mut fields = _envelope::issue(&item.record);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
-        if let Some(labels) = snapshot["labels"].as_array() {
-            fields.labels.extend(
-                labels
-                    .iter()
-                    .filter_map(|l| l["name"].as_str())
-                    .filter(|l| !output_label(l))
-                    .map(str::to_owned),
-            );
-        }
+        fields.labels = merge_issue_labels(fields.labels, &snapshot, preserve_remote_on_hold);
         let path = format!("/issues/{}", issue.number);
         let body = fields.update_json();
         send(
@@ -948,6 +941,35 @@ pub(super) fn encode(text: &str) -> String {
     out
 }
 
+/// Combines locally derived output labels with collaborator-owned labels from
+/// `snapshot`. When `preserve_remote_on_hold` is true (inbound `on-hold` events
+/// remained unverified or unread on this tick), preserves remote `on-hold`
+/// presence from `snapshot` instead of overwriting it from local hold state.
+fn merge_issue_labels(
+    mut labels: Vec<String>,
+    snapshot: &Value,
+    preserve_remote_on_hold: bool,
+) -> Vec<String> {
+    let remote_names: Vec<&str> = snapshot["labels"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|l| l["name"].as_str()).collect())
+        .unwrap_or_default();
+    if preserve_remote_on_hold {
+        let remote_has_on_hold = remote_names.contains(&"on-hold");
+        labels.retain(|l| l != "on-hold");
+        if remote_has_on_hold {
+            labels.push("on-hold".to_owned());
+        }
+    }
+    labels.extend(
+        remote_names
+            .into_iter()
+            .filter(|l| !output_label(l))
+            .map(str::to_owned),
+    );
+    labels
+}
+
 pub(crate) fn output_label(label: &str) -> bool {
     matches!(
         label,
@@ -1037,5 +1059,30 @@ mod tests {
         assert!(walk_ends(&[205, 204, 203], true, 204));
         assert!(!walk_ends(&[205, 204, 203], true, 120));
         assert!(!walk_ends(&[205], true, 0));
+    }
+
+    #[test]
+    fn merge_issue_labels_preserves_remote_on_hold_when_deferred_even_while_pending() {
+        let local_unheld = vec![
+            "instrukt".to_owned(),
+            "kind:change".to_owned(),
+            "status:active".to_owned(),
+        ];
+        let remote_snapshot = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:change"},
+                {"name": "status:active"},
+                {"name": "on-hold"},
+                {"name": "team-owned"}
+            ]
+        });
+        let preserved = super::merge_issue_labels(local_unheld.clone(), &remote_snapshot, true);
+        assert!(preserved.contains(&"on-hold".to_owned()));
+        assert!(preserved.contains(&"team-owned".to_owned()));
+
+        let overwritten = super::merge_issue_labels(local_unheld, &remote_snapshot, false);
+        assert!(!overwritten.contains(&"on-hold".to_owned()));
+        assert!(overwritten.contains(&"team-owned".to_owned()));
     }
 }

@@ -9,7 +9,7 @@ use serde_yaml_ng::Value;
 use super::_error::ConfigError;
 use super::_features::{self, Feature, Unavailable};
 use super::_interpolate::{Interpolator, Mode};
-use super::_layer::{Layer, read_usable};
+use super::_layer::{Layer, read_project_usable, read_usable};
 use super::_merge::overlay;
 use super::_module::Module;
 use super::_regenerable::{REGENERABLE_KEY, RegenerablePath};
@@ -140,7 +140,7 @@ impl Configuration {
                 return Ok(config.clone());
             }
             let project = match repo_root {
-                Some(root) => read_usable(home, &Layer::Project(root.to_path_buf()))?,
+                Some(root) => read_project_usable(home, root, admitted.global_layer())?,
                 None => None,
             };
             let project = project
@@ -151,7 +151,7 @@ impl Configuration {
         }
         let global = read_usable(home, &Layer::Global)?;
         let project = match repo_root {
-            Some(root) => read_usable(home, &Layer::Project(root.to_path_buf()))?,
+            Some(root) => read_project_usable(home, root, global.as_ref())?,
             None => None,
         };
         let project = project
@@ -345,9 +345,13 @@ impl Configuration {
                 ),
             });
         };
-        let value =
-            super::_layer::inspected(&Layer::Project(checkout.into()), &path, document.value)?;
         let global = read_usable(home, &Layer::Global)?;
+        let value = super::_layer::inspected_over(
+            &Layer::Project(checkout.into()),
+            &path,
+            document.value,
+            global.as_ref(),
+        )?;
         let mut config = Self::from_value(
             effective_value(global.as_ref(), Some(&value))?,
             Some(checkout.into()),
@@ -493,7 +497,9 @@ impl Configuration {
         Ok(_features::availability(self.runner_runtime()?, features))
     }
 
-    /// Whether `module` is switched on (history defaults on; other modules default off).
+    /// Whether `module` is switched on (`history` defaults on everywhere; `todos`
+    /// defaults on when a project layer participates and off outside one; other
+    /// modules default off).
     pub fn module_enabled(&self, module: Module) -> Result<bool, ConfigError> {
         Ok(self
             .bool_at(&["modules", module.key()])?
@@ -578,6 +584,15 @@ impl Configuration {
         DomainName::parse(raw).map_err(|err| invalid("workflow.domain", &err.to_string()))
     }
 
+    /// Whether the project layer explicitly declares `workflow.domain`.
+    pub fn workflow_domain_configured(&self) -> bool {
+        self.project_value
+            .as_ref()
+            .and_then(|v| v.get("workflow"))
+            .and_then(|w| w.get("domain"))
+            .is_some_and(|d| !d.is_null())
+    }
+
     /// `events.watch` (empty by default).
     pub fn events_watch(&self) -> Result<Vec<WatchedRef>, ConfigError> {
         let Some(list) = self.at(&["events", "watch"]) else {
@@ -646,19 +661,10 @@ impl Configuration {
             .collect()
     }
 
-    /// `runner.autostart` for todos of `kind` (default off; a map omitting
-    /// the kind is off).
-    pub fn runner_autostart(&self, kind: &str) -> Result<bool, ConfigError> {
-        match self.at(&["runner", "autostart"]) {
-            None => Ok(false),
-            Some(Value::Bool(on)) => Ok(*on),
-            Some(Value::Mapping(map)) => match map.get(kind) {
-                None => Ok(false),
-                Some(Value::Bool(on)) => Ok(*on),
-                Some(_) => Err(invalid("runner.autostart", "maps a kind to a non-boolean")),
-            },
-            Some(_) => Err(invalid("runner.autostart", "is not a boolean or a mapping")),
-        }
+    /// Effective `runner.autostart` configuration: master kill-switch plus
+    /// separate `prep` and `work` phase controls.
+    pub fn runner_autostart(&self) -> Result<super::AutostartConfig, ConfigError> {
+        super::_autostart::from_effective(self.at(&["runner", "autostart"]))
     }
 
     /// `runner.notify`.
@@ -800,6 +806,14 @@ pub(crate) fn effective_value(
             })?;
         overlay(&mut value, &shipped);
     }
+    if project.is_some()
+        && let Some(modules) = value.get_mut("modules").and_then(Value::as_mapping_mut)
+    {
+        modules.insert(
+            Value::String(Module::Todos.key().to_owned()),
+            Value::Bool(true),
+        );
+    }
     if let Some(global) = global {
         overlay(&mut value, &_schema::permitted(global, LayerKind::Global));
     }
@@ -838,16 +852,17 @@ mod tests {
 
     fn config(global: &str, project: Option<&str>) -> Configuration {
         crate::config::_runtime::install_fixture();
-        let project = project.map(yaml);
-        Configuration::from_value(
-            effective_value(Some(&yaml(global)), project.as_ref()).unwrap(),
-            None,
-            Home::at_user_home("/unused".into()),
+        let project = project.map(|raw| (PathBuf::from("/unused/project"), yaml(raw)));
+        Configuration::from_layers(
+            &Home::at_user_home("/unused".into()),
+            Some(yaml(global)),
+            project,
         )
+        .unwrap()
     }
 
     const GLOBAL: &str = "schema_version: 1\nmodules: {todos: true, blueprint: true}\n\
-        runner: {autostart: true, runtime: t3, notify: 'notify-me'}\n\
+        runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
         agents: {order: [claude], tier: strong, claude: {git_author: 'C <c@x>'}}\n";
@@ -855,13 +870,15 @@ mod tests {
     #[test]
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
         let project = "schema_version: 1\nproject: demo\nmodules: {todos: false}\n\
-            runner: {autostart: {build: true}, runtime: a}\nruntimes: []\nticks: 'off'\n\
+            runner: {autostart: {work: {bug: false}}, runtime: a}\nruntimes: []\nticks: 'off'\n\
             agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
         assert!(cfg.module_enabled(Module::Blueprint).unwrap());
-        assert!(cfg.runner_autostart("build").unwrap());
-        assert!(!cfg.runner_autostart("bug").unwrap());
+        let autostart = cfg.runner_autostart().unwrap();
+        assert!(autostart.allows(super::super::AutostartPhase::Work, "change"));
+        assert!(!autostart.allows(super::super::AutostartPhase::Work, "bug"));
+        assert!(autostart.allows(super::super::AutostartPhase::Prep, "bug"));
         let global = config(GLOBAL, None);
         assert_eq!(
             cfg.runner_runtime().unwrap(),
@@ -943,5 +960,91 @@ mod tests {
                 assert_eq!(resolved, instruction, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn todos_defaults_on_for_an_adopted_project_while_events_stays_off() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(cfg.module_enabled(Module::Todos).unwrap());
+        assert!(!cfg.module_enabled(Module::Events).unwrap());
+        assert!(cfg.module_enabled(Module::History).unwrap());
+    }
+
+    #[test]
+    fn todos_defaults_off_without_a_project_layer() {
+        let cfg = config("schema_version: 10\n", None);
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_global_todos_false_overrides_the_adopted_project_default() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_true_overrides_global_todos_false() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: true}\n"),
+        );
+        assert!(cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_false_opts_out_of_the_adopted_project_default() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_false_overrides_global_todos_true() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: true}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_when_the_project_omits_it() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_without_a_project_layer() {
+        let cfg = config("schema_version: 10\n", None);
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_when_project_declares_null() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nworkflow: {domain: ~}\n"),
+        );
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_true_when_project_declares_a_domain() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
+        );
+        assert!(cfg.workflow_domain_configured());
     }
 }

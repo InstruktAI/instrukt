@@ -94,6 +94,20 @@ Approval and intent-check attribution are specified in
 `project/instrukt/spec/feature/work/approvals`. Reflection and GitHub replay are
 specified in `project/instrukt/spec/feature/work/github-record`.
 
+### Automatic build-entry gate stamps
+
+When `instrukt` places an automatic build-entry hold because
+`runner.autostart.work` is disabled for a todo's kind, it records an internal
+`work_gate_held` stamp bound to the current preparation evidence (the current
+`implementation-plan` digest, or absent on a plan-less fast-track) in the same
+transaction as the automatic hold. When `--release` or authorized removal of
+the GitHub `on-hold` label releases a hold while an unmatched `work_gate_held`
+stamp stands, `instrukt` records an internal `work_gate_released` stamp bound
+to that same preparation evidence in the same transaction. Neither stamp is a
+direct `instrukt todo stamp` CLI flag; both render in `instrukt todo show` so
+the release of a build-entry gate stays auditable and bound to the preparation
+that earned it.
+
 ### Build start, completion and review rounds
 
 A later build-start stamp preserves the original base. A workspace completion

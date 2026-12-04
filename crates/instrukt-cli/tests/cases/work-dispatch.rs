@@ -42,7 +42,7 @@ fn with_automatic_pickup_eligible_work_is_dispatched_to_an_agent() {
         &project
             .repo
             .read("instrukt.yaml")
-            .replace("autostart: true", "autostart: false"),
+            .replace("autostart: {enabled: true}", "autostart: {enabled: false}"),
     );
     project.todo([
         "create",
@@ -143,7 +143,7 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\n",
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
@@ -198,7 +198,7 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     // something to serve.
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 10\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
+        "schema_version: 11\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
     )
     .unwrap();
     crate::fixtures::conversing::company_home(
@@ -1220,4 +1220,180 @@ fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
             "cleared_on_unblocked_wake": redact_state(cleared_status),
         })
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD5
+#[test]
+fn prep_only_autostart_holds_at_build_entry_and_resumes_on_release() {
+    let mut project = Tracked::new(true);
+    project.repo.write(
+        "instrukt.yaml",
+        &project.repo.read("instrukt.yaml").replace(
+            "autostart: {enabled: true}",
+            "autostart: {enabled: true, prep: {enabled: true}, work: {enabled: false}}",
+        ),
+    );
+    project.todo([
+        "create",
+        "gated-change",
+        "Prepare automatically and pause before build.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+
+    project.todo_in_session(
+        "s1",
+        [
+            "artifacts",
+            "write",
+            "gated-change",
+            "implementation-plan",
+            "Step 1: implement the change.",
+        ],
+    );
+    project.todo_in_session(
+        "s1",
+        [
+            "artifacts",
+            "write",
+            "gated-change",
+            "plan-review-findings",
+            "Approved.",
+        ],
+    );
+    project.todo_in_session(
+        "s1",
+        [
+            "stamp",
+            "gated-change",
+            "--verdict",
+            "approve",
+            "--phase",
+            "plan_review",
+        ],
+    );
+
+    let held = project.todo(["show", "gated-change"]);
+
+    let sent_before_hold_tick = project.rt.sent_count("s1");
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        1,
+        "runner must not start a new session while automatic hold stands: {:?}",
+        project.rt.calls()
+    );
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent_before_hold_tick,
+        "runner must not wake the retained orchestrator while automatic hold stands: {:?}",
+        project.rt.calls()
+    );
+    let labels_while_held: Vec<String> = project.github.issue("acme/demo", 1).unwrap()["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        labels_while_held.iter().any(|l| l == "on-hold"),
+        "automatic build-entry hold must reflect on-hold on GitHub: {labels_while_held:?}"
+    );
+
+    project.todo(["update", "gated-change", "--release"]);
+    let released = project.todo(["show", "gated-change"]);
+
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        1,
+        "releasing the hold should wake the retained orchestrator rather than starting a second thread: {:?}",
+        project.rt.calls()
+    );
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent_before_hold_tick + 1,
+        "releasing the hold must let the runner pick up the prepared todo into build: {:?}",
+        project.rt.calls()
+    );
+    let resumed = project.todo(["show", "gated-change"]);
+    insta::assert_snapshot!(
+        "work-gate-held-and-released",
+        work::redact(&format!("{held}---\n{released}---\n{resumed}"))
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD6
+#[test]
+fn master_autostart_disabled_stops_both_prep_and_work_pickup() {
+    let project = Tracked::new(false);
+    project.repo.write(
+        "instrukt.yaml",
+        &project.repo.read("instrukt.yaml").replace(
+            "autostart: {enabled: false}",
+            "autostart: {enabled: false, prep: {enabled: true}, work: {enabled: true}}",
+        ),
+    );
+    project.todo([
+        "create",
+        "prep-item",
+        "Eligible for preparation if master were enabled.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.todo([
+        "create",
+        "work-item",
+        "Eligible for build if master were enabled.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "work-item",
+        "implementation-plan",
+        "Prepared plan.",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "work-item",
+        "plan-review-findings",
+        "Approved.",
+    ]);
+    project.todo([
+        "stamp",
+        "work-item",
+        "--verdict",
+        "approve",
+        "--phase",
+        "plan_review",
+    ]);
+
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        0,
+        "master autostart.enabled=false must stop both prep and work pickup: {:?}",
+        project.rt.calls()
+    );
+    assert!(
+        !project
+            .rt
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("thread ")),
+        "expected no thread start or send calls: {:?}",
+        project.rt.calls()
+    );
+    let listing = project.todo(["list"]);
+    insta::assert_snapshot!("master-autostart-disabled-list", listing);
 }

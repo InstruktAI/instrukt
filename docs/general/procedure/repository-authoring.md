@@ -1,5 +1,5 @@
 ---
-description: 'Place, commit via instrukt, review, and hand repository work to the integrator.'
+description: 'Place, commit via instrukt, review, and (when `modules.todos` is `true`) hand repository work to the integrator.'
 activation_trigger: 'Before first write (edit, branch, worktree, commit) in a git repo when no brief or assignment names the workspace.'
 visibility: public
 ---
@@ -12,9 +12,12 @@ visibility: public
 
 ## Goal
 
-Place, commit and hand off repository work as `general/policy/commits` gives
-it: a todo's work in that todo's worktree, everything else ad hoc on a one-off
-branch prefixed with the change's Commitizen type and never a todo's branch.
+Place, commit, and hand off repository work as `general/policy/commits` gives
+it: when `modules.todos` is `true` in an adopted project, a todo's work goes in
+that todo's worktree and everything else is ad hoc on a one-off branch prefixed
+with the change's Commitizen type (never a todo's branch); when `modules.todos`
+is `false` or outside an adopted project, no integrator paradigm is enforced on
+main.
 
 ## Preconditions
 
@@ -24,16 +27,19 @@ branch prefixed with the change's Commitizen type and never a todo's branch.
 
 ## Steps
 
-1. **Place the work.** Work on a todo belongs to its orchestrator and the
-   workers it dispatches in the todo's worktree; you hold neither role without
-   an assignment saying so, so your work is ad hoc. That includes pending
-   documentation you write ahead for a todo. Work ad hoc in a one-off worktree
-   from the freshly fetched canonical branch, on a branch prefixed with the
-   change's Commitizen type and never a todo's branch
-   (`general/policy/commits`). Prepare or reuse that isolated checkout through
-   the configured operation below, supplying the project, branch, fetched base
-   and continuing task. Confirm its repository, branch and head in the runtime's
-   returned working context before authoring.
+1. **Place the work.** When `modules.todos` is `true` in an adopted project,
+   work on a todo belongs to its orchestrator and the workers it dispatches in
+   the todo's worktree; you hold neither role without an assignment saying so,
+   so your work is ad hoc. That includes pending documentation you write ahead
+   for a todo. Work ad hoc in a one-off worktree from the freshly fetched
+   canonical branch, on a branch prefixed with the change's Commitizen type and
+   never a todo's branch (`general/policy/commits`). Prepare or reuse that
+   isolated checkout through the configured operation below, supplying the
+   project, branch, fetched base and continuing task. Confirm its repository,
+   branch and head in the runtime's returned working context before authoring.
+   When `modules.todos` is `false` or outside an adopted project, author on the
+   appropriate branch (including the canonical branch when no worktree or PR
+   workflow is required).
 
    <!-- @config: runtime.prepare_workspace -->
 
@@ -46,18 +52,23 @@ branch prefixed with the change's Commitizen type and never a todo's branch.
 4. **Route review.** Decide by the routing rule of `general/policy/commits`
    whether independent review is owed; when it is, have the exact head
    reviewed before handoff.
-5. **Hand off for integration.** In an ordinary adopted project, submit the
-   clean committed worktree head to the integrator with `instrukt repo submit`
-   (`general/policy/commits`). Do not delete the submitted worktree or its
-   branch with shell commands: the runner mechanically reclaims declared build
-   output while waiting and removes the worktree and its branches once merged
-   (`general/policy/shared-machine-resources`).
+5. **Hand off for integration.** In an ordinary adopted project where
+   `modules.todos` is `true`, submit the clean committed worktree head to the
+   integrator with `instrukt repo submit` (`general/policy/commits`). Do not
+   delete the submitted worktree or its branch with shell commands: the runner
+   mechanically reclaims declared build output while waiting and removes the
+   worktree and its branches once merged
+   (`general/policy/shared-machine-resources`). When `modules.todos` is `false`
+   or outside an adopted project, no integrator handoff applies.
 
 ## Outputs
 
-- A reviewed, committed head on a one-off branch submitted via `instrukt repo
-  submit`, merged onto main by the integrator, and mechanically reclaimed by
-  the runner once merged.
+- When `modules.todos` is `true` in an ordinary adopted project: a reviewed,
+  committed head on a one-off branch submitted via `instrukt repo submit`,
+  merged onto main by the integrator, and mechanically reclaimed by the runner
+  once merged.
+- When `modules.todos` is `false` or outside an adopted project: the reviewed
+  (or exempt) commit on its target branch.
 
 ## Recovery
 

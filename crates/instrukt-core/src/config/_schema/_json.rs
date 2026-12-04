@@ -41,6 +41,9 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
         head.extend(std::mem::take(object));
         *object = head;
     }
+    if layer == LayerKind::Project {
+        schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+    }
     schema
 }
 
@@ -401,12 +404,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         }),
         Shape::OnOff => json!({ "enum": ["on", "off"] }),
 
-        Shape::Autostart => json!({
-            "anyOf": [
-                { "type": "boolean" },
-                { "type": "object", "additionalProperties": { "type": "boolean" } },
-            ],
-        }),
+        Shape::Autostart => super::super::_autostart::json_schema(),
         Shape::BranchPrefixes => {
             json!({ "type": "array", "items": { "type": "string", "minLength": 1, "pattern": "\\S" } })
         }

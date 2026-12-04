@@ -132,6 +132,22 @@ impl GitHubAccess {
             reviewer,
         })
     }
+
+    /// Every verified GitHub App bot identity declared in `github.apps.*`.
+    /// Fails closed when machine configuration or app identities cannot be read
+    /// so reflection never silently drops an app identity.
+    pub(super) fn configured_bots(&self) -> Result<Vec<Bot>, AppError> {
+        let config = Configuration::load_global(&self.home)
+            .map_err(|_| setup("cannot read machine-global configuration"))?;
+        let identity = IdentitySettings::read(&config, &self.home)?;
+        let mut bots = Vec::new();
+        for app in identity.apps.values() {
+            if !bots.contains(&app.bot) {
+                bots.push(app.bot.clone());
+            }
+        }
+        Ok(bots)
+    }
     pub(crate) fn review_client(
         &self,
         repository: &str,

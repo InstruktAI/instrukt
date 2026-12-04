@@ -287,30 +287,39 @@ acknowledgement was lost, so confirmation retry changes no work fact.
 
 ### GitHub hold label and output labels
 
-`hold` is the one inbound control label. Adding it on the todo's issue by a
-collaborator with repository write access sets the todo's dispatch hold, with
-generated reason `held from GitHub by <login>`, GitHub actor, source and time.
-Removing it by a collaborator with write access releases the current dispatch
-hold and attributes that release to the removing login. Neither action changes
-the claim, artifacts, prerequisites or work already running. Structural holders
-keep their existing no-hold rule. Label actions from a login without write
-access change no work record; unlike approval commands, authorized hold changes
-need no membership in `github.approvers`.
+`on-hold` is the sole bidirectional hold label; there is no separate inbound
+`hold` label. Reflection applies `on-hold` on the todo's issue whenever the
+local record carries a dispatch hold and removes `on-hold` whenever the local
+record is unheld. Adding `on-hold` on the todo's issue by a collaborator with
+repository write access sets the todo's dispatch hold, with generated reason
+`held from GitHub by <login>`, GitHub actor, source and time, leaving any
+existing local hold intact. Removing `on-hold` by a collaborator with write
+access releases the current dispatch hold (including an automatic build-entry
+hold, recording build-entry release evidence) and attributes that release to
+the removing login. Neither action changes the claim, artifacts, prerequisites
+or work already running. Structural holders keep their existing no-hold rule.
+Label actions from a login without write access change no work record; unlike
+approval commands, authorized hold changes need no membership in
+`github.approvers`.
 
-Reading the issue reads attributable label changes and applies each accepted
-change once, in source order, retaining its GitHub action identity. Applied
-action identities are kept in the record. Retrying a read cannot reapply a
-processed action against a later manual hold. instrukt's own reflection
-writes are reconciled as output, not interpreted as fresh human commands.
+Reading the issue reads attributable `on-hold` label changes and applies each
+accepted change once, in source order, retaining its GitHub action identity.
+Applied action identities are kept in the record. Retrying a read cannot
+reapply a processed action against a later manual hold. Label actions authored
+by instrukt's own configured GitHub App bots (matched by verified bot identity)
+are ignored as reflection output and never interpreted as fresh human commands.
 A label snapshot lacking its action and author is insufficient to attribute a
 new hold or release. Inability to verify the actor or read changes is reported
-and leaves the record unchanged for that action.
+and leaves the record unchanged for that action; while any inbound label action
+remains unverified or unread, reflection withholds restoring `on-hold` so an
+unverified collaborator edit is not overwritten before verification retries.
 
 Every other label instrukt writes is output only. Reflection restores those
-labels from record status and never reads a collaborator's label edit as work
-state. Labels outside instrukt's output set remain collaborator-owned. Board
-lanes and `Record status` reflection retain the existing contract; moving a
-card changes no work fact. Hold semantics belong to
+labels (and unauthorized `on-hold` edits once verified) from record status and
+never reads a collaborator's edit to those labels as work state. Labels outside
+instrukt's output set remain collaborator-owned. Board lanes and `Record status`
+reflection retain the existing contract; moving a card changes no work fact.
+Hold semantics belong to
 `project/instrukt/spec/feature/work/dependencies-and-holds`.
 
 Reflection retains unfinished work across retries. Rate limiting defers
@@ -414,15 +423,17 @@ And replaying the comment creates no second decision or notice
 
 ```gherkin
 Given a developer follows a todo through its GitHub issue
-When a collaborator with write access adds the hold label
+When a collaborator with write access adds the on-hold label
 Then the todo is held with reason "held from GitHub by <login>" attributed to that collaborator
-When a collaborator with write access removes that label
+When instrukt's own bot adds or removes the on-hold label during reflection
+Then those reflection actions change no hold state
+When a collaborator with write access removes the on-hold label
 Then the dispatch hold is released with the removing login recorded
 And neither operation changes the todo's evidence or claim
-But when another instrukt-written label is edited or the board card is moved
+But when another instrukt-written label is edited, a retired hold label is edited, or the board card is moved
 Then no work state is changed and reflection restores the output labels
 But when the actor lacks write access
-Then their hold-label action changes no work record
+Then their on-hold label action changes no work record and reflection restores the on-hold label
 ```
 
 ### UC-GR10: Recover work across supported record schema upgrades

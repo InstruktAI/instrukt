@@ -637,7 +637,7 @@ fn source_declarations_with_events_off_are_a_finding_and_create_no_endpoint() {
     computer.project.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: fork\nmodules: {{events: false}}\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}}}\n",
+            "schema_version: {}\nproject: fork\nmodules: {{events: false, todos: false}}\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
