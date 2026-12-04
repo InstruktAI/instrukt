@@ -50,6 +50,31 @@ fn latest_event(home: &Path) -> anyhow::Result<(String, serde_json::Value)> {
     Ok((id, serde_json::from_str(&raw)?))
 }
 
+fn assert_refused(
+    env: &crate::common::TestEnv,
+    dir: &Path,
+    session: Option<&str>,
+    expected: Option<&str>,
+) {
+    let mut cmd = env.instrukt(dir);
+    match session {
+        Some(id) => {
+            cmd.env("T3CODE_THREAD_ID", id);
+        }
+        None => {
+            cmd.env_remove("T3CODE_THREAD_ID");
+        }
+    }
+    let out = cmd.args(["repo", "submit"]).assert().failure();
+    if let Some(needle) = expected {
+        let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_lowercase();
+        assert!(
+            stderr.contains(needle),
+            "expected stderr containing `{needle}`, got: {stderr}"
+        );
+    }
+}
+
 // spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS1
 #[test]
 fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_states()
@@ -164,33 +189,13 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     let counts_before = db_counts(&env.instrukt_home())?;
 
     // 4a. Primary checkout.
-    let primary_err = env
-        .instrukt(crew.root())
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&primary_err.get_output().stderr)
-            .to_lowercase()
-            .contains("primary checkout")
-    );
+    assert_refused(env, crew.root(), None, Some("primary checkout"));
 
     // 4b. Todo's recorded worktree.
     crew.project.create("tracked", "change", "Tracked work.");
     let worker = crew.worker("tracked", "builder", Some("crew/procedure/build"));
     let todo_wt = Path::new(worker["worktree"].as_str().context("todo worktree")?);
-    let todo_err = env
-        .instrukt(todo_wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&todo_err.get_output().stderr)
-            .to_lowercase()
-            .contains("todo")
-    );
+    assert_refused(env, todo_wt, None, Some("todo"));
 
     // 4c. Canonical default branch in a linked worktree.
     let main_wt = env.path("main-linked-wt");
@@ -204,17 +209,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         main_wt.to_str().context("utf8 main wt")?,
         "main",
     ]);
-    let main_err = env
-        .instrukt(&main_wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&main_err.get_output().stderr)
-            .to_lowercase()
-            .contains("canonical")
-    );
+    assert_refused(env, &main_wt, None, Some("canonical"));
     crew.project.repo.git([
         "worktree",
         "remove",
@@ -233,45 +228,17 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         detached_wt.to_str().context("utf8 detached wt")?,
         "HEAD",
     ]);
-    let detached_err = env
-        .instrukt(&detached_wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&detached_err.get_output().stderr)
-            .to_lowercase()
-            .contains("detached")
-    );
+    assert_refused(env, &detached_wt, None, Some("detached"));
 
     // 4e. Dirty working tree: untracked, unstaged, staged.
     std::fs::write(wt.join("untracked.tmp"), "dirty\n")?;
-    let untracked_err = env
-        .instrukt(&wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&untracked_err.get_output().stderr)
-            .to_lowercase()
-            .contains("uncommitted")
-    );
+    assert_refused(env, &wt, None, Some("uncommitted"));
     std::fs::remove_file(wt.join("untracked.tmp"))?;
 
     std::fs::write(wt.join("note.txt"), "unstaged edit\n")?;
-    env.instrukt(&wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
+    assert_refused(env, &wt, None, None);
     env.git(&wt, ["add", "note.txt"]);
-    env.instrukt(&wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
+    assert_refused(env, &wt, None, None);
     env.git(&wt, ["reset", "--hard", "--quiet", "HEAD"]);
 
     // 4f. Unregistered git repository.
@@ -287,17 +254,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         unreg_wt.to_str().context("utf8 unreg wt")?,
         "main",
     ]);
-    let unreg_err = env
-        .instrukt(&unreg_wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&unreg_err.get_output().stderr)
-            .to_lowercase()
-            .contains("registered")
-    );
+    assert_refused(env, &unreg_wt, None, Some("registered"));
 
     // 4g. Company home checkout.
     let company_home = env.instrukt_home().join("companies/acme");
@@ -326,17 +283,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
             "main",
         ],
     );
-    let company_err = env
-        .instrukt(&company_wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&company_err.get_output().stderr)
-            .to_lowercase()
-            .contains("company")
-    );
+    assert_refused(env, &company_wt, None, Some("company"));
 
     // 4h. Company-bound session (even with unfocused role).
     {
@@ -347,17 +294,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
             [],
         )?;
     }
-    let company_sess_err = env
-        .instrukt(&wt)
-        .env("T3CODE_THREAD_ID", "company-unfocused")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    assert!(
-        String::from_utf8_lossy(&company_sess_err.get_output().stderr)
-            .to_lowercase()
-            .contains("company")
-    );
+    assert_refused(env, &wt, Some("company-unfocused"), Some("company"));
 
     // 4i. Focused role without `code-commit` hides `submit` in help and refuses execution.
     {
@@ -381,11 +318,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         !String::from_utf8_lossy(&reviewer_help.get_output().stdout).contains("submit"),
         "focused reviewer must not see submit in repo --help"
     );
-    env.instrukt(&wt)
-        .env("T3CODE_THREAD_ID", "focused-reviewer")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
+    assert_refused(env, &wt, Some("focused-reviewer"), None);
 
     // Confirm zero rows were added by any refusal above.
     assert_eq!(db_counts(&env.instrukt_home())?, counts_before);

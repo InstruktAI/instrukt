@@ -362,6 +362,13 @@ fn git_state_at(env: &crate::common::TestEnv, worktree: &Path) -> (String, Strin
     )
 }
 
+fn session_launches(t3: &crate::fixtures::t3::FakeT3) -> Vec<String> {
+    t3.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("thread start") || c.starts_with("thread send"))
+        .collect()
+}
+
 // spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR3
 #[test]
 fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integration() {
@@ -431,11 +438,7 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
     std::fs::write(wt_dirty.join("uncommitted.txt"), "dirty\n").unwrap();
 
     let before_idle = git_state_at(&env, &wt_idle);
-    let start_or_send_before: Vec<_> = t3
-        .calls()
-        .into_iter()
-        .filter(|c| c.starts_with("thread start") || c.starts_with("thread send"))
-        .collect();
+    let start_or_send_before = session_launches(&t3);
 
     env.run(repo.path(), ["tick"]).success();
 
@@ -474,12 +477,7 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
     assert!(!wt_unobs.join("build/out").exists());
 
     // Mechanical: no agent thread was started or messaged
-    let start_or_send_after: Vec<_> = t3
-        .calls()
-        .into_iter()
-        .filter(|c| c.starts_with("thread start") || c.starts_with("thread send"))
-        .collect();
-    assert_eq!(start_or_send_after, start_or_send_before);
+    assert_eq!(session_launches(&t3), start_or_send_before);
 }
 
 // spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR4
@@ -612,11 +610,7 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
             .is_some()
     };
 
-    let start_or_send_before: Vec<_> = t3
-        .calls()
-        .into_iter()
-        .filter(|c| c.starts_with("thread start") || c.starts_with("thread send"))
-        .collect();
+    let start_or_send_before = session_launches(&t3);
 
     // First tick
     env.run(repo.path(), ["tick"]).success();
@@ -705,10 +699,5 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
     }
 
     // Mechanical: no agent session started or messaged
-    let start_or_send_after: Vec<_> = t3
-        .calls()
-        .into_iter()
-        .filter(|c| c.starts_with("thread start") || c.starts_with("thread send"))
-        .collect();
-    assert_eq!(start_or_send_after, start_or_send_before);
+    assert_eq!(session_launches(&t3), start_or_send_before);
 }
