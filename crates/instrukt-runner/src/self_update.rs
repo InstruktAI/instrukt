@@ -23,9 +23,9 @@ use crate::state::RunnerState;
 use crate::transport::EventScope;
 
 pub use _admit::{
-    EdgeDecision, EdgeManifest, ParsedChecksum, ReleaseAsset, ReleaseRecord, SUPPORTED_TARGETS,
-    StableDecision, StableRelease, evaluate_edge, evaluate_stable, has_reached_held,
-    host_target_triple, parse_checksum_for_target,
+    AdmissionError, EdgeDecision, EdgeManifest, ParsedChecksum, ReleaseAsset, ReleaseRecord,
+    SUPPORTED_TARGETS, StableDecision, StableRelease, evaluate_edge, evaluate_stable,
+    has_reached_held, host_target_triple, parse_checksum_for_target,
 };
 pub use _poll::RELEASE_REPOSITORY;
 pub use _standing::{Standing, events_status_json};
@@ -212,7 +212,7 @@ pub fn poll_channel(
                     }
                 }
                 Err(error) => {
-                    let redacted = _state::redact_error(&error);
+                    let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     PollAction::Failed(redacted)
                 }
@@ -233,7 +233,7 @@ pub fn poll_channel(
             let target = match host_target_triple() {
                 Ok(target) => target,
                 Err(error) => {
-                    let redacted = _state::redact_error(&error);
+                    let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     return PollAction::Failed(redacted);
                 }
@@ -241,7 +241,7 @@ pub fn poll_channel(
             let parsed = match parse_checksum_for_target(&checksums, target) {
                 Ok(parsed) => parsed,
                 Err(error) => {
-                    let redacted = _state::redact_error(&error);
+                    let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     return PollAction::Failed(redacted);
                 }
@@ -285,7 +285,7 @@ pub fn poll_channel(
                     })
                 }
                 Err(error) => {
-                    let redacted = _state::redact_error(&error);
+                    let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     PollAction::Failed(redacted)
                 }

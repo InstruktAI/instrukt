@@ -10,16 +10,43 @@ pub const SUPPORTED_TARGETS: [&str; 3] = [
     "aarch64-unknown-linux-gnu",
 ];
 
+/// Typed admission, target-support, and `SHA256SUMS` parsing failures
+/// (`sdlc/policy/rust/core`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AdmissionError {
+    #[error(
+        "unsupported self-update target {os}/{arch}; supported targets: {}",
+        SUPPORTED_TARGETS.join(", ")
+    )]
+    UnsupportedTarget {
+        os: &'static str,
+        arch: &'static str,
+    },
+    #[error("invalid active version `{value}`: {detail}")]
+    InvalidActiveVersion { value: String, detail: String },
+    #[error("invalid edge build identity `{value}`: {detail}")]
+    InvalidEdgeIdentity { value: String, detail: String },
+    #[error("malformed SHA256SUMS line: `{line}`")]
+    MalformedChecksumsLine { line: String },
+    #[error("unsafe filename in SHA256SUMS: `{name}`")]
+    UnsafeChecksumFilename { name: String },
+    #[error("invalid sha256 digest in SHA256SUMS for `{name}`")]
+    InvalidChecksumDigest { name: String },
+    #[error("missing release identity in SHA256SUMS entry `{name}`")]
+    MissingReleaseIdentity { name: String },
+    #[error("duplicate SHA256SUMS entries for target `{target}`")]
+    DuplicateChecksumTarget { target: String },
+    #[error("SHA256SUMS contains no archive entry for target `{target}`")]
+    MissingChecksumTarget { target: String },
+}
+
 /// Returns the supported release target triple for the running host.
-pub fn host_target_triple() -> Result<&'static str, String> {
+pub fn host_target_triple() -> Result<&'static str, AdmissionError> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
         ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
-        (os, arch) => Err(format!(
-            "unsupported self-update target {os}/{arch}; supported targets: {}",
-            SUPPORTED_TARGETS.join(", ")
-        )),
+        (os, arch) => Err(AdmissionError::UnsupportedTarget { os, arch }),
     }
 }
 
@@ -95,10 +122,12 @@ pub enum EdgeDecision {
 
 /// Parses the `<major>.<minor>.<patch>` SemVer core of an active build version
 /// (accepting both `<ver>` and `<ver>+edge.<sha12>`).
-pub fn parse_active_core(active: &str) -> Result<Version, String> {
+pub fn parse_active_core(active: &str) -> Result<Version, AdmissionError> {
     let trimmed = active.trim().trim_start_matches('v');
-    let parsed = Version::parse(trimmed)
-        .map_err(|err| format!("invalid active version `{active}`: {err}"))?;
+    let parsed = Version::parse(trimmed).map_err(|err| AdmissionError::InvalidActiveVersion {
+        value: active.to_owned(),
+        detail: err.to_string(),
+    })?;
     Ok(Version::new(parsed.major, parsed.minor, parsed.patch))
 }
 
@@ -112,23 +141,29 @@ pub fn parse_stable_tag(tag: &str) -> Option<Version> {
 
 /// Parses an `edge` build identity `<major>.<minor>.<patch>+edge.<12 lowercase hex>`
 /// and returns its SemVer core.
-pub fn parse_edge_core(identity: &str) -> Result<Version, String> {
-    let parsed = Version::parse(identity.trim())
-        .map_err(|err| format!("invalid edge build identity `{identity}`: {err}"))?;
+pub fn parse_edge_core(identity: &str) -> Result<Version, AdmissionError> {
+    let parsed =
+        Version::parse(identity.trim()).map_err(|err| AdmissionError::InvalidEdgeIdentity {
+            value: identity.to_owned(),
+            detail: err.to_string(),
+        })?;
     if !parsed.pre.is_empty() {
-        return Err(format!(
-            "edge build identity `{identity}` must not contain prerelease suffix"
-        ));
+        return Err(AdmissionError::InvalidEdgeIdentity {
+            value: identity.to_owned(),
+            detail: "must not contain prerelease suffix".into(),
+        });
     }
     let Some(sha) = parsed.build.as_str().strip_prefix("edge.") else {
-        return Err(format!(
-            "edge build identity `{identity}` missing `+edge.<sha12>` metadata"
-        ));
+        return Err(AdmissionError::InvalidEdgeIdentity {
+            value: identity.to_owned(),
+            detail: "missing `+edge.<sha12>` metadata".into(),
+        });
     };
     if sha.len() != 12 || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(format!(
-            "edge build identity `{identity}` must carry 12 lowercase hex chars after `+edge.`"
-        ));
+        return Err(AdmissionError::InvalidEdgeIdentity {
+            value: identity.to_owned(),
+            detail: "must carry 12 lowercase hex chars after `+edge.`".into(),
+        });
     }
     Ok(Version::new(parsed.major, parsed.minor, parsed.patch))
 }
@@ -156,7 +191,10 @@ pub fn has_reached_held(active: &str, held_version: &str) -> bool {
 }
 
 /// Evaluates published `stable` releases against `active` by true SemVer order.
-pub fn evaluate_stable(active: &str, releases: &[ReleaseRecord]) -> Result<StableDecision, String> {
+pub fn evaluate_stable(
+    active: &str,
+    releases: &[ReleaseRecord],
+) -> Result<StableDecision, AdmissionError> {
     let active_core = parse_active_core(active)?;
     let mut decision = StableDecision::default();
 
@@ -197,7 +235,7 @@ pub fn evaluate_edge(
     candidate: &EdgeManifest,
     applied_history: &[String],
     last_asset_updated_at: Option<&str>,
-) -> Result<EdgeDecision, String> {
+) -> Result<EdgeDecision, AdmissionError> {
     let active_core = parse_active_core(active)?;
     let cand_core = parse_edge_core(&candidate.identity)?;
     if cand_core < active_core {
@@ -241,7 +279,7 @@ fn is_older_timestamp(candidate: &str, baseline: &str) -> bool {
 pub fn parse_checksum_for_target(
     checksums_text: &str,
     target: &str,
-) -> Result<ParsedChecksum, String> {
+) -> Result<ParsedChecksum, AdmissionError> {
     let suffix = format!("-{target}.tar.gz");
     let mut matched: Option<ParsedChecksum> = None;
 
@@ -255,15 +293,19 @@ pub fn parse_checksum_for_target(
             continue;
         };
         let Some(name) = parts.next() else {
-            return Err(format!("malformed SHA256SUMS line: `{line}`"));
+            return Err(AdmissionError::MalformedChecksumsLine {
+                line: line.to_owned(),
+            });
         };
         if parts.next().is_some() {
-            return Err(format!(
-                "malformed SHA256SUMS line with extra fields: `{line}`"
-            ));
+            return Err(AdmissionError::MalformedChecksumsLine {
+                line: line.to_owned(),
+            });
         }
         if name.contains('/') || name.contains('\\') || name.contains("..") {
-            return Err(format!("unsafe filename in SHA256SUMS: `{name}`"));
+            return Err(AdmissionError::UnsafeChecksumFilename {
+                name: name.to_owned(),
+            });
         }
         let Some(middle) = name
             .strip_prefix("instrukt-v")
@@ -272,17 +314,19 @@ pub fn parse_checksum_for_target(
             continue;
         };
         if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("invalid sha256 digest in SHA256SUMS for `{name}`"));
+            return Err(AdmissionError::InvalidChecksumDigest {
+                name: name.to_owned(),
+            });
         }
         if middle.is_empty() {
-            return Err(format!(
-                "missing release identity in SHA256SUMS entry `{name}`"
-            ));
+            return Err(AdmissionError::MissingReleaseIdentity {
+                name: name.to_owned(),
+            });
         }
         if matched.is_some() {
-            return Err(format!(
-                "duplicate SHA256SUMS entries for target `{target}`"
-            ));
+            return Err(AdmissionError::DuplicateChecksumTarget {
+                target: target.to_owned(),
+            });
         }
         let identity = if let Some((ver, sha)) = middle.rsplit_once("-edge.") {
             format!("{ver}+edge.{sha}")
@@ -296,7 +340,9 @@ pub fn parse_checksum_for_target(
         });
     }
 
-    matched.ok_or_else(|| format!("SHA256SUMS contains no archive entry for target `{target}`"))
+    matched.ok_or_else(|| AdmissionError::MissingChecksumTarget {
+        target: target.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -468,7 +514,13 @@ mod tests {
             "{sum_a}  instrukt-v0.4.0-aarch64-apple-darwin.tar.gz\n\
              {sum_b}  instrukt-v0.4.1-aarch64-apple-darwin.tar.gz\n"
         );
-        assert!(parse_checksum_for_target(&dup, "aarch64-apple-darwin").is_err());
-        assert!(parse_checksum_for_target(&text, "aarch64-unknown-linux-gnu").is_err());
+        assert!(matches!(
+            parse_checksum_for_target(&dup, "aarch64-apple-darwin"),
+            Err(AdmissionError::DuplicateChecksumTarget { .. })
+        ));
+        assert!(matches!(
+            parse_checksum_for_target(&text, "aarch64-unknown-linux-gnu"),
+            Err(AdmissionError::MissingChecksumTarget { .. })
+        ));
     }
 }
