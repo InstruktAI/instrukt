@@ -83,7 +83,11 @@ Apply these configured action values to the identified assignment and session.
 
 ### Ad hoc work and workspace placement
 
+<!-- planned-change:ad-hoc-worktree-submission -->
 - **Where repository work is authored is `general/policy/commits`.** A todo's orchestrator and the workers it dispatches work in the todo's worktree, created when the orchestrator starts; ad hoc work, pending documentation written ahead for a todo included, uses a short-lived one-off worktree whose exact head is reviewed before the integrator merges it through the normal gate, and is removed after. No agent other than the integrator commits on main.
+<!-- change:ad-hoc-worktree-submission -->
+- **Where repository work is authored is `general/policy/commits`.** A todo's orchestrator and the workers it dispatches work in the todo's worktree, created when the orchestrator starts; ad hoc work, pending documentation written ahead for a todo included, uses a short-lived one-off worktree whose exact head is reviewed where owed and submitted to the integrator via `instrukt repo submit`, with mechanical runner reclamation removing the submitted worktree and its branches once merged (`general/policy/shared-machine-resources`). No agent other than the integrator commits on main.
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
 ### Unexpected bugs
 
@@ -105,8 +109,15 @@ once, deduplicated, while preserving the existing restoration obligation.
   writes them as pending carriers naming the todo, in a one-off worktree under
   `general/policy/commits`, commits with `instrukt repo commit --todo <slug>
   --review` (they owe that independent review),
+<!-- planned-change:ad-hoc-worktree-submission -->
   has the head independently reviewed and merged by the integrator, and
   removes the worktree; it files the todo held, its reason naming that
+<!-- change:ad-hoc-worktree-submission -->
+  has the head independently reviewed, submits the head to the integrator via
+  `instrukt repo submit` (leaving post-merge worktree and branch cleanup to
+  mechanical runner reclamation under `general/policy/shared-machine-resources`),
+  and files the todo held, its reason naming that
+<!-- /planned-change:ad-hoc-worktree-submission -->
   branch's merge onto main. The todo's worktree exists only once its
   orchestrator starts work. Review evidence binds the committed revision; the
   author's declaration is not an independent review.
