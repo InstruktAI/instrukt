@@ -8,6 +8,7 @@ visibility: public
 
 ## Rules
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 Main has one writer: the integrator. Every other agent authors and commits in a worktree, placed by these rules alone:
 
 - **A todo's work** is done by its orchestrator and the workers it dispatches in the todo's single `<slug>/work` worktree, which exists once the orchestrator starts its work: the configured `runtime.start_thread` places it. Pending documentation edits authored there are reviewed alongside implementation and folded by the integrator at delivery.
@@ -15,6 +16,15 @@ Main has one writer: the integrator. Every other agent authors and commits in a 
 - **These placements are exclusive.** A todo's work happens only in its worktree, written-ahead documentation only as ad hoc work, and main changes only through the integrator.
 
 Where independent review is owed under the routing rule below, it binds the exact worktree head before integration. Only the integrator merges reviewed heads and publishes main through the existing candidate gate. No per-SHA review note or direct-main exemption path exists.
+<!-- change:todos-default-on-and-conditional-integrator -->
+In an adopted project where `modules.todos` is `true` (the default for adopted project repositories), main has one writer: the integrator, because tracked todo work and independent candidate integration serialize publication through one verified gate. Every other agent authors and commits in a worktree, placed by these rules alone:
+
+- **A todo's work** is done by its orchestrator and the workers it dispatches in the todo's single `<slug>/work` worktree, which exists once the orchestrator starts its work: the configured `runtime.start_thread` places it. Pending documentation edits authored there are reviewed alongside implementation and folded by the integrator at delivery.
+- **Everything else is ad hoc:** a short-lived one-off worktree from the freshly fetched canonical branch, on a branch whose name carries the change's Commitizen type as its prefix (`docs/…`, `fix/…`), never a todo's branch. Pending documentation written ahead for a todo is ad hoc work: its carriers name the todo, it is committed with `--todo <slug>`, reviewed, and handed off to the integrator via `instrukt repo submit`, with the runner mechanically removing the submitted worktree and its branches once merged (`general/policy/shared-machine-resources`). No todo worktree is opened or kept for it; the todo's own worktree starts from main carrying it.
+- **These placements are exclusive while `modules.todos` is `true`.** A todo's work happens only in its worktree, written-ahead documentation only as ad hoc work, and main changes only through the integrator.
+
+Where independent review is owed under the routing rule below, it binds the exact worktree head before integration. While `modules.todos` is `true`, only the integrator merges reviewed heads and publishes main through the existing candidate gate, and no per-SHA review note or direct-main exemption path exists. When `modules.todos` is `false` (or outside an adopted project), no integrator paradigm is enforced on main: `instrukt repo commit` permits commits on the canonical branch because there is no standing integrator to advance it.
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 This is the canonical source of commit behavior and of where repository work is authored. Other docs may reference it, but must not redefine either.
 
@@ -32,7 +42,11 @@ type(scope): subject
 
 **Todo association and ad-hoc handoff:**
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 Create the todo before its first committing preparation step and associate its worktree commits through `instrukt repo commit --todo <slug>`. In an ordinary adopted project, hand off a clean committed ad-hoc worktree head to the standing integrator through `instrukt repo submit` (never in a company home, where knowledge proposals enter through pull-request review and automatic proposal handoff); the runner mechanically reclaims declared build output while waiting and removes the submitted worktree and its branches once merged (`general/policy/shared-machine-resources`).
+<!-- change:todos-default-on-and-conditional-integrator -->
+When `modules.todos` is `true`, create the todo before its first committing preparation step and associate its worktree commits through `instrukt repo commit --todo <slug>`. In an ordinary adopted project with `modules.todos: true`, hand off a clean committed ad-hoc worktree head to the standing integrator through `instrukt repo submit` (never in a company home, where `modules.todos` is `false` and knowledge proposals enter through pull-request review and automatic proposal handoff); the runner mechanically reclaims declared build output while waiting and removes the submitted worktree and its branches once merged (`general/policy/shared-machine-resources`).
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 **Valid types:**
 
@@ -101,7 +115,11 @@ All Committizen types are allowed.
   changes logic and owes review. Mechanical changes require green CI only.
   This author-decided routing is listed in the general baseline (loaded on demand or through procedure required reads);
   beyond the choice the commit command asks for, it adds no checkpoint gate.
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
   A worktree whose change owes independent review retains the report and approving verdict bound to its exact head before integration. Changes after review require current review; no stamp on an individual direct-main commit substitutes for it.
+<!-- change:todos-default-on-and-conditional-integrator -->
+  Where `modules.todos` is `true`, a worktree whose change owes independent review retains the report and approving verdict bound to its exact head before integration; changes after review require current review, and no stamp on an individual direct-main commit substitutes for it.
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 - A `REQUEST CHANGES` verdict stays with the authoring session for
   evidence-based rejection or in-scope remediation and re-review, applying the
@@ -174,6 +192,10 @@ that invite the author to imitate platform output (`general/principle/priming`).
   (or a named disposition file on an unchanged head) keeps review input
   durable and visibly untrusted, while keeping the reviewer's assignment
   strictly coordinates-only so author framing cannot masquerade as mandate.
+
+<!-- planned:todos-default-on-and-conditional-integrator -->
+- Enforcing an integrator-only main when `modules.todos` is `false` deadlocks repositories that intentionally operate without the todos module and standing integrator; tying canonical-branch restriction to `modules.todos: true` aligns commit enforcement with whether an integrator exists.
+<!-- /planned:todos-default-on-and-conditional-integrator -->
 
 The generated-output exception puts the mechanical publication at one writer
 without making CI an author of knowledge or an unbounded default-branch actor.

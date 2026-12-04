@@ -656,9 +656,16 @@ the clean `<slug>/work` worktree and delete `<slug>/work` locally and on
 origin, on each computer that holds them. On each invocation the runner also
 removes a project's declared regenerable output from the todo worktrees
 workflow reports idle, and a session working a todo reclaims its own worktree
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 with `instrukt repo reclaim`; no agent issues a deletion command for either
 (`project/instrukt/spec/feature/runner/worktree-reclamation`). Ad hoc work uses
 its own reviewed one-off worktree; main is integrator-only. Before dispatch
+<!-- change:todos-default-on-and-conditional-integrator -->
+with `instrukt repo reclaim`; no agent issues a deletion command for either
+(`project/instrukt/spec/feature/runner/worktree-reclamation`). Ad hoc work uses
+its own reviewed one-off worktree; main is integrator-only while `modules.todos`
+is enabled in an adopted project. Before dispatch
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 each tick, the runner fetches canonical remote main and fast-forwards a clean
 canonical checkout when it lags. Post-merge publication and blueprint
 maintenance run on each computer; dirty or diverged checkouts are reported and

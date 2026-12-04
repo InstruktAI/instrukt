@@ -117,8 +117,14 @@ there and has publication sync the home.
   idempotence and removal; the hook status report, including each section's
   last run outcome and refused syncs; which hooks instrukt uses
   and what each hook run starts; composition of attributed commits: author,
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
   trailers, refusal of caller-written trailers, canonical-branch commit refusal
   (staging stays with git), and the review-routing choice the commit command
+<!-- change:todos-default-on-and-conditional-integrator -->
+  trailers, refusal of caller-written trailers, canonical-branch commit refusal
+  when `modules.todos` is enabled in an adopted project (staging stays with
+  git), and the review-routing choice the commit command
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
   takes from the author and hands, when it is a no-review choice, to work as
   the commit's exemption.
 - **Does not own** — what a sync publishes and the ownership it records
@@ -330,10 +336,19 @@ runner (`project/instrukt/spec/domain/runner`,
 - **Identifier:** the commit SHA.
 - **Lifecycle:** created once; git owns it from then on.
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 Independent review binds the complete worktree head before integration. Work
 records preparation and build review evidence; repository owns no per-commit
 notes ref or direct-main review exemption. Only the integrator advances main
 through the verified candidate gate.
+<!-- change:todos-default-on-and-conditional-integrator -->
+Independent review binds the complete worktree head before integration. Work
+records preparation and build review evidence; repository owns no per-commit
+notes ref or direct-main review exemption. In an adopted project where
+`modules.todos` is enabled, only the integrator advances main through the
+verified candidate gate; when `modules.todos` is `false` (or outside an adopted
+project), no integrator restriction blocks canonical-branch commits.
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 ### Company generation consumer
 
