@@ -273,3 +273,65 @@ impl super::CiResult {
         }
     }
 }
+
+/// A breaking `stable` release held on this computer pending upgrade by the
+/// standing `installation-inspector` agent or an operator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseHeld {
+    pub channel: String,
+    pub active_release: String,
+    pub held_release: String,
+    pub held_tag: String,
+    pub repository: String,
+    pub release_url: Option<String>,
+}
+
+impl ReleaseHeld {
+    pub const EVENT_TYPE: &'static str = "instrukt.installation.release_held";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::State,
+            version: 1,
+            description: "A breaking stable release was held on this computer pending upgrade."
+                .into(),
+            subject_kind: Some(ReferenceKind::Install),
+            home_kinds: Vec::new(),
+            data_fields: vec![
+                DataField::of::<String>("channel"),
+                DataField::of::<String>("active_release"),
+                DataField::of::<String>("held_release"),
+                DataField::of::<String>("held_tag"),
+                DataField::of::<String>("repository"),
+                DataField::of::<Option<String>>("release_url"),
+            ],
+            related_kinds: vec![ReferenceKind::Release],
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "release_held facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::Install,
+            &format!("{}/instrukt", context.source),
+        )?;
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        producer.related.push(EventRef::new(
+            ReferenceKind::Release,
+            &format!("{}/{}", self.repository, self.held_tag),
+        )?);
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            &context.source,
+            &self.active_release,
+            &self.held_release,
+        ]));
+        producer.emit(context, String::new)
+    }
+}

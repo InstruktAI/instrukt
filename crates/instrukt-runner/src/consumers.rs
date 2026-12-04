@@ -21,7 +21,7 @@ use crate::state::RunnerState;
 use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
-pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable};
+pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;
 /// How long an attempt may run without an outcome before its message is
 /// offered again.
