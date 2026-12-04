@@ -33,10 +33,10 @@ standing `installation-inspector` agent on that machine.
   `instrukt` git checkout (`project/instrukt/design/architecture/homes`).
 - Updating the installed binary is decoupled from any local development git
   checkout: updates always move through verified atomic binary installation for
-  the computer's supported Rust target (`aarch64-apple-darwin`,
-  `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) without requiring a
-  Rust toolchain on the host and without touching any local working tree
-  (`project/instrukt/spec/feature/distribution/release-installer`).
+  the computer's supported release target
+  (`project/instrukt/spec/feature/distribution/release-installer`) without
+  requiring a Rust toolchain on the host and without touching any local working
+  tree.
 - Self-update honors the deployment authority boundary
   (`project/instrukt/policy/deployment-authority`): development builds and
   isolated homes never overwrite the live machine installation or live home.
@@ -72,10 +72,17 @@ standing `installation-inspector` agent on that machine.
 - Duplicate or replayed release signals for the active release or any older
   release are absorbed idempotently without re-installing or reversing
   convergence (`sdlc/policy/backward-compatibility-hygiene`).
-- Any download refusal, checksum or runnable verification failure, or install
-  or convergence failure leaves the previously active binary intact and
-  surfaces the failure visibly in local update standing (and through
+- Any download refusal, checksum or runnable verification failure, or binary
+  installation failure leaves the previously active binary intact and running
+  and surfaces the failure visibly in local update standing (and through
   `project/instrukt/spec/feature/runner/anomaly-notification` when unattended).
+- A post-replacement convergence or migration failure in `instrukt install`
+  follows the upgrade boundary contract
+  (`project/instrukt/spec/feature/runner/module-installation`,
+  `project/instrukt/policy/deployment-authority`): it surfaces the failure
+  visibly in local update standing (and unattended anomaly reporting) with any
+  pre-migrate backup and the `instrukt install` repair boundary intact, without
+  automatic binary or home-migration rollback.
 
 ### Local update standing query (`runner → publication`)
 
