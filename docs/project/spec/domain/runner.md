@@ -849,20 +849,41 @@ This work starts no session and emits no event:
     porcelain worktree lookup) that the worktree is registered and non-primary,
     is not todo-owned (failing closed on an ownership read error), still has
     the submitted branch checked out at the submitted `head`, is clean, and is
-    observed `Idle` via `runtime`'s `RuntimeAdapter::worktree_activity`
-    (re-checking `worktree_activity` immediately before renaming each admitted
-    path out, and failing closed on `Active` or observation error; confirmed
-    archived or purged/absent sessions report `Gone` and do not block).
+    observed `Idle` via `runtime`'s optional `worktree_activity` capability
+    (`Capability::WorktreeActivity`, re-checking immediately before renaming
+    each admitted path out, and failing closed on `Active`, unsupported
+    capability — reported distinctly from transient failure — or observation
+    error; confirmed archived or purged/absent sessions are non-active and do
+    not block).
   - **Merged ad-hoc worktree and branch release:** Runs in deferred work for
     every considered project (regardless of `regenerable` or todo enablement),
     outside `state/runner.lock` and `state/writer.lock`, serialized across
     concurrent runner invocations by non-blocking `state/ad-hoc-release.lock`
     (parallel to `state/delivered-release.lock`) and reusing shared mechanical
-    Git release operations in strict worktree → local branch → `origin` remote
-    branch order. No pre-effect durable intent record or git ref marker is
-    written: git state alone determines what remains owed on retry. When remote
-    canonical main contains the submitted `head`:
-    1. **Worktree release (gates all branch cleanup):** Look up the worktree in
+    Git release operations in strict staged-output sweep → worktree → local
+    branch → `origin` remote branch → retirement order. No pre-effect durable
+    intent record or git ref marker is written: git state and the filesystem
+    alone determine what remains owed on retry. When remote canonical main
+    contains the submitted `head`:
+    1. **Staged-output sweep and hold-back (gates release and retirement):**
+       Sweep staged waiting-output directories in the worktree's parent
+       directory matching the stable `(project, canonicalized worktree path)`
+       identity (a confirmed-absent parent directory has no staged output to
+       sweep). Whenever staged output for that worktree identity remains
+       undeleted, or an existing parent directory could not be read in full,
+       hold back the entire post-merge release and keep the
+       `worktree_submissions` row active and owed for retry — regardless of
+       whether the worktree itself is present, absent, moved, switched, or
+       detached — so staged output is never orphaned (matching delivered-todo
+       release's hold-back guard).
+    2. **Worktree release (runs only once step 1 holds nothing back; gates all
+       branch cleanup):** Query `owns_worktree` (`project/instrukt/spec/domain/work`).
+       An ownership read error fails closed without touching the worktree or
+       any local or `origin` branch and keeps post-merge cleanup owed for
+       retry. If the worktree is confirmed todo-owned (`owns_worktree == true`)
+       or is the primary checkout, leave it untouched (never entering ad-hoc
+       removal; todo-owned worktrees stay exclusively under `workflow` and
+       `work`) and settle step 2. Otherwise look up the worktree in
        `git worktree list --porcelain` using canonicalized path comparison
        across both the recorded worktree path and its deterministic move-aside
        staging location beside the worktree (keyed by the stable worktree
@@ -871,13 +892,14 @@ This work starts no session and emits no event:
        restoration rather than misclassifying the worktree as absent. If
        neither path is listed, or if the listed worktree moved to newer
        commits, switched to another branch, or became detached, leave it
-       untouched and settle step 1. Otherwise (still on the submitted branch at
+       untouched and settle step 2. Otherwise (still on the submitted branch at
        the merged `head`), remove it via deterministic move-aside / recheck /
-       remove / restore-on-failure only if non-primary, not todo-owned (failing
-       closed and keeping owed retry on an ownership read error), not held back
-       by undeleted staging output, unlocked, clean, and observed `Idle` via
-       `worktree_activity` (failing closed on `Active` or observation error).
-    2. **Local branch deletion (runs only once step 1 is settled; gates
+       remove / restore-on-failure only if unlocked, clean, and observed `Idle`
+       via `runtime`'s optional `worktree_activity` capability (failing closed
+       and keeping cleanup owed for retry on locked, dirty, `Active`, missing
+       capability — reported distinctly from transient failure — observation
+       error, or transient removal failure).
+    3. **Local branch deletion (runs only once step 2 is settled; gates
        `origin` cleanup):** When the local submitted branch still exists, check
        that it is non-canonical, checked out in no worktree, not owned by a
        todo (`project/instrukt/spec/domain/work`), and holds no commits beyond
@@ -889,7 +911,7 @@ This work starts no session and emits no event:
        settle branch cleanup with no retry owed. Otherwise delete it atomically
        via compare-and-swap (`git update-ref -d refs/heads/<branch> <tip>`),
        keeping cleanup owed for retry on transient deletion failure.
-    3. **Remote branch deletion on `origin` (runs only once step 1 is settled
+    4. **Remote branch deletion on `origin` (runs only once step 2 is settled
        and the local branch is deleted or absent):** When an `origin`
        remote-tracking ref exists for the submitted branch, inspect `origin`'s
        live branch tip. Remote operations target the fully qualified submitted
@@ -900,10 +922,10 @@ This work starts no session and emits no event:
        the remote branch only with a lease requiring its live tip to remain
        equal to the inspected tip. A transient remote-operation or tracking-ref
        pruning failure keeps cleanup owed for retry.
-    4. **Retirement:** Once no worktree, local-branch, or `origin`-branch
-       cleanup remains owed, delete the matching `(project, worktree,
-       submission_id)` row from `worktree_submissions` in `state/instrukt.db`
-       under `ad-hoc-release` → `writer` lock order.
+    5. **Retirement:** Once no staged-output sweep, worktree, local-branch, or
+       `origin`-branch cleanup remains owed, delete the matching `(project,
+       worktree, submission_id)` row from `worktree_submissions` in
+       `state/instrukt.db` under `ad-hoc-release` → `writer` lock order.
 <!-- /planned-change:ad-hoc-worktree-submission -->
 
 ### Mechanical thread retention
@@ -1603,9 +1625,10 @@ and work branch (`project/instrukt/spec/domain/context-map`).
 <!-- planned:ad-hoc-worktree-submission -->
 For ad-hoc worktree submission and reclamation, work supplies the read-only,
 lock-free `TodoWorkspaceOwnership` query wired unconditionally by the CLI
-(`project/instrukt/spec/domain/work`), runtime supplies
-`RuntimeAdapter::worktree_activity` (failing closed when active-turn state
-cannot be observed, `project/instrukt/spec/domain/runtime`),
+(`project/instrukt/spec/domain/work`), runtime supplies the optional
+`worktree_activity` capability (`Capability::WorktreeActivity`, failing closed
+on unsupported capability or observation error,
+`project/instrukt/spec/domain/runtime`),
 `instrukt-core::git` supplies the shared mechanical worktree-and-branch release
 primitives, and the runner routes `runner.worktree_submitted` to an ordinary
 project's standing integrator (`project/instrukt/spec/domain/context-map`).

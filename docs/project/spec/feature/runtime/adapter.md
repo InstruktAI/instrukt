@@ -35,23 +35,6 @@ structured inputs and structured results. A session reference is
 | `execution_root` | Takes an execution root path and a mode (`check` or `ensure`); reports whether the selected runtime holds a live project rooted exactly at that root, creating one in `ensure` mode, together with the runtime's own door for adding one. Never selects, alters, or removes an ancestor or descendant project; an unreachable or refusing runtime returns its cause and no answer. |
 | `list` | Takes a registered project checkout; returns operator-facing session summaries with native identity, display title, neutral state, and available native activity timestamps with provenance. |
 
-<!-- planned:ad-hoc-worktree-submission -->
-`worktree_activity` extends the live boundary for mechanical worktree
-reclamation (`project/instrukt/spec/feature/runner/worktree-reclamation`): it
-takes a project's registered primary checkout, a canonicalized linked worktree
-path, and an optional hint session reference (such as a recorded submitting
-session), and returns typed neutral `WorktreeActivity::Idle` (no present
-session of the project holds an active turn, pending input/approval request, or
-pending background work in that worktree), `WorktreeActivity::Active`
-(identifying the active session and reason), or `Err(RuntimeError)` whenever
-the runtime is unreachable, returns an unrecognized status or shape, or does
-not implement the primitive (failing closed so callers leave the worktree and
-its output untouched). Confirmed `archived` or `absent` sessions (`gone`,
-including threads deleted by guarded thread purge) are non-active, never an
-observation error. Consumers call only this typed primitive and never inspect
-vendor-specific fields or open a runtime internal database.
-<!-- /planned:ad-hoc-worktree-submission -->
-
 ### Neutral state, presence, delivery, and activity vocabulary
 
 - **Operational state:** `running`, `needs-input`, `input-ready`, `failed`, and
@@ -106,6 +89,12 @@ its features require.
 | Remote peer-linking | Optional ability for an operator's host runtime to link into an isolated Tier-2 company container's runtime over a private authenticated network boundary, and optionally allow a technical company owner to link their own client account scoped strictly to that container (`project/instrukt/spec/feature/company/company-containers`). |
 | Notification (`notify`) | Optional runtime-native notification accepting a session or work-item reference and deep link (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 | Conversation link (`link`) | Optional sharing of human clarifications between linked conversations, identified as the human's words. |
+
+<!-- planned:ad-hoc-worktree-submission -->
+| Capability | Neutral contract |
+| --- | --- |
+| Worktree activity observation (`worktree_activity`) | Optional live capability (`Capability::WorktreeActivity`, explicitly declared via `supports`; default `RuntimeAdapter::worktree_activity` returns `Err(RuntimeError::MissingCapability)`). Takes a project's registered primary checkout, a canonicalized linked worktree path, and an optional hint session reference (such as a recorded submitting session), and returns typed neutral `WorktreeActivity::Idle` (no present session of the project — including delegated subagent children — holds an active turn, pending input/approval request, or pending background work in that worktree), `WorktreeActivity::Active` (identifying the active session and reason), or `Err(RuntimeError)` distinguishing unsupported capability (`MissingCapability`, naming the runtime and missing capability) from transient observation failures (unreachable runtime, unrecognized status or shape, or command/RPC error). Confirmed `archived` or `absent` sessions (`gone`, including threads deleted by guarded thread purge) are non-active, never an observation error. Operates strictly over live runtime interfaces with zero internal runtime-database reads; consumers call only this typed capability (`project/instrukt/spec/feature/runner/worktree-reclamation`). |
+<!-- /planned:ad-hoc-worktree-submission -->
 
 ## Use cases
 

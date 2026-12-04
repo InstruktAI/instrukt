@@ -179,9 +179,10 @@ Runner declares a read-only `TodoWorkspaceOwnership` interface
 unconditionally by `instrukt-cli` so `instrukt repo submit` and ad-hoc
 reclamation exclude todo-owned worktrees and branches across every project
 without importing `instrukt-todos`. Active-turn observation for a linked
-worktree crosses the `runtime` context's neutral `RuntimeAdapter::worktree_activity`
-primitive in `instrukt-runtime` (realized by `instrukt-runtime-t3` over T3's
-authenticated live surfaces with zero `statev2.sqlite` reads).
+worktree crosses the `runtime` context's optional `worktree_activity`
+capability (`Capability::WorktreeActivity` on `RuntimeAdapter` in
+`instrukt-runtime`, realized by `instrukt-runtime-t3` over T3's authenticated
+live surfaces with zero `statev2.sqlite` reads).
 <!-- /planned:ad-hoc-worktree-submission -->
 
 The shared GitHub boundary uses configured project/author/reviewer Apps and
@@ -684,12 +685,14 @@ project (`todos` or `events` switched on, including `events`-only projects),
 the runner's reclamation pass reads active submissions lock-free: while waiting
 for merge it stages and deletes admitted declared regenerable output when the
 worktree is still on the submitted branch at the submitted `head`, clean, and
-observed `Idle` through `runtime`'s `RuntimeAdapter::worktree_activity`; once
-remote canonical main contains the submitted `head`, deferred reclamation
+observed `Idle` through `runtime`'s optional `worktree_activity` capability;
+once remote canonical main contains the submitted `head`, deferred reclamation
 (outside `state/runner.lock` and `state/writer.lock`, serialized by
 non-blocking `state/ad-hoc-release.lock`, using shared `instrukt-core::git`
-primitives) releases the worktree, local branch, and `origin` remote branch in
-strict order and retires each settled submission via a single conditional
+primitives) sweeps staged output (holding back release and retirement while
+any staged output remains undeleted or its existing parent directory cannot be
+read in full), releases the worktree, local branch, and `origin` remote branch
+in strict order, and retires each settled submission via a single conditional
 delete on `(project, worktree, submission_id)` in `state/instrukt.db`
 (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 <!-- /planned:ad-hoc-worktree-submission -->
