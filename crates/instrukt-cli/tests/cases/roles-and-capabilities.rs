@@ -729,16 +729,20 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     // `company-reply:own` capability boundary: admitted for `company-agent`
     // (reaching the conversation-binding check) and refused by capability
     // admission for `builder`.
-    for args in [
-        vec!["company", "targets"],
-        vec![
-            "company",
+    let mut outreach_admission = Vec::new();
+    for (label, args) in [
+        ("targets", vec!["company", "targets"]),
+        (
             "message",
-            "--to",
-            "anna@example.com",
-            "--text",
-            "Hello",
-        ],
+            vec![
+                "company",
+                "message",
+                "--to",
+                "anna@example.com",
+                "--text",
+                "Hello",
+            ],
+        ),
     ] {
         let admitted = env
             .instrukt(env.home())
@@ -747,10 +751,6 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
             .assert()
             .failure();
         let admitted_err = String::from_utf8_lossy(&admitted.get_output().stderr);
-        assert!(
-            admitted_err.contains("not bound to an active company conversation"),
-            "company-agent should pass capability admission for {args:?}: {admitted_err}"
-        );
         let denied = env
             .instrukt(env.home())
             .env("T3CODE_THREAD_ID", "builder-sess")
@@ -758,11 +758,13 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
             .assert()
             .failure();
         let denied_err = String::from_utf8_lossy(&denied.get_output().stderr);
-        assert!(
-            denied_err.contains("builder") && !denied_err.contains("not bound"),
-            "builder should be refused by capability admission for {args:?}: {denied_err}"
-        );
+        outreach_admission.push(format!(
+            "[{label}:company-agent]\n{}\n[{label}:builder]\n{}",
+            admitted_err.trim(),
+            denied_err.trim()
+        ));
     }
+    insta::assert_snapshot!("company-outreach-admission", outreach_admission.join("\n"));
 
     // An agents.yaml edited before `report` existed keeps working: its
     // company agent holds what that file gives it, and no `bug-report`.

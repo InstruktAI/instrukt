@@ -5677,7 +5677,7 @@ fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound
     ");
 
     // Outside any session and from an unbound session are both refused.
-    c.targets_cmd(None, false).assert().failure();
+    let outside_err = c.targets_cmd(None, false).assert().failure();
     let unbound_err = c
         .env
         .instrukt(&c.env.path(""))
@@ -5685,7 +5685,14 @@ fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound
         .args(["company", "targets"])
         .assert()
         .failure();
-    assert!(!unbound_err.get_output().stderr.is_empty());
+    insta::assert_snapshot!(
+        "targets-unbound-refusals",
+        format!(
+            "[outside-session]\n{}\n[unbound-session]\n{}",
+            String::from_utf8_lossy(&outside_err.get_output().stderr).trim(),
+            String::from_utf8_lossy(&unbound_err.get_output().stderr).trim(),
+        )
+    );
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV30
@@ -5693,6 +5700,14 @@ fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound
 fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreachable_targets() {
     use crate::fixtures::conversing::{MEMBERS, wait, wait_for_binding};
     use crate::fixtures::slack::Person;
+
+    let format_posts = |posts: &[crate::fixtures::slack::Post]| -> String {
+        posts
+            .iter()
+            .map(|p| format!("{}: {}", p.channel, p.markdown.as_deref().unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
 
     let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     let mut deleted = Person::member("UDELETED", "Former", "Former Staff", "gone@example.com");
@@ -5726,15 +5741,13 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
         .success();
     let queued: instrukt_company::conversations::QueuedOutreach =
         serde_json::from_slice(&email_out.get_output().stdout).expect("valid queued outreach");
-    assert!(queued.is_direct);
-    assert_eq!(queued.display, "anna@example.com");
-    assert_eq!(queued.conversation, "UANNA");
+    assert!(!queued.turn.is_empty());
+    let queued_rendered =
+        String::from_utf8_lossy(&email_out.get_output().stdout).replace(&queued.turn, "[TURN]");
+    insta::assert_snapshot!("outreach-queued-json", queued_rendered);
 
     wait("email outreach posted to Anna's DM", || {
-        c.slack.posts().iter().any(|p| {
-            p.channel == "D_ANNA"
-                && p.markdown.as_deref() == Some("Please create an ERPNext account for Steven.")
-        })
+        c.slack.posts().len() == 1
     });
     assert_eq!(
         c.slack.conversations_open_calls(),
@@ -5781,10 +5794,7 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
     .assert()
     .success();
     wait("channel outreach posted to C_OPS", || {
-        c.slack
-            .posts()
-            .iter()
-            .any(|p| p.channel == "C_OPS" && p.markdown.as_deref() == Some("Heads up on Q4 close."))
+        c.slack.posts().len() == 2
     });
 
     let native = c.runtime.native_id(&session);
@@ -5796,10 +5806,9 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
         .assert()
         .success();
     wait("raw channel outreach posted to C_GEN", || {
-        c.slack.posts().iter().any(|p| {
-            p.channel == "C_GEN" && p.markdown.as_deref() == Some("Raw channel ID outreach.")
-        })
+        c.slack.posts().len() == 3
     });
+    insta::assert_snapshot!("outreach-slack-posts", format_posts(&c.slack.posts()));
 
     // 3. Ordinary conversation continuity: Anna's DM reply and a tagged channel
     // message in C_OPS arrive as normal turns carrying the outreach post in context.
@@ -5807,74 +5816,53 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
     c.slack
         .direct("D_ANNA", "UANNA", "Done, created Steven's account.");
     let anna_session = c.wait_for_new_session(&before_dm);
-    let anna_raw = c.runtime.message(&anna_session, 0);
-    let anna_ctx = instrukt_company::conversations::envelopes::segment(&anna_raw)
-        .into_iter()
-        .find_map(|span| match span {
-            instrukt_company::conversations::envelopes::Span::Context { body, .. } => {
-                instrukt_company::conversations::envelopes::context_body(body)
-            }
-            _ => None,
-        })
-        .expect("Anna DM context");
-    assert!(
-        anna_ctx
-            .entries
-            .iter()
-            .any(|e| { e.own && e.text == "Please create an ERPNext account for Steven." }),
-        "outreach message must appear as agent's own earlier post in Anna's DM context: {anna_ctx:?}"
-    );
+    insta::assert_snapshot!("outreach-anna-dm-continuity", c.input(&anna_session, 0));
 
     let before_ch = c.sessions();
     c.slack
         .mention("C_OPS", "USTEVEN", "<@UAGENT> Saw the heads up.", None);
     let ops_session = c.wait_for_new_session(&before_ch);
-    let ops_raw = c.runtime.message(&ops_session, 0);
-    let ops_ctx = instrukt_company::conversations::envelopes::segment(&ops_raw)
-        .into_iter()
-        .find_map(|span| match span {
-            instrukt_company::conversations::envelopes::Span::Context { body, .. } => {
-                instrukt_company::conversations::envelopes::context_body(body)
-            }
-            _ => None,
-        })
-        .expect("C_OPS context");
-    assert!(
-        ops_ctx
-            .entries
-            .iter()
-            .any(|e| e.own && e.text == "Heads up on Q4 close."),
-        "channel outreach must appear in C_OPS context: {ops_ctx:?}"
-    );
+    insta::assert_snapshot!("outreach-ops-channel-continuity", c.input(&ops_session, 0));
 
     // 4. Refusals: unknown/deactivated/guest emails, unjoined/archived channels,
     // raw guest DM, empty text, and outside-session caller post nothing.
     let posts_before = c.slack.posts().len();
-    for (target, expected_needle) in [
-        ("nobody@example.com", "nobody@example.com"),
-        ("gone@example.com", "gone@example.com"),
-        ("guest@other.example", "guest@other.example"),
-        ("#not-invited", "#not-invited"),
-        ("#archived-old", "#archived-old"),
-        ("C_UNJOINED", "C_UNJOINED"),
-        ("D_GUEST", "D_GUEST"),
+    let mut refusals = Vec::new();
+    for target in [
+        "nobody@example.com",
+        "gone@example.com",
+        "guest@other.example",
+        "#not-invited",
+        "#archived-old",
+        "C_UNJOINED",
+        "D_GUEST",
     ] {
         let out = c
             .message_cmd(Some(&session), target, "Should not post.", false)
             .assert()
             .failure();
-        let err = String::from_utf8_lossy(&out.get_output().stderr);
-        assert!(
-            err.contains(expected_needle),
-            "refusal for `{target}` must name unresolved target: {err}"
-        );
+        refusals.push(format!(
+            "[{target}]\n{}",
+            String::from_utf8_lossy(&out.get_output().stderr).trim()
+        ));
     }
-    c.message_cmd(Some(&session), "anna@example.com", "   ", false)
+    let empty_err = c
+        .message_cmd(Some(&session), "anna@example.com", "   ", false)
         .assert()
         .failure();
-    c.message_cmd(None, "anna@example.com", "Unbound caller.", false)
+    refusals.push(format!(
+        "[empty-text]\n{}",
+        String::from_utf8_lossy(&empty_err.get_output().stderr).trim()
+    ));
+    let outside_err = c
+        .message_cmd(None, "anna@example.com", "Unbound caller.", false)
         .assert()
         .failure();
+    refusals.push(format!(
+        "[outside-session]\n{}",
+        String::from_utf8_lossy(&outside_err.get_output().stderr).trim()
+    ));
+    insta::assert_snapshot!("outreach-refusals", refusals.join("\n"));
     assert_eq!(
         c.slack.posts().len(),
         posts_before,
@@ -5902,27 +5890,16 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
     .assert()
     .success();
     wait("company-scope outreach posted to D_ANNA", || {
-        co.slack.posts().iter().any(|p| {
-            p.channel == "D_ANNA" && p.markdown.as_deref() == Some("Company-scope outreach.")
-        })
+        co.slack.posts().len() == 1
     });
     // Complete Steven's turn to drive another relay pass and verify zero duplicate outreach posts.
     co.finish_turn(&co_session, 0, "I reached out to Anna.");
     wait("company-scope reply posted to D1", || {
-        co.slack
-            .posts()
-            .iter()
-            .any(|p| p.channel == "D1" && p.markdown.as_deref() == Some("I reached out to Anna."))
+        co.slack.posts().len() == 2
     });
-    let outreach_posts = co
-        .slack
-        .posts()
-        .into_iter()
-        .filter(|p| p.markdown.as_deref() == Some("Company-scope outreach."))
-        .count();
-    assert_eq!(
-        outreach_posts, 1,
-        "company-scope outreach must be posted exactly once"
+    insta::assert_snapshot!(
+        "outreach-company-scope-posts",
+        format_posts(&co.slack.posts())
     );
     let _ = MEMBERS;
 }

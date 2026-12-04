@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: queued_rendered
+---
+{
+  "company": "acme",
+  "connector": "slack",
+  "conversation": "UANNA",
+  "display": "anna@example.com",
+  "is_direct": true,
+  "turn": "[TURN]",
+  "pieces": 1
+}

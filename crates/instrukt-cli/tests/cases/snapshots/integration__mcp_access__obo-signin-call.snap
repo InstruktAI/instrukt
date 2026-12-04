@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: drive_out
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "drive verified anna@example.com"
+    }
+  ],
+  "isError": false
+}

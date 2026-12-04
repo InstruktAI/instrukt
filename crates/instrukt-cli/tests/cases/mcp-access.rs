@@ -2147,7 +2147,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         &["list-tools", "--obo", "Anna@Example.COM", "erp", "--json"],
     )
     .success();
-    assert!(!stdout(&list_out).is_empty());
+    insta::assert_snapshot!("obo-stored-list-tools", stdout(&list_out));
     let call_out = mcp_in(
         &c.env,
         &company_dir,
@@ -2163,17 +2163,8 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         ],
     )
     .success();
-    let call_stdout = stdout(&call_out);
-    let call_body: serde_json::Value = serde_json::from_str(&call_stdout).unwrap();
-    let answer_text = call_body["content"][0]["text"].as_str().unwrap_or("");
-    assert!(
-        answer_text.contains("erp answered anna@example.com"),
-        "{call_stdout}"
-    );
-    assert!(
-        !call_stdout.contains(ANNA_LOGIN),
-        "scrub must remove Anna's raw credential from output: {call_stdout}"
-    );
+    // Snapshot proves Anna's credential served the call AND scrubbing replaced `ANNA_LOGIN` with `${ANNA_ERP}`.
+    insta::assert_snapshot!("obo-stored-call", stdout(&call_out));
     assert!(
         erp.received()
             .iter()
@@ -2200,11 +2191,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         )
         .failure(),
     );
-    assert!(
-        missing_stored.contains("bram@example.com"),
-        "{missing_stored}"
-    );
-    assert!(missing_stored.contains("erp"), "{missing_stored}");
+    insta::assert_snapshot!("obo-stored-missing", missing_stored);
     assert_eq!(
         erp.received().len(),
         erp_before,
@@ -2230,10 +2217,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         )
         .success(),
     );
-    assert!(
-        drive_out.contains("drive verified anna@example.com"),
-        "{drive_out}"
-    );
+    insta::assert_snapshot!("obo-signin-call", drive_out);
     assert_eq!(
         oauth.discovery_calls(),
         0,
@@ -2259,10 +2243,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         )
         .success(),
     );
-    assert!(
-        refreshed_out.contains("drive verified anna@example.com"),
-        "{refreshed_out}"
-    );
+    insta::assert_snapshot!("obo-signin-refreshed-call", refreshed_out);
     assert_eq!(
         oauth.refresh_exchanges(),
         1,
@@ -2290,11 +2271,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         )
         .failure(),
     );
-    assert!(
-        missing_signin.contains("bram@example.com"),
-        "{missing_signin}"
-    );
-    assert!(missing_signin.contains("drive"), "{missing_signin}");
+    insta::assert_snapshot!("obo-signin-missing", missing_signin);
     assert_eq!(
         oauth.discovery_calls(),
         disc_before,
@@ -2330,7 +2307,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         )
         .success(),
     );
-    assert!(!open_out.is_empty());
+    insta::assert_snapshot!("obo-open-call", open_out);
 
     // 4. Fail-closed refusals BEFORE server contact:
     //    (a) non-admin speaker, (b) direct operator typed turn (speaker == None),
@@ -2343,21 +2320,23 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     c.slack.direct("D_ANNA", "UANNA", "Run ERP as Steven.");
     let anna_session = c.wait_for_new_session(&before_non_admin);
     wait_for_binding(&c.env, &anna_session);
-    mcp_in(
-        &c.env,
-        &company_dir,
-        &anna_session,
-        &[
-            "call",
-            "--obo",
-            "steven@example.com",
-            "erp",
-            "whoami",
-            "--json",
-            "{}",
-        ],
-    )
-    .failure();
+    let non_admin_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &anna_session,
+            &[
+                "call",
+                "--obo",
+                "steven@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
 
     // (b) Direct operator typed turn (no addressed member speaker) on the admin session
     c.runtime
@@ -2365,53 +2344,70 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     c.runtime.set_status(&dm_session, "idle");
     c.runtime.set_status(&dm_session, "running");
     c.runtime.project(&c.env, &dm_session);
-    mcp_in(
-        &c.env,
-        &company_dir,
-        &dm_session,
-        &[
-            "call",
-            "--obo",
-            "anna@example.com",
-            "erp",
-            "whoami",
-            "--json",
-            "{}",
-        ],
-    )
-    .failure();
+    let typed_turn_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &dm_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
 
     // (c) Unbound company session
-    mcp_in(
-        &c.env,
-        &company_dir,
-        "unbound-thread",
-        &[
-            "call",
-            "--obo",
-            "anna@example.com",
-            "erp",
-            "whoami",
-            "--json",
-            "{}",
-        ],
-    )
-    .failure();
+    let unbound_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            "unbound-thread",
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
 
     // (d) Outside-session local operator
-    c.env
-        .instrukt(&company_dir)
-        .args([
-            "mcp",
-            "--company",
-            COMPANY,
-            "list-tools",
-            "--obo",
-            "anna@example.com",
-            "open_docs",
-        ])
-        .assert()
-        .failure();
+    let outside_session_err = stderr(
+        &c.env
+            .instrukt(&company_dir)
+            .args([
+                "mcp",
+                "--company",
+                COMPANY,
+                "list-tools",
+                "--obo",
+                "anna@example.com",
+                "open_docs",
+            ])
+            .assert()
+            .failure(),
+    );
+
+    insta::assert_snapshot!(
+        "obo-unauthorized-refusals",
+        format!(
+            "[non-admin]\n{}\n[typed-turn]\n{}\n[unbound-session]\n{}\n[outside-session]\n{}",
+            non_admin_err.trim(),
+            typed_turn_err.trim(),
+            unbound_err.trim(),
+            outside_session_err.trim(),
+        )
+    );
 
     assert_eq!(
         erp.received().len(),
