@@ -4,6 +4,7 @@
 //! identifiers, and the bounds every peer-supplied value is read within.
 //! Every value read from a peer passes through one of the parsers here.
 
+use instrukt_core::config::ReleaseChannel;
 use serde::{Deserialize, Serialize};
 
 /// The fleet wire protocol this build speaks. Peers on another protocol
@@ -129,6 +130,19 @@ pub struct Advertisement {
 }
 
 impl Advertisement {
+    /// This build's advertisement for the machine's resolved release `channel`.
+    pub fn for_channel(channel: ReleaseChannel) -> Self {
+        Self {
+            version: VersionString(instrukt_core::BUILD_VERSION.to_owned()),
+            channel: ChannelToken(channel.as_str().to_owned()),
+            protocol_version: LOCAL_PROTOCOL_VERSION,
+            capabilities: LOCAL_CAPABILITIES
+                .iter()
+                .map(|capability| Capability((*capability).to_owned()))
+                .collect(),
+        }
+    }
+
     /// Whether this advertisement lists `capability`.
     pub fn lists(&self, capability: &Capability) -> bool {
         self.capabilities.contains(capability)
@@ -136,18 +150,9 @@ impl Advertisement {
 }
 
 impl Default for Advertisement {
-    /// This build's advertisement on the `stable` channel, until the
-    /// machine's configured channel is passed in its place.
+    /// This build's advertisement on the default `stable` release channel.
     fn default() -> Self {
-        Self {
-            version: VersionString(env!("CARGO_PKG_VERSION").to_owned()),
-            channel: ChannelToken("stable".to_owned()),
-            protocol_version: LOCAL_PROTOCOL_VERSION,
-            capabilities: LOCAL_CAPABILITIES
-                .iter()
-                .map(|capability| Capability((*capability).to_owned()))
-                .collect(),
-        }
+        Self::for_channel(ReleaseChannel::Stable)
     }
 }
 
@@ -211,5 +216,22 @@ impl WireRefusal {
         let mut body = serde_json::Map::new();
         body.insert(REFUSAL.to_owned(), serde_json::to_value(self)?);
         serde_json::to_vec(&body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertisement_for_channel_carries_compiled_build_version_and_configured_channel() {
+        let edge = Advertisement::for_channel(ReleaseChannel::Edge);
+        assert_eq!(edge.version.as_str(), instrukt_core::BUILD_VERSION);
+        assert_eq!(edge.channel.as_str(), ReleaseChannel::Edge.as_str());
+        assert_eq!(edge.protocol_version, LOCAL_PROTOCOL_VERSION);
+
+        let default = Advertisement::default();
+        assert_eq!(default.version.as_str(), instrukt_core::BUILD_VERSION);
+        assert_eq!(default.channel.as_str(), ReleaseChannel::Stable.as_str());
     }
 }
