@@ -338,6 +338,7 @@ mod tests {
         let raw = json!([
             {"threadId": "t-already", "status": "running"},
             {"threadId": "t-idle", "status": "idle", "pendingRequestCount": 0},
+            {"threadId": "t-prep", "status": "preparing"},
             {"threadId": "t-wait", "status": "waiting"},
             {"threadId": "t-bg", "status": "idle", "pendingBackgroundTasks": [{"taskId": "1"}]},
             {"threadId": "t-blocked", "status": "idle", "blockedOnThreadWait": true},
@@ -346,7 +347,7 @@ mod tests {
         .to_string();
         assert_eq!(
             select_list_candidates(&raw, &checked)?,
-            vec!["t-wait", "t-bg", "t-blocked", "t-req"]
+            vec!["t-prep", "t-wait", "t-bg", "t-blocked", "t-req"]
         );
         for bad in [
             json!([{"threadId": "t-bad", "status": "unknown_status"}]).to_string(),
