@@ -81,7 +81,7 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     repo.commit("adopt");
     env.run(repo.path(), ["sync"]).success();
     let global = env.instrukt_home().join("instrukt.yaml");
-    let older = "schema_version: 8\nticks: off\nmodules: {history: false}\n";
+    let older = "schema_version: 8\nticks: off\nmodules: {history: false, todos: false}\n";
     std::fs::write(&global, older).unwrap();
     let shown = |output: &std::process::Output| {
         String::from_utf8_lossy(&output.stderr).replace(global.to_str().unwrap(), "[GLOBAL]")

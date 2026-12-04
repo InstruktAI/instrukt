@@ -59,7 +59,10 @@ fn project(env: &TestEnv) -> Repo {
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(config, MACHINE).unwrap();
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n");
+    repo.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: demo\nmodules: {todos: false}\n",
+    );
     repo
 }
 
@@ -473,7 +476,10 @@ fn findings_print_as_a_json_list_with_file_code_and_value() {
     insta::assert_snapshot!("json_findings", run.out);
     let clean = env.git_repo("clean");
     // The valid tree names its project snippets as project `demo`'s.
-    clean.write("instrukt.yaml", "schema_version: 6\nproject: demo\n");
+    clean.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: demo\nmodules: {todos: false}\n",
+    );
     valid_tree(&clean);
     let run = validate(&env, &clean, &["--json"]);
     assert!(run.success, "{}", run.err);
@@ -692,7 +698,7 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
     // A company's repository validates by the same ordinary position rules.
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\ncompany_repository: true\n",
+        "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
     )
     .write(
         "docs/general/principle/root.md",
