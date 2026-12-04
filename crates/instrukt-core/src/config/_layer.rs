@@ -254,6 +254,18 @@ pub(crate) fn read_usable(home: &Home, layer: &Layer) -> Result<Option<Value>, C
     Ok(inspect_layer(home, layer)?.value)
 }
 
+/// Like [`read_usable`] for a project layer, supplying the resolved `global`
+/// layer so legacy map-over-map `runner.autostart` inheritance preserves
+/// inherited global kinds.
+pub(crate) fn read_project_usable(
+    home: &Home,
+    root: &Path,
+    global: Option<&Value>,
+) -> Result<Option<Value>, ConfigError> {
+    let layer = Layer::Project(root.to_path_buf());
+    Ok(inspect_layer_over(home, &layer, global)?.value)
+}
+
 /// Whether a read of `layer` under `home` takes an older document converted
 /// in memory: always for a project layer, for a machine-owned document only
 /// when the opening converts older documents.
@@ -332,6 +344,14 @@ pub fn unloadable_machine_layer(home: &Home) -> Option<ConfigError> {
 
 /// A current in-memory view, retaining the on-disk version and migration notice.
 pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, ConfigError> {
+    inspect_layer_over(home, layer, None)
+}
+
+pub(crate) fn inspect_layer_over(
+    home: &Home,
+    layer: &Layer,
+    global: Option<&Value>,
+) -> Result<LayerInspection, ConfigError> {
     let (path, document) = match read_layer(home, layer)? {
         Some((path, document)) => (path, Some(document)),
         None => (layer.path(home), None),
@@ -366,7 +386,7 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
                 view.retention_notice = Some(notice);
             }
         }
-        view.value = Some(inspected(layer, &path, value)?);
+        view.value = Some(inspected_over(layer, &path, value, global)?);
     }
     Ok(view)
 }
@@ -374,13 +394,18 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
 /// `raw`, a document of `layer` as read from `path`, as a read command uses
 /// it: an older schema converted in memory, an unusable one refused. Nothing
 /// is read or written.
-pub(crate) fn inspected(
+pub(crate) fn inspected(layer: &Layer, path: &Path, value: Value) -> Result<Value, ConfigError> {
+    inspected_over(layer, path, value, None)
+}
+
+pub(crate) fn inspected_over(
     layer: &Layer,
     path: &Path,
     mut value: Value,
+    global: Option<&Value>,
 ) -> Result<Value, ConfigError> {
     if let Version::Older(_) = version(&value, layer.kind()) {
-        value = super::_migrate::upcycle(value, layer.kind());
+        value = super::_migrate::upcycle_over(value, layer.kind(), global);
     }
     require_usable(layer, path, &value)?;
     Ok(value)

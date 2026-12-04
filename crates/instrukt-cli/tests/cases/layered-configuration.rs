@@ -757,9 +757,11 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
 #[test]
 fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
     let env = TestEnv::new();
-    let legacy_global = "schema_version: 10\nrunner:\n  runtime: t3\n  autostart: true\n";
+    let legacy_global =
+        "schema_version: 10\nrunner:\n  runtime: t3\n  autostart:\n    feature: true\n";
     write_global(&env, legacy_global);
-    let legacy_project = "schema_version: 6\nproject: legacy-kinds\nrunner:\n  autostart:\n    feature: true\n    bug: true\n";
+    let legacy_project =
+        "schema_version: 6\nproject: legacy-kinds\nrunner:\n  autostart:\n    bug: true\n";
     let repo = project(&env, "legacy-kinds", legacy_project);
 
     env.run(repo.path(), ["config", "validate"]).success();
@@ -783,10 +785,14 @@ fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
             migrated_global["runner"]["autostart"][phase]["enabled"].as_bool(),
             Some(true)
         );
-        for kind in ["feature", "change", "bug", "task"] {
+        assert_eq!(
+            migrated_global["runner"]["autostart"][phase]["feature"].as_bool(),
+            Some(true)
+        );
+        for kind in ["change", "bug", "task"] {
             assert_eq!(
                 migrated_global["runner"]["autostart"][phase][kind].as_bool(),
-                Some(true)
+                Some(false)
             );
         }
     }

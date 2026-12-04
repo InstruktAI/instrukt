@@ -9,7 +9,7 @@ use serde_yaml_ng::Value;
 use super::_error::ConfigError;
 use super::_features::{self, Feature, Unavailable};
 use super::_interpolate::{Interpolator, Mode};
-use super::_layer::{Layer, read_usable};
+use super::_layer::{Layer, read_project_usable, read_usable};
 use super::_merge::overlay;
 use super::_module::Module;
 use super::_regenerable::{REGENERABLE_KEY, RegenerablePath};
@@ -140,7 +140,7 @@ impl Configuration {
                 return Ok(config.clone());
             }
             let project = match repo_root {
-                Some(root) => read_usable(home, &Layer::Project(root.to_path_buf()))?,
+                Some(root) => read_project_usable(home, root, admitted.global_layer())?,
                 None => None,
             };
             let project = project
@@ -151,7 +151,7 @@ impl Configuration {
         }
         let global = read_usable(home, &Layer::Global)?;
         let project = match repo_root {
-            Some(root) => read_usable(home, &Layer::Project(root.to_path_buf()))?,
+            Some(root) => read_project_usable(home, root, global.as_ref())?,
             None => None,
         };
         let project = project
@@ -345,9 +345,13 @@ impl Configuration {
                 ),
             });
         };
-        let value =
-            super::_layer::inspected(&Layer::Project(checkout.into()), &path, document.value)?;
         let global = read_usable(home, &Layer::Global)?;
+        let value = super::_layer::inspected_over(
+            &Layer::Project(checkout.into()),
+            &path,
+            document.value,
+            global.as_ref(),
+        )?;
         let mut config = Self::from_value(
             effective_value(global.as_ref(), Some(&value))?,
             Some(checkout.into()),

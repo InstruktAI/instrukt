@@ -276,10 +276,16 @@ fn invalid(key: &str, message: &str) -> ConfigError {
 }
 
 /// Forward-migrates a legacy `runner.autostart` value (`bool` or `{<kind>: bool}`)
-/// to the explicit `{enabled, prep, work}` mapping. Values that are neither a
-/// boolean nor an all-boolean mapping are left untouched so validation reports
-/// the defect.
-pub(super) fn migrate_legacy(value: Value) -> Value {
+/// to the explicit `{enabled, prep, work}` mapping. When migrating a legacy
+/// project kind map overlaid on `global`, omitted kinds inherit explicit
+/// per-kind enablement from `global` so map-over-map layering preserves its
+/// pre-upgrade effective decisions. Values that are neither a boolean nor an
+/// all-boolean mapping are left untouched so validation reports the defect.
+pub(super) fn migrate_legacy_for(
+    value: Value,
+    kind: super::_schema::LayerKind,
+    global: Option<&Value>,
+) -> Value {
     match value {
         Value::Bool(false) => {
             let mut root = Mapping::new();
@@ -289,37 +295,84 @@ pub(super) fn migrate_legacy(value: Value) -> Value {
         Value::Bool(true) => {
             let mut root = Mapping::new();
             root.insert(Value::String("enabled".to_owned()), Value::Bool(true));
+            let phase = match kind {
+                super::_schema::LayerKind::Global => {
+                    let mut p = Mapping::new();
+                    p.insert(Value::String("enabled".to_owned()), Value::Bool(true));
+                    p
+                }
+                super::_schema::LayerKind::Project | super::_schema::LayerKind::Company => {
+                    phase_mapping(true, true, true, true, true)
+                }
+            };
             root.insert(
                 Value::String("prep".to_owned()),
-                Value::Mapping(phase_mapping(true, true, true, true, true)),
+                Value::Mapping(phase.clone()),
             );
-            root.insert(
-                Value::String("work".to_owned()),
-                Value::Mapping(phase_mapping(true, true, true, true, true)),
-            );
+            root.insert(Value::String("work".to_owned()), Value::Mapping(phase));
             Value::Mapping(root)
         }
         Value::Mapping(map) if map.iter().all(|(k, v)| k.is_string() && v.is_bool()) => {
-            let flag = |kind: &str| map.get(kind).and_then(Value::as_bool) == Some(true);
-            let feature = flag("feature");
-            let change = flag("change");
-            let bug = flag("bug");
-            let task = flag("task");
-            let any = feature || change || bug || task;
+            let inherit_global = kind == super::_schema::LayerKind::Project;
+            let resolve =
+                |phase: &str, work_kind: &str| match map.get(work_kind).and_then(Value::as_bool) {
+                    Some(explicit) => explicit,
+                    None if inherit_global => {
+                        global.is_some_and(|g| global_explicit_phase_kind(g, phase, work_kind))
+                    }
+                    None => false,
+                };
+            let (pf, pc, pb, pt) = (
+                resolve("prep", "feature"),
+                resolve("prep", "change"),
+                resolve("prep", "bug"),
+                resolve("prep", "task"),
+            );
+            let (wf, wc, wb, wt) = (
+                resolve("work", "feature"),
+                resolve("work", "change"),
+                resolve("work", "bug"),
+                resolve("work", "task"),
+            );
+            let prep_any = pf || pc || pb || pt;
+            let work_any = wf || wc || wb || wt;
+            let any = prep_any || work_any;
             let mut root = Mapping::new();
             root.insert(Value::String("enabled".to_owned()), Value::Bool(any));
             root.insert(
                 Value::String("prep".to_owned()),
-                Value::Mapping(phase_mapping(any, feature, change, bug, task)),
+                Value::Mapping(phase_mapping(prep_any, pf, pc, pb, pt)),
             );
             root.insert(
                 Value::String("work".to_owned()),
-                Value::Mapping(phase_mapping(any, feature, change, bug, task)),
+                Value::Mapping(phase_mapping(work_any, wf, wc, wb, wt)),
             );
             Value::Mapping(root)
         }
         other => other,
     }
+}
+
+/// Whether `global` explicitly enables `work_kind` under `phase` (as opposed to
+/// enabling all kinds via omitted defaults from legacy `autostart: true`).
+fn global_explicit_phase_kind(global: &Value, phase: &str, work_kind: &str) -> bool {
+    let Some(autostart) = global
+        .get("runner")
+        .and_then(|runner| runner.get("autostart"))
+        .and_then(Value::as_mapping)
+    else {
+        return false;
+    };
+    if autostart.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(phase_map) = autostart.get(phase).and_then(Value::as_mapping) else {
+        return false;
+    };
+    if phase_map.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    phase_map.get(work_kind).and_then(Value::as_bool) == Some(true)
 }
 
 /// Strict JSON Schema for `runner.autostart`: explicit object with boolean

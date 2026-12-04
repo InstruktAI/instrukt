@@ -20,13 +20,20 @@ const AUTOSTART_SPLIT_PROJECT: u64 = 7;
 /// document retired with destructive retention off, legacy `runner.autostart`
 /// shapes converted to explicit `prep`/`work` controls, every other setting
 /// kept, and the kind's version stamped.
-pub(super) fn upcycle(mut value: Value, kind: LayerKind) -> Value {
+pub(super) fn upcycle(value: Value, kind: LayerKind) -> Value {
+    upcycle_over(value, kind, None)
+}
+
+/// Like [`upcycle`], additionally providing the resolved `global` layer when
+/// converting a legacy project document so legacy map-over-map `runner.autostart`
+/// inheritance preserves previously enabled global kinds.
+pub(super) fn upcycle_over(mut value: Value, kind: LayerKind, global: Option<&Value>) -> Value {
     let from = value.get("schema_version").and_then(Value::as_u64);
     if let Some(from) = from {
         if kind == LayerKind::Global {
             retire_archive_preference(&mut value, from);
         }
-        migrate_autostart(&mut value, from, kind);
+        migrate_autostart(&mut value, from, kind, global);
     }
     if let Value::Mapping(map) = &mut value {
         map.insert(
@@ -37,7 +44,7 @@ pub(super) fn upcycle(mut value: Value, kind: LayerKind) -> Value {
     value
 }
 
-fn migrate_autostart(value: &mut Value, from: u64, kind: LayerKind) {
+fn migrate_autostart(value: &mut Value, from: u64, kind: LayerKind, global: Option<&Value>) {
     let needs_migration = match kind {
         LayerKind::Global => from < AUTOSTART_SPLIT_GLOBAL,
         LayerKind::Project => from < AUTOSTART_SPLIT_PROJECT,
@@ -53,7 +60,10 @@ fn migrate_autostart(value: &mut Value, from: u64, kind: LayerKind) {
     let Some(old) = runner.remove(&key) else {
         return;
     };
-    runner.insert(key, super::_autostart::migrate_legacy(old));
+    runner.insert(
+        key,
+        super::_autostart::migrate_legacy_for(old, kind, global),
+    );
 }
 
 /// The upgrade diagnostic owed when an earlier global document enabled the
@@ -84,7 +94,7 @@ fn retire_archive_preference(value: &mut Value, from: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{retention_notice, upcycle};
+    use super::{retention_notice, upcycle, upcycle_over};
     use crate::config::{GLOBAL_SCHEMA_VERSION, LayerKind, PROJECT_SCHEMA_VERSION};
     use serde_yaml_ng::Value;
 
@@ -199,7 +209,7 @@ backup:
     }
 
     #[test]
-    fn v10_global_autostart_true_migrates_to_explicit_all_true_phases() {
+    fn v10_global_autostart_true_migrates_to_explicit_enabled_phases() {
         let upcycled = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
             LayerKind::Global,
@@ -207,7 +217,7 @@ backup:
         assert_eq!(
             upcycled,
             yaml(&format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  autostart:\n    enabled: true\n    prep: {{enabled: true, feature: true, change: true, bug: true, task: true}}\n    work: {{enabled: true, feature: true, change: true, bug: true, task: true}}\n"
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  autostart:\n    enabled: true\n    prep: {{enabled: true}}\n    work: {{enabled: true}}\n"
             ))
         );
     }
@@ -264,5 +274,99 @@ backup:
             Some("yes")
         );
         assert!(!crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+    }
+
+    #[test]
+    fn v6_project_kind_map_over_legacy_global_kind_map_preserves_inherited_kinds() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),
+            LayerKind::Global,
+        );
+        let project = upcycle_over(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "task"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Work, "feature"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Work, "bug"));
+    }
+
+    #[test]
+    fn v6_project_false_override_over_legacy_global_kind_map_keeps_other_inherited_kinds() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n    bug: true\n"),
+            LayerKind::Global,
+        );
+        let project = upcycle_over(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: false\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "feature"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "bug"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Work, "feature"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Work, "bug"));
+    }
+
+    #[test]
+    fn v6_project_kind_map_over_legacy_global_bool_true_enables_only_listed_kinds() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
+            LayerKind::Global,
+        );
+        let project = upcycle_over(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "feature"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "change"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn v6_project_bool_true_over_legacy_global_kind_map_enables_every_kind() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),
+            LayerKind::Global,
+        );
+        let project = upcycle_over(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart: true\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        for kind in ["feature", "change", "bug", "task"] {
+            assert!(cfg.allows(crate::config::AutostartPhase::Prep, kind));
+            assert!(cfg.allows(crate::config::AutostartPhase::Work, kind));
+        }
     }
 }

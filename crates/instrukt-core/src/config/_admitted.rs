@@ -180,8 +180,15 @@ impl Admitted {
             let document = record.checkout.join(super::CONFIG_FILE_NAME);
             let value = read(&document)
                 .and_then(|doc| {
-                    doc.map(|doc| inspected(&layer, &document, doc.value))
-                        .transpose()
+                    doc.map(|doc| {
+                        super::_layer::inspected_over(
+                            &layer,
+                            &document,
+                            doc.value,
+                            global_layer.as_ref(),
+                        )
+                    })
+                    .transpose()
                 })
                 .map_err(|error| unreadable(document.clone(), &error));
             layers.push((record, value));
