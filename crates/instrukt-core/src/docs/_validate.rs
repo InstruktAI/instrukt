@@ -137,27 +137,36 @@ fn documentation(
 ) -> Result<(Vec<Finding>, Vec<Notice>), DocsError> {
     let corpus = Corpus::load(request.repo_root, request.home)?;
     let schemas = Schemas::load(request.repo_root)?;
-    // The flavor-role lookup is wired exactly when the configuration being
-    // validated switches `todos` on: the working tree's for `docs
-    // validate`, the committed one's at publication.
-    if request.wiring.flavor_roles.is_some() {
-        // The workflow comes from the domain `workflow.domain` names: the
-        // repository's own authored one, or one published on the computer.
-        let domain = config.workflow_domain()?;
-        let authored = request
-            .repo_root
-            .join(Position::of_domain(&domain).dir())
-            .is_dir();
-        if !authored && !request.home.domain_dir(&domain).is_dir() {
-            return Err(DocsError::DomainUnpublished {
-                domain,
-                required_by: "`workflow.domain`".to_owned(),
-            });
+    let mut wiring = request.wiring.clone();
+    // The flavor-role lookup is wired when the configuration being validated
+    // switches `todos` on: the working tree's for `docs validate`, the
+    // committed one's at publication. Only check workflow-domain publication
+    // and query workflow roles when `workflow.domain` is explicitly declared
+    // or a non-subscribed `project/` procedure declares a `role`.
+    if wiring.flavor_roles.is_some() {
+        let needs_workflow_roles = config.workflow_domain_configured()
+            || has_workflow_dispatched_project_procedure(&corpus)?;
+        if needs_workflow_roles {
+            // The workflow comes from the domain `workflow.domain` names: the
+            // repository's own authored one, or one published on the computer.
+            let domain = config.workflow_domain()?;
+            let authored = request
+                .repo_root
+                .join(Position::of_domain(&domain).dir())
+                .is_dir();
+            if !authored && !request.home.domain_dir(&domain).is_dir() {
+                return Err(DocsError::DomainUnpublished {
+                    domain,
+                    required_by: "`workflow.domain`".to_owned(),
+                });
+            }
+        } else {
+            wiring.flavor_roles = None;
         }
     }
     let env = CheckEnv {
         repo_root: request.repo_root,
-        wiring: request.wiring,
+        wiring: &wiring,
         schemas: &schemas,
     };
     let (mut findings, mut notices) = check_all(&corpus, &env)?;
@@ -1283,6 +1292,15 @@ fn procedure_states(corpus: &Corpus) -> Result<Vec<ProcedureState>, DocsError> {
     }
     states.extend(home_procedure_states(corpus)?);
     Ok(states)
+}
+
+fn has_workflow_dispatched_project_procedure(corpus: &Corpus) -> Result<bool, DocsError> {
+    Ok(procedure_states(corpus)?.iter().any(|s| {
+        !s.subscribed
+            && s.id.as_str().starts_with("project/")
+            && s.repo_path.is_some()
+            && s.role.is_some()
+    }))
 }
 
 /// Procedures the home publishes for domains this repository does not
