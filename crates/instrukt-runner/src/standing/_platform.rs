@@ -79,6 +79,19 @@ pub(crate) fn ensure_platform_dir(home: &Home) -> Result<PathBuf, String> {
     Ok(home.platform_dir())
 }
 
+/// Verifies (when `check`) or creates/secures (`0700`) the machine-local
+/// platform execution root for `instrukt install`.
+pub(crate) fn prepare_platform_dir(home: &Home, check: bool) -> Result<(), String> {
+    if check {
+        match check_platform_dir(home)? {
+            Some(_) => Ok(()),
+            None => Err("platform execution root is absent; run `instrukt install`".to_owned()),
+        }
+    } else {
+        ensure_platform_dir(home).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,7 @@ use crate::keyed::{self, RuntimeInvocation};
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
-pub(crate) use _platform::{check_platform_dir, ensure_platform_dir};
+pub(crate) use _platform::{ensure_platform_dir, prepare_platform_dir};
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};

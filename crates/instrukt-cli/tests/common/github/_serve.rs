@@ -12,9 +12,17 @@ use super::_front::{Front, lock_front};
 use super::_model::State;
 use super::_routes::route;
 
+enum ReplyBody {
+    Json(Value),
+    Raw {
+        bytes: Vec<u8>,
+        content_type: &'static str,
+    },
+}
+
 pub(super) struct Reply {
     status: u16,
-    body: Option<Value>,
+    body: Option<ReplyBody>,
     headers: Vec<(String, String)>,
 }
 
@@ -22,7 +30,18 @@ impl Reply {
     pub(super) fn json(status: u16, body: Value) -> Self {
         Self {
             status,
-            body: Some(body),
+            body: Some(ReplyBody::Json(body)),
+            headers: Vec::new(),
+        }
+    }
+
+    pub(super) fn raw(bytes: Vec<u8>, content_type: &'static str) -> Self {
+        Self {
+            status: 200,
+            body: Some(ReplyBody::Raw {
+                bytes,
+                content_type,
+            }),
             headers: Vec::new(),
         }
     }
@@ -135,10 +154,14 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
     let jwt_endpoint = path == "/app"
         || path.starts_with("/app/installations/")
         || path.ends_with("/installation");
-    // An App's record and an account's record are public: GitHub answers
-    // them without a credential.
+    // An App's record, an account's record, and public releases/assets are
+    // answered without a credential.
     let public_app = path.starts_with("/apps/");
     let public_account = method == "GET" && path.starts_with("/users/");
+    let public_release = method == "GET"
+        && (path.starts_with("/downloads/")
+            || (path.starts_with("/repos/")
+                && (path.ends_with("/releases") || path.contains("/releases/tags/"))));
     let mut reply = if let Some(given) = invalid_api_version {
         Reply::json(
             400,
@@ -150,7 +173,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
             }),
         )
     } else if jwt_endpoint && jwt.is_none()
-        || (!jwt_endpoint && !public_app && !public_account && token.is_none())
+        || (!jwt_endpoint && !public_app && !public_account && !public_release && token.is_none())
     {
         Reply::json(401, json!({"message":"Bad credentials"}))
     } else if public_app && jwt.is_none() {
@@ -159,7 +182,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         match canned {
             Some(canned) => Reply {
                 status: canned.response.status,
-                body: Some(canned.response.body),
+                body: Some(ReplyBody::Json(canned.response.body)),
                 headers: canned.response.headers,
             },
             None => route(&mut guard, &method, &path, &query, &body),
@@ -172,14 +195,19 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
             .headers
             .push(("X-Poll-Interval".into(), seconds.to_string()));
     }
-    let text = reply
-        .body
-        .as_ref()
-        .map(Value::to_string)
-        .unwrap_or_default();
+    let payload: Option<(Vec<u8>, &'static str)> = reply.body.as_ref().map(|body| match body {
+        ReplyBody::Json(value) => (
+            value.to_string().into_bytes(),
+            "application/json; charset=utf-8",
+        ),
+        ReplyBody::Raw {
+            bytes,
+            content_type,
+        } => (bytes.clone(), *content_type),
+    });
     let mut status = reply.status;
     if method == "GET" && status == 200 {
-        let etag = etag_of(&text);
+        let etag = etag_of(payload.as_ref().map_or(&[][..], |(b, _)| b.as_slice()));
         if headers
             .get("if-none-match")
             .is_some_and(|given| given.split(',').any(|tag| same_etag(tag, &etag)))
@@ -213,12 +241,14 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
     });
     drop(guard);
 
-    let mut response = if status == 304 || reply.body.is_none() {
-        tiny_http::Response::from_string(String::new()).with_status_code(status)
-    } else {
-        tiny_http::Response::from_string(text)
+    let mut response = if status == 304 {
+        tiny_http::Response::from_data(Vec::new()).with_status_code(status)
+    } else if let Some((bytes, content_type)) = payload {
+        tiny_http::Response::from_data(bytes)
             .with_status_code(status)
-            .with_header(header("Content-Type", "application/json; charset=utf-8"))
+            .with_header(header("Content-Type", content_type))
+    } else {
+        tiny_http::Response::from_data(Vec::new()).with_status_code(status)
     };
     if !reply
         .headers
@@ -254,10 +284,10 @@ fn header(name: &str, value: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
 }
 
-fn etag_of(text: &str) -> String {
+fn etag_of(bytes: &[u8]) -> String {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
+    bytes.hash(&mut hasher);
     format!("W/\"{:016x}\"", hasher.finish())
 }
 

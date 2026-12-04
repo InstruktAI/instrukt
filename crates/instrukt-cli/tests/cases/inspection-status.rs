@@ -418,3 +418,129 @@ fn status_reports_local_backup_standing_without_network_or_mutation() {
     assert!(broken_json["machine"].is_object());
     assert!(broken_json["runtime"].is_object());
 }
+
+// spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS6
+#[test]
+fn status_reports_local_self_update_standing_without_network_or_mutation() {
+    use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, ReleaseChannel};
+    use instrukt_core::interfaces::{UpdateAssessment, UpdateStandingStatus};
+
+    let env = TestEnv::new();
+    let fake = env.with_fake_github();
+    let home = env.instrukt_home();
+    std::fs::create_dir_all(home.join("state")).unwrap();
+
+    // Fresh global config (default stable, no bookkeeping): never_checked, zero writes, zero HTTP.
+    let before = filesystem(env.home());
+    let fresh = status(&env, env.home());
+    assert_eq!(
+        fresh["self_update"]["channel"],
+        ReleaseChannel::Stable.as_str()
+    );
+    assert_eq!(
+        fresh["self_update"]["active_release"],
+        instrukt_core::BUILD_VERSION
+    );
+    assert_eq!(
+        fresh["self_update"]["standing"],
+        UpdateStandingStatus::NeverChecked.as_str()
+    );
+    assert_eq!(
+        fresh["self_update"]["assessment"],
+        UpdateAssessment::NotAssessed.as_str()
+    );
+    assert!(fresh["self_update"]["held_release"].is_null());
+    assert_eq!(fresh["self_update"]["errors"], serde_json::json!([]));
+    assert_eq!(before, filesystem(env.home()));
+    assert!(fake.requests().is_empty());
+
+    // Configured edge + healthy local bookkeeping renders verbatim in JSON and text.
+    let global_yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: {}\ngithub:\n  api_url: {}\n",
+        ReleaseChannel::Edge.as_str(),
+        fake.url()
+    );
+    std::fs::write(home.join("instrukt.yaml"), global_yaml).unwrap();
+    let state_file = home.join("state/self-update.json");
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "last_checked_at": "2030-01-06T03:00:00Z",
+            "last_success_at": "2030-01-06T03:00:00Z",
+            "last_assessed_at": "2030-01-06T03:00:00Z",
+            "assessed_release": instrukt_core::BUILD_VERSION,
+            "last_outcome": "ok",
+            "assessment": "healthy",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let healthy = status(&env, env.home());
+    assert_eq!(
+        healthy["self_update"]["channel"],
+        ReleaseChannel::Edge.as_str()
+    );
+    assert_eq!(
+        healthy["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert_eq!(
+        healthy["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    assert_eq!(
+        healthy["self_update"]["assessed_release"],
+        instrukt_core::BUILD_VERSION
+    );
+    // Human text mode also succeeds and remains strictly offline.
+    env.run(env.home(), ["status"]).success();
+    assert!(fake.requests().is_empty());
+
+    // Held breaking release on stable renders held_release details verbatim.
+    let stable_yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: {}\ngithub:\n  api_url: {}\n",
+        ReleaseChannel::Stable.as_str(),
+        fake.url()
+    );
+    std::fs::write(home.join("instrukt.yaml"), stable_yaml).unwrap();
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "last_checked_at": "2030-01-06T04:00:00Z",
+            "held_release": {
+                "version": "0.2.0",
+                "tag": "v0.2.0",
+                "release_url": "https://github.com/InstruktAI/instrukt/releases/tag/v0.2.0",
+                "detected_at": "2030-01-06T04:00:00Z"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let held = status(&env, env.home());
+    assert_eq!(
+        held["self_update"]["standing"],
+        UpdateStandingStatus::Held.as_str()
+    );
+    assert_eq!(held["self_update"]["held_release"]["version"], "0.2.0");
+    assert_eq!(held["self_update"]["held_release"]["tag"], "v0.2.0");
+    assert!(fake.requests().is_empty());
+
+    // Malformed bookkeeping fails status with structured error while sibling sections stay intact.
+    std::fs::write(&state_file, "{not-valid-json").unwrap();
+    let broken = env.run(env.home(), ["status", "--json"]).failure();
+    let broken_json: serde_json::Value =
+        serde_json::from_slice(&broken.get_output().stdout).unwrap();
+    assert!(broken_json["self_update"]["standing"].is_null());
+    assert!(
+        broken_json["self_update"]["errors"]
+            .as_array()
+            .is_some_and(|errs| !errs.is_empty()),
+        "{broken_json}"
+    );
+    assert!(broken_json["machine"].is_object());
+    assert!(broken_json["runtime"].is_object());
+    assert!(fake.requests().is_empty());
+}
