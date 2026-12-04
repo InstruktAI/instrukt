@@ -173,6 +173,17 @@ with `--by human --session` naming this conversation:
 Runner wake-up of an orchestrator serves approvals that arrive out of band
 (such as on GitHub) while the conversation is idle.
 
+<!-- planned:autostart-phase-gates-and-on-hold -->
+When preparation completes (or build entry is attempted) while
+`runner.autostart.work` is disabled for the todo's kind, `instrukt` places an
+automatic build-entry hold and releases the execution claim. When you observe
+that automatic hold in `instrukt todo show {slug}` (or receive a build-entry
+hold refusal), do not dispatch `builder` or clear the hold yourself — stop
+cleanly and finish this orchestrator thread via `runtime.finish_thread`. When
+the hold is released (via CLI `--release` or removing the GitHub `on-hold`
+label), the runner wakes this thread to start build.
+<!-- /planned:autostart-phase-gates-and-on-hold -->
+
 ## Preconditions
 
 - `instrukt todo show <slug> [--json]` displays the factual ledger: artifacts,

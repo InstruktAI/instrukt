@@ -426,9 +426,17 @@ answer, as the review pass warns of its own failures. Neither writes any
 state. The verdict is work's,
 and what the integrator does with the head is workflow's integrator's.
 
+<!-- planned-change:autostart-phase-gates-and-on-hold -->
 `runner.autostart` is a boolean or a map `{<kind>: bool}`, available in both
 configuration layers and controlling todos only. `runner.notify` is global-only.
 Project-layer `events.watch: [{remote, ref}]` selects refs checked each tick.
+<!-- change:autostart-phase-gates-and-on-hold -->
+`runner.autostart` uses the explicit `{enabled, prep, work}` mapping owned by
+`project/instrukt/spec/feature/configuration/layered-configuration`, available
+in both configuration layers and controlling todos only. `runner.notify` is
+global-only. Project-layer `events.watch: [{remote, ref}]` selects refs checked
+each tick.
+<!-- /planned-change:autostart-phase-gates-and-on-hold -->
 
 ## Canonical fields
 

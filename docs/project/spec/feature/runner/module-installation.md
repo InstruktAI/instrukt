@@ -61,10 +61,18 @@ Todos may record finalize-ready events locally while events are off;
 this creates no NATS dependency or event activation. Blueprint's hook behavior
 adds no wake-up/NATS/receiver demand.
 
+<!-- planned-change:autostart-phase-gates-and-on-hold -->
 `modules.events` is authoritative. Sources with events off are a configuration
 finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
 or receiver demand. `runner.autostart: false` leaves the enabled module's demand
 intact: deliberate todo pickup still has reflection and timing responsibilities.
+<!-- change:autostart-phase-gates-and-on-hold -->
+`modules.events` is authoritative. Sources with events off are a configuration
+finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
+or receiver demand. `runner.autostart.enabled: false` leaves the enabled module's
+demand intact: deliberate todo pickup still has reflection and timing
+responsibilities.
+<!-- /planned-change:autostart-phase-gates-and-on-hold -->
 
 ### Upgrading a home an earlier release left behind
 
