@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/work-dispatch.rs
+expression: listing
+---
+prep-item · change · active
+work-item · change · active

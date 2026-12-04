@@ -1197,15 +1197,15 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
     let layer = project.repo.path().join("instrukt.yaml");
     let config = std::fs::read_to_string(&layer)
         .unwrap()
-        .replace("autostart: false", "autostart: true");
+        .replace("autostart: {enabled: false}", "autostart: {enabled: true}");
     std::fs::write(&layer, config).unwrap();
     // People's label actions are the issue's events, read from where the
     // last read stopped; each actor's access is GitHub's answer.
-    let label = |event: &str, login: &str, permission: &str| {
+    let label = |event: &str, name: &str, login: &str, permission: &str| {
         project.github.seed_event(
             REPOSITORY,
             1,
-            serde_json::json!({"event":event,"label":{"name":"hold"},"actor":{"login":login},"created_at":"2026-11-06T10:00:00Z"}),
+            serde_json::json!({"event":event,"label":{"name":name},"actor":{"login":login},"created_at":"2026-11-06T10:00:00Z"}),
         );
         project.github.respond_once(
             "GET",
@@ -1217,15 +1217,19 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
             },
         );
     };
+    let bot_actor = |login: &str| {
+        let id = login.bytes().map(u64::from).sum::<u64>();
+        serde_json::json!({"login": login, "id": id, "node_id": format!("BOT_{id}"), "type": "Bot"})
+    };
     project
         .github
-        .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("hold".into()));
-    label("labeled", "maintainer", "write");
+        .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("on-hold".into()));
+    label("labeled", "on-hold", "maintainer", "write");
     project.tick();
     assert_eq!(
         project.rt.started_count(),
         0,
-        "a GitHub hold label must prevent dispatch on the same tick"
+        "a GitHub on-hold label must prevent dispatch on the same tick"
     );
     let requests_before_show = project.github.requests().len();
     let held = project.todo(["show", "held-work"]);
@@ -1241,36 +1245,85 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "log",
         "Progress remains available.",
     ]);
+    // Instrukt's own App bot authoring an `on-hold` event changes no hold state
+    // and never triggers a collaborator permission lookup.
+    project.github.seed_event(
+        REPOSITORY,
+        1,
+        serde_json::json!({
+            "event": "unlabeled",
+            "label": {"name": "on-hold"},
+            "actor": bot_actor("instruktai[bot]"),
+            "created_at": "2026-11-06T10:05:00Z"
+        }),
+    );
     project.tick();
     assert_eq!(
         project.rt.started_count(),
         0,
-        "held work stays out of dispatch while progress reflects"
+        "held work stays out of dispatch while progress reflects and bot events are ignored"
+    );
+    assert!(
+        project
+            .github
+            .requests_to("GET", "/collaborators/instruktai[bot]/permission")
+            .is_empty(),
+        "configured bot events must be ignored before collaborator permission checks"
     );
     let before = project.github.artifacts(REPOSITORY, 1);
     project.github.edit_issue(REPOSITORY, 1, |issue| {
-        issue.labels.retain(|l| l != "hold" && l != "status:active");
+        issue
+            .labels
+            .retain(|l| l != "on-hold" && l != "status:active");
         issue.labels.push("status:delivered".into());
+        issue.labels.push("hold".into());
         issue.labels.push("team-owned".into());
     });
-    label("unlabeled", "collaborator", "write");
+    // Retired `hold` label edits are ignored; authorized removal of `on-hold`
+    // releases the hold.
+    project.github.seed_event(
+        REPOSITORY,
+        1,
+        serde_json::json!({
+            "event": "labeled",
+            "label": {"name": "hold"},
+            "actor": {"login": "maintainer"},
+            "created_at": "2026-11-06T10:10:00Z"
+        }),
+    );
+    label("unlabeled", "on-hold", "collaborator", "write");
     // The tick ingests the release before pickup, dispatches the unheld todo,
     // and restores output labels in the same pass.
     project.tick();
     assert_eq!(
         project.rt.started_count(),
         1,
-        "releasing the GitHub hold label must allow dispatch on the same tick"
+        "releasing the GitHub on-hold label must allow dispatch on the same tick"
     );
     let released = project.todo(["show", "held-work"]);
     assert_eq!(project.github.artifacts(REPOSITORY, 1), before);
-    project.github.edit_issue(REPOSITORY, 1, |_| {});
-    label("labeled", "outsider", "read");
+    // An unauthorized actor adding `on-hold` changes no work record, and
+    // reflection removes the unauthorized `on-hold` label from the issue.
+    project
+        .github
+        .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("on-hold".into()));
+    label("labeled", "on-hold", "outsider", "read");
     project.tick();
     assert_eq!(
         project.rt.started_count(),
         1,
-        "an unauthorized hold action must not disturb dispatch"
+        "an unauthorized on-hold action must not disturb dispatch"
+    );
+    let issue_labels_after_outsider = project.github.issue(REPOSITORY, 1).unwrap()["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(
+        !issue_labels_after_outsider.iter().any(|l| l == "on-hold"),
+        "reflection must remove unauthorized on-hold label: {issue_labels_after_outsider:?}"
     );
     let refused = project.todo(["show", "held-work"]);
     insta::assert_snapshot!(
