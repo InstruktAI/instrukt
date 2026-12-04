@@ -290,6 +290,8 @@ struct OAuthState {
     auth_code_exchanges: usize,
     refresh_exchanges: usize,
     userinfo_calls: usize,
+    discovery_calls: usize,
+    dcr_calls: usize,
     total_token_requests: usize,
     refresh_delay_ms: u64,
     expires_in: i64,
@@ -356,6 +358,8 @@ impl FakeOAuthMcp {
             auth_code_exchanges: 0,
             refresh_exchanges: 0,
             userinfo_calls: 0,
+            discovery_calls: 0,
+            dcr_calls: 0,
             total_token_requests: 0,
             refresh_delay_ms: 0,
             expires_in: 3600,
@@ -409,6 +413,7 @@ impl FakeOAuthMcp {
                         && (path == "/.well-known/oauth-authorization-server"
                             || path == "/.well-known/openid-configuration")
                     {
+                        state.lock().unwrap().discovery_calls += 1;
                         let mut doc = json!({
                             "issuer": base,
                             "authorization_endpoint": format!("{base}/authorize"),
@@ -911,6 +916,28 @@ impl FakeOAuthMcp {
 
     pub fn revoked_refresh_tokens(&self) -> Vec<String> {
         self.state.lock().unwrap().revoked_refresh_tokens.clone()
+    }
+
+    pub fn discovery_calls(&self) -> usize {
+        self.state.lock().unwrap().discovery_calls
+    }
+
+    pub fn dcr_calls(&self) -> usize {
+        self.state.lock().unwrap().dcr_calls
+    }
+
+    /// Issue a valid `(access_token, refresh_token)` pair for `email` directly
+    /// in the fake AS, simulating an already-completed browser sign-in without
+    /// requiring NATS/ingress.
+    pub fn issue_session_tokens(&self, email: &str) -> (String, String) {
+        let mut s = self.state.lock().unwrap();
+        s.next_token_id += 1;
+        let id = s.next_token_id;
+        let access = format!("fake-access-{id}-{}", email.replace('@', "_"));
+        let refresh = format!("fake-refresh-{id}-{}", email.replace('@', "_"));
+        s.tokens.insert(access.clone(), email.to_owned());
+        s.refresh_tokens.insert(refresh.clone(), email.to_owned());
+        (access, refresh)
     }
 }
 
