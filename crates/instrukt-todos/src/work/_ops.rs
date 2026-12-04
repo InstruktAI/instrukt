@@ -2413,11 +2413,15 @@ mod tests {
     }
 
     #[test]
-    fn should_gate_build_entry_allows_deliberate_and_cli_under_default_manual_mode() {
+    fn should_gate_build_entry_allows_direct_cli_under_default_manual_mode() {
         let manual = AutostartConfig::default();
         let direct = record("demo", 1, &[]);
         assert!(!should_gate_build_entry(&manual, &direct));
+    }
 
+    #[test]
+    fn should_gate_build_entry_allows_deliberate_orchestrator_under_default_manual_mode() {
+        let manual = AutostartConfig::default();
         let mut deliberate = record("demo", 2, &[]);
         deliberate.bindings.push(driver_binding(true));
         assert!(!should_gate_build_entry(&manual, &deliberate));
@@ -2476,7 +2480,7 @@ mod tests {
     }
 
     #[test]
-    fn record_work_gate_release_appends_only_for_unmatched_valid_work_gate_held() {
+    fn record_work_gate_release_appends_for_unmatched_valid_work_gate_held() {
         let meta = gate_meta();
         let plan = ContentDigest::of("plan-v1");
         let mut rec = record("demo", 1, &[]);
@@ -2487,13 +2491,20 @@ mod tests {
             rec.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateReleased { plan: Some(p) }) if p == &plan
         ));
+    }
 
-        // Ordinary manual hold (no WorkGateHeld) appends nothing.
+    #[test]
+    fn record_work_gate_release_is_noop_without_work_gate_held() {
+        let meta = gate_meta();
         let mut manual = record("manual", 2, &[]);
         record_work_gate_release_if_held(&mut manual, &meta);
         assert!(manual.stamps.is_empty());
+    }
 
-        // Kickback after WorkGateHeld invalidates the held gate so release appends nothing.
+    #[test]
+    fn record_work_gate_release_is_noop_when_kickback_invalidated_work_gate_held() {
+        let meta = gate_meta();
+        let plan = ContentDigest::of("plan-v1");
         let mut kicked = record("kicked", 3, &[]);
         kicked.sequence = 5;
         place_work_gate_hold(&mut kicked, Some(plan.clone()), &meta);
