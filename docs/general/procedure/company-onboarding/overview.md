@@ -197,14 +197,16 @@ onboarded company runs step 11, then step 7, then step 10.
    names a stale `AGENTS.md` or a reference the rendering refuses, which you
    correct and commit before going on. Push the branch and open its pull
    request. Its head is reviewed automatically where this computer admits
-   automatic review for the home; otherwise obtain an independent review bound
-   to that head (`general/policy/commits`). Hand the reviewed head to the
-   company repository's integrator, as every adopted project's reviewed
-   worktree head is handed; once it is integrated, the home holds it as every
-   adopted project's checkout holds its default branch, and you remove the
-   worktree. Where the head cannot be integrated yet, keep the reviewed
-   worktree and report it as open in step 10. The proof of step 9 runs on the
-   home once it holds the knowledge.
+   automatic review for the home, and the approving verdict wakes the company
+   repository's integrator automatically (do not run `instrukt repo submit` in
+   a company home); otherwise obtain an independent review bound to that head
+   (`general/policy/commits`) and hand the reviewed pull-request head to the
+   company repository's integrator. Once it is integrated, the home holds it as
+   every adopted project's checkout holds its default branch, and you remove
+   the unsubmitted one-off worktree (`general/policy/shared-machine-resources`).
+   Where the head cannot be integrated yet, keep the reviewed worktree and
+   report it as open in step 10. The proof of step 9 runs on the home once it
+   holds the knowledge.
    The integrator reproduces and checks the root entrypoint only, through
    `sdlc/procedure/lifecycle/integrate`. Skill/catalog updates come from the
    compatible released shared publication workflow under the bounded writer

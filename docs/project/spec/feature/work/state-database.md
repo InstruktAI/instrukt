@@ -108,6 +108,13 @@ meaning and the writes of the conversation tables.
   the runner's next reflection pass reflects the withdrawal to GitHub. A
   withdrawal's git and filesystem work runs under it and outside the writer
   lock.
+- Background merged ad-hoc worktree release holds the non-blocking
+  per-computer lock `~/.instrukt/state/ad-hoc-release.lock` (parallel to
+  `state/delivered-release.lock`) across its git, runtime, and remote steps
+  outside the writer lock, taking the writer lock only briefly to delete a
+  settled `worktree_submissions` row by `(project, worktree, submission_id)`.
+  Interactive commands never acquire it; lock order is always
+  `ad-hoc-release` → `writer`.
 - A change to a todo is computed from the record its command read and is
   written only while that record is unchanged. When another command changed it
   in between, the later write is refused whole, naming the todo and its door:
@@ -115,7 +122,8 @@ meaning and the writes of the conversation tables.
   (`general/principle/trust-and-guardrails`, interference).
 - A change that spans several records commits in one transaction or not at
   all: a todo with its new stamp and revision, a finalize-ready stamp with
-  its `workflow.finalized` event, a todo's status, hold or attempt change
+  its `workflow.finalized` event, a worktree submission with its
+  `runner.worktree_submitted` event, a todo's status, hold or attempt change
   with the fleet-attention events it leads to, a dependency or group change across several
   todos, a reaction's keyed activations.
 - A committed transaction survives a process crash and a power loss
@@ -955,6 +963,30 @@ set for).
 
 **`wakeups`** — one row: `last_at`, the last wake-up.
 
+**`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
+on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,
+added by schema migration 48). Key: `(project, worktree)`, where `worktree` is
+the canonicalized linked worktree path.
+
+| Column | Meaning |
+| --- | --- |
+| `project`, `worktree` | Registered project slug and canonicalized linked worktree path. |
+| `submission_id` | Fresh 32-character lowercase hex identity generated per admitted `instrukt repo submit`. |
+| `branch` | Checked-out non-canonical local branch name at submission time. |
+| `head` | Exact submitted commit SHA. |
+| `session` | Submitting `<runtime>:<id>` session reference when resolved; `NULL` when unresolved. |
+| `submitted_at` | RFC 3339 UTC timestamp when `instrukt repo submit` committed. |
+
+`instrukt repo submit` upserts `(project, worktree)` (superseding any prior
+active row in place with a fresh `submission_id`) and appends the corresponding
+`runner.worktree_submitted` row into `events` in the same SQLite transaction
+under `state/writer.lock` (`project/instrukt/design/architecture/homes`).
+Background worktree reclamation reads active rows lock-free, executes all git,
+runtime, filesystem, and remote operations outside `state/writer.lock` under
+`state/ad-hoc-release.lock`, and retires a settled post-merge submission via a
+single conditional `DELETE` matching `(project, worktree, submission_id)` so a
+concurrent newer re-submission is never clobbered.
+
 ### Conversation tables
 
 Owned by the company context and written only through its code, in the
@@ -1185,6 +1217,10 @@ operator, refused at renewal or unusable. A closed sign-in loses its code
 verifier, nonce and link at once and its row a day after `closed_at`. A
 retired registration is kept while a login or a sign-in uses it. A
 connector's private message is kept as long as its conversation.
+An active `worktree_submissions` row stays only while that ad-hoc worktree
+awaits integration or post-merge reclamation, is replaced in place on
+re-submission, and is deleted once post-merge cleanup settles; historical
+submissions remain in `events` as operational accounting.
 
 ### Agent capacity
 

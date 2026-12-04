@@ -5,6 +5,16 @@ use std::path::Path;
 
 pub(super) fn family(dir: &Path, id: &str) -> Value {
     let state = dir.parent().unwrap().join("t3-state");
+    if state.join("down").exists() {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":"connect ECONNREFUSED 127.0.0.1:3773"}}]});
+    }
+    if state.join("show-failure").exists() || state.join("family-failure").exists() {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":"thread family unavailable"}}]});
+    }
+    if let Ok(malformed) = std::fs::read_to_string(state.join("family-malformed")) {
+        return serde_json::from_str(&malformed)
+            .unwrap_or_else(|_| json!({"_tag":"Success","value":{}}));
+    }
     let raw = std::fs::read(state.join(format!("{id}.json")))
         .or_else(|_| std::fs::read(state.join(format!("{id}.deleted"))));
     let mut threads = Vec::new();
@@ -22,8 +32,13 @@ pub(super) fn family(dir: &Path, id: &str) -> Value {
                 continue;
             }
             let projection = get_thread_projection(dir, member);
-            assert_eq!(projection["_tag"], "Success");
+            if projection["_tag"] != "Success" {
+                return projection;
+            }
             let mut shell = projection["value"]["thread"].clone();
+            if shell["archived"] == true && shell.get("archivedAt").is_none_or(Value::is_null) {
+                shell["archivedAt"] = json!("2026-11-06T10:05:00Z");
+            }
             shell["pendingRuntimeRequest"] = projection["value"]["runtimeRequests"]
                 .as_array()
                 .and_then(|requests| requests.first())

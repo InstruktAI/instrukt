@@ -85,6 +85,20 @@ visibly pending or failed; a later tick/run republishes the same occurrence the
 same way, records acceptance and does not fabricate a rollback of the source
 fact.
 
+`runner.worktree_submitted` is local-scoped (`runner.*`), transported over
+the local NATS JetStream endpoint (`INSTRUKT_LOCAL`) and never rerouted to the
+cluster endpoint. `instrukt repo submit` records the active submission row in
+`state/instrukt.db`'s `worktree_submissions` table and appends the
+`runner.worktree_submitted` row to `events` in one SQLite transaction under
+`state/writer.lock` (`project/instrukt/design/architecture/homes`), then
+announces this computer's unconfirmed local facts immediately after commit
+outside `state/writer.lock` while admitted configuration enables events
+anywhere (UC-ET8). If the local NATS server cannot be reached, the command
+still succeeds and the unconfirmed row stays pending for the runner's next
+round under the same occurrence ID; when `modules.events` is disabled on the
+project, both rows still commit locally while consumer activation for that
+project remains inert.
+
 The local event log also materializes received envelopes with their coordinates
 idempotently, preserving opaque data and nullable/typed origin. Locally produced
 pending publications are distinguished from received records: observing an event

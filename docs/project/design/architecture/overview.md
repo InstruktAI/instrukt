@@ -159,6 +159,30 @@ also exposes a reusable SQLite online-backup and consistency-verification
 primitive shared by runner's home backup and single-company export
 (`project/instrukt/spec/feature/company/company-containers`).
 
+Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
+mechanical worktree-and-branch release primitives — porcelain worktree listing
+with canonicalized path matching (checking both the recorded worktree path and
+the caller's deterministic move-aside staging path for crash recovery) and
+attribute checks (non-primary index-0 check, lock state, branch and `HEAD`
+inspection, cleanliness check), deterministic move-aside / recheck / remove /
+restore-on-failure worktree release, atomic compare-and-swap local branch
+deletion (`git update-ref -d refs/heads/<branch> <tip>`), and non-interactive
+remote operations via `git::run_remote` (`GIT_TERMINAL_PROMPT=0`) for live-tip
+ancestry verification, `--force-with-lease=refs/heads/<branch>:<tip>` `origin`
+branch deletion (`--delete refs/heads/<branch>`), and stale tracking-ref
+pruning — consumed by both `instrukt-todos` (delivered todo release) and
+`instrukt-runner` (merged ad-hoc submission release) without reversing
+`instrukt-todos` → `instrukt-runner` → `instrukt-runtime` → `instrukt-core`.
+Runner declares a read-only `TodoWorkspaceOwnership` interface
+(`owns_worktree`, `owns_branch`) implemented by `instrukt-todos` and wired
+unconditionally by `instrukt-cli` so `instrukt repo submit` and ad-hoc
+reclamation exclude todo-owned worktrees and branches across every project
+without importing `instrukt-todos`. Active-turn observation for a linked
+worktree crosses the `runtime` context's optional `worktree_activity`
+capability (`Capability::WorktreeActivity` on `RuntimeAdapter` in
+`instrukt-runtime`, realized by `instrukt-runtime-t3` over T3's authenticated
+live surfaces with zero `statev2.sqlite` reads).
+
 The shared GitHub boundary uses configured project/author/reviewer Apps and
 issues installation credentials from protected key references under
 `project/instrukt/spec/feature/work/github-apps`. CLI wiring supplies its
@@ -246,6 +270,21 @@ write-isolation unit, taken only by that command
 (`project/instrukt/spec/feature/runner/requested-review`, Requested review
 records). Nothing re-creates the store: it is the only record of each
 requested reviewer's assignment and must be preserved.
+
+Active ad-hoc worktree submissions live in `state/instrukt.db`'s runner-owned
+`worktree_submissions` table so `instrukt repo submit` records each submission
+and appends `runner.worktree_submitted` to `events` in one atomic transaction
+under `state/writer.lock` (`project/instrukt/design/architecture/homes`,
+`project/instrukt/spec/feature/work/state-database`), automatically inheriting
+the backup-first upgrade boundary and home backup without a private SQLite
+store. Background post-merge release of submitted ad-hoc worktrees and branches
+runs outside `state/writer.lock` and `state/runner.lock`, serialized by one
+non-blocking lock registered in live-home restore's fixed lock set beside
+`state/delivered-release.lock`:
+
+| Path | Holds | Re-created from |
+| --- | --- | --- |
+| `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command, ordered strictly `ad-hoc-release` → `writer` when retiring a settled submission | taken again by the next ad-hoc release |
 
 Company conversation writes follow the same split-by-writer-and-waiter
 isolation as review state (`sdlc/policy/state-storage`) so synchronous
@@ -628,6 +667,29 @@ phase branches use freshly fetched origin/main. Session ending remains the
 runtime's responsibility. A step is done when the record carries its artifact
 and stamp, never when a session's reply says so. Whatever needs the human is a
 session asking in its thread; only anomalies are sent through `runner.notify`.
+
+An ad-hoc linked worktree is handed off with `instrukt repo submit`, which
+records the active submission in `state/instrukt.db`'s `worktree_submissions`
+table and appends `runner.worktree_submitted` to `events` in the same
+transaction under `state/writer.lock`, then announces unconfirmed local facts
+to the local NATS JetStream endpoint (`INSTRUKT_LOCAL`) right after commit so
+the project's standing integrator wakes without waiting for a runner round
+(`project/instrukt/spec/feature/runner/worktree-submission`,
+`project/instrukt/spec/feature/runner/event-transport`). For every considered
+project (`todos` or `events` switched on, including `events`-only projects),
+the runner's reclamation pass reads active submissions lock-free: while waiting
+for merge it stages and deletes admitted declared regenerable output when the
+worktree is still on the submitted branch at the submitted `head`, clean, and
+observed `Idle` through `runtime`'s optional `worktree_activity` capability;
+once remote canonical main contains the submitted `head`, deferred reclamation
+(outside `state/runner.lock` and `state/writer.lock`, serialized by
+non-blocking `state/ad-hoc-release.lock`, using shared `instrukt-core::git`
+primitives) sweeps staged output (holding back release and retirement while
+any staged output remains undeleted or its existing parent directory cannot be
+read in full), releases the worktree, local branch, and `origin` remote branch
+in strict order, and retires each settled submission via a single conditional
+delete on `(project, worktree, submission_id)` in `state/instrukt.db`
+(`project/instrukt/spec/feature/runner/worktree-reclamation`).
 
 Cold dialogue maintenance and retention compose the owner contracts in
 `project/instrukt/spec/domain/runner` and

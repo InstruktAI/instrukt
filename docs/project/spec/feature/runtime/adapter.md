@@ -90,6 +90,10 @@ its features require.
 | Notification (`notify`) | Optional runtime-native notification accepting a session or work-item reference and deep link (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 | Conversation link (`link`) | Optional sharing of human clarifications between linked conversations, identified as the human's words. |
 
+| Capability | Neutral contract |
+| --- | --- |
+| Worktree activity observation (`worktree_activity`) | Optional live capability (`Capability::WorktreeActivity`, explicitly declared via `supports`; default `RuntimeAdapter::worktree_activity` returns `Err(RuntimeError::MissingCapability)`). Takes a project's registered primary checkout, a canonicalized linked worktree path, and an optional hint session reference (such as a recorded submitting session), and returns typed neutral `WorktreeActivity::Idle` (no present session of the project — including delegated subagent children — holds an active turn, pending input/approval request, or pending background work in that worktree), `WorktreeActivity::Active` (identifying the active session and reason), or `Err(RuntimeError)` distinguishing unsupported capability (`MissingCapability`, naming the runtime and missing capability) from transient observation failures (unreachable runtime, unrecognized status or shape, or command/RPC error). Confirmed `archived` or `absent` sessions (`gone`, including threads deleted by guarded thread purge) are non-active, never an observation error. Operates strictly over live runtime interfaces with zero internal runtime-database reads; consumers call only this typed capability (`project/instrukt/spec/feature/runner/worktree-reclamation`). |
+
 ## Use cases
 
 This specification defines the lower-level runtime-neutral adapter contract and

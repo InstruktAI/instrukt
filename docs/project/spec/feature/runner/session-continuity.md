@@ -44,6 +44,19 @@ session that asks (without refusing a caller that resolves to none), and native
 input delivery (`send`), to return each verdict recorded for the head to that
 session (`project/instrukt/spec/feature/runner/requested-review`).
 
+Submitted ad-hoc worktree reclamation consumes `runtime`'s declared optional
+`worktree_activity` capability (`Capability::WorktreeActivity`,
+`project/instrukt/spec/feature/runtime/adapter`) to check whether any active
+turn or pending work runs in a submitted worktree before removing declared
+regenerable output or removing a merged worktree
+(`project/instrukt/spec/feature/runner/worktree-reclamation`), failing closed
+on both unsupported capability (`MissingCapability`, reported with runtime and
+missing capability, distinct from transient failure) and transient observation
+errors without refusing configuration or module enablement.
+`instrukt repo submit` uses `caller_identity` when available to record the
+submitting session without refusing a terminal caller that resolves to none
+(`project/instrukt/spec/feature/runner/worktree-submission`).
+
 Receiving and publishing external webhook facts require no agent runtime on an
 ingress-only computer
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).

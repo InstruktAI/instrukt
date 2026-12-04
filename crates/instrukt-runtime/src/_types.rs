@@ -313,6 +313,7 @@ pub enum Capability {
     AssignmentEvidence,
     ConfiguredRuntimes,
     Purge,
+    WorktreeActivity,
 }
 
 impl fmt::Display for Capability {
@@ -328,8 +329,16 @@ impl fmt::Display for Capability {
             Self::AssignmentEvidence => "assignment evidence recovery",
             Self::ConfiguredRuntimes => "configured agent runtimes",
             Self::Purge => "guarded thread content purge",
+            Self::WorktreeActivity => "worktree-activity",
         })
     }
+}
+
+/// Whether a runtime observes active session work inside a target worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeActivity {
+    Idle,
+    Active { session: SessionRef, reason: String },
 }
 
 /// Whether `RuntimeAdapter::execution_root` only reads or also creates.

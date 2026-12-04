@@ -66,6 +66,28 @@ fn focused_help_and_execution_use_the_recorded_binding() {
     assert_eq!(first_turn, (help.clone(), refusal.clone()));
     insta::assert_snapshot!("focused-role-help", help);
     insta::assert_snapshot!("focused-role-refusal", refusal);
+    // `instrukt repo submit` maps to `code-commit`, so a focused reviewer
+    // neither sees it in `repo --help` nor is admitted to run it.
+    let repo_help = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["repo", "--help"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        "focused-role-repo-help",
+        String::from_utf8_lossy(&repo_help.get_output().stdout)
+    );
+    let repo_submit = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["repo", "submit"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "focused-role-repo-submit-refusal",
+        String::from_utf8_lossy(&repo_submit.get_output().stderr)
+    );
     // Adding a company is a machine-wide repository write outside the
     // reviewer's grants: it is refused before anything is created.
     let company = env
@@ -684,6 +706,19 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         before_workspace.changed().is_empty(),
         "company refusal changed {:?}",
         before_workspace.changed()
+    );
+
+    // A company-assigned session is unconditionally refused `instrukt repo submit`
+    // regardless of role grants (`project/instrukt/spec/domain/company`).
+    let submit_refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["repo", "submit"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&submit_refused.get_output().stderr),
+        @"instrukt: company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit`: this session's recorded assignment is company `acme`'s, so `instrukt repo submit` is refused whatever its role, and nothing was recorded or emitted (`project/instrukt/spec/domain/company`)"
     );
 
     // `instrukt company status` is admitted under `company-reply:own` for

@@ -128,6 +128,8 @@ CI-generated output authority is the separate commit-policy contract.
 - **Runner → workflow:** runner calls `WorkflowAssignments::assignment` on each tick, tracks progress via the factual progress fingerprint, and routes `workflow.finalized` and `runner.ci_completed` to the standing `integrator`.
 - **Docs → workflow:** docs validation checks authored `workflow/workflow.yaml` and procedure role declarations through `FlavorSchema` and `FlavorRoles`.
 - **Runner → workflow (knowledge proposals):** runner routes `runner.proposal_approved` to a company home's standing `integrator`, naming the exact approved head to compose.
+
+- **Runner → workflow (ad-hoc worktree submission):** runner routes `runner.worktree_submitted` to an ordinary project's standing `integrator` (never a company home's, which uses `runner.proposal_approved` under `project/instrukt/spec/domain/company`), naming the project, branch, exact submitted head, worktree path, optional submitting session, and submission identity so the integrator can assess and compose the head under `project/instrukt/spec/feature/workflow/integration-gate`.
 - **Publication → workflow (review coverage):** publication supplies its one operation rendering a tree's agent material, from which coverage reproduces a rendering commit.
 
 - **Runtime → workflow:** runtime defines the capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`).

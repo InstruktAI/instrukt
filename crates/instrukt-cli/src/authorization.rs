@@ -93,7 +93,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["secrets", "set" | "generate"] => SecretsWrite,
         ["hooks", "status"] => RepositoryRead,
         ["hooks", "install" | "remove"] | ["init"] | ["dev-seed"] => RepositoryWrite,
-        ["repo", "commit" | "reclaim"] | ["hooks", "run"] => CodeCommit,
+        ["repo", "commit" | "reclaim" | "submit"] | ["hooks", "run"] => CodeCommit,
         ["sync"] => Publication,
         ["specs", "coverage" | "reserve" | "trace"] => CodeCheck,
         [
@@ -348,6 +348,14 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
             return Err(PermissionRefused(grants.refusal(action, &path.join(" "))).into());
         }
         return Ok(());
+    }
+    if path == ["repo", "submit"]
+        && let Some(company) = &assignment.company
+    {
+        return Err(PermissionRefused(format!(
+            "company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit`: this session's recorded assignment is company `{company}`'s, so `instrukt repo submit` is refused whatever its role, and nothing was recorded or emitted (`project/instrukt/spec/domain/company`)"
+        ))
+        .into());
     }
     if grants.class != RoleClass::Focused {
         return Ok(());

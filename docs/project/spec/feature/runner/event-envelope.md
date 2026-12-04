@@ -126,6 +126,20 @@ others as related references.
 `runner.candidate_held` is occurrence. Its subject names the integration
 branch, and the candidate commit stays in data.
 
+`runner.worktree_submitted` is state (`delivery_kind: state`, version `1`,
+project origin `project:<slug>`, `home_owner: unresolved`). Its subject is
+`repository_ref:<project>/refs/heads/<branch>`, so distinct branches carry
+independent subjects while rapid re-submissions of the same branch coalesce
+before handover. Its data declares `project` (string), `branch` (string),
+`head` (string), `worktree` (string), `session` (nullable string), and
+`submission_id` (string), and its related reference kind is `session`
+(populated from the actual caller session when present). Its occurrence
+identity derives deterministically from `("runner.worktree_submitted",
+project, submission_id)` so a deliberate re-submission of the same `head`
+after review approval produces a fresh occurrence while transport retries of
+one submission retain the same ID
+(`project/instrukt/spec/feature/runner/worktree-submission`).
+
 ### Platform lifecycle states
 
 For `instrukt` types that report lifecycle state, the last segment is one of

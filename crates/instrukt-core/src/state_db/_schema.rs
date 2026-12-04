@@ -47,6 +47,19 @@ pub(super) const SCHEMA: Schema = Schema {
     migrations: &[
         Migration::Sql("DROP TABLE company_issuers;"),
         Migration::Step(drop_delivery_bookkeeping),
+        Migration::Sql(
+            "CREATE TABLE worktree_submissions (
+                 project       TEXT NOT NULL,
+                 worktree      TEXT NOT NULL,
+                 submission_id TEXT NOT NULL,
+                 branch        TEXT NOT NULL,
+                 head          TEXT NOT NULL,
+                 session       TEXT,
+                 submitted_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);",
+        ),
     ],
 };
 

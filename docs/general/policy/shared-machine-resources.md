@@ -19,19 +19,26 @@ visibility: 'public'
 - **Delegation carries the duty.** A session that delegates work which creates
   checkouts names that cleanup in the brief, and when a round of delegated work
   ends, removes the regenerable output its finished delegates left behind.
-- **instrukt reclaims todo worktrees.** A todo's worktree is outside the
-  removal duties this policy gives a session: instrukt returns the disk it
-  holds, and no session deletes its build output, or the worktree itself, with
-  a shell command. The runner removes the regenerable output the project
-  declares in its `instrukt.yaml` from a todo worktree that is idle — its
-  candidate handed to integration, its todo parked or held, or its work gone
-  back to preparation — and removes a delivered todo's worktree and work
-  branch. A worktree whose todo is still being built, reviewed or fixed keeps
-  its output for the role that works there next. The clean committed tree, the
-  todo branch and any published head remain intact; if work later resumes in
-  that worktree, the next build regenerates what it needs. Where the project
-  declares no regenerable output, nothing is removed until the delivered
-  worktree goes as a whole.
+- **instrukt reclaims todo worktrees and submitted ad-hoc worktrees.** A todo's
+  worktree and any ad-hoc linked worktree handed off through `instrukt repo
+  submit` are outside the removal duties this policy gives a session: instrukt
+  returns the disk they hold, and no session deletes their build output, the
+  worktree itself, or its branch with a shell command. The runner removes the
+  regenerable output the project declares in its `instrukt.yaml` from an idle
+  todo worktree — its candidate handed to integration, its todo parked or held,
+  or its work gone back to preparation — and from a waiting submitted ad-hoc
+  worktree that remains clean, idle, and at its submitted head; it removes a
+  delivered todo's worktree and work branch, and removes a merged submitted
+  ad-hoc worktree and its local and `origin` branches when unchanged, clean,
+  unlocked, and idle. A todo worktree still being built, reviewed or fixed, and
+  a submitted ad-hoc worktree that holds newer commits, uncommitted changes, or
+  an active turn, keep their output and worktree. The clean committed tree, the
+  branch and any published head remain intact while waiting; if work later
+  resumes in that worktree, the next build regenerates what it needs. Where the
+  project declares no regenerable output, nothing is removed until the
+  delivered todo worktree or merged submitted ad-hoc worktree goes as a whole.
+  Unsubmitted ad-hoc worktrees, clones, review copies, temporary homes and
+  scratch directories stay with their creator.
 - **Measure before building in a new place.** Before a build, install or full
   test run in a checkout that has no build output yet, check the volume's free
   space. With less than 20 GiB free, clean up output this session owns first;

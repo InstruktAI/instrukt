@@ -1,0 +1,236 @@
+//! `project/instrukt/spec/feature/runner/worktree-submission`: neutral
+//! submission of clean, non-canonical ad-hoc linked worktree heads.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use instrukt_core::git::canonical_path;
+use instrukt_core::state_db::rusqlite::Connection;
+use instrukt_runner::transport::EventScope;
+
+use crate::common::nats::NatsServer;
+use crate::fixtures::workflow::Crew;
+
+fn db_counts(home: &Path) -> anyhow::Result<(i64, i64)> {
+    let db = Connection::open(home.join("state/instrukt.db"))?;
+    let subs: i64 = db.query_row("SELECT count(*) FROM worktree_submissions", [], |r| {
+        r.get(0)
+    })?;
+    let events: i64 = db.query_row(
+        "SELECT count(*) FROM events WHERE name = 'runner.worktree_submitted'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((subs, events))
+}
+
+fn active_submission(
+    home: &Path,
+    project: &str,
+    worktree: &Path,
+) -> anyhow::Result<(String, String, String, Option<String>)> {
+    let db = Connection::open(home.join("state/instrukt.db"))?;
+    let row = db.query_row(
+        "SELECT submission_id, branch, head, session FROM worktree_submissions
+         WHERE project = ?1 AND worktree = ?2",
+        [project, &canonical_path(worktree).to_string_lossy()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    Ok(row)
+}
+
+fn latest_event(home: &Path) -> anyhow::Result<(String, serde_json::Value)> {
+    let db = Connection::open(home.join("state/instrukt.db"))?;
+    let (id, raw): (String, String) = db.query_row(
+        "SELECT id, envelope FROM events WHERE name = 'runner.worktree_submitted' ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((id, serde_json::from_str(&raw)?))
+}
+
+fn refused_stderr(env: &crate::common::TestEnv, dir: &Path) -> String {
+    let out = env
+        .instrukt(dir)
+        .env_remove("T3CODE_THREAD_ID")
+        .args(["repo", "submit"])
+        .assert()
+        .failure();
+    let canonical = canonical_path(dir).to_string_lossy().into_owned();
+    let raw = dir.to_string_lossy();
+    String::from_utf8_lossy(&out.get_output().stderr)
+        .replace(&canonical, "[WORKTREE]")
+        .replace(raw.as_ref(), "[WORKTREE]")
+}
+
+fn submission_project() -> anyhow::Result<(Crew, NatsServer)> {
+    let crew = Crew::new();
+    let env = &crew.project.env;
+    let local_nats = NatsServer::new();
+    let nats_yaml = local_nats.declaration(env, None);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n{nats_yaml}"),
+    )?;
+    crew.project.repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\n  events: true\ngithub:\n  repository: {}\nworkflow:\n  domain: crew\n",
+            crate::fixtures::work::REPOSITORY
+        ),
+    );
+    crew.project.repo.commit("enable events for submission");
+    crew.project.repo.git(["push", "--quiet", "origin", "main"]);
+    env.run(crew.root(), ["sync"]).success();
+    // Provision the local JetStream stream before testing immediate announcement.
+    env.run(crew.root(), ["tick"]).success();
+    Ok((crew, local_nats))
+}
+
+fn clean_ad_hoc_worktree(crew: &Crew) -> anyhow::Result<(PathBuf, String)> {
+    let env = &crew.project.env;
+    let wt = env.path("ad-hoc-wt");
+    crew.project.repo.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "fix/ad-hoc",
+        wt.to_str().context("utf8 worktree")?,
+        "main",
+    ]);
+    std::fs::write(wt.join("note.txt"), "first ad-hoc change\n")?;
+    env.git(&wt, ["add", "note.txt"]);
+    env.git(&wt, ["commit", "--quiet", "-m", "ad-hoc change 1"]);
+    let head = env.git(&wt, ["rev-parse", "HEAD"]);
+    Ok((wt, head))
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS1
+#[test]
+fn submit_records_and_publishes_clean_ad_hoc_worktree_head() -> anyhow::Result<()> {
+    let (crew, local_nats) = submission_project()?;
+    let env = &crew.project.env;
+    let (wt, head1) = clean_ad_hoc_worktree(&crew)?;
+
+    let first = env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", "ad-hoc-author-1")
+        .args(["repo", "submit"])
+        .assert()
+        .success();
+    let (sub1, branch1, stored_head1, session1) =
+        active_submission(&env.instrukt_home(), "demo", &wt)?;
+    assert_eq!(branch1, "fix/ad-hoc");
+    assert_eq!(stored_head1, head1);
+    assert_eq!(session1.as_deref(), Some("t3:ad-hoc-author-1"));
+    let first_stdout = String::from_utf8_lossy(&first.get_output().stdout)
+        .replace(&head1, "[HEAD]")
+        .replace(&sub1, "[SUB]");
+    insta::assert_snapshot!(first_stdout, @"submitted demo fix/ad-hoc [HEAD] ([SUB])");
+
+    let (_, ev1) = latest_event(&env.instrukt_home())?;
+    assert_eq!(ev1["type"], "runner.worktree_submitted");
+    assert_eq!(ev1["subject"], "repository_ref:demo/refs/heads/fix/ad-hoc");
+    assert_eq!(ev1["data"]["project"], "demo");
+    assert_eq!(ev1["data"]["branch"], "fix/ad-hoc");
+    assert_eq!(ev1["data"]["head"], head1);
+    assert_eq!(
+        ev1["data"]["worktree"],
+        canonical_path(&wt).to_string_lossy().as_ref()
+    );
+    assert_eq!(ev1["data"]["session"], "t3:ad-hoc-author-1");
+    assert_eq!(ev1["data"]["submission_id"], sub1);
+    assert_eq!(
+        ev1["related"],
+        serde_json::json!(["session:t3:ad-hoc-author-1"])
+    );
+    assert_eq!(local_nats.messages(EventScope::Local.stream()).len(), 1);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS2
+#[test]
+fn resubmit_supersedes_active_submission_without_guessing_session() -> anyhow::Result<()> {
+    let (crew, local_nats) = submission_project()?;
+    let env = &crew.project.env;
+    let (wt, _) = clean_ad_hoc_worktree(&crew)?;
+
+    env.instrukt(&wt)
+        .env("T3CODE_THREAD_ID", "ad-hoc-author-1")
+        .args(["repo", "submit"])
+        .assert()
+        .success();
+    let (sub1, _, _, _) = active_submission(&env.instrukt_home(), "demo", &wt)?;
+    let (ev1_id, _) = latest_event(&env.instrukt_home())?;
+
+    std::fs::write(wt.join("note.txt"), "second ad-hoc change\n")?;
+    env.git(&wt, ["add", "note.txt"]);
+    env.git(&wt, ["commit", "--quiet", "-m", "ad-hoc change 2"]);
+    let head2 = env.git(&wt, ["rev-parse", "HEAD"]);
+
+    let second = env
+        .instrukt(&wt)
+        .env_remove("T3CODE_THREAD_ID")
+        .args(["repo", "submit"])
+        .assert()
+        .success();
+    let (sub2, branch2, stored_head2, session2) =
+        active_submission(&env.instrukt_home(), "demo", &wt)?;
+    assert_ne!(sub2, sub1);
+    assert_eq!(branch2, "fix/ad-hoc");
+    assert_eq!(stored_head2, head2);
+    assert_eq!(session2, None);
+    let second_stdout = String::from_utf8_lossy(&second.get_output().stdout)
+        .replace(&head2, "[HEAD]")
+        .replace(&sub2, "[SUB]");
+    insta::assert_snapshot!(second_stdout, @"submitted demo fix/ad-hoc [HEAD] ([SUB])");
+
+    assert_eq!(db_counts(&env.instrukt_home())?, (1, 2));
+    let (ev2_id, ev2) = latest_event(&env.instrukt_home())?;
+    assert_ne!(ev2_id, ev1_id);
+    assert_eq!(ev2["data"]["head"], head2);
+    assert_eq!(ev2["data"]["submission_id"], sub2);
+    assert_eq!(ev2["data"]["session"], serde_json::Value::Null);
+    assert_eq!(ev2["related"], serde_json::json!([]));
+    assert_eq!(local_nats.messages(EventScope::Local.stream()).len(), 2);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS3
+#[test]
+fn submit_refuses_dirty_ad_hoc_worktree_without_mutating_state() -> anyhow::Result<()> {
+    let (crew, local_nats) = submission_project()?;
+    let env = &crew.project.env;
+    let (wt, _) = clean_ad_hoc_worktree(&crew)?;
+    // Representative row of UC-WS3 Scenario Outline (dirty working tree); remaining
+    // pure eligibility rules are covered by colocated unit tests in worktree_submission.rs.
+    std::fs::write(wt.join("untracked.tmp"), "dirty\n")?;
+
+    insta::assert_snapshot!(
+        refused_stderr(env, &wt),
+        @"instrukt: [WORKTREE] has uncommitted changes; commit or clear staged, unstaged, and untracked changes before running `instrukt repo submit`"
+    );
+    assert_eq!(db_counts(&env.instrukt_home())?, (0, 0));
+    assert!(local_nats.messages(EventScope::Local.stream()).is_empty());
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS4
+#[test]
+fn submit_refuses_todo_owned_worktree_without_mutating_state() -> anyhow::Result<()> {
+    let (crew, local_nats) = submission_project()?;
+    let env = &crew.project.env;
+    crew.project.create("tracked", "change", "Tracked work.");
+    let worker = crew.worker("tracked", "builder", Some("crew/procedure/build"));
+    let todo_wt = Path::new(worker["worktree"].as_str().context("todo worktree")?);
+
+    insta::assert_snapshot!(
+        refused_stderr(env, todo_wt),
+        @"instrukt: [WORKTREE] is a recorded todo worktree of `demo`; hand off todo work through the todo lifecycle (`general/principle/trust-and-guardrails`), not `instrukt repo submit`"
+    );
+    assert_eq!(db_counts(&env.instrukt_home())?, (0, 0));
+    assert!(local_nats.messages(EventScope::Local.stream()).is_empty());
+    Ok(())
+}

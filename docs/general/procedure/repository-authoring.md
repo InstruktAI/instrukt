@@ -46,14 +46,18 @@ branch prefixed with the change's Commitizen type and never a todo's branch.
 4. **Route review.** Decide by the routing rule of `general/policy/commits`
    whether independent review is owed; when it is, have the exact head
    reviewed before handoff.
-5. **Hand off and clean up.** Hand the reviewed head to the integrator, the
-   only writer of main. Once it is merged, remove the one-off worktree and its
-   branch.
+5. **Hand off for integration.** In an ordinary adopted project, submit the
+   clean committed worktree head to the integrator with `instrukt repo submit`
+   (`general/policy/commits`). Do not delete the submitted worktree or its
+   branch with shell commands: the runner mechanically reclaims declared build
+   output while waiting and removes the worktree and its branches once merged
+   (`general/policy/shared-machine-resources`).
 
 ## Outputs
 
-- A reviewed, committed head on a one-off branch, merged onto main by the
-  integrator, with its one-off worktree removed.
+- A reviewed, committed head on a one-off branch submitted via `instrukt repo
+  submit`, merged onto main by the integrator, and mechanically reclaimed by
+  the runner once merged.
 
 ## Recovery
 

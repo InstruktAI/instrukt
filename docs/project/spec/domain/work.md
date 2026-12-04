@@ -206,6 +206,23 @@ owed a review and which review requests exist is the runner's decision,
 whether a candidate's content is covered and what follows an uncovered commit
 is workflow's, and how a head is reviewed is its review procedure's.
 
+Work also answers whether a project's local work record claims a linked
+worktree path or a local branch name for any `active`, `iceboxed`, or
+`delivered` todo (`removed` todos are terminal and own neither; structural
+holders have no lifecycle and own neither), through the runner-declared
+`TodoWorkspaceOwnership` interface implemented by `instrukt-todos` and wired
+unconditionally by the CLI. Worktree
+matching inspects the project's matching `session_bindings.worktree` rows and
+compares canonicalized paths (canonicalizing the path, or its longest existing
+ancestor plus relative suffix when absent on disk, rather than relying on exact
+SQL string equality); branch matching checks `todos.branch` and
+`session_bindings.branch`. Both queries use the local state database's uniform
+lock-free, non-migrating read contract (`project/instrukt/spec/feature/work/state-database`:
+never taking `state/writer.lock`, never migrating on disk or in memory, never
+creating files on disk, refusing an older schema directing to `instrukt install`,
+and never calling GitHub; a computer with no local state database owns no
+worktree or branch).
+
 ## Canonical fields
 
 ### Assignment and GitHub admission
@@ -463,3 +480,13 @@ owning design snippet or decision record is declared.
   declares and work implements; it reads no work table directly
   (`project/instrukt/spec/feature/runner/thread-retention`,
   `sdlc/policy/domain-ownership`).
+
+- **Work → runner (ad-hoc worktree submission and reclamation)** —
+  customer-supplier. Through the runner-declared `TodoWorkspaceOwnership`
+  interface wired unconditionally by the CLI, work answers read-only and
+  lock-free whether a worktree path or local branch name belongs to a project's
+  todo record under the ownership predicate defined in Ownership boundary
+  above. The runner consumes these answers to keep todo-owned workspaces and
+  branches out of `instrukt repo submit` and ad-hoc reclamation
+  (`project/instrukt/spec/feature/runner/worktree-submission`,
+  `project/instrukt/spec/feature/runner/worktree-reclamation`).

@@ -206,6 +206,16 @@ Worktree reclamation adds these crossings; its contract is
 | workflow → runner | Customer / Supplier | Each todo worktree's standing on the computer (delivered, idle or under way) and what a delivered todo still owes of its worktree and work branch |
 | work → runner | Customer / Supplier | Through work's command contract: the section of the work record in which no role attempt opens on a todo's worktree, and the release of a delivered todo's worktree and work branch |
 
+Ad-hoc worktree submission and reclamation add these crossings; their contracts
+are `project/instrukt/spec/feature/runner/worktree-submission` and
+`project/instrukt/spec/feature/runner/worktree-reclamation`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| work → runner | Customer / Supplier | Read-only, lock-free local todo-workspace ownership query (`owns_worktree` and `owns_branch` under `project/instrukt/spec/domain/work`), declared by runner, implemented by `instrukt-todos`, and wired unconditionally by the CLI |
+| runtime → runner | Customer / Supplier | Live optional `worktree_activity` capability (`Capability::WorktreeActivity` on `RuntimeAdapter`) for linked-worktree active-turn observation (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`, zero live internal runtime-database reads) |
+| runner → workflow | Published language | `runner.worktree_submitted` wakes an ordinary project's standing `integrator` with the submitted branch, exact head, worktree path, optional submitting session, and submission identity (company homes keep `runner.proposal_approved` under `project/instrukt/spec/domain/company`) |
+
 Adding a company adds these crossings; its contract is
 `project/instrukt/spec/feature/configuration/company-homes` (Generation), and
 repository's company home adoption carries it out.

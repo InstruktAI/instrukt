@@ -568,7 +568,7 @@ fn worktree_step(
     work_branch: Option<&str>,
     branch_gone: bool,
 ) -> WorktreeStep {
-    if now.checkout() != recorded.checkout {
+    if _worktrees::checkout(&now) != recorded.checkout {
         return WorktreeStep::Left(Leaving::CheckoutChanged);
     }
     if branch_gone && on_branch(recorded, work_branch) {
@@ -726,7 +726,7 @@ pub(super) fn plan_release(root: &Path, record: &TodoRecord) -> Result<Checked, 
         checked.push(IntentWorktree {
             path: worktree.path.clone(),
             tie: *tie,
-            checkout: worktree.checkout(),
+            checkout: _worktrees::checkout(worktree),
             released: false,
             stage: WorktreeStage::AtOriginal,
             git_dir: Some(git_dir(&worktree.path)?),
