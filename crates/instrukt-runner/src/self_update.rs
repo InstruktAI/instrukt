@@ -132,6 +132,7 @@ pub fn poll_channel(
     match _poll::poll_releases(channel, &api_url, state, now, gate) {
         _poll::PollResult::NotDue => PollAction::NotDue,
         _poll::PollResult::NotModified { next_poll_at } => {
+            record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
             PollAction::UpToDate
@@ -141,6 +142,7 @@ pub fn poll_channel(
             next_poll_at,
         } => {
             let redacted = _state::redact_error(&reason);
+            record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
             tracing::warn!(
@@ -156,6 +158,7 @@ pub fn poll_channel(
             next_poll_at,
         } => {
             let redacted = _state::redact_error(&reason);
+            record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
             record_poll_failure(state, &redacted, now);
@@ -166,11 +169,10 @@ pub fn poll_channel(
             etag,
             next_poll_at,
         } => {
+            record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
             state.etag = etag;
-            state.etag_channel = Some(channel);
-            state.etag_api_url = Some(api_url);
             match evaluate_stable(active_release, &releases) {
                 Ok(decision) => {
                     if let Some(breaking) = &decision.breaking {
@@ -225,11 +227,10 @@ pub fn poll_channel(
             etag,
             next_poll_at,
         } => {
+            record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
             state.etag = etag;
-            state.etag_channel = Some(channel);
-            state.etag_api_url = Some(api_url);
             let target = match host_target_triple() {
                 Ok(target) => target,
                 Err(error) => {
@@ -291,6 +292,14 @@ pub fn poll_channel(
                 }
             }
         }
+    }
+}
+
+fn record_poll_scope(state: &mut SelfUpdateState, channel: ReleaseChannel, api_url: &str) {
+    if state.etag_channel != Some(channel) || state.etag_api_url.as_deref() != Some(api_url) {
+        state.etag = None;
+        state.etag_channel = Some(channel);
+        state.etag_api_url = Some(api_url.to_owned());
     }
 }
 

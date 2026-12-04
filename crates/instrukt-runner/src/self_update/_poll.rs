@@ -520,5 +520,33 @@ mod tests {
             "http://127.0.0.1:9999",
             now
         ));
+
+        // Cooldown recorded after an initial 429/5xx (before any ETag exists)
+        // remains enforced for the same scope across fresh tick processes.
+        let rate_limited = SelfUpdateState {
+            etag: None,
+            etag_channel: Some(ReleaseChannel::Stable),
+            etag_api_url: Some("https://api.github.com".into()),
+            next_poll_at: Some(now + SignedDuration::from_secs(600)),
+            ..Default::default()
+        };
+        assert!(!poll_is_due(
+            &rate_limited,
+            ReleaseChannel::Stable,
+            "https://api.github.com",
+            now + SignedDuration::from_secs(60),
+        ));
+        assert!(poll_is_due(
+            &rate_limited,
+            ReleaseChannel::Stable,
+            "https://api.github.com",
+            now + SignedDuration::from_secs(600),
+        ));
+        assert!(poll_is_due(
+            &rate_limited,
+            ReleaseChannel::Edge,
+            "https://api.github.com",
+            now + SignedDuration::from_secs(60),
+        ));
     }
 }
