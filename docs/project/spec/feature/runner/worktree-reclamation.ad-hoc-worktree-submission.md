@@ -233,7 +233,46 @@ When the runner reclaims on that computer while the submitted commit awaits inte
 Then the declared output is gone from that worktree
 And the worktree remains at the same commit on the same branch, as clean as before
 And no agent session took part in the removal
-But a waiting worktree with newer commits, a switched branch, uncommitted changes, an active running turn, or unobservable runtime state keeps its output
+```
+
+### UC-WR5: Waiting submitted ad-hoc worktrees modified since submission keep their build output
+
+```gherkin
+Scenario Outline: Preserve build output when a waiting submitted ad-hoc worktree changed locally
+  Given a developer's project declares its regenerable output
+  And a submitted ad-hoc worktree awaiting integration now has <local_change>
+  When the runner reclaims on that computer while the submitted commit awaits integration
+  Then the worktree keeps its declared output untouched
+  And no agent session took part in the check
+
+  Examples:
+    | local_change                   |
+    | uncommitted changes            |
+    | newer commits on its head      |
+    | a different branch checked out |
+```
+
+### UC-WR6: Waiting submitted ad-hoc worktrees with an active turn keep their build output
+
+```gherkin
+Given a developer's project declares its regenerable output
+And a clean submitted ad-hoc worktree awaiting integration remains at its submitted branch and head
+And a session has an active turn running in that worktree
+When the runner reclaims on that computer
+Then the worktree keeps its declared output untouched
+And no agent session took part in the check
+```
+
+### UC-WR7: Waiting submitted ad-hoc worktrees fail safe during a runtime observation outage
+
+```gherkin
+Given a developer's project declares its regenerable output
+And a clean idle submitted ad-hoc worktree awaiting integration remains at its submitted branch and head
+And the runtime cannot report active-turn state
+When the runner reclaims on that computer
+Then the worktree keeps its declared output untouched
+And once runtime observation recovers, a later reclamation removes the declared output
+And no agent session took part in either pass
 ```
 
 ### UC-WR4: Merged submitted ad-hoc worktrees and branches are removed mechanically
@@ -242,13 +281,87 @@ But a waiting worktree with newer commits, a switched branch, uncommitted change
 Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
 And the worktree still has the submitted branch checked out at that merged commit, is clean and unlocked, and has no active turn running in it
 And the local submitted branch holds no commits beyond the merged commit and is not checked out in any remaining worktree
-And any remote branch on origin for that submitted branch holds no commits beyond the merged commit
+And the matching remote branch on origin holds no commits beyond the merged commit
 When the runner reclaims on that computer
-Then the ad-hoc worktree is removed, its local branch and any matching remote branch on origin are deleted, and the submission record is retired
+Then the ad-hoc worktree is removed, its local branch and matching remote branch on origin are deleted, and the submission record is retired
 And no agent session took part in the removal
-But a submitted worktree with newer commits, a switched or detached branch, uncommitted changes, a lock, an active running turn, or unobservable runtime state is left untouched
-And when the submitted worktree stays held or the local submitted branch holds commits beyond the merged commit or is checked out in any worktree, neither the local branch nor any remote branch on origin is deleted
-And a remote branch on origin holding commits beyond the merged commit is not deleted
+```
+
+### UC-WR8: Temporarily held merged ad-hoc worktrees gate branch deletion and stay owed for retry
+
+```gherkin
+Scenario Outline: Hold merged ad-hoc cleanup while the worktree is temporarily unreleasable
+  Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+  And the worktree still has the submitted branch checked out at that merged commit but is held by <hold_condition>
+  When the runner reclaims on that computer
+  Then the worktree, its local branch, and its remote branch on origin all remain untouched
+  And the submission stays active and owed for retry
+  And once the hold clears, a later reclamation removes the worktree, deletes its local and origin branches, and retires the submission
+
+  Examples:
+    | hold_condition             |
+    | uncommitted changes        |
+    | a worktree lock            |
+    | an active running turn     |
+    | unobservable runtime state |
+```
+
+### UC-WR9: Merged ad-hoc worktrees moved off the submitted branch stay untouched while their branch cleans up
+
+```gherkin
+Scenario Outline: Settle a merged worktree that left the submitted branch and clean its branch
+  Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+  And the worktree is now <worktree_departure>
+  And the local and origin submitted branches hold no commits beyond the merged commit and are not checked out in any worktree
+  When the runner reclaims on that computer
+  Then the worktree remains untouched
+  And the local submitted branch and its remote branch on origin are deleted
+  And the submission record is retired
+
+  Examples:
+    | worktree_departure         |
+    | switched to another branch |
+    | on a detached head         |
+```
+
+### UC-WR10: Merged submitted branches with newer local work or another checkout preserve local and origin branches
+
+```gherkin
+Scenario Outline: Preserve local and origin branches when the local submitted branch still carries work
+  Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+  And the local submitted branch <local_branch_guard>
+  When the runner reclaims on that computer
+  Then neither the local submitted branch nor its remote branch on origin is deleted
+  And the submission record is retired because no cleanup remains owed
+
+  Examples:
+    | local_branch_guard                           |
+    | holds commits beyond the merged commit       |
+    | is checked out in another remaining worktree |
+```
+
+### UC-WR11: Merged submissions whose origin branch holds newer commits preserve the origin branch
+
+```gherkin
+Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+And the worktree and local submitted branch are eligible for removal
+And the remote branch on origin holds commits beyond the merged commit
+When the runner reclaims on that computer
+Then the ad-hoc worktree is removed and the local submitted branch is deleted
+And the remote branch on origin remains untouched
+And the submission record is retired
+```
+
+### UC-WR12: Transient origin outage during post-merge remote cleanup keeps the submission owed for retry
+
+```gherkin
+Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+And the worktree, local submitted branch, and matching remote branch on origin are eligible for removal
+And the origin remote is temporarily unavailable
+When the runner reclaims on that computer
+Then the ad-hoc worktree is removed and the local submitted branch is deleted
+And the submission stays active and owed for retry rather than retiring early
+And once the origin remote returns, a later reclamation deletes the remote branch on origin and retires the submission
 ```
 
 ## Known caveats
