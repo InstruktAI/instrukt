@@ -3,11 +3,11 @@
 //! computer's missing answer is worded.
 use super::{Failure, HistoryError, Operation, SearchResult, local_search};
 use crate::computer_fleet::{
-    self, Answering, FailureFile, Outcome, Responder, ResponderSpec, StartError, Unopened,
+    self, Answering, CompatibilityRefusal, FailureFile, Fleet, Outcome, OutdatedSide, Responder,
+    ResponderSpec, StartError, Unopened,
 };
-use crate::transport::{ScopedTransport, TransportError};
 use instrukt_core::{
-    config::{ConfigError, Configuration, Current, Env},
+    config::{ConfigError, Configuration, Current, NATS_KEY},
     home::Home,
     machine::{self, MachineId},
 };
@@ -22,29 +22,21 @@ struct Query {
     limit: usize,
 }
 
-pub(super) fn merge(
-    home: &Home,
-    _env: &Env,
-    search: &super::Search<'_>,
-) -> Result<SearchResult, HistoryError> {
+pub(super) fn merge(home: &Home, search: &super::Search<'_>) -> Result<SearchResult, HistoryError> {
     let config = Configuration::load_global(home)?;
-    let fleet = match computer_fleet::open(&config, home, computer_fleet::Reachability::Unrecorded)
-    {
+    let fleet = match computer_fleet::open(&config) {
         Ok(fleet) => fleet,
-        Err(Unopened::Unusable(cause)) => return Err(HistoryError::Transport(cause)),
+        Err(Unopened::Unusable(cause)) => return Err(HistoryError::Config(cause)),
         Err(Unopened::NotConfigured) => {
-            return Err(HistoryError::Transport(TransportError::Config(
-                config
-                    .cluster_redis()
-                    .err()
-                    .unwrap_or_else(|| ConfigError::InvalidValue {
-                        key: "redis.cluster.url".into(),
-                        message: "required for enabled Redis transport".into(),
-                    }),
-            )));
+            return Err(HistoryError::Config(ConfigError::InvalidValue {
+                key: NATS_KEY.into(),
+                message: "required for merged history search".into(),
+            }));
         }
     };
-    let own = machine::machine_id(home)?.to_string();
+    let own = machine::existing_machine_id(home)?
+        .map(|id| id.to_string())
+        .unwrap_or_default();
     let targets: BTreeSet<_> = search.computers.iter().filter(|id| **id != own).collect();
     let mut computers = Vec::with_capacity(targets.len());
     for computer in targets {
@@ -74,6 +66,7 @@ pub(super) fn merge(
     for (computer, outcome) in observed {
         let computer = computer.to_string();
         let unanswered = |detail: String| Failure {
+            company: None,
             computer: computer.clone(),
             operation: Operation::RemoteSearch,
             detail,
@@ -104,9 +97,39 @@ pub(super) fn merge(
             Outcome::NoAnswer => result.failures.push(unanswered(
                 "computer did not answer before the search deadline".into(),
             )),
+            Outcome::Incompatible(refusal) => result.failures.push(unanswered(refused(&refusal))),
         }
     }
     Ok(result)
+}
+
+/// A search refused as wire-incompatible, worded from the refusal's own
+/// fields alone.
+fn refused(refusal: &CompatibilityRefusal) -> String {
+    let why = match refusal {
+        CompatibilityRefusal::Protocol {
+            outdated: OutdatedSide::Local,
+            local,
+            peer,
+        } => format!(
+            "this computer is outdated: it speaks fleet protocol {local}, the remote computer {peer}"
+        ),
+        CompatibilityRefusal::Protocol { local, peer, .. } => format!(
+            "the remote computer is outdated: it speaks fleet protocol {peer}, this computer {local}"
+        ),
+        CompatibilityRefusal::MissingCapability { missing } => format!(
+            "the remote computer is outdated: it lacks the required capabilities {}",
+            missing
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        CompatibilityRefusal::UnreadablePeerMetadata => {
+            "the remote computer's compatibility metadata cannot be read".to_owned()
+        }
+    };
+    format!("search refused as wire-incompatible: {why}")
 }
 
 /// The worker's name in its failure file and `instrukt events status`.
@@ -116,25 +139,25 @@ const SEARCH: &str = "history-search";
 /// is switched on here.
 pub(crate) fn search_worker(
     home: &Home,
-    env: &Env,
     current: Current,
-    transport: &ScopedTransport,
+    company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
+    fleet: &Fleet,
+    clock: std::sync::Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
 ) -> Result<Responder, StartError> {
     Responder::start(
         home,
         ResponderSpec {
             kind: computer_fleet::HISTORY,
             worker: SEARCH,
-            ready: true,
         },
-        transport,
+        fleet,
         Searching {
             computer: machine::machine_id(home)?.to_string(),
             home: home.clone(),
-            env: env.clone(),
             current,
+            company,
         },
-        FailureFile::worker(home, SEARCH, std::sync::Arc::new(jiff::Timestamp::now)),
+        FailureFile::worker(home, SEARCH, clock),
     )
 }
 
@@ -142,12 +165,20 @@ pub(crate) fn search_worker(
 struct Searching {
     computer: String,
     home: Home,
-    env: Env,
     current: Current,
+    company: std::sync::Arc<dyn crate::interfaces::CompanyPorts>,
 }
 
 impl Answering for Searching {
     fn enabled(&self) -> Result<bool, String> {
+        if self
+            .company
+            .history_scope(&self.home)
+            .map_err(|error| error.to_string())?
+            != crate::interfaces::HistoryScope::Operator
+        {
+            return Ok(false);
+        }
         self.current
             .get()
             .history_enabled()
@@ -161,11 +192,19 @@ impl Answering for Searching {
 
     fn answer(&self, payload: Map<String, Value>) -> Result<String, serde_json::Error> {
         let request: Query = serde_json::from_value(Value::Object(payload))?;
-        let answer = match local_search(&self.home, &self.env, &request.query, request.limit) {
-            Ok(answer) => answer,
+        let answer = match local_search(&self.home, &request.query, request.limit) {
+            // To the requester this whole answer is a remote search; older
+            // members know no other operation.
+            Ok(mut answer) => {
+                for failure in &mut answer.failures {
+                    failure.operation = Operation::RemoteSearch;
+                }
+                answer
+            }
             Err(error) => SearchResult {
                 matches: Vec::new(),
                 failures: vec![Failure {
+                    company: None,
                     computer: self.computer.clone(),
                     operation: Operation::RemoteSearch,
                     detail: {
@@ -176,5 +215,30 @@ impl Answering for Searching {
             },
         };
         serde_json::to_string(&answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Operation, SearchResult};
+
+    #[test]
+    fn answers_from_older_and_newer_members_are_read_with_their_matches() {
+        let answer: SearchResult = serde_json::from_value(serde_json::json!({
+            "matches": [],
+            "failures": [
+                {"computer": "older", "operation": "catch_up", "detail": "caught up partly"},
+                {"computer": "newer", "operation": "a_future_operation", "detail": "later", "since": "2027"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            answer
+                .failures
+                .iter()
+                .map(|failure| failure.operation)
+                .collect::<Vec<_>>(),
+            vec![Operation::CatchUp, Operation::Other]
+        );
     }
 }

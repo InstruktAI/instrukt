@@ -34,6 +34,36 @@ fn with_automatic_pickup_eligible_work_is_dispatched_to_an_agent() {
         "dispatched-record",
         work::redact(&project.todo(["show", "tidy-imports"]))
     );
+
+    // Once the developer chooses deliberate pickup, eligible work awaits
+    // their start.
+    project.repo.write(
+        "instrukt.yaml",
+        &project
+            .repo
+            .read("instrukt.yaml")
+            .replace("autostart: true", "autostart: false"),
+    );
+    project.todo([
+        "create",
+        "sort-tests",
+        "Sort the tests of every module.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    let sent = project.rt.sent_count("s1");
+
+    project.tick();
+
+    // Neither started nor delivered into the running session.
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent,
+        "{:?}",
+        project.rt.calls()
+    );
 }
 
 fn create_change(project: &Tracked) {
@@ -103,28 +133,6 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn with_deliberate_pickup_eligible_work_awaits_the_developers_start() {
-    let project = Tracked::new(false);
-    project.todo([
-        "create",
-        "tidy-imports",
-        "Sort the imports of every module.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-
-    project.tick();
-
-    assert!(
-        project.rt.thread_calls().is_empty(),
-        "{:?}",
-        project.rt.calls()
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
 #[test]
 fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both() {
@@ -190,7 +198,7 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     // something to serve.
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
     )
     .unwrap();
     crate::fixtures::conversing::company_home(
@@ -403,27 +411,6 @@ fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() 
     insta::assert_snapshot!(
         "chain-entry-override",
         serde_json::to_string_pretty(&serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()["profiles"]["codex"]).unwrap()
-    );
-}
-
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
-#[test]
-fn configured_unknown_option_values_are_reported_as_validation_findings() {
-    let p = Tracked::new(false);
-    selection_config(
-        &p,
-        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: high, serviceTier: imaginary}]\n",
-    );
-    let result = p
-        .env
-        .run(p.repo.path(), ["config", "validate", "--global"])
-        .failure();
-    insta::assert_snapshot!(
-        "unknown-option-finding",
-        String::from_utf8_lossy(&result.get_output().stdout).replace(
-            p.env.path("").to_str().unwrap().trim_end_matches('/'),
-            "[TMP]"
-        )
     );
 }
 

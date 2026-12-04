@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "String::from_utf8_lossy(&failure.get_output().stderr)"
+---
+instrukt: the history module is off; switch it on with `modules.history: true` in instrukt.yaml

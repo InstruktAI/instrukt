@@ -123,7 +123,7 @@ fn recorded_build_it(env: &TestEnv, demo: &Repo) -> (t3::FakeT3, common::github:
     let mut global = std::fs::read_to_string(&file).unwrap();
     global.push_str("runner: {runtime: t3}\n");
     std::fs::write(file, global).unwrap();
-    demo.write("instrukt.yaml","schema_version: 1\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo}\nworkflow: {domain: acme}\n");
+    demo.write("instrukt.yaml","schema_version: 6\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo}\nworkflow: {domain: acme}\n");
     env.instrukt(demo.path())
         .env("GITHUB_TOKEN", "test-token")
         .args([

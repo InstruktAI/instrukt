@@ -29,7 +29,7 @@ fn policy(title: &str, extra: &str) -> String {
 
 /// A project layer declaring `slug`.
 fn layer(slug: &str) -> String {
-    format!("schema_version: 1\nproject: {slug}\n")
+    format!("schema_version: 6\nproject: {slug}\n")
 }
 
 /// A repository `name` declaring project `name`, publishing `domains`, with
@@ -119,7 +119,6 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     .instrukt/schemas/general-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
-    .instrukt/schemas/company-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
     .instrukt/schemas/instrukt.schema.json: schema written
     ");
@@ -205,7 +204,6 @@ fn a_linked_worktree_publishes_the_committed_main_of_its_project() {
     .instrukt/schemas/general-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
-    .instrukt/schemas/company-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
     .instrukt/schemas/instrukt.schema.json: schema written
     ");
@@ -271,7 +269,7 @@ fn a_domain_named_after_a_reserved_name_is_refused_naming_its_directory_and_the_
     let refused = sync(&env, &repo).failure();
     insta::assert_snapshot!(
         text(&refused.get_output().stderr, &[&sha]),
-        @"instrukt: demo at [SHA] is not published: `docs/domain/general/` and `docs/domain/project/` are named after a reserved name: `general` and `project` are reserved and `third-party` keeps its special case, so no domain may take them"
+        @"instrukt: demo at [SHA] is not published: `docs/domain/general/` and `docs/domain/project/` are named after a reserved name: `general` and `project` are reserved, so no domain may take them"
     );
     assert_eq!(published_tree(&env), before);
     assert_eq!(published_commit(&env, "demo"), published);
@@ -664,7 +662,6 @@ fn an_output_that_is_a_symbolic_link_is_replaced_and_its_target_left_alone() {
     .instrukt/schemas/general-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
-    .instrukt/schemas/company-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
     .instrukt/schemas/instrukt.schema.json: schema written
     ");
@@ -969,4 +966,68 @@ fn a_linked_project_store_is_replaced_without_writing_through_it() {
         repo.read("docs/project/policy/house.md").into_bytes()
     );
     assert_eq!(published_commit(&env, "demo"), sha);
+}
+
+// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB11
+#[test]
+fn publication_retires_generated_collections_from_every_publisher_without_touching_sources() {
+    let env = TestEnv::new();
+    let alpha = project(&env, "alpha", &["acme"]);
+    let beta = project(&env, "beta", &["other"]);
+    sync(&env, &alpha).success();
+    sync(&env, &beta).success();
+    let before = index(&env);
+    let other = owned_by(&before, "beta")
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let tree = published_tree(&env);
+    let legacy_source = "---\ndescription: Authored upstream facts.\n---\n# Tool\n";
+    alpha.write("docs/third-party/tool/guide.md", legacy_source);
+    beta.write("docs/third-party/tool/guide.md", legacy_source);
+
+    let index_path = home(&env).index_file();
+    let mut legacy = serde_yaml_ng::to_value(&before).unwrap();
+    legacy["schema_version"] = 3.into();
+    legacy["third_party"] = serde_yaml_ng::from_str(
+        "- id: third-party/tool/guide\n  description: Alpha.\n  path: third-party/tool/guide.md\n  source_project: alpha\n\
+         - id: third-party/tool/guide\n  description: Beta.\n  path: third-party/tool/other.md\n  source_project: beta\n",
+    ).unwrap();
+    let legacy = serde_yaml_ng::to_string(&legacy).unwrap();
+    std::fs::write(&index_path, &legacy).unwrap();
+    let retired = home(&env).docs_dir().join("third-party");
+    std::fs::create_dir_all(retired.join("tool")).unwrap();
+    std::fs::write(retired.join("tool/guide.md"), legacy_source).unwrap();
+    std::fs::write(retired.join("tool/other.md"), legacy_source).unwrap();
+
+    // Inspection reads the upgraded shape but cannot persist away cleanup.
+    env.run(alpha.path(), ["docs", "index"]).success();
+    assert_eq!(std::fs::read_to_string(&index_path).unwrap(), legacy);
+    assert!(retired.join("tool/guide.md").exists());
+    sync(&env, &alpha).success();
+    assert!(!retired.exists());
+    assert_eq!(published_tree(&env), tree);
+    let after = index(&env);
+    assert_eq!(owned_by(&after, "beta"), other.iter().collect::<Vec<_>>());
+    let persisted: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&index_path).unwrap()).unwrap();
+    assert!(persisted.get("third_party").is_none());
+    assert_eq!(alpha.read("docs/third-party/tool/guide.md"), legacy_source);
+    assert_eq!(beta.read("docs/third-party/tool/guide.md"), legacy_source);
+
+    // The former reserved name is now an ordinary domain. Repeated syncs
+    // preserve its generated tree after the one-time index transition.
+    std::fs::remove_file(alpha.path().join("docs/third-party/tool/guide.md")).unwrap();
+    alpha.write(
+        "docs/domain/third-party/policy/rules.md",
+        &policy("Rules", ""),
+    );
+    alpha.commit("publish an ordinary domain");
+    sync(&env, &alpha).success();
+    let domain = std::fs::read(retired.join("policy/rules.md")).unwrap();
+    sync(&env, &alpha).success();
+    assert_eq!(
+        std::fs::read(retired.join("policy/rules.md")).unwrap(),
+        domain
+    );
 }

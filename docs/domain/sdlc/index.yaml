@@ -1,5 +1,7 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
 description: Writing, reviewing, testing, refactoring, or debugging code or tests
+skill: false
+compression: baseline
 expanded:
   - sdlc/concept/defect-evidence
   - sdlc/policy/no-semantic-validators
@@ -57,8 +59,6 @@ listed:
   - sdlc/procedure/network-access-rules
   - sdlc/procedure/project-analysis
   - sdlc/procedure/python/snapshot-testing
-  - sdlc/procedure/research/tech-stack-documentation
-  - sdlc/procedure/research/third-party-research
   - sdlc/procedure/scaffolding/python
   - sdlc/procedure/scaffolding/rust
   - sdlc/procedure/scaffolding/typescript-platforms/astro

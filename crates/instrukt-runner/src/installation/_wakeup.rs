@@ -14,7 +14,7 @@ use crate::install::WakeUp;
 
 pub(crate) const INSTALL_DOOR: &str = "instrukt install";
 pub(crate) const ENABLE_AND_INSTALL_DOOR: &str =
-    "enable the todos or events module of a project on this computer, then run `instrukt install`";
+    "enable history, todos or events on this computer, then run `instrukt install`";
 
 /// Why no runner wake-up serves this computer for requested-review delivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,12 +105,14 @@ fn decide(
 }
 
 /// Inspects whether a runner wake-up serves this computer without writing
-/// state or recording projects (`home.for_inspection()`).
+/// state or recording projects (the diagnostic opening).
 pub fn runner_wakeup(
     request: &Request<'_>,
     now: Timestamp,
 ) -> Result<RunnerWakeup, InstallationError> {
-    let home = request.home.for_inspection();
+    let home = request
+        .home
+        .opened(instrukt_core::home::Opening::Diagnostic);
     let inspection = Request {
         home: &home,
         wake: WakeUp {
@@ -123,8 +125,13 @@ pub fn runner_wakeup(
         ..request.clone()
     };
     let mut demand_report = Report::default();
-    let demand = _demand::read(inspection.home, inspection.cwd, &mut demand_report)
-        .map_err(|error| InstallationError::Demand(error.to_string()))?;
+    let demand = _demand::read(
+        inspection.home,
+        inspection.cwd,
+        &mut demand_report,
+        inspection.company,
+    )
+    .map_err(|error| InstallationError::Demand(error.to_string()))?;
     let ticks = ticks_status_with_demand(&inspection, &demand, now)?;
     let service = if matches!(ticks.mode, TickMode::NoDemand | TickMode::MissingOrBroken) {
         let mut service_report = Report::default();

@@ -37,8 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str =
-    "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [claude], tier: standard}\n";
+const MACHINE: &str = "schema_version: 10\nrunner: {runtime: t3}\nagents: {}\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -46,14 +45,14 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 1\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
+        "schema_version: 10\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
     );
     let own = project(
         &env,
         "own",
-        "schema_version: 1\nproject: own\nblueprint:\n  engine: graphify\nmodules:\n  todos: false\n",
+        "schema_version: 6\nproject: own\nblueprint:\n  engine: graphify\nmodules:\n  todos: false\n",
     );
-    let other = project(&env, "other", "schema_version: 1\nproject: other\n");
+    let other = project(&env, "other", "schema_version: 6\nproject: other\n");
 
     let read = |repo: &Repo, args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     insta::assert_snapshot!(read(&own, &["config", "get", "blueprint.engine"]), @"graphify");
@@ -277,93 +276,111 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL3
 #[test]
 fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
-    // Schema version 1 is the first schema; documents an earlier instrukt
-    // wrote carry it. Validating the project before anything converts it
-    // passes on the converted view and notes the committed file still to be
-    // converted, leaving it as committed. Initializing again brings both
-    // layers to the current schema with every setting kept, and reads answer
-    // as before.
+    // The machine's layer an earlier instrukt wrote at its baseline schema:
+    // validation reads it converted and names the upgrade boundary, which
+    // brings it to the current schema with every setting kept.
     let env = TestEnv::new();
-    // The machine's runtime entry overrides a supported action beside one
-    // the runtime entry no longer defines.
-    let global = format!(
-        "{MACHINE}ticks: 'off'\nmodules:\n  blueprint: true\n  conversations: false\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n    retire_thread: Archive it.\n"
+    let global = include_str!("../fixtures/global-before-purge.yaml");
+    write_global(&env, global);
+    let repo = project(
+        &env,
+        "kept",
+        "schema_version: 6\nproject: kept\nboard: acme/7\n",
     );
-    write_global(&env, &global);
-    // A company home an earlier instrukt wrote, whose member named a Slack
-    // identity.
-    let company = env.instrukt_home().join("companies/acme");
-    std::fs::create_dir_all(&company).unwrap();
-    std::fs::write(
-        company.join("instrukt.yaml"),
-        "schema_version: 5\ncompany: acme\nmembers:\n  alex: {email: alex@example.com, slack: U1}\n",
-    )
-    .unwrap();
-    let layer = "schema_version: 1\nproject: kept\nboard: acme/7\nactions:\n  test: make test\n";
-    let repo = project(&env, "kept", layer);
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @r"
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 1 inspected as 8; file migrates on the next writing command
-    instrukt: [TMP]/kept/instrukt.yaml: schema_version 1 inspected as 6; file migrates on the next writing command
-    ");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 10; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+
+    // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
+    let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    let refused_tick = env.run(repo.path(), ["tick"]).failure();
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
     assert_eq!(
-        repo.read("instrukt.yaml"),
-        layer,
-        "the committed file is left as committed"
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
+        global
     );
 
-    env.run(repo.path(), ["config", "init"]).success();
-    env.run(repo.path(), ["config", "init", "--global"])
+    let upgraded = env
+        .run(env.home(), ["install", "--module", "blueprint", "--json"])
         .success();
-
-    let stored: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&repo.read("instrukt.yaml")).unwrap();
-    assert_eq!(
-        stored["schema_version"].as_u64(),
-        Some(PROJECT_SCHEMA_VERSION)
-    );
-    assert_eq!(stored["board"].as_str(), Some("acme/7"));
+    let report: serde_json::Value = serde_json::from_slice(&upgraded.get_output().stdout).unwrap();
+    let notices: Vec<String> = report["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| shown(&env, n.as_str().unwrap().as_bytes()))
+        .filter(|n| n.contains("instrukt.yaml"))
+        .collect();
+    insta::assert_json_snapshot!(notices, @r#"
+    [
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 10; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+    ]
+    "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
-    assert!(stored.get("actions").is_none());
-    insta::assert_snapshot!(read(&["config", "get", "board"]), @"acme/7");
-    insta::assert_snapshot!(read(&["config", "get", "ticks"]), @"off");
-    env.run(repo.path(), ["config", "validate"]).success();
-    // The machine's conversations switch is gone, whatever its value; the
-    // member keeps their address and loses the Slack identity.
     let machine: serde_yaml_ng::Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
-    assert!(machine["modules"].get("conversations").is_none());
-    assert_eq!(machine["modules"]["blueprint"].as_bool(), Some(true));
-    // The action the runtime entry no longer defines is gone; the
-    // supported override is kept as written.
-    assert!(machine["runtimes"]["t3"].get("retire_thread").is_none());
-    insta::assert_snapshot!(
-        read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
-        @"Settle it the machine's way."
+    assert!(machine["runner"].get("archive_finished_after").is_none());
+    assert_eq!(
+        machine["runner"]["purge_finished_after"].as_str(),
+        Some("off")
     );
+    let read_purge = env
+        .run(
+            repo.path(),
+            ["config", "get", "--global", "runner.purge_finished_after"],
+        )
+        .success();
+    insta::assert_snapshot!(stdout(&env,&read_purge),@"off");
     assert_eq!(
         machine["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
     );
+    assert_eq!(machine["modules"]["blueprint"].as_bool(), Some(true));
+    insta::assert_snapshot!(read(&["config", "get", "ticks"]), @"off");
+    insta::assert_snapshot!(read(&["config", "get", "board"]), @"acme/7");
+    insta::assert_snapshot!(
+        read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
+        @"Settle it the machine's way."
+    );
+    // The converted preference is inert: a wake-up on it runs no retention
+    // pass. Only a deliberate current-model patch admits the shared
+    // destructive window.
+    let retention = || -> serde_yaml_ng::Value {
+        let status = env
+            .run(repo.path(), ["events", "status", "--json"])
+            .success();
+        serde_json::from_slice::<serde_yaml_ng::Value>(&status.get_output().stdout).unwrap()
+            ["thread_retention"]
+            .clone()
+    };
+    // A tick reads the converted configuration as before and runs no retention pass.
+    env.run(repo.path(), ["tick"]).success();
+    // Status reports retention only once it is enabled, has run a pass or
+    // holds outstanding work: here it does neither.
+    assert!(retention().is_null());
+    let revision = read(&["config", "get", "--global", "--revision"]);
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            revision.trim(),
+            "--yaml",
+            "{runner: {purge_finished_after: 90d}} ",
+        ],
+    )
+    .success();
+    insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"90d");
+    assert_eq!(retention()["enabled"].as_bool(), Some(true));
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();
-    env.run(repo.path(), ["config", "init", "--company", "acme"])
-        .success();
-    env.run(repo.path(), ["config", "validate", "--company", "acme"])
-        .success();
-    let converted: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(company.join("company.yaml")).unwrap())
-            .unwrap();
-    assert!(converted["members"]["alex"].get("slack").is_none());
-    assert_eq!(
-        converted["schema_version"].as_u64(),
-        Some(COMPANY_SCHEMA_VERSION)
-    );
-    insta::assert_snapshot!(read(&["config", "get", "--company", "acme", "members.alex.email"]), @"alex@example.com");
+    env.run(repo.path(), ["config", "validate"]).success();
 }
 
 /// A project whose layer a newer instrukt wrote; returns it with the
@@ -465,11 +482,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 9 is newer than this instrukt supports (8); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 11 is newer than this instrukt supports (10); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, newer than this instrukt supports (8); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 11, newer than this instrukt supports (10); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);

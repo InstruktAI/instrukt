@@ -20,8 +20,8 @@ check documentation before committing, and it changes nothing.
 
 ### Scope of a run
 
-- Without paths: every snippet, position index, position schema,
-  companion and third-party doc under the repository's `docs/`.
+- Without paths: every snippet, position index, position schema and
+  companion under the repository's `docs/`.
 - With paths: only the named files, plus the cross-snippet checks those files
   take part in.
 - Directories whose name starts with `_` are skipped.
@@ -31,15 +31,21 @@ check documentation before committing, and it changes nothing.
 
 `docs/_compressed/`, where a repository keeps its compressed units, is one of
 the skipped directories: a unit is no snippet, and validation reports nothing
-about it. A unit's structure is checked by `instrukt docs units`, by the
-renderings and by sync
-(`project/instrukt/spec/feature/publication/compressed-units`).
+about it. Publication's checkout unit checks include `instrukt docs units`,
+the renderings, sync and the separate `instrukt docs budget` command
+(`project/instrukt/spec/feature/publication/compressed-units`). Runtime size
+caps do not affect the outcome of snippet validation.
+
+Structural index validation consumes the field contract in
+`project/instrukt/spec/feature/docs/position-index`, including the domain-only
+boolean `skill` input. Admitting that field changes no company-repository
+classification or legacy validation exemption.
 
 ### Checks
 
 | Family | A finding when |
 | --- | --- |
-| Identity | the path yields no identity (outside `docs/general/`, `docs/domain/<x>/`, `docs/project/` and `docs/third-party/`; an unknown taxonomy directory; a file directly under `docs/domain/`; a project snippet in a repository whose `instrukt.yaml` declares no `project`); a domain folder carries a reserved name (`general`, `project`); classification fields are authored in frontmatter |
+| Identity | the path yields no identity (outside `docs/general/`, `docs/domain/<x>/` and `docs/project/`; an unknown taxonomy directory; a file directly under `docs/domain/`; a project snippet in a repository whose `instrukt.yaml` declares no `project`); a domain folder carries a reserved name (`general`, `project`); classification fields are authored in frontmatter |
 | Frontmatter | `description` is missing; `visibility` is not `public` or `internal`; a procedure-only field sits on another type; `subscriptions` and `activation_trigger` both appear; `parameters` appears without an explicit or subscription-default role or is malformed; obsolete `dispatch` appears; an `adr` lacks `date` or `number`; `eval` is not a boolean |
 | Procedures | a non-subscribed workflow or project procedure has a `role` absent from its `workflow/workflow.yaml` role list; two procedures declare the same `role`; an entry procedure requires a procedure of its own group folder that carries no root frontmatter |
 | Structure | the H1 is missing, not first, or does not end with `— <Type>`; a required H2 section of the effective schema is missing; an H2 outside it appears; `See Also` is not last (`project/instrukt/spec/feature/docs/snippet-schema`) |
@@ -48,8 +54,7 @@ renderings and by sync
 | Position index | as `project/instrukt/spec/feature/docs/position-index` lists |
 | Schema | a `schema.yaml` finding as `project/instrukt/spec/feature/docs/snippet-schema` lists |
 | Pending | `delivered_by` is not a non-empty list of slugs; a companion, planned or change marker names a slug of invalid form; planned markers are inline, nested, unbalanced or overlapping |
-| Third-party | `description` missing; a `## Sources` entry that is neither a web URL nor a documentation-service identifier |
-| Directives | an `@exec` or `@include` directive in a snippet, companion or third-party doc, naming its command or path; a `@config` directive with a `runtime.*` path in a snippet rendered into a global agent file — reached through `docs/general/index.yaml`'s `expanded` closure or `agents`; any `@config` directive in a snippet the repository's committed `AGENTS.md` renders in full (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| Directives | an `@exec` or `@include` directive in a snippet or companion, naming its command or path; a `@config` directive with a `runtime.*` path in a snippet rendered into a global agent file — reached through `docs/general/index.yaml`'s `expanded` closure or `agents`; any `@config` directive in a snippet the repository's committed `AGENTS.md` renders in full (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
 
 A todo slug is checked for form only. Whether it names an existing todo is
 checked as well when the `todos` module is on, by asking that module without
@@ -74,6 +79,61 @@ under the effective switches (project over global), not the global layer in
 isolation. A workflow flow definition's separate top-level `requires` list names
 runtime capabilities under `project/instrukt/spec/feature/workflow/workflow-definition`;
 it is not that module list or snippet frontmatter.
+### Skill-enabled reference boundary
+
+Docs owns the standalone documentation reference-boundary verdict consumed by
+skill publication. It applies to domain positions enabled by
+`project/instrukt/spec/feature/docs/position-index` and to the company project
+position selected unconditionally by publication
+(`project/instrukt/spec/feature/publication/company-plugin`).
+
+A skill-enabled body supplies a complete standalone installed skill. An
+ordinary domain's admitted authored body is its own domain position. A CI
+company-skill target's admitted body is exactly the release-supplied company-base
+and company-owned project position selected by publication
+(`project/instrukt/spec/feature/publication/domain-plugin`). References do not
+add positions. This narrow company composition changes no ordinary domain's
+boundary or local-only domain reference rules.
+
+Selected delivered documents and their transitive prerequisites stay within the
+admitted body and are carried in the skill. Both company source sets are
+validated together and deduplicated by full canonical identity, never by relative
+path alone. General doctrine, third-party documentation and another undeclared
+position are outside references even when readable on the local computer.
+An outside, missing, pending-only or otherwise uncarried prerequisite is a
+finding naming its source document and reference. A selected listed or triggered
+document's prerequisite receives the same check as an expanded prerequisite.
+
+The check reads the selected delivered source documents and their transitive
+admitted prerequisites before publication strips or transforms reference sections.
+It checks the index selection, Required reads and See Also entries. An outside
+or missing prerequisite in expanded, listed or triggered knowledge, or at any
+depth in their closure, produces the same refusal. Omitting a prerequisite,
+deleting its reference during rendering or retaining its external name cannot
+produce a successful verdict. The installed skill carries the specialised
+knowledge needed to execute its instructions, without another documentation
+body or platform baseline.
+
+`instrukt docs validate` supplies this pre-merge verdict for both company and
+domain positions. Skill render, check and validation modes consume that same
+docs-owned verdict, with no separate permissive reference policy in publication.
+The check uses the declared body's delivered sources: the repository sources
+and, only for company composition, the base assets identified by the rendering
+release. It never resolves missing knowledge from an ambient published home,
+moving checkout or reference-discovered body. Publication owns skill file
+locations and path handling (`project/instrukt/spec/domain/publication`).
+
+For every carried document, configured-value directives are checked against
+configuration's shipped generic skill values
+(`project/instrukt/spec/feature/configuration/interpolation`). A missing key is
+a finding naming its document and key, shared by render, check and pre-merge
+validation. Opted-out local domains retain their local/general dependencies
+and read-time configuration contract.
+
+Only the declared structured reference slots are checked. Prose completeness,
+meaning and any assumption of outside awareness remain author and independent
+reviewer judgments (`general/principle/intelligence-boundaries`); validation
+neither scans nor deletes free prose to manufacture portability.
 
 ### Subscription declarations
 
@@ -134,6 +194,8 @@ one, and never fails the run.
 Given a developer has written and changed snippets in their project
 When they validate the project's documentation
 Then every snippet that breaks the snippet contract is reported with its file and what is wrong
+And a skill's outside or missing documentation prerequisite is reported even when reached transitively through any source layer in its declared authored body
+And local-only bodies retain their local dependency rules
 And a snippet without a description is reported rather than left out
 And the run reports failure while any finding remains
 But when no snippet breaks the contract

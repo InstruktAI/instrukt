@@ -15,7 +15,12 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 
 Or tell any coding agent **"install instrukt"**. It runs those two commands, then the cockpit skill ([`skills/instrukt/SKILL.md`](skills/instrukt/SKILL.md)) inspects your machine and asks only what it cannot discover itself.
 
-- The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`. It ends by printing the pinned skill command for the release it installed.
+- The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`. A `stable` or pinned (`--version <tag>`) install ends by printing the pinned skill command for the release it installed; an `edge` install prints `instrukt -h` only.
+- Releases come on two channels: `stable` (SemVer releases, the default) and `edge`, a rolling build of the latest green `main` commit (one every check has passed on, macOS included), refreshed about once a night:
+
+  ```sh
+  curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
+  ```
 - Prebuilt for `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
 - `instrukt -h` lists every command. `instrukt status` shows what instrukt sees on this machine and in this repository.
 
@@ -132,7 +137,22 @@ This repository publishes our own doctrine: `general` (working principles for ag
 
 When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
-T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when connected to a shared Redis.
+Cold history keeps human–agent dialogue for long-term search. Business chat
+stays in its own applications; current work, tool detail and automated
+coordination stay in the runtime. `instrukt history search "why did we drop the
+cache"` reads locally retained dialogue without refreshing the runtime.
+`instrukt history extract --json` requests a refresh and returns its completion
+or a receipt; `instrukt history extraction <receipt> --json` reads the outcome.
+Operator nodes that share a NATS server merge results over its cluster
+endpoint. Platform Admin uses `instrukt history search <query>
+--hosted-companies` to read separate company stores from the host, with company
+attribution and individual failures.
+Company history joins no shared search bus.
+
+Runtime retention requires explicit destructive enablement and current capture
+for human dialogue. [Thread retention](docs/project/spec/feature/runner/thread-retention.md)
+owns its eligibility and protection rules; [the upgrade guide](UPGRADING.md)
+explains conversion, preservation and compatibility requirements.
 
 Turn on `blueprint` and instrukt maintains a structural graph of your codebase as `main` advances:
 
@@ -218,17 +238,18 @@ With `github.org` declared once in the machine's settings, this creates Acme's p
 
 ```text
 ~/.instrukt/companies/acme/          # a checkout of Acme's own git repository
-├── AGENTS.md                        # generated from docs/index.yaml              (committed)
-├── docs/                            # who Acme is, its procedures and memory      (committed)
-│   └── index.yaml                   # which documents load in full, and which as one line
-├── skills/acme/                     # Acme's skill, rendered from its documents   (committed)
-├── .claude-plugin/marketplace.json  # the catalog that lists Acme's skill         (committed)
+├── AGENTS.md                        # generated from docs/project/index.yaml      (committed)
+├── docs/project/                    # who Acme is, its procedures and memory      (committed)
+│   ├── index.yaml                   # which snippets load in full, and which as one line
+│   └── concept/company.md           # the overview every new company starts with
+├── skills/acme/                     # Acme's skill, written by the repository's CI publication
+├── .claude-plugin/marketplace.json  # the catalog that lists it, written by that CI publication
 ├── instrukt.yaml                    # the repository's project layer              (committed)
 ├── company.yaml                     # members, connectors, webhooks, MCP servers (this machine only)
 └── secrets.env                      # company-scoped tokens and secrets          (this machine only)
 ```
 
-A company exists wherever a home folder carries a valid `company.yaml`. Because `docs/` and its `index.yaml` live in Acme's own git repo, agents working for Acme can update company procedures and commit them, giving you full git history of everything the business has taught its assistant. The index selects which documents every agent starts with in full and which it reads by one line when the work calls for them. Acme's documents stay Acme's: they are never published to the rest of the computer.
+A company exists wherever a home folder carries a valid `company.yaml`. Acme's knowledge is ordinary project snippets under `docs/project/`, in Acme's own git repo, so agents working for Acme can update company procedures and commit them, giving you full git history of everything the business has taught its assistant. The project index selects which snippets every agent starts with in full and which it reads by one line when the work calls for them, and Acme's home publishes that knowledge on the computer as any project's is. Creating the home writes no skill and no catalog: `skills/acme/` and `.claude-plugin/marketplace.json` are written only by the repository's CI publication, which carries Acme's knowledge to people who work with Claude.
 
 **Strict separation by construction.** Each company has its own folder and docs, its own settings, its own `secrets.env` (`${NAME}` references resolve exclusively from that company's file, never falling back to the host or another company), its own members and per-user logins, its own chat connections, its own agent threads, and its own MCP servers. (OS-level Linux container isolation per company is [coming next](#built-to-be-pluggable-and-what-comes-next).)
 
@@ -263,9 +284,8 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 
 ### What else a company gets
 
-- **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy, session scope (`conversation` or shared `company`), and reply mode (`turn_output` or `explicit` via `instrukt company reply`), so internal reasoning never leaks into customer or team channels.
+- **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy and session scope (`conversation` or shared `company`), and every role communicates over a unified explicit frontstage (`instrukt company reply`, plus optional curated active-turn progress via `instrukt company status`), so raw turn output and internal reasoning never leak into customer or team channels.
 - **Connect new tools by asking.** A workspace admin can DM the assistant *"connect our CRM"*. The agent probes the MCP endpoint live with `instrukt mcp discover <url>`, reads its OAuth/OIDC metadata, and wires it into the company's config — restricted strictly to admins, in direct messages, for that company alone.
-- **Sign-in without running Keycloak.** `instrukt mcp issuer init --company acme` gives the company a lightweight built-in OIDC issuer. Register its discovery URL once with a service supporting enterprise-managed authorization and team members sign in seamlessly without a separate identity server.
 - **Full visibility for admins.** Every company conversation and standing agent is a real T3 thread you can inspect, guide, or jump into directly.
 
 ---
@@ -274,7 +294,7 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 
 Everything above keeps working when the infrastructure around it changes, because your doctrine and procedures never hard-code a vendor. A procedure says *"the reviewer role reviews this commit"* or *"handle `billing.payment_failed`"* — never which session runtime runs the agent, which model answers, or which chat app delivered the message. Those live behind adapters at the edges:
 
-- **Agent runtimes:** [T3](https://github.com/pingdotgg/t3code) is the first runtime adapter (`runner.runtime`), connected through a single adapter trait and configurable instruction templates. **Next:** additional session hosts such as **Herdr** drop in behind the same interface while your docs, todos, events and procedures stay untouched.
+- **Agent runtimes:** [T3](https://github.com/pingdotgg/t3code) is the first runtime adapter (`runner.runtime`), isolated in its own `runtime` bounded context behind a runtime-neutral facade trait and configurable instruction templates wired solely at the CLI composition root. **Next:** additional session hosts such as **Herdr** drop in behind the same interface while your docs, todos, events and procedures stay untouched.
 - **Chat connectors and webhook providers:** Slack over outbound Socket Mode is the first chat connector on the shared company connector interface, and raw-body HMAC-SHA256 / GitHub webhooks are the first inbound event schemes. **Next:** **Microsoft Teams** for organizations living in Microsoft 365, **Mattermost** for self-hosted, privacy-first teams, and additional provider adapters such as **WhatsApp** or timestamp-signed webhooks — sharing the exact same company folder, members, procedures and MCP tools.
 - **Models:** Roles map cleanly to model profiles in `agents.yaml` while the runtime supplies the providers. **Next:** first-class routing for **local and self-hosted models** alongside cloud frontier models, so roles touching sensitive business or financial data can stay on your own hardware while other roles optimize for capability or cost.
 - **Company isolation:** Today each company has strict separation of files, git history, secrets, members, logins, connectors, webhooks and MCP servers. **Next:** **per-company Linux containers** ([spec](docs/project/spec/feature/company/company-containers.md)), allowing many companies to share one host with full OS-level isolation.

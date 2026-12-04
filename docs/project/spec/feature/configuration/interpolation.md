@@ -47,6 +47,14 @@ An absent runtime, entry or operation fails lookup visibly; no facade or runtime
 is silently chosen. These context-dependent aliases remain invalid in compiled
 agent files; procedures retrieve them on demand. A native child's ending is
 runtime delivery, with no instruction or instrukt-produced input.
+### Shipped skill lookup
+
+Skill publication requests a read-only shipped value resolver from
+configuration. It accepts the existing directive vocabulary and returns the
+release's static generic values or an explicit missing-key finding. It loads
+no effective project/global configuration, environment or caller identity and
+never writes configuration. Ordinary local reads above keep their effective
+configuration semantics (`project/instrukt/spec/domain/configuration`).
 
 ### Caller identity
 
@@ -59,6 +67,16 @@ Without a selected adapter or its caller context, `config get
 runtime.session_id` and references to it fail non-zero with a clear reason.
 Ordinary configuration reads still work. `@config` resolves values, including
 this identity where available, under the same rules.
+
+### Offline configuration reads
+
+The offline configuration view evaluates project-layer defaults without a
+machine-local layer through configuration's construction contract
+(`project/instrukt/spec/domain/configuration`). Its lookups use the same
+cross-key expansion and credential redaction as ordinary configuration reads.
+The docs context supplies the empty environment, runtime-path refusal and
+refusal collection for offline documentation evaluation
+(`project/instrukt/spec/domain/docs`).
 
 ## Use cases
 
@@ -112,3 +130,5 @@ But an absent runtime or instruction is reported as unresolved rather than guess
 - [project/instrukt/spec/feature/configuration/layered-configuration](layered-configuration.md)
 - [project/instrukt/spec/feature/docs/progressive-retrieval](../docs/progressive-retrieval.md)
 - [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runtime/t3](../runtime/t3.md)

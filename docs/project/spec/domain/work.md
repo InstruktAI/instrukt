@@ -104,8 +104,7 @@ runner owns dispatch, and the configured runtime owns conversations.
 
 **Revision**
 : A later version of a commit's head verdict, recorded by the session that
-  recorded the current one in a turn that no review request for that commit
-  opened.
+  recorded the current one.
 
 **Handed-over approval**
 : A head verdict its reviewing session returned and did not record, entered by
@@ -140,13 +139,13 @@ runner owns dispatch, and the configured runtime owns conversations.
   `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
   (`--verification`) and `--prd-approved` / `--task-approved`
-  with `--by human|peer [--session <runtime:id>]`; evidence read capabilities for workflow, and
+  with `--by human [--session <runtime:id>]`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
   published eval provenance, and the projects a home publishes with their
   checkout paths, which the evaluation report reads; workflow and runner record evidence through
-  work’s mutation contract; the configured runtime supplies session and conversation references;
+  work’s mutation contract; runtime supplies session references (`project/instrukt/spec/domain/runtime`);
   GitHub is the required surface reflection writes to and people's controls
   are read from, and holds no copy of the record; the project's git remote
   receives the published work branch; the runner supplies the event-log
@@ -218,11 +217,12 @@ matching inspects the project's matching `session_bindings.worktree` rows and
 compares canonicalized paths (canonicalizing the path, or its longest existing
 ancestor plus relative suffix when absent on disk, rather than relying on exact
 SQL string equality); branch matching checks `todos.branch` and
-`session_bindings.branch`. Both queries read the local state database in
-read-only inspection mode (through a migrated in-memory image on older schemas,
-never taking `state/writer.lock`, never mutating or creating files on disk, and
-never calling GitHub; a project with no local state database owns no worktree
-or branch).
+`session_bindings.branch`. Both queries use the local state database's uniform
+lock-free, non-migrating read contract (`project/instrukt/spec/feature/work/state-database`:
+never taking `state/writer.lock`, never migrating on disk or in memory, never
+creating files on disk, refusing an older schema directing to `instrukt install`,
+and never calling GitHub; a computer with no local state database owns no
+worktree or branch).
 <!-- /planned:ad-hoc-worktree-submission -->
 
 ## Canonical fields
@@ -392,9 +392,8 @@ owning design snippet or decision record is declared.
   operational tables live in work's state database, under its writer lock and
   migrations; the runner owns their meaning and is their only writer. The
   runner's history store lies outside it, with its own file, lock and
-  migrations (`project/instrukt/spec/feature/runner/history`). History reaches
-  the state database only to move earlier history out of it, through work's
-  open, its migrations and its space reclamation.
+  migrations (`project/instrukt/spec/feature/runner/history`). History does
+  not reach the state database.
 - **Publication → work (evaluation report)** — customer-supplier. The
   evaluation report reads the projects this home publishes and their checkout
   paths from publication state, on the asking computer and on each answering
@@ -423,10 +422,8 @@ owning design snippet or decision record is declared.
   finding no longer covers, and publishes what is outstanding to the pull
   requests the runner observed.
 - **Runner → work (automatic review)** — customer-supplier. The runner supplies
-  a commit's review requests with their standing and pinned base, which input
-  opened the turn a session has in progress when it offers a revision, and a
-  named session's conversation; work consults them when it admits a head
-  verdict.
+  a commit's review requests with their standing and pinned base; work consults
+  them when it admits a head verdict.
 
 
 - **Work → runner (requested review)** — customer-supplier. Work answers
@@ -454,8 +451,10 @@ owning design snippet or decision record is declared.
   that answer alone, and reads a candidate's result from it together with the
   review status.
 
-- **Runner** — its runtime anti-corruption layer supplies session and conversation
-  references; work stores these without translating native runtime mechanics.
+- **Runtime → work** — customer-supplier. The runtime bounded context supplies
+  session references through its neutral adapter boundary
+  (`project/instrukt/spec/domain/runtime`); work stores these without
+  translating native runtime mechanics or reading a runtime database.
 - **GitHub** — anti-corruption-layer. Reflection translates work records one
   way into issues, labels, board items, native artifacts, the published work
   branch, its pull request and reviews; the boundary translates people's
@@ -472,15 +471,17 @@ owning design snippet or decision record is declared.
   (`project/instrukt/spec/feature/work/todos`), which work performs when the
   runner asks. Work owns the attempt lock and the release; the runner owns
   when it asks.
-- **Work → runner (thread retention)** — customer-supplier. Work answers which
-  native sessions it associates with a project's todos that have not reached a
-  terminal outcome, delivered or withdrawn: the sessions its session bindings
-  hold, whatever the state of each role attempt, and the session holding each
-  such todo's execution claim. It answers from its local record, with no
-  provider call and no write, whether or not the project's code is on GitHub;
-  a project with no local record has no such sessions. The runner keeps those
-  threads (`project/instrukt/spec/feature/runner/thread-retention`). Work owns
-  which outcomes are terminal; the runner owns what it keeps.
+- **Work → runner (thread retention)** — customer-supplier. Work publishes a
+  local read-only protected-session snapshot for non-terminal todos: every
+  recorded creator that is a native session, every role binding regardless of
+  attempt standing and every execution-claim session. Its terminal-status
+  decision remains work-owned. A missing local record answers empty; an
+  unreadable record answers failure. The snapshot uses neutral recorded IDs,
+  without rewriting creation provenance or interpreting human lineage. Runner
+  refreshes this answer for its retention decision through the interface it
+  declares and work implements; it reads no work table directly
+  (`project/instrukt/spec/feature/runner/thread-retention`,
+  `sdlc/policy/domain-ownership`).
 
 <!-- planned:ad-hoc-worktree-submission -->
 - **Work → runner (ad-hoc worktree submission and reclamation)** —

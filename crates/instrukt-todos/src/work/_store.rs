@@ -64,7 +64,8 @@ pub(crate) struct ReflectionState {
     /// id means nothing on another board. A membership recorded without
     /// it is owed again.
     pub board: Option<String>,
-    /// The `Record status` the board item was last set to.
+    /// The values the board item was last set to: its `Record status`, and
+    /// whether `Needs you` was set. Compared for equality only.
     pub board_status: Option<String>,
     /// Why board reflection is still owed; retried on its own.
     pub board_failure: Option<String>,
@@ -493,9 +494,7 @@ impl Store {
         })
     }
 
-    /// The sessions bound to, or holding the execution claim of, the
-    /// project's todos that are neither delivered nor removed, whatever the
-    /// state of each binding's attempt, in text order.
+    /// Recorded creator, bound and claimed sessions of non-terminal work, in text order.
     pub fn open_work_sessions(&self) -> Result<Vec<SessionRef>, WorkError> {
         let delivered = text_of(&TodoStatus::Delivered);
         let removed = text_of(&TodoStatus::Removed);
@@ -503,25 +502,42 @@ impl Store {
             let sql = StateDbError::sqlite(path);
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT b.session FROM todos AS t
+                    "SELECT b.session,0 FROM todos AS t
                      JOIN session_bindings AS b ON b.todo_id = t.id
                      WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
                        AND b.session IS NOT NULL
                      UNION
-                     SELECT t.claim_session FROM todos AS t
+                     SELECT t.claim_session,0 FROM todos AS t
                      WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
                        AND t.claim_session IS NOT NULL
-                     ORDER BY 1",
+                     UNION
+                     SELECT t.created_by,1 FROM todos AS t
+                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                     ORDER BY 1,2",
                 )
                 .map_err(&sql)?;
             let sessions = statement
                 .query_map(params![project.as_str(), delivered, removed], |row| {
-                    row.get::<_, String>(0)
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
                 })
                 .map_err(&sql)?
-                .collect::<Result<Vec<String>, _>>()
+                .collect::<Result<Vec<_>, _>>()
                 .map_err(&sql)?;
-            sessions.iter().map(|text| session(path, text)).collect()
+            let mut protected = std::collections::BTreeMap::new();
+            for (text, creator) in sessions {
+                let recorded = if creator {
+                    match actor(path, &text)? {
+                        Actor::Session(session) => Some(session),
+                        Actor::GitHub { .. } | Actor::Person { .. } => None,
+                    }
+                } else {
+                    Some(session(path, &text)?)
+                };
+                if let Some(recorded) = recorded {
+                    protected.insert(recorded.to_string(), recorded);
+                }
+            }
+            Ok(protected.into_values().collect())
         })
     }
 
@@ -1469,7 +1485,7 @@ pub(crate) fn read_existence_state(
     home: &Home,
     project: &ProjectSlug,
 ) -> Result<(Vec<LocalItem>, ProviderState), WorkError> {
-    Store::new(&home.for_inspection(), project).existence()
+    Store::new(&home.opened(instrukt_core::home::Opening::Quiet), project).existence()
 }
 
 /// Writes every row of `item` inside `tx`: the `todos` row first, then the
@@ -1641,7 +1657,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         let a = &binding.attempt;
         tx.execute(
             "INSERT INTO session_bindings (todo_id,role,attempt,runtime,semantic_key,session,worktree,branch,base_head,completion_sequence,completed_head,failure_reason,failure_head,failure_workspace,failed_at,released_at,evidence,display_title) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-            params![id,binding.role.as_str(),a.number,a.runtime.map(|r|r.name()).or_else(||binding.session.as_ref().map(|s|s.runtime.as_str())),a.semantic_key,binding.session.as_ref().map(ToString::to_string),binding.worktree.as_ref().map(|p|p.to_string_lossy()),a.branch,a.base_head.as_ref().map(ToString::to_string),a.completion_sequence,a.completed_head.as_ref().map(ToString::to_string),a.failure_reason,a.failure_head.as_ref().map(ToString::to_string),a.failure_workspace,a.failed_at.map(|t|t.to_string()),a.released_at.map(|t|t.to_string()),serde_json::to_string(binding).map_err(|e|invalid(path,e.to_string()))?,a.native_placement.as_ref().map(|p|p.title.as_str()).or_else(||a.native_assignment.as_ref().map(|a|a.title.as_str()))],
+            params![id,binding.role.as_str(),a.number,a.runtime.as_ref().map(|r|r.as_str()).or_else(||binding.session.as_ref().map(|s|s.runtime.as_str())),a.semantic_key,binding.session.as_ref().map(ToString::to_string),binding.worktree.as_ref().map(|p|p.to_string_lossy()),a.branch,a.base_head.as_ref().map(ToString::to_string),a.completion_sequence,a.completed_head.as_ref().map(ToString::to_string),a.failure_reason,a.failure_head.as_ref().map(ToString::to_string),a.failure_workspace,a.failed_at.map(|t|t.to_string()),a.released_at.map(|t|t.to_string()),serde_json::to_string(binding).map_err(|e|invalid(path,e.to_string()))?,a.native_placement.as_ref().map(|p|p.title.as_str()).or_else(||a.native_assignment.as_ref().map(|a|a.title.as_str()))],
         ).map_err(&sql)?;
     }
     let f = &item.reflection;
@@ -2028,7 +2044,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             _ => record.hold = Some(hold),
         }
     }
-    record.number_unsequenced();
     let mut reflection = load_reflection(conn, path, &id)?;
     let refreshed: Option<String> = conn
         .query_row("SELECT refreshed_at FROM todos WHERE id=?1", [&id], |r| {

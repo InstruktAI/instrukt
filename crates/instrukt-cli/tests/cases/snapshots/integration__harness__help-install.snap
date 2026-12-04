@@ -1,22 +1,36 @@
 ---
 source: crates/instrukt-cli/tests/cases/harness.rs
-assertion_line: 40
 expression: help
 ---
 Converge/check machine backup timer and module infrastructure across adopted projects; repair with
-the same command
+the same command.
+
+It is also the upgrade of a home an earlier release left behind: owned stores and machine
+configuration older than this build, which every other command refuses and the diagnostic reads
+report, are backed up under the home's `backups/` and then migrated, and only then is a registered
+runner service restarted onto the migrated home.
 
 Usage: instrukt install [OPTIONS]
 
 Options:
-      --check            Compare desired and actual infrastructure without changing packages,
-                         services or data
-      --module <MODULE>  Limit convergence to an enabled module's dependencies. Full demand still
-                         protects shared resources and leaves the global home backup timer untouched
-                         [possible values: todos, events, history, blueprint, conversations]
-      --json             Render per-resource results and findings as JSON
-  -h, --help             Print help
-  -V, --version          Print version
+      --check
+          Compare desired and actual infrastructure, and report pending upgrades, without changing
+          packages, services or data; nonzero while anything is unmet or pending
+
+      --module <MODULE>
+          Limit convergence to an enabled module's dependencies. Full demand still protects shared
+          resources and leaves the global home backup timer untouched
+          
+          [possible values: todos, events, history, blueprint, conversations]
+
+      --json
+          Render per-resource results and findings as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
 
 Scheduler locations: SYSTEMD_UNIT_PATH selects the native systemd search path (the running manager
 must include the first explicit absolute directory). INSTRUKT_LAUNCH_AGENTS_DIR selects an absolute

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use instrukt_core::config::{SecretSource, document_lock_path};
 use instrukt_core::fsx::LockGuard;
-use instrukt_core::home::Home;
+use instrukt_core::home::{Home, WORKSPACE_LOCK_FILE_NAME};
 use instrukt_core::ids::ProjectSlug;
 
 use super::_snapshot::confine_path;
@@ -27,12 +27,14 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "withdrawal.lock",
     "delivered-release.lock",
     "company-generation.lock",
+    "company-replies.lock",
     "review.lock",
     "review-publication.lock",
     "review-observation.lock",
     "requested-review.lock",
     "runtime-dispatch.lock",
     "backup.lock",
+    WORKSPACE_LOCK_FILE_NAME,
 ];
 
 /// Fixed lock filenames under `locks/`.
@@ -48,7 +50,21 @@ const FIXED_HOME_LOCKS: &[&str] = &[
 /// Dropping releases every held lock automatically.
 #[derive(Debug)]
 pub(super) struct LiveHomeLocks {
-    _guards: Vec<LockGuard>,
+    guards: Vec<(PathBuf, LockGuard)>,
+}
+
+impl LiveHomeLocks {
+    /// Keeps the runner, installation and backup locks while the upgrade
+    /// boundary migrates what the restore brought back, releasing the store
+    /// and document locks its migrations take themselves.
+    pub(super) fn enter_upgrade(&mut self, home: &Path, state: &Path) {
+        let kept = [
+            home.join("locks").join("installation.lock"),
+            state.join("runner.lock"),
+            state.join("backup.lock"),
+        ];
+        self.guards.retain(|(path, _)| kept.contains(path));
+    }
 }
 
 /// Verifies confinement on and acquires every fixed and dynamically discovered
@@ -169,7 +185,7 @@ pub(super) fn acquire_live_home_locks(
     let mut guards = Vec::with_capacity(lock_paths.len());
     for lock_path in lock_paths {
         match LockGuard::try_acquire(&lock_path)? {
-            Some(guard) => guards.push(guard),
+            Some(guard) => guards.push((lock_path, guard)),
             None => {
                 let holder = read_lock_holder(&lock_path);
                 return Err(BackupError::LiveHomeBusy {
@@ -180,7 +196,7 @@ pub(super) fn acquire_live_home_locks(
         }
     }
 
-    Ok(LiveHomeLocks { _guards: guards })
+    Ok(LiveHomeLocks { guards })
 }
 
 fn collect_dir_locks(
@@ -271,5 +287,27 @@ mod tests {
         let msg = err.to_string();
         assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{msg}");
         assert!(msg.contains("--into"), "{msg}");
+    }
+
+    #[test]
+    fn refuses_held_company_replies_lock_on_live_home_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let resolved_home = home.root().canonicalize().unwrap();
+        let resolved_state = home.state_dir().canonicalize().unwrap();
+
+        let replies_lock = home.company_replies_lock_file();
+        let _held = LockGuard::try_acquire(&replies_lock).unwrap().unwrap();
+
+        let err = acquire_live_home_locks(
+            &home,
+            &resolved_home,
+            &resolved_state,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{err:?}");
     }
 }

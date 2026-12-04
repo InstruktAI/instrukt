@@ -10,7 +10,7 @@ use std::fmt;
 use serde::Serialize;
 
 use super::_position::{GENERAL, Position, is_reserved_domain_folder};
-use crate::ids::{DomainName, ProjectSlug, SnippetId, ThirdPartyId};
+use crate::ids::{DomainName, ProjectSlug, SnippetId};
 
 /// A snippet's type, from its taxonomy directory. Ordered as listings order
 /// them.
@@ -155,13 +155,12 @@ pub(super) enum Unplaced {
     /// A file directly under `docs/domain/`, or a domain folder whose name
     /// is not a domain name.
     MissingDomain(String),
-    /// A domain folder carrying a reserved name (`general`, `project`,
-    /// `third-party`).
+    /// A domain folder carrying a reserved name (`general`, `project`).
     ReservedDomain(String),
     /// A project snippet in a repository whose `instrukt.yaml` declares no
     /// `project`.
     UndeclaredProject,
-    /// Not below a position or the third-party root — the pre-release
+    /// Not below a position — the pre-release
     /// layout's `docs/global/` and `docs/local/` among them.
     Outside,
 }
@@ -174,9 +173,6 @@ pub(super) enum Placement {
         owner: BaselineOwner,
         progressive: bool,
     },
-    /// A third-party doc, identified by its path below `docs/third-party/`
-    /// prefixed with `third-party/`.
-    ThirdParty(ThirdPartyId),
     /// Under a published position's `workflow/`: not a snippet.
     Workflow,
     Unplaced(Unplaced),
@@ -216,12 +212,6 @@ pub(super) fn place(rel: &str, project: Option<&ProjectSlug>) -> Option<Placemen
         }
         ["domain", file] => Placement::Unplaced(Unplaced::MissingDomain((*file).to_owned())),
         ["project", tail @ ..] => place_project(tail, project),
-        ["third-party", tail @ ..] if !tail.is_empty() => {
-            match ThirdPartyId::parse(&format!("third-party/{}", tail.join("/"))) {
-                Ok(id) => Placement::ThirdParty(id),
-                Err(_) => Placement::Unplaced(Unplaced::Outside),
-            }
-        }
         _ => Placement::Unplaced(Unplaced::Outside),
     })
 }
@@ -379,16 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn third_party_ids_keep_their_prefix() {
-        assert_eq!(
-            place("docs/third-party/tool/usage.md", None),
-            Some(Placement::ThirdParty(
-                ThirdPartyId::parse("third-party/tool/usage").unwrap()
-            ))
-        );
-    }
-
-    #[test]
     fn paths_without_an_identity_say_why() {
         let cases = [
             (
@@ -410,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_domain_folder_with_a_reserved_name_yields_no_identity() {
-        for name in ["general", "project", "third-party"] {
+        for name in ["general", "project"] {
             assert_eq!(
                 place(&format!("docs/domain/{name}/policy/x.md"), None),
                 Some(Placement::Unplaced(Unplaced::ReservedDomain(name.into()))),

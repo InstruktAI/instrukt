@@ -45,7 +45,7 @@ fn snippet(taxonomy: &str, title: &str, extra: &str, reads: &[&str]) -> String {
 }
 
 fn layer(slug: &str) -> String {
-    format!("schema_version: 1\nproject: {slug}\n")
+    format!("schema_version: 6\nproject: {slug}\n")
 }
 
 /// Emitted text with the test's temporary directory shown as `[TMP]`.
@@ -888,7 +888,7 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
     env.run(&env.path(""), ["config", "init", "--company", "acme"])
         .success();
     // The company's home is the checkout of its repository; its settings
-    // document is there and ignored.
+    // document is there and ignored, its project layer committed.
     let dir = env.instrukt_home().join("companies/acme");
     let relative = dir
         .strip_prefix(env.path(""))
@@ -897,30 +897,40 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
         .unwrap()
         .to_owned();
     let home = env.git_repo(&relative);
-    let index = "expanded:\n  - company.md\nlisted:\n  - systems.md\n  - teams/suppliers.md\n";
-    home.write("docs/index.yaml", index)
-        .write(
-            "docs/company.md",
-            "---\ndescription: Who Acme is.\nvisibility: internal\n---\n\n# Acme\n\nAcme builds bicycles to order.\n\n## Required reads\n\n- people.md\n",
-        )
-        .write(
-            "docs/people.md",
-            "---\ndescription: Who works at Acme.\nvisibility: internal\n---\n\n# People\n\nWho works at Acme.\n\n## Required reads\n\n- roles.md\n",
-        )
-        .write(
-            "docs/roles.md",
-            "---\ndescription: What each role at Acme does.\n---\n\n# Roles\n\nWhat each role at Acme does.\n",
-        )
-        .write(
-            "docs/systems.md",
-            "---\ndescription: The systems Acme works with.\n---\n\n# Systems\n\nThe workshop runs on ERPNext.\n",
-        )
-        .write(
-            "docs/teams/suppliers.md",
-            "---\ndescription: >-\n  Who supplies Acme's frames,\n  and on what terms.\n---\n\n# Suppliers\n",
-        );
+    home.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+    )
+    .write(
+        "docs/project/index.yaml",
+        "expanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/systems\n  - project/company-acme/concept/suppliers\n",
+    )
+    .write(
+        "docs/project/concept/company.md",
+        &snippet(
+            "concept",
+            "Acme",
+            "",
+            &["project/company-acme/concept/people"],
+        ),
+    )
+    .write(
+        "docs/project/concept/people.md",
+        &snippet("concept", "People", "", &[]),
+    )
+    .write(
+        "docs/project/concept/systems.md",
+        &snippet("concept", "Systems", "", &[]),
+    )
+    .write(
+        "docs/project/concept/suppliers.md",
+        &snippet("concept", "Suppliers", "", &[]),
+    );
     env.run(home.path(), ["hooks", "install"]).success();
     commit_through_hook(&env, &home, "the company's knowledge");
+    // The commit carries one instruction file holding the selected
+    // company-owned project knowledge and a line naming each listed document
+    // with its description; no shared company base is in it.
     let committed = home.git(["show", "HEAD:AGENTS.md"]);
     insta::assert_snapshot!("company_rendering", committed);
     assert_eq!(home.git(["status", "--porcelain"]), "");
@@ -930,222 +940,33 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
     let remote = env.bare_remote("acme");
     home.git(["push", "--quiet", remote.to_str().unwrap(), "main"]);
     let clone = env.clone_repo(&remote, "acme-clone");
-    assert!(!clone.path().join("instrukt.yaml").exists());
+    assert!(!clone.path().join("company.yaml").exists());
     env.run(clone.path(), ["docs", "render", "--check"])
         .success();
     std::fs::remove_file(clone.path().join("AGENTS.md")).unwrap();
     env.run(clone.path(), ["docs", "render"]).success();
-    // The home's file is the committed one: its status is clean.
     assert_eq!(clone.read("AGENTS.md"), home.read("AGENTS.md"));
 
-    // The index gains an entry naming a snippet: the commit is made, its
-    // AGENTS.md is the one before, and both commands name the index and the
-    // entry.
+    // The index selects doctrine outside the company's own project
+    // knowledge: the commit is made, its AGENTS.md is the one before, and
+    // the rendering names the index and the entry.
     let head = home.git(["rev-parse", "HEAD"]);
     home.write(
-        "docs/index.yaml",
-        "expanded:\n  - company.md\n  - general/policy/commits\nlisted:\n  - systems.md\n",
+        "docs/project/index.yaml",
+        "expanded:\n  - project/company-acme/concept/company\n  - general/policy/commits\nlisted:\n  - project/company-acme/concept/systems\n",
     );
     commit_through_hook(&env, &home, "doctrine in the index");
     assert_ne!(home.git(["rev-parse", "HEAD"]), head);
     assert_eq!(home.git(["show", "HEAD:AGENTS.md"]), committed);
-    let validated = env
-        .run(&env.path(""), ["config", "validate", "--company", "acme"])
-        .failure();
     let checked = env
         .run(home.path(), ["docs", "render", "--check"])
         .failure();
     insta::assert_snapshot!(
-        "company_rendering_names_the_read",
+        "company_rendering_names_the_entry",
         format!(
-            "config validate --company acme:\n{}docs render --check:\n{}{}",
-            stdout(&env, &validated),
+            "{}{}",
             stdout(&env, &checked),
             shown(&env, &checked.get_output().stderr)
-        )
-    );
-
-    // A required read naming a symbolic link is never read: in the working
-    // tree and in the index the commit is made from, the finding names it as
-    // a link.
-    home.write("docs/index.yaml", "expanded:\n  - company.md\n")
-        .write(
-            "docs/company.md",
-            "# Acme\n\nAcme builds bicycles to order.\n\n## Required reads\n\n- team.md\n",
-        );
-    std::os::unix::fs::symlink("roles.md", home.path().join("docs/team.md")).unwrap();
-    let linked = env
-        .run(home.path(), ["docs", "render", "--check"])
-        .failure();
-    commit_through_hook(&env, &home, "a linked document");
-    let record = env.finished_hook_run(home.path(), instrukt_core::repository::Hook::PreCommit);
-    let instrukt_core::repository::StagingOutcome::Unchanged { findings } = record.staging.unwrap()
-    else {
-        panic!("the commit staged a rendering of a linked read");
-    };
-    insta::assert_snapshot!(
-        "company_rendering_names_a_link",
-        format!(
-            "working tree:\n{}{}index:\n{}\n",
-            stdout(&env, &linked),
-            shown(&env, &linked.get_output().stderr),
-            findings.join("\n")
-        )
-    );
-    assert_eq!(home.git(["show", "HEAD:AGENTS.md"]), committed);
-
-    // Each of these leaves the home's rendering as it is, and both the render
-    // and configuration's validation name why.
-    let refused = |step: &str| {
-        let before = home.read("AGENTS.md");
-        let output = env.run(home.path(), ["docs", "render"]).failure();
-        assert_eq!(home.read("AGENTS.md"), before);
-        let validated = env
-            .run(&env.path(""), ["config", "validate", "--company", "acme"])
-            .failure();
-        format!(
-            "{step}:\n{}{}config validate --company acme:\n{}",
-            stdout(&env, &output),
-            shown(&env, &output.get_output().stderr),
-            stdout(&env, &validated)
-        )
-    };
-    let mut refusals = Vec::new();
-    let company = "# Acme\n\nAcme builds bicycles to order.\n";
-    home.write("docs/company.md", company);
-
-    // Index entries naming no company document.
-    for (step, entry) in [
-        ("an entry naming a snippet", "general/policy/commits"),
-        ("an entry naming a domain", "sdlc"),
-        ("an entry outside docs", "../README.md"),
-        ("an entry naming a missing file", "nowhere.md"),
-        ("an entry naming a link", "team.md"),
-        ("an entry naming the index itself", "index.yaml"),
-    ] {
-        home.write("docs/index.yaml", &format!("expanded:\n  - {entry}\n"));
-        refusals.push(refused(step));
-    }
-    std::fs::remove_file(home.path().join("docs/team.md")).unwrap();
-
-    // A required read naming a file that is no Markdown document, though the
-    // home holds it.
-    home.write("docs/index.yaml", "expanded:\n  - company.md\n")
-        .write("docs/notes.txt", "Notes.\n")
-        .write(
-            "docs/company.md",
-            "# Acme\n\n## Required reads\n\n- notes.txt\n",
-        );
-    refusals.push(refused("a required read that is no Markdown document"));
-    std::fs::remove_file(home.path().join("docs/notes.txt")).unwrap();
-
-    // A key the index does not allow.
-    home.write(
-        "docs/index.yaml",
-        "description: Acme\nexpanded:\n  - company.md\n",
-    );
-    refusals.push(refused("a key the index does not allow"));
-
-    // A listed document the expanded documents already bring in, and one
-    // without a description.
-    home.write(
-        "docs/company.md",
-        "# Acme\n\n## Required reads\n\n- people.md\n",
-    )
-    .write(
-        "docs/index.yaml",
-        "expanded:\n  - company.md\nlisted:\n  - people.md\n  - notes.md\n  - terms.md\n",
-    )
-    .write("docs/notes.md", "# Notes\n")
-    .write(
-        "docs/terms.md",
-        "---\ndescription: Payment terms: thirty days\n---\n\n# Terms\n",
-    );
-    refusals.push(refused("listed documents"));
-
-    // A linked index is never read.
-    home.write("docs/real-index.yaml", "expanded:\n  - company.md\n");
-    std::fs::remove_file(home.path().join("docs/index.yaml")).unwrap();
-    std::os::unix::fs::symlink("real-index.yaml", home.path().join("docs/index.yaml")).unwrap();
-    refusals.push(refused("a linked index"));
-    std::fs::remove_file(home.path().join("docs/index.yaml")).unwrap();
-    std::fs::remove_file(home.path().join("docs/real-index.yaml")).unwrap();
-    home.write("docs/index.yaml", "expanded:\n  - company.md\n");
-
-    // A read through a linked folder is never read, though the index holds
-    // the file below it.
-    home.write(
-        "docs/company.md",
-        "# Acme\n\n## Required reads\n\n- team/people.md\n",
-    )
-    .write("docs/team/people.md", "# Team\n");
-    home.git(["add", "docs/company.md", "docs/team/people.md"]);
-    std::fs::remove_dir_all(home.path().join("docs/team")).unwrap();
-    home.write("outside/people.md", "# Outside\n\nNot the company's.\n");
-    std::os::unix::fs::symlink("../outside", home.path().join("docs/team")).unwrap();
-    refusals.push(refused("a linked folder"));
-    std::fs::remove_file(home.path().join("docs/team")).unwrap();
-    home.git(["reset", "--quiet"]);
-
-    // Nor through a linked `docs/`.
-    home.write(
-        "docs/company.md",
-        "# Acme\n\n## Required reads\n\n- people.md\n",
-    );
-    std::fs::rename(home.path().join("docs"), home.path().join("shelf")).unwrap();
-    std::os::unix::fs::symlink("shelf", home.path().join("docs")).unwrap();
-    refusals.push(refused("a linked docs folder"));
-    std::fs::remove_file(home.path().join("docs")).unwrap();
-    std::fs::rename(home.path().join("shelf"), home.path().join("docs")).unwrap();
-
-    // Nor when the index holds `docs` itself as the link.
-    std::fs::rename(home.path().join("docs"), home.path().join("shelf")).unwrap();
-    std::os::unix::fs::symlink("outside", home.path().join("docs")).unwrap();
-    home.git(["rm", "--cached", "-r", "--quiet", "docs"]);
-    home.git(["add", "docs"]);
-    refusals.push(refused("a staged docs link"));
-    std::fs::remove_file(home.path().join("docs")).unwrap();
-    std::fs::rename(home.path().join("shelf"), home.path().join("docs")).unwrap();
-    home.git(["reset", "--quiet"]);
-
-    // A configured value among the required reads is a directive all the
-    // same.
-    home.write(
-        "docs/company.md",
-        "# Acme\n\n## Required reads\n\n<!-- @config: company -->\n- people.md\n",
-    );
-    refusals.push(refused("a configured value among the required reads"));
-
-    // Documents requiring each other have no order.
-    home.write("docs/company.md", "# Acme\n\n## Required reads\n\n- a.md\n")
-        .write("docs/a.md", "# A\n\n## Required reads\n\n- b.md\n")
-        .write("docs/b.md", "# B\n\n## Required reads\n\n- a.md\n");
-    refusals.push(refused("a cycle"));
-
-    // Every reference form in the text is held to the company's own
-    // documents; a reference to one of them stays.
-    home.write(
-        "docs/company.md",
-        "# Acme\n\nSee @general/policy/commits for details.\nSee @general for details.\nRead [Outside](../secret.md).\nSee @people.md for details.\n\n## See Also\n\n- general/policy/commits\n",
-    );
-    refusals.push(refused("references in the text"));
-    insta::assert_snapshot!("company_rendering_refusals", refusals.join("\n"));
-
-    // A bare `@word` mentions someone, and a link to a file of the home that
-    // is no Markdown document is kept as written: the home renders.
-    std::fs::write(home.path().join("docs/frame.png"), [0x89, b'P', b'N', b'G']).unwrap();
-    home.write(
-        "docs/company.md",
-        "# Acme\n\nAsk @maurice about frames.\n\n![A frame](frame.png)\n\n## Required reads\n\n- people.md\n",
-    );
-    let mentioned = env.run(home.path(), ["docs", "render"]).success();
-    insta::assert_snapshot!(
-        "company_rendering_keeps_a_mention",
-        format!(
-            "{}{}{}",
-            stdout(&env, &mentioned),
-            shown(&env, &mentioned.get_output().stderr),
-            home.read("AGENTS.md")
         )
     );
 }

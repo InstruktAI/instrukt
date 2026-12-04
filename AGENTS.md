@@ -14,5 +14,75 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - MUST compose from it at a released version and route improvements and divergences through it -- it is the project's own code, not a stranger's.
 - MUST apply that policy's enforcement in review with `InstruktAI/workflows` as the existing path for generic pipeline logic -- reviewers judge by it.
 
+## Deployment Authority — Policy
+
+### Rules
+
+- Release binaries come from CI release automation, the one place that
+  compiles with release build identity (`INSTRUKT_RELEASE_BUILD=1` on the
+  release profile). Every other build, local `cargo build --release`
+  included, is a development build.
+- Local runs and verification use development builds through
+  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`; a development build
+  keeps itself off the live home and the installed binary
+  (`project/instrukt/spec/feature/configuration/owned-files`: a development
+  build refuses the live home and cannot write into it).
+- A machine's installed binary changes by running the installer, then
+  `instrukt install`, the boundary that backs the home up, migrates it and
+  restarts the runner service onto it
+  (`project/instrukt/spec/feature/runner/module-installation`). Work in this
+  repository leaves the installed binary, the live home and the host services
+  to that path, and reports a broken host to the human operator, whose
+  direction for that incident is the recovery.
+
+### Rationale
+
+A build that reaches the live home outside that path skips review, CI
+verification and the pre-migration backup. One unreviewed local build run
+against a live home can move `~/.instrukt/state/instrukt.db` or owned
+configuration to an unreleased schema, leaving the installed binary unable to
+read the machine's own work record and its services unable to run. Keeping
+release identity in CI, migration at `instrukt install`, and development builds
+on isolated homes keeps live operational state with the releases that can read
+it.
+
+### Scope
+
+Every agent session, developer workflow and script operating in this
+repository or on a machine running `instrukt`.
+
+### Enforcement
+
+- The binary enforces the development side: a development build refuses to
+  target the live home and cannot write into the live home or the installed
+  binary (`project/instrukt/spec/feature/configuration/owned-files`), and the
+  build script fails a release identity requested on a non-release profile.
+- Review holds agent instructions, procedures and tooling to these Rules.
+
+### Exceptions
+
+- Recovery the human operator directs on a broken host, for that incident.
+
+### See Also
+
+- general/policy/commits
+- project/instrukt/spec/feature/runner/module-installation
+- project/instrukt/spec/feature/configuration/owned-files
+- project/instrukt/spec/feature/work/state-database
+
+## project/instrukt/principle/one-home-per-concern
+
+- home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.
+- MUST use the concern's home in every feature -- a table or schedule of one feature's own serves that feature only: the next feature cannot reuse it and the next reader has to learn it.
+- MUST let a fact reach an orchestrator or a standing agent as an event, through the runner; inside a todo, orchestrator and workers work through the runtime.
+- shared homes keep parts decoupled: one replaced, or an outside system connected, without touching the others; measure = connecting a new outside system costs a source declaration and a procedure.
+- MUST read `project/instrukt/design/architecture/homes` and use the home it names before deciding how a fact reaches a session, how a failure is retried, where something waits, when something runs, or where state is kept.
+- MUST return a concern that `project/instrukt/design/architecture/homes` marks as having no home to the dispatcher as an architecture gap, with what the change needs -- the home is designed there, once.
+- NEVER bring a table, queue, schedule or module of the feature's own for a concern that has a home -- a second mechanism is the coupling this principle removes.
+- MUST return a spec that prescribes such a mechanism: it is the defect.
+- MUST keep a change inside a known divergence the map lists in its current shape, adding no state to it; MUST report an unlisted divergence to the dispatcher.
+- fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
+- uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.
+
 - project/instrukt/spec/verification-substrate: Live verification substrate for instrukt — archetype classification (Rust CLI/daemon/orchestrator), real surfaces, Docker-free isolated-root primitive, concurrency cap, and declared blind spots. — `instrukt docs get project/instrukt/spec/verification-substrate`
 - project/instrukt/policy/reliability-checklist: Diff-triggered live verification checks for instrukt born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification. — `instrukt docs get project/instrukt/policy/reliability-checklist`

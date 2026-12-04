@@ -46,10 +46,10 @@ table.
    an approval or a `pass` recorded by the orchestrator or any writer is
    refused. Only the standing `integrator` writes `main`, and only for that
    handed-off SHA once its CI is green.
-3. **Human-owned approval gates:** configured `approvals.prd` (required for
+3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
-   finalization) and `approvals.task` (required before `task-runner` executes a
-   `task` todo).
+   finalization) and the task plan (required before `task-runner` executes a
+   `task` todo). Each approval is a person's decision.
 
 ### Composable Primitives & Prose Routing
 
@@ -99,8 +99,9 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `implementation-plan`, followed by independent `plan-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-plan`).
   2. Where the work makes a structural decision, introduces or modifies an
-     external protocol, API client, auth/OAuth flow, or retry/backoff
-     integration, or spans multiple crates, the plan carries its architecture
+     external protocol, API client, auth/OAuth flow, retry/backoff
+     integration, or general-purpose machinery an established library
+     provides, or spans multiple crates, the plan carries its architecture
      and outward existing-solutions reasoning (`sdlc/policy/preparation-artifact-quality`,
      `sdlc/policy/substrate-anchoring`) and `plan-reviewer` judges it even when
      `architecture` is skipped on `change` todos. `architect` and
@@ -126,8 +127,7 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `prd` (and pending feature-spec scenarios when applicable), then
      independent `prd-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-prd`).
-  2. Obtain configured PRD approval (`approvals.prd`). When human approval is
-     required, present the reviewed PRD clearly, unclaim
+  2. Obtain the human's PRD approval. Present the reviewed PRD clearly, unclaim
      (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
      automatically when the approval arrives.
   3. Dispatch optional `architect` + `architecture-reviewer` (or skip when
@@ -143,14 +143,14 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
   `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) as a
   worktree-less child attempt (`instrukt todo attempt` / `bind` without
   `--worktree`, `--branch`, or `--base`, completed via `--role-complete`), then
-  unclaim and wait for `approvals.task` when human-owned. Once approved, the
+  unclaim and wait for the human's approval. Once approved, the
   runner dispatches `task-runner` (`sdlc/procedure/lifecycle/task/run-task`) on
   schedule.
 
 ### Waiting & Re-Dispatch Discipline
 
 The runner suppresses re-dispatch for unclaimed active todos only while waiting
-on configured human approval (`approvals.prd` / `approvals.task`) or while a
+on human approval of the PRD or the task plan, or while a
 `--finalize-ready` handoff stands for `integrate`. When waiting on anything else
 (a human clarification, external input, or a peer reply), keep the claim on your
 live session or place an explicit hold (`instrukt todo update <slug> --hold --reason "..."`)
@@ -299,7 +299,10 @@ Runner wake-up of an orchestrator serves approvals that arrive out of band
    the same way: `verifier` is a shared child in `<slug>/work` that follows
    `build-reviewer` once its attempt is released (Step 4b), works at the
    candidate HEAD it is bound to, and leaves no worktree, branch or thread
-   placement of its own.
+   placement of its own. A brief points the worker at its reviewed artifacts,
+   findings and current state; it carries no design, mechanism, storage or
+   scope of its own. A design the worker needs and the artifacts lack returns
+   to the phase that owns that artifact, never to a brief.
 4. **Verify review substance and contest invalid findings before acting on verdicts.**
    Confirm the findings artifact exists, covers all applicable review lanes,
    discloses each finding's `Method:` (finding format in

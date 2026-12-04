@@ -5,10 +5,10 @@
     "clippy::expect_used": 24,
     "clippy::panic": 10,
     "clippy::result_large_err": 2,
-    "clippy::too_many_arguments": 18,
-    "clippy::unwrap_used": 94,
+    "clippy::too_many_arguments": 15,
+    "clippy::unwrap_used": 93,
     "clippy::zombie_processes": 2,
-    "dead_code": 39,
+    "dead_code": 33,
     "shellcheck::SC2016": 2,
     "shellcheck::SC2086": 3,
     "unused_imports": 2

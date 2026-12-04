@@ -54,8 +54,9 @@ All Committizen types are allowed.
 - Include migration notes when schema or data shape changes.
 - Squash noisy fixups before merge to keep history readable.
 - **Main is green by construction.** The integrator merges a candidate in its
-  integration worktree and pushes it to `integrate`; CI runs on that push, and
-  only a green result fast-forwards main to exactly that commit. Branch
+  integration worktree and pushes it to `integrate`; it starts verification
+  through the project's configured CI trigger, including a pull request where
+  required. Only a green result fast-forwards main to exactly that commit. Branch
   protection on main with required status checks refuses any other push. A
   project without CI runs its documented test command on the candidate instead. When main
   still turns red, it is reverted first and repaired in its own todo.
@@ -88,7 +89,7 @@ All Committizen types are allowed.
   reviewer and waits for the verdict. Every other commit owes no review: the
   author asks no reviewer and records the exemption with its basis instead. That covers removal of dead code, files, or obsolete snippets, a merge of work already reviewed where it was written, a
   validation or mechanical repair, a rename or move (including snippet relocation),
-  documentation curation that leaves rule semantics unchanged and adds nothing to an always-on set (demoting an `index.yaml` entry from `expanded` to `listed`, reordering index entries, or wiring `Required reads` on non-expanded snippets, where `instrukt docs validate` checks structural validity),
+  documentation curation that leaves rule semantics unchanged and does not expand any ambient set (demoting an `index.yaml` entry from `expanded` to `listed`, removing an `index.yaml` entry, reordering index entries, or wiring `Required reads` on snippets outside every `expanded` or `agents` closure, where `instrukt docs validate` checks structural validity),
   formatting, and wording or
   prompt prose whose effect is presentation. Presentation wording its owner
   judged while it was being written — wording a human shaped with the authoring
@@ -124,6 +125,22 @@ All Committizen types are allowed.
   The authoring session owns acting on its review verdict — remediation,
   re-review routing and recovery; the verdict itself is the reviewer's.
 
+### Generated documentation CI writer
+
+A reviewed post-merge shared workflow may directly commit generated skill
+outputs, their catalog projection and compressed units to the default branch.
+This is a bounded exception to the integrator-only writer and exact-candidate
+admission rules above, never authority for an agent or an arbitrary CI job.
+The workflow uses a dedicated minimal-privilege GitHub App and actor-scoped
+ruleset bypass, refuses changes outside its declared generated paths, and
+consumes a released shared workflow under `sdlc/policy/ci-pipeline-conventions`.
+The App bypass withdraws prior required-check and `instrukt/review` coverage
+from the new mechanical SHA. A CI environment flag alone grants no authority.
+Ordinary authored changes retain the reviewed integrator path. Local hooks,
+generation and integration render entrypoints only; CI alone writes skills
+and their catalog. Enabling this exception in an external repository remains
+that repository owner's reviewed rollout.
+
 ## Rationale
 
 The committing agent owns the explanation of the change; the platform owns its
@@ -157,6 +174,13 @@ that invite the author to imitate platform output (`general/principle/priming`).
   (or a named disposition file on an unchanged head) keeps review input
   durable and visibly untrusted, while keeping the reviewer's assignment
   strictly coordinates-only so author framing cannot masquerade as mandate.
+
+The generated-output exception puts the mechanical publication at one writer
+without making CI an author of knowledge or an unbounded default-branch actor.
+Its explicit withdrawn coverage and path confinement keep the accepted exposure
+visible; applying ordinary authored-change admission to those new mechanical
+SHAs would recreate the conflicting writer sequence.
+
 
 ## Scope
 

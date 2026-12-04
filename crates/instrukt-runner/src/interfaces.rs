@@ -143,11 +143,7 @@ pub struct PickupCandidate {
 }
 
 /// The profile a task prefers, set with `--agent <name> [--tier …]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentPreference {
-    pub agent: instrukt_core::ids::ProfileName,
-    pub tier: Option<Tier>,
-}
+pub use instrukt_core::config::AgentPreference;
 
 pub use instrukt_core::config::Tier;
 
@@ -609,7 +605,7 @@ pub trait OpenWorkSessions: Send + Sync {
     /// The native sessions work associates with `project`'s todos that have
     /// not reached a terminal outcome, delivered or withdrawn: every session
     /// their bindings hold, whatever the state of each role attempt, and
-    /// each one's execution-claim session. Answered from the local record,
+    /// each one's execution-claim and recorded creator session. Answered from the local record,
     /// with no provider call and no write; none when there is no record.
     fn open_work_sessions(
         &self,
@@ -800,6 +796,10 @@ pub struct Assignment {
     /// Whether the todo waits on a person (a hold, or an approval gate
     /// that waits for a human), as work decides it.
     pub waits_on_person: bool,
+    /// Whether a role attempt of the todo is live: a workspace or child
+    /// attempt neither released nor declared not started. The claim
+    /// holder's own driver or task binding is not one.
+    pub role_attempt_live: bool,
 }
 
 /// Reading workflow's derived state for dispatch.
@@ -911,6 +911,65 @@ pub trait EvaluationAnswers: Send + Sync {
     fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
 }
 
+/// Exact execution coverage requested from the independent extraction owner.
+/// This carries identities and opaque revisions, never execution payloads.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecutionCoverage {
+    pub home: std::path::PathBuf,
+    pub source: String,
+    pub incarnation: crate::runtime::cold_text::SourceIncarnation,
+    pub members: std::collections::BTreeMap<
+        instrukt_core::ids::SessionRef,
+        crate::runtime::purge::ExecutionRevision,
+    >,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractionFacts {
+    Retained,
+    ExaminedEmpty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum BehavioralCompletion {
+    Completed {
+        coverage: ExecutionCoverage,
+        reference: String,
+        facts: ExtractionFacts,
+    },
+    Pending,
+    Unavailable,
+    Disabled,
+    Unsupported,
+    Failed {
+        detail: String,
+    },
+}
+
+/// Read-only owner query. Completed means durable, revision-specific work,
+/// including an explicit examined-empty result; absence never means completion.
+/// The owner returns within its bounded local inspection and starts no work.
+pub trait BehavioralExtraction: Send + Sync {
+    fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion;
+}
+
+#[derive(Clone, Default)]
+pub enum BehavioralExtractionPort {
+    #[default]
+    Unavailable,
+    Owner(Arc<dyn BehavioralExtraction>),
+}
+impl BehavioralExtractionPort {
+    pub fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion {
+        match self {
+            Self::Unavailable => BehavioralCompletion::Unavailable,
+            Self::Owner(owner) => owner.completion(request),
+        }
+    }
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
@@ -919,6 +978,10 @@ pub trait EvaluationAnswers: Send + Sync {
 /// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
+    /// Independent behavioral extraction; this build installs no collector.
+    pub behavioral_extraction: BehavioralExtractionPort,
+    /// Compiled runtime adapters registered at the CLI composition root.
+    pub runtimes: crate::runtime::RuntimeRegistry,
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,
     /// Work's answers for automatic review, wired whether or not a
     /// project's todos module is on.
@@ -948,11 +1011,93 @@ pub enum CompanyRelayPass {
     Retry,
 }
 
-/// The company as the runner hosts it: its connections, the conversation
-/// work the relay serves beside links, and its section of the inspection
-/// report. The runner names no company type; the CLI wires the
-/// implementation.
+/// The environment whose cold dialogue a company owner can classify.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryScope {
+    Operator,
+    Company(instrukt_core::ids::ProjectSlug),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct MembershipRevision(String);
+
+impl MembershipRevision {
+    pub fn new(reference: String) -> Self {
+        Self(reference)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Membership {
+    Confirmed,
+    NotMember,
+    Unavailable,
+}
+
+pub trait ColdMembership: Send + Sync {
+    fn home(&self) -> &std::path::Path;
+    fn scope(&self) -> &HistoryScope;
+    fn revision(&self) -> &MembershipRevision;
+    fn session(&self, session: &instrukt_core::ids::SessionRef) -> Membership;
+    fn input(
+        &self,
+        session: &instrukt_core::ids::SessionRef,
+        input: Option<&instrukt_core::ids::InputId>,
+        run: Option<&instrukt_core::ids::RunId>,
+    ) -> Membership;
+    fn input_text<'a>(
+        &self,
+        session: &instrukt_core::ids::SessionRef,
+        input: Option<&instrukt_core::ids::InputId>,
+        run: Option<&instrukt_core::ids::RunId>,
+        source_text: &'a str,
+    ) -> Option<&'a str>;
+}
+
+#[derive(Debug, Clone)]
+pub struct HostedHistoryHome {
+    pub company: instrukt_core::ids::ProjectSlug,
+    pub target: HostedHistoryTarget,
+}
+
+#[derive(Debug, Clone)]
+pub enum HostedHistoryTarget {
+    Available(instrukt_core::home::Home),
+    Unavailable(String),
+}
+
+/// Company-owned observations and work, composed by the CLI.
 pub trait CompanyPorts: Send + Sync {
+    fn history_scope(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<HistoryScope, CompanyError> {
+        Err(CompanyError("company history scope is unavailable".into()))
+    }
+    fn cold_membership(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Arc<dyn ColdMembership>, CompanyError> {
+        Err(CompanyError(
+            "company history membership is unavailable".into(),
+        ))
+    }
+
+    fn hosted_history_homes(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Vec<HostedHistoryHome>, CompanyError> {
+        Err(CompanyError(
+            "hosted company history catalog is unavailable".into(),
+        ))
+    }
     /// Retires old offline coverage when the runner starts, even with no
     /// admitted connectors.
     fn maintain_read_back(
@@ -969,15 +1114,14 @@ pub trait CompanyPorts: Send + Sync {
     /// the runner at its start. `wake` tells the relay a message arrived;
     /// `supervise` tells the run loop a connection thread ended.
     fn start(&self, start: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError>;
-    /// One pass of conversation work beside links: finished turns read into
-    /// answers and posted, the next message delivered. Before
-    /// [`CompanyPorts::start`] it does nothing.
+    /// One pass of conversation work beside links: explicit replies ingested
+    /// and posted, active turns reconciled, and the next message delivered.
+    /// Before [`CompanyPorts::start`] it does nothing.
     fn relay(
         &self,
         home: &instrukt_core::home::Home,
         admitted: &instrukt_core::config::Admitted,
-        source: &dyn crate::runtime::conversations::ConversationSource,
-        adapter: &dyn crate::runtime::RuntimeAdapter,
+        adapter: Arc<dyn crate::runtime::RuntimeAdapter>,
         pass: CompanyRelayPass,
     ) -> Result<(), CompanyError>;
     /// Whether conversation work is outstanding.
