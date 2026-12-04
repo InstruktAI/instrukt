@@ -12,7 +12,9 @@ use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, ReleaseChannel};
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage, UpdateStandingStatus};
 use instrukt_runner::events::ReleaseHeld;
-use instrukt_runner::self_update::{RELEASE_REPOSITORY, host_target_triple};
+use instrukt_runner::self_update::{
+    ConvergenceStage, RELEASE_REPOSITORY, SelfUpdateState, host_target_triple,
+};
 use sha2::{Digest as _, Sha256};
 
 use crate::common::github::{FakeGitHub, ReleaseAssetSeed, ReleaseSeed};
@@ -491,12 +493,12 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
     );
 
     let state_file = env.instrukt_home().join("state/self-update.json");
-    let persisted: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_file)?)?;
-    assert_eq!(
-        persisted["pending_convergence"]["target_release"],
-        candidate
-    );
-    assert_eq!(persisted["pending_convergence"]["stage"], "assess");
+    let persisted: SelfUpdateState = serde_json::from_slice(&std::fs::read(&state_file)?)?;
+    let pending = persisted
+        .pending_convergence
+        .context("expected persisted pending_convergence checkpoint")?;
+    assert_eq!(pending.target_release, candidate);
+    assert_eq!(pending.stage, ConvergenceStage::Assess);
 
     let standing = status_json(&env)?;
     assert_eq!(
