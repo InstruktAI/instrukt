@@ -7,16 +7,26 @@ use serde_yaml_ng::Value;
 /// global documents may still carry `runner.archive_finished_after`.
 const ARCHIVE_RETIRED: u64 = 10;
 
+/// The global schema version that replaced polymorphic `runner.autostart`
+/// (`bool | {<kind>: bool}`) with explicit `{enabled, prep, work}` controls.
+const AUTOSTART_SPLIT_GLOBAL: u64 = 11;
+
+/// The project schema version that replaced polymorphic `runner.autostart`
+/// (`bool | {<kind>: bool}`) with explicit `{enabled, prep, work}` controls.
+const AUTOSTART_SPLIT_PROJECT: u64 = 7;
+
 /// `value`, a document of `kind` at an older schema version, converted to its
 /// kind's current version: the archive preference of an earlier global
-/// document retired with destructive retention off, every other setting kept,
-/// and the kind's version stamped.
+/// document retired with destructive retention off, legacy `runner.autostart`
+/// shapes converted to explicit `prep`/`work` controls, every other setting
+/// kept, and the kind's version stamped.
 pub(super) fn upcycle(mut value: Value, kind: LayerKind) -> Value {
     let from = value.get("schema_version").and_then(Value::as_u64);
-    if kind == LayerKind::Global
-        && let Some(from) = from
-    {
-        retire_archive_preference(&mut value, from);
+    if let Some(from) = from {
+        if kind == LayerKind::Global {
+            retire_archive_preference(&mut value, from);
+        }
+        migrate_autostart(&mut value, from, kind);
     }
     if let Value::Mapping(map) = &mut value {
         map.insert(
@@ -25,6 +35,25 @@ pub(super) fn upcycle(mut value: Value, kind: LayerKind) -> Value {
         );
     }
     value
+}
+
+fn migrate_autostart(value: &mut Value, from: u64, kind: LayerKind) {
+    let needs_migration = match kind {
+        LayerKind::Global => from < AUTOSTART_SPLIT_GLOBAL,
+        LayerKind::Project => from < AUTOSTART_SPLIT_PROJECT,
+        LayerKind::Company => false,
+    };
+    if !needs_migration {
+        return;
+    }
+    let Some(runner) = value.get_mut("runner").and_then(Value::as_mapping_mut) else {
+        return;
+    };
+    let key = Value::String("autostart".to_owned());
+    let Some(old) = runner.remove(&key) else {
+        return;
+    };
+    runner.insert(key, super::_autostart::migrate_legacy(old));
 }
 
 /// The upgrade diagnostic owed when an earlier global document enabled the
@@ -153,5 +182,87 @@ backup:
             Some("https://s3.example.test")
         );
         assert!(upcycled.get("llm").is_none());
+    }
+
+    #[test]
+    fn v10_global_autostart_false_migrates_to_enabled_false() {
+        let upcycled = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart: false\n"),
+            LayerKind::Global,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  autostart:\n    enabled: false\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v10_global_autostart_true_migrates_to_explicit_all_true_phases() {
+        let upcycled = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
+            LayerKind::Global,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  autostart:\n    enabled: true\n    prep: {{enabled: true, feature: true, change: true, bug: true, task: true}}\n    work: {{enabled: true, feature: true, change: true, bug: true, task: true}}\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_project_autostart_kind_map_migrates_preserving_enabled_kinds() {
+        let upcycled = upcycle(
+            yaml(
+                "schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    feature: true\n    bug: true\n",
+            ),
+            LayerKind::Project,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrunner:\n  autostart:\n    enabled: true\n    prep: {{enabled: true, feature: true, change: false, bug: true, task: false}}\n    work: {{enabled: true, feature: true, change: false, bug: true, task: false}}\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_project_autostart_empty_map_migrates_to_disabled_phases() {
+        let upcycled = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart: {}\n"),
+            LayerKind::Project,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrunner:\n  autostart:\n    enabled: false\n    prep: {{enabled: false, feature: false, change: false, bug: false, task: false}}\n    work: {{enabled: false, feature: false, change: false, bug: false, task: false}}\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_project_without_autostart_keeps_autostart_absent() {
+        let upcycled = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  runtime: t3\n"),
+            LayerKind::Project,
+        );
+        assert!(upcycled["runner"].get("autostart").is_none());
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+    }
+
+    #[test]
+    fn v10_global_autostart_with_non_boolean_map_value_stays_untouched_for_validation() {
+        let doc = yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: 'yes'\n");
+        let upcycled = upcycle(doc, LayerKind::Global);
+        assert_eq!(
+            upcycled["runner"]["autostart"]["feature"].as_str(),
+            Some("yes")
+        );
+        assert!(!crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
     }
 }

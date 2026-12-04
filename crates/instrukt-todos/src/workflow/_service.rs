@@ -664,7 +664,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             home_dir.join(".instrukt/instrukt.yaml"),
-            "schema_version: 10\nmodules:\n  todos: true\n",
+            "schema_version: 11\nmodules:\n  todos: true\n",
         )
         .unwrap();
         std::fs::write(
