@@ -4,5 +4,3 @@ skill: false
 expanded:
   - company-base/procedure/read-knowledge
   - company-base/procedure/route-work
-listed:
-  - company-base/procedure/maintain-knowledge
