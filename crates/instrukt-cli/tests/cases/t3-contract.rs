@@ -317,6 +317,20 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "compared check, ensure with the title T3 gives a root and a company home's repository-name title, duplicate refusal, reuse and ancestor-only pending launch"
         );
         manifest["operation"] = json!("live worktree_activity observation");
+        assert_eq!(
+            real["worktree_activity"],
+            json!({
+                "supports": true,
+                "unregistered_idle": true,
+                "idle_with_hint": true,
+                "idle_without_hint": true,
+                "active_with_hint": format!("active:{}", release::WORKTREE_ACTIVE_THREAD),
+                "active_without_hint": format!("active:{}", release::WORKTREE_ACTIVE_THREAD),
+                "other_worktree_idle": true,
+                "missing_hint_idle": true,
+                "deleted_idle": true,
+            })
+        );
         assert_eq!(real["worktree_activity"], emulated["worktree_activity"]);
         manifest["worktree_activity"] = real["worktree_activity"].clone();
         manifest["worktree_activity_controls"] = emulated["worktree_activity_controls"].clone();

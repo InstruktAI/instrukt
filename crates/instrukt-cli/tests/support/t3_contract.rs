@@ -1529,28 +1529,57 @@ pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> 
     let active_session = SessionRef::parse(&format!("t3:{WORKTREE_ACTIVE_THREAD}"))?;
     let missing_session = SessionRef::parse("t3:contract-missing")?;
 
+    let expected_active = format!("active:{WORKTREE_ACTIVE_THREAD}");
     let unregistered_idle =
         adapter.worktree_activity(&unregistered, &unregistered, None)? == WorktreeActivity::Idle;
+    ensure!(
+        unregistered_idle,
+        "unregistered checkout must report WorktreeActivity::Idle"
+    );
     let idle_with_hint = adapter.worktree_activity(project, &idle_wt, Some(&idle_session))?
         == WorktreeActivity::Idle;
+    ensure!(
+        idle_with_hint,
+        "idle thread with hint must report WorktreeActivity::Idle"
+    );
     let idle_without_hint =
         adapter.worktree_activity(project, &idle_wt, None)? == WorktreeActivity::Idle;
+    ensure!(
+        idle_without_hint,
+        "idle thread without hint must report WorktreeActivity::Idle"
+    );
     let active_with_hint =
         match adapter.worktree_activity(project, &active_wt, Some(&active_session))? {
             WorktreeActivity::Active { session, .. } => format!("active:{}", session.id),
             WorktreeActivity::Idle => "idle".into(),
         };
+    ensure!(
+        active_with_hint == expected_active,
+        "deferred-start preparing thread with hint must report {expected_active}, got {active_with_hint}"
+    );
     let active_without_hint = match adapter.worktree_activity(project, &active_wt, None)? {
         WorktreeActivity::Active { session, .. } => format!("active:{}", session.id),
         WorktreeActivity::Idle => "idle".into(),
     };
+    ensure!(
+        active_without_hint == expected_active,
+        "deferred-start preparing thread without hint must report {expected_active}, got {active_without_hint}"
+    );
     let other_worktree_idle =
         adapter.worktree_activity(project, &other_wt, Some(&active_session))?
             == WorktreeActivity::Idle
             && adapter.worktree_activity(project, &other_wt, None)? == WorktreeActivity::Idle;
+    ensure!(
+        other_worktree_idle,
+        "other worktree must report WorktreeActivity::Idle"
+    );
     let missing_hint_idle =
         adapter.worktree_activity(project, &other_wt, Some(&missing_session))?
             == WorktreeActivity::Idle;
+    ensure!(
+        missing_hint_idle,
+        "missing hint session must report WorktreeActivity::Idle"
+    );
 
     let mut token = Token::issue(true)?;
     rpc(
@@ -1567,6 +1596,10 @@ pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> 
     let deleted_idle = adapter.worktree_activity(project, &active_wt, Some(&active_session))?
         == WorktreeActivity::Idle
         && adapter.worktree_activity(project, &active_wt, None)? == WorktreeActivity::Idle;
+    ensure!(
+        deleted_idle,
+        "deleted thread must report WorktreeActivity::Idle"
+    );
 
     Ok(json!({
         "supports": true,
