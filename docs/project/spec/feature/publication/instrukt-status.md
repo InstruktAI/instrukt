@@ -34,6 +34,7 @@ every visit with it.
 
 ### Sections
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 | Section | Reports |
 | --- | --- |
 | `instrukt` | the running binary's version and the path it runs from |
@@ -44,6 +45,18 @@ every visit with it.
 | `repository` | outside a repository: none. Inside one: the project layer's presence and `project` slug, whether instrukt's hook sections are installed (`instrukt hooks status`), whether its code is on GitHub (the GitHub repository it resolves to, or the remote that is not one; `project/instrukt/spec/feature/work/github-record`), the positions the working tree holds (`docs/general/`, each `docs/domain/<x>/`, `docs/project/`), the commit last published for it and whether its main is ahead of that commit |
 | `published` | each published position on the computer (`general` and each domain): its owner project, the owner's checkout path, the commit published, and for a domain its `index.yaml` description or that it has none |
 | `projects` | every other project publication state records: its slug, checkout path and published commit |
+<!-- change:todos-default-on-and-conditional-integrator -->
+| Section | Reports |
+| --- | --- |
+| `instrukt` | the running binary's version and the path it runs from |
+| `machine` | whether the global layer `~/.instrukt/instrukt.yaml` exists, its `schema_version`, and its validation findings (`project/instrukt/spec/feature/configuration/layered-configuration`) |
+| `runtime` | the selected runtime and whether `runner.runtime` chose it or it is the compiled default; the compiled adapter's capabilities and recognised caller identity when available; no verb templates or entry list; `agent_instructions` reports current per-instance native instruction targets and limitations |
+| `modules` | each module (`blueprint`, `todos`, `events`, `history`; history defaults on; todos defaults on for adopted project repositories and off outside one) on or off in the effective configuration and in which layer that was decided; per runtime-dependent feature, whether the selected adapter supports its required capabilities, naming each missing one or the unknown runtime name |
+| `backup` | runner's local-only home backup standing rendered verbatim from runner's standing query (`project/instrukt/spec/feature/runner/home-backup`) |
+| `repository` | outside a repository: none. Inside one: the project layer's presence and `project` slug, whether instrukt's hook sections are installed (`instrukt hooks status`), whether its code is on GitHub (the GitHub repository it resolves to, or the remote that is not one; `project/instrukt/spec/feature/work/github-record`), the positions the working tree holds (`docs/general/`, each `docs/domain/<x>/`, `docs/project/`), the commit last published for it and whether its main is ahead of that commit |
+| `published` | each published position on the computer (`general` and each domain): its owner project, the owner's checkout path, the commit published, and for a domain its `index.yaml` description or that it has none |
+| `projects` | every other project publication state records: its slug, checkout path and published commit |
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 - The repository is **adopted** when its project layer names a `project` and
   its hook sections are installed; the report states adopted, partly adopted

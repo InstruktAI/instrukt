@@ -99,7 +99,11 @@ Every commit carries its author's review-routing choice, the either-or of
 
 ### Worktree commits and review
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 Only the integrator writes main. `repo commit` refuses the canonical branch and directs authoring to a todo or short-lived ad hoc worktree. Review binds the committed worktree head before merge; the complete report and verdict accompany that candidate. The per-SHA direct-main `repo stamp` surface and review notes are removed.
+<!-- change:todos-default-on-and-conditional-integrator -->
+In an adopted project where effective `modules.todos` is `true`, only the integrator writes main: `repo commit` refuses the canonical branch and directs authoring to a todo or short-lived ad hoc worktree, because tracked todo work and standing integration serialize main through one verified gate. When `modules.todos` is `false` or outside an adopted project, no integrator paradigm is enforced on main and `repo commit` permits commits on the canonical branch. Review binds the committed worktree head before merge when the integrator path is active; the complete report and verdict accompany that candidate. The per-SHA direct-main `repo stamp` surface and review notes are removed.
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 ## Use cases
 
@@ -140,6 +144,20 @@ And git holds no lock in the repository
 And the staged change remains staged in the index
 And the agent's next commit succeeds
 ```
+
+<!-- planned:todos-default-on-and-conditional-integrator -->
+### UC-RC5: Canonical-branch commits follow the project's todos switch
+
+```gherkin
+Given an adopted project repository on its canonical branch
+When effective modules.todos is enabled (explicitly or by default) and an agent runs instrukt repo commit on the canonical branch
+Then nothing is committed and the refusal explains that the canonical branch is integrator-only while modules.todos is enabled
+When the project sets modules.todos to false and the agent commits on the canonical branch
+Then the commit succeeds on the canonical branch with normal attribution and review-routing behavior
+When an agent commits on the canonical branch of an unadopted repository even if global modules.todos is true
+Then no integrator restriction blocks the commit
+```
+<!-- /planned:todos-default-on-and-conditional-integrator -->
 
 ## Known caveats
 
