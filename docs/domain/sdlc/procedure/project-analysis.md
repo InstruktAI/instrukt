@@ -179,8 +179,7 @@ Catalog what documentation already exists:
   legacy TeleClaude workspace (`pending-slug-unknown`), assess each slug against
   its real remaining need before either migrating it into an `instrukt` todo or
   removing the stale pending markers/companions — never blindly carry dead
-  legacy slugs forward, because dead slugs pollute active validation and todo
-  queues with abandoned work.
+  legacy slugs forward.
 <!-- /planned:todos-default-on-and-conditional-integrator -->
 
 ### 11. Sampling Strategy for Large Codebases

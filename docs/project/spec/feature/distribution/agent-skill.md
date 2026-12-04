@@ -98,8 +98,7 @@ way, whatever was done before:
      todos, when status reports that this repository's code is not on GitHub or
      the developer wants a core-only repository without an integrator, keep or
      switch todos off explicitly with `modules.todos: false` via
-     `instrukt config patch` (because todos need GitHub and enabling todos makes
-     `main` integrator-only). When status reports a feature a module needs
+     `instrukt config patch`. When status reports a feature a module needs
      unavailable on the configured runtime, name the missing adapter
      capabilities or absent runtime choice and keep the module off until a
      configured adapter supports it. When `modules.todos` is active (by default
