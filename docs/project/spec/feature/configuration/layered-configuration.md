@@ -288,6 +288,9 @@ layer or company home never decides or overrides a machine's release channel
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+<!-- planned:machine-channel-self-update -->
+| `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- /planned:machine-channel-self-update -->
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
@@ -781,7 +784,7 @@ Then validation reports the offending setting and configuration writes refuse it
 ```
 
 <!-- planned:machine-channel-self-update -->
-### UC-CL11: Configure the machine's release channel globally
+### UC-CL14: Configure the machine's release channel globally
 
 ```gherkin
 Given an operator manages a computer's global machine configuration

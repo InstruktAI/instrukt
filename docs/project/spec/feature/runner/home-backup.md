@@ -75,6 +75,12 @@ Excluded unconditionally from every snapshot:
   (`.git/`, tracked repository files, and `projects/` checkouts), installed
   tool binaries and virtual environments, and disposable runtime state outside
   the home.
+<!-- planned:machine-channel-self-update -->
+- self-update machine-local bookkeeping, transient staging, and the checkout-free
+  platform execution root (`state/self-update.json`,
+  `state/.self-update-staging-*`, `platform/`, and `state/self-update.lock` via
+  `*.lock`; `project/instrukt/spec/feature/runner/self-update`).
+<!-- /planned:machine-channel-self-update -->
 
 **Path confinement:** Snapshot collection confines every collected file and
 SQLite store to real paths inside its owning root (the instrukt home for
@@ -196,6 +202,11 @@ symlink entries (`sdlc/policy/security-awareness`).
   before any swap mutation or permission change, restore enforces the same
   leaf-inclusive symlink confinement on every restored destination path and its
   SQLite sidecars.
+<!-- planned:machine-channel-self-update -->
+  The fixed live-home restore lock set includes `state/self-update.lock` so a
+  live-home restore never races an active self-update pass
+  (`project/instrukt/spec/feature/runner/self-update`).
+<!-- /planned:machine-channel-self-update -->
 - **Rollback-preserving swap:** During swap, replaced destination files are
   moved into same-filesystem rollback staging before renaming staged files into
   place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are
