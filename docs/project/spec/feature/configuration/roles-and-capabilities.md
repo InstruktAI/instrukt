@@ -48,14 +48,10 @@ holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
 its source intact, naming both, until one is removed.
 
 <!-- planned:machine-channel-self-update -->
-The standing breaking-release maintenance role is `installation-inspector`,
-shipped in `crates/instrukt-core/src/config/shipped/agents.yaml` as a
-`standing` role with read, configuration-maintenance (`configure`), and
-reporting grants so local platform activations on
-`instrukt.installation.release_held` can inspect status, run breaking-upgrade
-configuration and `instrukt install` steps, and report issues without granting
-unrelated repository-commit or integration authority
-(`project/instrukt/spec/feature/runner/self-update`).
+The standing breaking-release maintenance role is `installation-inspector`
+(`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
+capability grants live in the shipped agents file and may be overridden in
+`~/.instrukt/agents.yaml` as any role is.
 <!-- /planned:machine-channel-self-update -->
 
 Every effective entry has a class and grants; model inputs inherit from
