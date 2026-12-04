@@ -18,7 +18,7 @@ use super::_admit::{host_target_triple, parse_checksum_for_target};
 use super::_poll::{MAX_CHECKSUMS_BYTES, check_download_url};
 use super::InstallTarget;
 
-/// Maximum release archive size accepted by self-update (128 MiB).
+/// Maximum release archive size accepted by self-update.
 const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 
 /// HTTP timeout for downloading a release archive.

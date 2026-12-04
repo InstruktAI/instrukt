@@ -1,4 +1,4 @@
-//! Direct conditional GitHub Releases poller with 5-minute cadence,
+//! Direct conditional GitHub Releases poller with minimum poll cadence,
 //! rate-limit/backoff headers, HTTPS-or-loopback confinement, and optional
 //! `instrukt-outside::Gate` integration.
 
@@ -16,13 +16,13 @@ use super::_state::SelfUpdateState;
 /// Canonical GitHub repository polled for official `instrukt` releases.
 pub const RELEASE_REPOSITORY: &str = "InstruktAI/instrukt";
 
-/// Minimum poll cadence (5 minutes) persisted in `state/self-update.json`.
+/// Minimum poll cadence persisted in `state/self-update.json`.
 pub const MIN_POLL_CADENCE: SignedDuration = SignedDuration::from_secs(300);
 
-/// Maximum JSON response body read from GitHub Releases API (2 MiB).
+/// Maximum JSON response body read from the GitHub Releases API.
 const MAX_RELEASES_JSON_BYTES: usize = 2 * 1024 * 1024;
 
-/// Maximum `SHA256SUMS` manifest size accepted (64 KiB).
+/// Maximum `SHA256SUMS` manifest size accepted.
 pub(crate) const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
 
 /// HTTP client timeouts for release metadata polling.
@@ -91,7 +91,7 @@ fn is_loopback(url: &url::Url) -> bool {
     }
 }
 
-/// Computes `next_poll_at` from `now`, minimum 5-minute cadence, and GitHub's
+/// Computes `next_poll_at` from `now`, `MIN_POLL_CADENCE`, and GitHub's
 /// `Retry-After`, `x-ratelimit-reset` (when remaining == 0), and
 /// `X-Poll-Interval` headers.
 pub(crate) fn compute_next_poll_at(headers: &HeaderMap, now: Timestamp) -> Timestamp {
