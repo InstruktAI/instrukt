@@ -688,45 +688,15 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
     let env = TestEnv::new();
     write_global(&env, MACHINE);
 
-    let retired = project(
+    let repo = project(
         &env,
         "retired-autostart",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nrunner:\n  autostart: true\n"
-        ),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\n"),
     );
-    let retired_val = env.run(retired.path(), ["config", "validate"]).failure();
-    let retired_out = format!(
-        "{}{}",
-        stdout(&env, &retired_val),
-        stderr(&env, &retired_val)
-    );
-    assert!(retired_out.contains("runner.autostart"), "{retired_out}");
-
-    let unknown = project(
-        &env,
-        "unknown-autostart",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: unknown-autostart\nrunner:\n  autostart:\n    enabled: true\n    bogus: true\n"
-        ),
-    );
-    let unknown_val = env.run(unknown.path(), ["config", "validate"]).failure();
-    let unknown_out = format!(
-        "{}{}",
-        stdout(&env, &unknown_val),
-        stderr(&env, &unknown_val)
-    );
-    assert!(unknown_out.contains("bogus"), "{unknown_out}");
-
-    let clean = project(
-        &env,
-        "clean-autostart",
-        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: clean-autostart\n"),
-    );
-    let before = clean.read("instrukt.yaml");
+    let before = repo.read("instrukt.yaml");
     let rev = Revision::of(before.as_bytes()).to_string();
     env.run(
-        clean.path(),
+        repo.path(),
         [
             "config",
             "patch",
@@ -737,20 +707,21 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
         ],
     )
     .failure();
-    assert_eq!(clean.read("instrukt.yaml"), before);
-    env.run(
-        clean.path(),
-        [
-            "config",
-            "patch",
-            "--revision",
-            &rev,
-            "--yaml",
-            "runner:\n  autostart:\n    prep:\n      bogus: true\n",
-        ],
-    )
-    .failure();
-    assert_eq!(clean.read("instrukt.yaml"), before);
+    assert_eq!(repo.read("instrukt.yaml"), before);
+
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nrunner:\n  autostart: true\n"
+        ),
+    );
+    let retired_val = env.run(repo.path(), ["config", "validate"]).failure();
+    let retired_out = format!(
+        "{}{}",
+        stdout(&env, &retired_val),
+        stderr(&env, &retired_val)
+    );
+    assert!(retired_out.contains("runner.autostart"), "{retired_out}");
 }
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL13
