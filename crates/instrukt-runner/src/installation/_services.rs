@@ -799,6 +799,17 @@ pub(super) fn runner_service(
         }
         return Ok(cause);
     }
+    if request.defer_runner_restart {
+        return reconcile_runner_deferred(
+            request.home,
+            desired,
+            changed,
+            &others,
+            paths,
+            projects,
+            report,
+        );
+    }
     replace_others(&others, complete, report)?;
     let existed = desired.present()?;
     desired.write(request.home)?;
@@ -836,6 +847,57 @@ pub(super) fn runner_service(
         ),
     );
     Ok(None)
+}
+
+/// Non-destructive runner-service convergence for `--self-update-from-service`:
+/// never invokes `stop(desired)` against the active runner service.
+fn reconcile_runner_deferred(
+    home: &Home,
+    desired: &Definition,
+    changed: bool,
+    others: &[Definition],
+    paths: Vec<PathBuf>,
+    projects: &[String],
+    report: &mut Report,
+) -> anyhow::Result<Option<String>> {
+    if !changed && others.is_empty() {
+        report.resource(
+            desired.name,
+            Disposition::Reused,
+            paths,
+            projects,
+            format!(
+                "{}: definition unchanged; restart deferred to runner service",
+                desired.label()
+            ),
+        );
+        return Ok(None);
+    }
+    if changed && others.is_empty() && desired.scheduler == Scheduler::SystemdUser {
+        desired.locations.verify_systemd()?;
+        desired.write(home)?;
+        required(&["systemctl", "--user", "daemon-reload"])?;
+        required(&["systemctl", "--user", "enable", &desired.unit])?;
+        report.resource(
+            desired.name,
+            Disposition::Repaired,
+            paths,
+            projects,
+            format!(
+                "{}: unit updated and enabled; restart deferred to runner service",
+                desired.label()
+            ),
+        );
+        return Ok(None);
+    }
+    let cause = if !others.is_empty() {
+        "another service manager holds it; run instrukt install"
+    } else {
+        "runner service definition changed under launchd; run instrukt install"
+    };
+    report.resource(desired.name, Disposition::Unmet, paths, projects, cause);
+    report.finding(desired.name, cause);
+    Ok(Some(cause.to_owned()))
 }
 
 /// Withdraws this home's definitions of `name` under every manager present.
@@ -1456,5 +1518,51 @@ mod tests {
         ] {
             assert!(systemd_assignments(printed).is_err(), "{printed}");
         }
+    }
+
+    #[test]
+    fn deferred_runner_reconcile_reuses_unchanged_and_reports_changed_launchd_without_stopping() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let locations = crate::install::SchedulerLocations {
+            launch_agents: dir.path().join("LaunchAgents"),
+            systemd: dir.path().join("systemd"),
+            crontab_file: None,
+            environment: BTreeMap::new(),
+        };
+        let plist = locations.launch_agents.join("ai.instrukt.runner.plist");
+        let mut files = BTreeMap::new();
+        files.insert(plist.clone(), "<plist/>".into());
+        let desired = Definition {
+            name: ResourceKind::Runner,
+            unit: "ai.instrukt.runner".into(),
+            scheduler: Scheduler::Launchd,
+            locations,
+            files,
+            kept: BTreeMap::new(),
+            probe: None,
+        };
+        let paths = vec![plist];
+
+        // Unchanged definition -> Reused, zero findings, no service-manager stop call.
+        let mut reused = Report::default();
+        assert!(
+            reconcile_runner_deferred(&home, &desired, false, &[], paths.clone(), &[], &mut reused)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reused.resources[0].disposition, Disposition::Reused);
+        assert!(reused.findings.is_empty());
+
+        // Changed launchd plist -> Unmet finding naming `instrukt install`, no stop call.
+        let mut unmet = Report::default();
+        assert!(
+            reconcile_runner_deferred(&home, &desired, true, &[], paths, &[], &mut unmet)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(unmet.resources[0].disposition, Disposition::Unmet);
+        assert_eq!(unmet.findings.len(), 1);
     }
 }

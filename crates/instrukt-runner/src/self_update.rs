@@ -4,12 +4,17 @@
 //! (`project/instrukt/spec/feature/runner/self-update`).
 
 pub(crate) mod _admit;
+pub(crate) mod _install;
 pub(crate) mod _poll;
+pub(crate) mod _standing;
 pub(crate) mod _state;
 
+use std::sync::Arc;
+
 use instrukt_core::config::{Configuration, Env, Module, ReleaseChannel};
+use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
-use instrukt_core::interfaces::UpdateFailureStage;
+use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage};
 use instrukt_core::subscription::SubscriptionHome;
 use jiff::Timestamp;
 
@@ -23,6 +28,7 @@ pub use _admit::{
     host_target_triple, parse_checksum_for_target,
 };
 pub use _poll::RELEASE_REPOSITORY;
+pub use _standing::{Standing, events_status_json};
 pub use _state::{
     ConvergenceStage, HeldRelease, MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence,
     STATE_SCHEMA_VERSION, SelfUpdateState, UpdateOutcome, read_state, write_state,
@@ -383,4 +389,361 @@ fn emit_release_held(
     crate::event_log::record(&runner_state, &envelope, EventScope::Local, now)?;
     crate::transport::announce(home, now);
     Ok(())
+}
+
+/// Builds the long-lived `instrukt-outside::Gate` used by `instrukt run`'s
+/// background self-update passes.
+pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instrukt_outside::Gate> {
+    Arc::new(instrukt_outside::Gate::new(
+        clock,
+        Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    ))
+}
+
+/// One-shot self-update pass invoked from `runner::tick` after releasing
+/// `state/runner.lock`.
+pub fn tick_pass(home: &Home, config: &Configuration, env: &Env, now: Timestamp) {
+    let _ = execute_pass(home, config, env, now, None, false);
+}
+
+/// Completes a `pending_convergence` record left by a previous in-service
+/// binary replacement when `instrukt run` starts on the newly installed binary.
+/// Always clears `pending_convergence` and never triggers a self-stop.
+pub fn complete_pending_convergence(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    now: Timestamp,
+) {
+    let Ok(Some(peek)) = read_state(home) else {
+        return;
+    };
+    let Some(pending_peek) = peek.pending_convergence else {
+        return;
+    };
+    if pending_peek.target_release != instrukt_core::BUILD_VERSION {
+        return;
+    }
+    let target_binary = match _install::resolve_install_target(home, env) {
+        Ok(Some(path)) => path,
+        Ok(None) => match std::env::current_exe().and_then(std::fs::canonicalize) {
+            Ok(exe) => exe,
+            Err(_) => return,
+        },
+        Err(reason) => {
+            tracing::warn!(event = "self_update_pending_target_refused", reason = %reason);
+            return;
+        }
+    };
+    let Ok(Some(_lock)) = LockGuard::try_acquire(&home.self_update_lock_file()) else {
+        return;
+    };
+    let Ok(Some(mut state)) = read_state(home) else {
+        return;
+    };
+    let Some(pending) = state.pending_convergence.clone() else {
+        return;
+    };
+    if pending.target_release != instrukt_core::BUILD_VERSION {
+        return;
+    }
+
+    if pending.stage == ConvergenceStage::Converge
+        && let Err(reason) = _install::invoke_install(&target_binary, home, true)
+    {
+        let redacted = _state::redact_error(&reason);
+        state.last_outcome = Some(UpdateOutcome::Failed);
+        state.failure_stage = Some(UpdateFailureStage::Converge);
+        state.assessment = Some(UpdateAssessment::Unhealthy);
+        state.last_error = Some(redacted.clone());
+        state.pending_convergence = None;
+        notify_failure(
+            config,
+            env,
+            &mut state,
+            UpdateFailureStage::Converge,
+            &pending.target_release,
+        );
+        let _ = write_state(home, &state);
+        tracing::error!(
+            event = "self_update_post_restart_converge_failed",
+            target = %pending.target_release,
+            reason = %redacted,
+        );
+        return;
+    }
+
+    match _install::assess_installed_binary(&target_binary, home, &pending.target_release) {
+        Ok(()) => {
+            state.last_outcome = Some(UpdateOutcome::Ok);
+            state.assessment = Some(UpdateAssessment::Healthy);
+            state.assessed_release = Some(pending.target_release.clone());
+            state.last_assessed_at = Some(now);
+            state.last_success_at = Some(now);
+            state.failure_stage = None;
+            state.last_error = None;
+            state.notified_failure_episode = None;
+            state.pending_convergence = None;
+            clear_superseded_hold(&mut state, &pending.target_release);
+            tracing::info!(
+                event = "self_update_post_restart_assessed_healthy",
+                target = %pending.target_release,
+            );
+        }
+        Err(reason) => {
+            let redacted = _state::redact_error(&reason);
+            state.last_outcome = Some(UpdateOutcome::Failed);
+            state.failure_stage = Some(UpdateFailureStage::Assessment);
+            state.assessment = Some(UpdateAssessment::Unhealthy);
+            state.assessed_release = Some(pending.target_release.clone());
+            state.last_assessed_at = Some(now);
+            state.last_error = Some(redacted.clone());
+            state.pending_convergence = None;
+            notify_failure(
+                config,
+                env,
+                &mut state,
+                UpdateFailureStage::Assessment,
+                &pending.target_release,
+            );
+            tracing::error!(
+                event = "self_update_post_restart_assessment_failed",
+                target = %pending.target_release,
+                reason = %redacted,
+            );
+        }
+    }
+    let _ = write_state(home, &state);
+}
+
+/// Runs one serialized self-update poll, verified installation, convergence,
+/// and assessment pass under `state/self-update.lock`. Returns `true` when
+/// running inside `instrukt run --service` and the service should exit cleanly
+/// so the service manager restarts onto the newly installed binary.
+pub fn execute_pass(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    now: Timestamp,
+    gate: Option<&instrukt_outside::Gate>,
+    from_service: bool,
+) -> bool {
+    let target_binary = match _install::resolve_install_target(home, env) {
+        Ok(Some(path)) => path,
+        Ok(None) => return false,
+        Err(reason) => {
+            tracing::warn!(event = "self_update_target_refused", reason = %reason);
+            return false;
+        }
+    };
+    let Ok(Some(_lock)) = LockGuard::try_acquire(&home.self_update_lock_file()) else {
+        return false;
+    };
+    let mut state = match read_state(home) {
+        Ok(Some(state)) => state,
+        Ok(None) => SelfUpdateState::default(),
+        Err(error) => {
+            tracing::warn!(event = "self_update_state_unreadable", %error);
+            return false;
+        }
+    };
+    if state.pending_convergence.is_some() {
+        return false;
+    }
+
+    let initial_state = state.clone();
+    let active_release = instrukt_core::BUILD_VERSION;
+    let action = poll_channel(home, config, env, &mut state, active_release, now, gate);
+    match action {
+        PollAction::NotDue => {
+            if state != initial_state {
+                let _ = write_state(home, &state);
+            }
+            false
+        }
+        PollAction::UpToDate | PollAction::TemporaryUnavailable(_) => {
+            let _ = write_state(home, &state);
+            false
+        }
+        PollAction::Failed(_) => {
+            notify_failure(
+                config,
+                env,
+                &mut state,
+                UpdateFailureStage::Poll,
+                active_release,
+            );
+            let _ = write_state(home, &state);
+            false
+        }
+        PollAction::Install(target) => {
+            let api_url = config
+                .github_api_url()
+                .map(|url| url.trim().trim_end_matches('/').to_owned())
+                .unwrap_or_default();
+            state.last_attempt_at = Some(now);
+            let _ = write_state(home, &state);
+
+            if let Err(reason) =
+                _install::download_and_install_binary(home, &api_url, &target_binary, &target)
+            {
+                let redacted = _state::redact_error(&reason);
+                state.last_outcome = Some(UpdateOutcome::Failed);
+                state.failure_stage = Some(UpdateFailureStage::Install);
+                state.last_error = Some(redacted.clone());
+                notify_failure(
+                    config,
+                    env,
+                    &mut state,
+                    UpdateFailureStage::Install,
+                    &target.expected_release,
+                );
+                let _ = write_state(home, &state);
+                tracing::warn!(
+                    event = "self_update_install_failed",
+                    target = %target.expected_release,
+                    reason = %redacted,
+                );
+                return false;
+            }
+
+            if target.channel == ReleaseChannel::Edge {
+                state.record_applied_edge(
+                    target.expected_release.clone(),
+                    target.asset_updated_at.clone(),
+                );
+            }
+            state.pending_convergence = Some(PendingConvergence {
+                target_release: target.expected_release.clone(),
+                installed_at: now,
+                stage: ConvergenceStage::Converge,
+            });
+            state.assessment = Some(UpdateAssessment::Pending);
+            let _ = write_state(home, &state);
+
+            if from_service {
+                match _install::invoke_install(&target_binary, home, true) {
+                    Ok(()) => {
+                        state.pending_convergence = Some(PendingConvergence {
+                            target_release: target.expected_release.clone(),
+                            installed_at: now,
+                            stage: ConvergenceStage::Assess,
+                        });
+                        state.assessment = Some(UpdateAssessment::Pending);
+                        let _ = write_state(home, &state);
+                        tracing::info!(
+                            event = "self_update_restart_requested",
+                            target = %target.expected_release,
+                        );
+                    }
+                    Err(reason) => {
+                        let redacted = _state::redact_error(&reason);
+                        state.last_outcome = Some(UpdateOutcome::Failed);
+                        state.failure_stage = Some(UpdateFailureStage::Converge);
+                        state.assessment = Some(UpdateAssessment::Unhealthy);
+                        state.last_error = Some(redacted.clone());
+                        state.pending_convergence = None;
+                        notify_failure(
+                            config,
+                            env,
+                            &mut state,
+                            UpdateFailureStage::Converge,
+                            &target.expected_release,
+                        );
+                        let _ = write_state(home, &state);
+                        tracing::error!(
+                            event = "self_update_converge_failed",
+                            target = %target.expected_release,
+                            reason = %redacted,
+                        );
+                    }
+                }
+                return true;
+            }
+
+            if let Err(reason) = _install::invoke_install(&target_binary, home, false) {
+                let redacted = _state::redact_error(&reason);
+                state.last_outcome = Some(UpdateOutcome::Failed);
+                state.failure_stage = Some(UpdateFailureStage::Converge);
+                state.assessment = Some(UpdateAssessment::Unhealthy);
+                state.last_error = Some(redacted.clone());
+                state.pending_convergence = None;
+                notify_failure(
+                    config,
+                    env,
+                    &mut state,
+                    UpdateFailureStage::Converge,
+                    &target.expected_release,
+                );
+                let _ = write_state(home, &state);
+                tracing::error!(
+                    event = "self_update_converge_failed",
+                    target = %target.expected_release,
+                    reason = %redacted,
+                );
+                return false;
+            }
+
+            match _install::assess_installed_binary(&target_binary, home, &target.expected_release)
+            {
+                Ok(()) => {
+                    state.last_outcome = Some(UpdateOutcome::Ok);
+                    state.assessment = Some(UpdateAssessment::Healthy);
+                    state.assessed_release = Some(target.expected_release.clone());
+                    state.last_assessed_at = Some(now);
+                    state.last_success_at = Some(now);
+                    state.failure_stage = None;
+                    state.last_error = None;
+                    state.notified_failure_episode = None;
+                    state.pending_convergence = None;
+                    clear_superseded_hold(&mut state, &target.expected_release);
+                    tracing::info!(
+                        event = "self_update_applied",
+                        target = %target.expected_release,
+                    );
+                }
+                Err(reason) => {
+                    let redacted = _state::redact_error(&reason);
+                    state.last_outcome = Some(UpdateOutcome::Failed);
+                    state.failure_stage = Some(UpdateFailureStage::Assessment);
+                    state.assessment = Some(UpdateAssessment::Unhealthy);
+                    state.assessed_release = Some(target.expected_release.clone());
+                    state.last_assessed_at = Some(now);
+                    state.last_error = Some(redacted.clone());
+                    state.pending_convergence = None;
+                    notify_failure(
+                        config,
+                        env,
+                        &mut state,
+                        UpdateFailureStage::Assessment,
+                        &target.expected_release,
+                    );
+                    tracing::error!(
+                        event = "self_update_assessment_failed",
+                        target = %target.expected_release,
+                        reason = %redacted,
+                    );
+                }
+            }
+            let _ = write_state(home, &state);
+            false
+        }
+    }
+}
+
+fn notify_failure(
+    config: &Configuration,
+    env: &Env,
+    state: &mut SelfUpdateState,
+    stage: UpdateFailureStage,
+    target_release: &str,
+) {
+    let episode = format!("{}:{target_release}", stage.as_str());
+    if state.notified_failure_episode.as_deref() == Some(episode.as_str()) {
+        return;
+    }
+    state.notified_failure_episode = Some(episode);
+    let reference = format!("self-update:failed:{}:{target_release}", stage.as_str());
+    crate::anomaly::notify(config, env, &reference, None);
 }
