@@ -937,6 +937,25 @@ mod tests {
     }
 
     #[test]
+    fn version_48_creates_worktree_submissions_from_v47() {
+        let mut conn = at_version_46("");
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 47).unwrap();
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 48);
+        conn.execute(
+            "INSERT INTO worktree_submissions(project, worktree, submission_id, branch, head, session, submitted_at)
+             VALUES ('demo', '/tmp/wt', '0123456789abcdef0123456789abcdef', 'fix/a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', NULL, '2030-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", schema_version() + 1)

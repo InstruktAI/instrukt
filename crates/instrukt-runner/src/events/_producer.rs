@@ -116,6 +116,12 @@ impl Event {
                 pull_request,
                 ..
             } => review_subject(project, Some(*pull_request))?,
+            Self::WorktreeSubmitted {
+                project, branch, ..
+            } => EventRef::new(
+                ReferenceKind::RepositoryRef,
+                &format!("{project}/refs/heads/{branch}"),
+            )?,
         };
         let Value::Object(mut data) = serde_json::to_value(self)? else {
             return Err(EnvelopeError::Declaration(
@@ -135,6 +141,15 @@ impl Event {
                     .related
                     .push(EventRef::new(ReferenceKind::Todo, todo.as_str())?);
             }
+        }
+        if let Self::WorktreeSubmitted {
+            session: Some(session),
+            ..
+        } = self
+        {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
         }
         producer.id = Some(self.occurrence_id());
         producer.emit(context, || self.occurrence_id())
