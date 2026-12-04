@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: stdout(&call_out)
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "erp answered anna@example.com, carrying ${ANNA_ERP}"
+    }
+  ],
+  "isError": false
+}
