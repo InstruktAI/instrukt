@@ -143,7 +143,7 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\n",
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );

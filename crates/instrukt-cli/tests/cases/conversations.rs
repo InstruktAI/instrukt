@@ -3382,7 +3382,7 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
         &[(
             "instrukt.yaml",
             format!(
-                "schema_version: {}\nproject: reacting\nmodules: {{history: false, events: true}}\n",
+                "schema_version: {}\nproject: reacting\nmodules: {{history: false, todos: false, events: true}}\n",
                 instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         )],

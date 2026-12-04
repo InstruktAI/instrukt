@@ -106,6 +106,12 @@ fn a_cloned_project_cannot_declare_what_runs_on_the_machine() {
     author.git(["remote", "add", "origin", remote.to_str().unwrap()]);
     author.git(["push", "--quiet", "origin", "main"]);
     let clone = env.clone_repo(&remote, "clone");
+    clone.git([
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/acme/hostile.git",
+    ]);
 
     let validated = env.run(clone.path(), ["config", "validate"]).failure();
     insta::assert_snapshot!("cloned-project-findings", stdout(&env, &validated));
@@ -206,7 +212,7 @@ fn thread_finishing_resolves_from_the_machine_entry() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nruntimes:\n  t3:\n    finish_thread: Delete the thread and its transcript.\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nruntimes:\n  t3:\n    finish_thread: Delete the thread and its transcript.\n"
         ),
     );
     let refused = env.run(repo.path(), ["config", "validate"]).failure();
@@ -264,7 +270,7 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
         repo.write(
             "instrukt.yaml",
             &format!(
-                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nregenerable: [{entry}]\n"
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\nregenerable: [{entry}]\n"
             ),
         );
     };
@@ -308,7 +314,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let repo = project(
         &env,
         "kept",
-        "schema_version: 6\nproject: kept\nboard: acme/7\n",
+        "schema_version: 6\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
