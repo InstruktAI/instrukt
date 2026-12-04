@@ -36,12 +36,10 @@ is owned by `project/instrukt/spec/feature/runner/module-installation`.
 ### Todos enablement
 
 `modules.todos` is a boolean allowed in both layers. Inside an adopted project
-repository it defaults on, so adopted projects inherit the todos and integrator
-workflow without per-repository boilerplate; outside an adopted project (and in
-the global layer alone) it defaults off, because unadopted directories have no
-project work record. An explicit global value overrides that default, and an
-explicit project value overrides the global value (so a project that opts out
-writes `modules.todos: false`).
+repository it defaults on; outside an adopted project (and in the global layer
+alone) it defaults off. An explicit global value overrides that default, and an
+explicit project value overrides the global value (`modules.todos: false` opts a
+project out).
 <!-- /planned:todos-default-on-and-conditional-integrator -->
 
 ### Destructive runtime retention
@@ -487,6 +485,7 @@ The following table specifies the instruction text carried by the `t3` entry.
 Only the configuration entry carries the runtime-specific execution wording;
 agent-facing consumers retrieve the value through its alias.
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 | Value | T3 entry instruction |
 | --- | --- |
 | `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-orchestrator`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
@@ -503,6 +502,24 @@ agent-facing consumers retrieve the value through its alias.
 | `discover_environments` | Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access. |
 | `connect_environment` | Use native environment linking with the named computer as its hint and follow the connection's authentication flow. Report any unresolved operator prerequisite. |
 | `dispatch_remote` | Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success. |
+<!-- change:todos-default-on-and-conditional-integrator -->
+| Value | T3 entry instruction |
+| --- | --- |
+| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-orchestrator`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
+| `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
+| `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
+| `read_thread` | Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service. |
+| `inspect_thread` | Read the identified native thread or own delegated task through its native status/result operation. Follow native completion/wake instructions; inspect a running task only when those instructions permit it or your scheduled reply check fires. |
+| `schedule_check` | Set, update or clear the check with native scheduled tasks bound to this thread and running in its own session, as the `schedule_check` contract above requires. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
+| `look_around` | Use native project thread listing and available current-thread metadata filters. Select the requested project and include settled threads when needed. Retain the runtime's visibility limits for children; listing absence proves no missing child. |
+| `steer` | Use native thread/child input with its supported steering mode. Preserve the running turn and children. For a target that queues rather than interjects, hand over now for its next supported turn. |
+| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. While `modules.todos` is enabled in an adopted project, ad hoc work uses its own one-off worktree and only the integrator writes main. |
+| `cancel_child` | Use native delegated-task cancellation for the supplied own-child task id, preserving its branch, workspace and unfinished evidence. Read the returned cancellation state before deciding its remaining work. |
+| `finish_thread` | Preserve unfinished obligations. External agents and runner automation never settle a standing agent; a standing procedure may self-settle when parked dormant with no pending work, and other threads, including a resting conversation and a delivered or withdrawn todo's orchestrator thread, use native settling, which applies when the current turn ends. A settled standing thread stays reachable and wakes in place on a message. |
+| `discover_environments` | Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access. |
+| `connect_environment` | Use native environment linking with the named computer as its hint and follow the connection's authentication flow. Report any unresolved operator prerequisite. |
+| `dispatch_remote` | Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success. |
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 Selection and entry values stay global; a project cannot replace either. A
 shipped entry is supplied by its compiled runtime's `RuntimeDeclaration` and
@@ -811,11 +828,11 @@ Then validation reports the offending setting and configuration writes refuse it
 ```gherkin
 Given an adopted project repository whose global and project layers omit modules.todos
 When an agent reads effective configuration inside that repository
-Then modules.todos resolves to true with layer default while modules.events remains false
+Then modules.todos resolves to true while modules.events remains false
 When the global layer sets modules.todos to false and the project layer omits it
-Then modules.todos resolves to false from the global layer
-When the project layer sets modules.todos to false
-Then modules.todos resolves to false from the project layer
+Then modules.todos resolves to false
+When the project layer sets modules.todos to true over a global false, or sets modules.todos to false over a default or global true
+Then modules.todos resolves to the project layer's value
 When an agent reads configuration globally or inside an unadopted repository without an explicit global setting
 Then modules.todos resolves to false
 ```

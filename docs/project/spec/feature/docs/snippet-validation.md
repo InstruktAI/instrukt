@@ -78,9 +78,7 @@ without enabling todos. Core declares the workflow-role lookup interface and
 the CLI wires its todos implementation. That workflow-domain publication check
 and role-list lookup run only when the project explicitly declares
 `workflow.domain` or contains a non-subscribed project procedure declaring a
-`role`, so inheriting default-on `todos` does not block `docs validate` or
-`sync` on repositories or fresh computers that have not published `sdlc`. With
-todos off that lookup does not run.
+`role`. With todos off that lookup does not run.
 <!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
