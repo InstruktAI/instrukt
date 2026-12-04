@@ -8,7 +8,10 @@ pub(crate) mod _install;
 pub(crate) mod _poll;
 pub(crate) mod _standing;
 pub(crate) mod _state;
+#[cfg(test)]
+mod _tests;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use instrukt_core::config::{Configuration, Env, Module, ReleaseChannel};
@@ -624,6 +627,18 @@ pub fn execute_pass(
             return false;
         }
     };
+    execute_pass_on_target(home, config, env, now, gate, from_service, &target_binary)
+}
+
+fn execute_pass_on_target(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    now: Timestamp,
+    gate: Option<&instrukt_outside::Gate>,
+    from_service: bool,
+    target_binary: &Path,
+) -> bool {
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
@@ -675,7 +690,7 @@ pub fn execute_pass(
             }
 
             if let Err(reason) =
-                _install::download_and_install_binary(home, &api_url, &target_binary, &target)
+                _install::download_and_install_binary(home, &api_url, target_binary, &target)
             {
                 let redacted = _state::redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);
@@ -713,7 +728,7 @@ pub fn execute_pass(
             record_state(home, &state, "pending_converge");
 
             if from_service {
-                match _install::invoke_install(&target_binary, home, true) {
+                match _install::invoke_install(target_binary, home, true) {
                     Ok(()) => {
                         state.pending_convergence = Some(PendingConvergence {
                             target_release: target.expected_release.clone(),
@@ -760,7 +775,7 @@ pub fn execute_pass(
                 }
             }
 
-            if let Err(reason) = _install::invoke_install(&target_binary, home, false) {
+            if let Err(reason) = _install::invoke_install(target_binary, home, false) {
                 let redacted = _state::redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);
                 state.failure_stage = Some(UpdateFailureStage::Converge);
@@ -783,8 +798,7 @@ pub fn execute_pass(
                 return false;
             }
 
-            match _install::assess_installed_binary(&target_binary, home, &target.expected_release)
-            {
+            match _install::assess_installed_binary(target_binary, home, &target.expected_release) {
                 Ok(()) => {
                     state.last_outcome = Some(UpdateOutcome::Ok);
                     state.assessment = Some(UpdateAssessment::Healthy);
@@ -844,140 +858,4 @@ fn notify_failure(
     state.notified_failure_episode = Some(episode);
     let reference = format!("self-update:failed:{}:{target_release}", stage.as_str());
     crate::anomaly::notify(config, env, &reference, None);
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{Read as _, Write as _};
-    use std::net::TcpListener;
-
-    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
-    use instrukt_core::fsx;
-
-    use super::*;
-
-    #[test]
-    fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-        let releases_json = serde_json::json!([{
-            "tag_name": "v0.1.1",
-            "draft": false,
-            "prerelease": false,
-            "html_url": "https://github.com/InstruktAI/instrukt/releases/tag/v0.1.1",
-            "assets": [{
-                "name": "SHA256SUMS",
-                "browser_download_url": format!("{base}/downloads/SHA256SUMS"),
-                "updated_at": "2030-01-01T11:00:00Z",
-                "size": 12
-            }]
-        }])
-        .to_string();
-
-        let server = std::thread::spawn(move || {
-            for _ in 0..3 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let has_matching_etag = req.lines().any(|line| {
-                    line.to_ascii_lowercase()
-                        .contains("if-none-match: \"etag-v011\"")
-                });
-                if has_matching_etag {
-                    let resp = "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    stream.write_all(resp.as_bytes()).unwrap();
-                } else {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-v011\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        releases_json.len(),
-                        releases_json
-                    );
-                    stream.write_all(resp.as_bytes()).unwrap();
-                }
-            }
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        let yaml = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: stable\ngithub:\n  api_url: {base}\n"
-        );
-        fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
-        let config = Configuration::load_global(&home).unwrap();
-        let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
-        let mut state = SelfUpdateState::default();
-
-        // First poll discovers v0.1.1 but must NOT persist the candidate ETag
-        // before binary installation succeeds.
-        let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
-        let first = poll_channel(&home, &config, &env, &mut state, "0.1.0", t0, None);
-        assert!(matches!(first, PollAction::Install(_)));
-        assert!(
-            state.etag.is_none(),
-            "candidate ETag must remain uncommitted until install succeeds"
-        );
-
-        // Next due poll after a failed install retries with a full 200 instead
-        // of sending If-None-Match and getting locked behind 304 Not Modified.
-        let t1: Timestamp = "2030-01-01T12:06:00Z".parse().unwrap();
-        let second = poll_channel(&home, &config, &env, &mut state, "0.1.0", t1, None);
-        let PollAction::Install(retried) = second else {
-            panic!("expected retry PollAction::Install, got {second:?}");
-        };
-        assert_eq!(retried.response_etag.as_deref(), Some("\"etag-v011\""));
-        assert!(state.etag.is_none());
-
-        // Once installation commits the candidate's response_etag, the following
-        // due poll sends If-None-Match and receives 304 Not Modified.
-        state.etag = retried.response_etag;
-        let t2: Timestamp = "2030-01-01T12:12:00Z".parse().unwrap();
-        let third = poll_channel(&home, &config, &env, &mut state, "0.1.1", t2, None);
-        assert!(matches!(third, PollAction::UpToDate));
-
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn persist_state_reports_false_when_state_file_write_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        assert!(persist_state(&home, &SelfUpdateState::default(), "test_ok"));
-
-        // Replace state/self-update.json with a symlink so write_state fails.
-        let outside = dir.path().join("outside.json");
-        std::fs::write(&outside, "{}").unwrap();
-        std::fs::remove_file(home.self_update_state_file()).unwrap();
-        std::os::unix::fs::symlink(&outside, home.self_update_state_file()).unwrap();
-        assert!(!persist_state(
-            &home,
-            &SelfUpdateState::default(),
-            "test_symlink_refused"
-        ));
-    }
-
-    #[test]
-    fn acquire_self_update_lock_returns_none_on_contention_and_io_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-
-        let held = acquire_self_update_lock(&home, "first").unwrap();
-        assert!(
-            acquire_self_update_lock(&home, "contended").is_none(),
-            "held self-update lock must report contention"
-        );
-        drop(held);
-
-        // Blocking the state directory with a regular file forces an I/O error
-        // when opening state/self-update.lock.
-        let bad_dir = tempfile::tempdir().unwrap();
-        let bad_home = Home::at_user_home(bad_dir.path().to_path_buf());
-        std::fs::create_dir_all(bad_home.root()).unwrap();
-        std::fs::write(bad_home.state_dir(), b"not-a-directory").unwrap();
-        assert!(acquire_self_update_lock(&bad_home, "io_error").is_none());
-    }
 }
