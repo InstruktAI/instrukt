@@ -429,7 +429,45 @@ pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instruk
 /// One-shot self-update pass invoked from `runner::tick` after releasing
 /// `state/runner.lock`.
 pub fn tick_pass(home: &Home, config: &Configuration, env: &Env, now: Timestamp) {
-    let _ = execute_pass(home, config, env, now, None, false);
+    // `tick` is one-shot (`from_service = false`), so it never requests a
+    // service restart.
+    let _restart = execute_pass(home, config, env, now, None, false);
+}
+
+fn persist_state(home: &Home, state: &SelfUpdateState, context: &'static str) -> bool {
+    match write_state(home, state) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(
+                event = "self_update_state_write_failed",
+                context,
+                path = %error.path.display(),
+                reason = %error.reason,
+            );
+            false
+        }
+    }
+}
+
+fn record_state(home: &Home, state: &SelfUpdateState, context: &'static str) {
+    let _persisted = persist_state(home, state, context);
+}
+
+fn acquire_self_update_lock(home: &Home, context: &'static str) -> Option<LockGuard> {
+    let lock_path = home.self_update_lock_file();
+    match LockGuard::try_acquire(&lock_path) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!(
+                event = "self_update_lock_failed",
+                context,
+                path = %lock_path.display(),
+                %error,
+            );
+            None
+        }
+    }
 }
 
 /// Completes a `pending_convergence` record left by a previous in-service
@@ -441,8 +479,17 @@ pub fn complete_pending_convergence(
     env: &Env,
     now: Timestamp,
 ) {
-    let Ok(Some(peek)) = read_state(home) else {
-        return;
+    let peek = match read_state(home) {
+        Ok(Some(state)) => state,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(
+                event = "self_update_state_unreadable",
+                context = "complete_pending_convergence_peek",
+                %error,
+            );
+            return;
+        }
     };
     let Some(pending_peek) = peek.pending_convergence else {
         return;
@@ -454,18 +501,33 @@ pub fn complete_pending_convergence(
         Ok(Some(path)) => path,
         Ok(None) => match std::env::current_exe().and_then(std::fs::canonicalize) {
             Ok(exe) => exe,
-            Err(_) => return,
+            Err(error) => {
+                tracing::warn!(
+                    event = "self_update_pending_exe_unavailable",
+                    %error,
+                );
+                return;
+            }
         },
         Err(reason) => {
             tracing::warn!(event = "self_update_pending_target_refused", reason = %reason);
             return;
         }
     };
-    let Ok(Some(_lock)) = LockGuard::try_acquire(&home.self_update_lock_file()) else {
+    let Some(_lock) = acquire_self_update_lock(home, "complete_pending_convergence") else {
         return;
     };
-    let Ok(Some(mut state)) = read_state(home) else {
-        return;
+    let mut state = match read_state(home) {
+        Ok(Some(state)) => state,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(
+                event = "self_update_state_unreadable",
+                context = "complete_pending_convergence",
+                %error,
+            );
+            return;
+        }
     };
     let Some(pending) = state.pending_convergence.clone() else {
         return;
@@ -490,7 +552,7 @@ pub fn complete_pending_convergence(
             UpdateFailureStage::Converge,
             &pending.target_release,
         );
-        let _ = write_state(home, &state);
+        record_state(home, &state, "post_restart_converge_failed");
         tracing::error!(
             event = "self_update_post_restart_converge_failed",
             target = %pending.target_release,
@@ -539,7 +601,7 @@ pub fn complete_pending_convergence(
             );
         }
     }
-    let _ = write_state(home, &state);
+    record_state(home, &state, "post_restart_assessment");
 }
 
 /// Runs one serialized self-update poll, verified installation, convergence,
@@ -562,7 +624,7 @@ pub fn execute_pass(
             return false;
         }
     };
-    let Ok(Some(_lock)) = LockGuard::try_acquire(&home.self_update_lock_file()) else {
+    let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
     let mut state = match read_state(home) {
@@ -583,12 +645,12 @@ pub fn execute_pass(
     match action {
         PollAction::NotDue => {
             if state != initial_state {
-                let _ = write_state(home, &state);
+                record_state(home, &state, "not_due");
             }
             false
         }
         PollAction::UpToDate | PollAction::TemporaryUnavailable(_) => {
-            let _ = write_state(home, &state);
+            record_state(home, &state, "poll_settled");
             false
         }
         PollAction::Failed(_) => {
@@ -599,7 +661,7 @@ pub fn execute_pass(
                 UpdateFailureStage::Poll,
                 active_release,
             );
-            let _ = write_state(home, &state);
+            record_state(home, &state, "poll_failed");
             false
         }
         PollAction::Install(target) => {
@@ -608,7 +670,9 @@ pub fn execute_pass(
                 .map(|url| url.trim().trim_end_matches('/').to_owned())
                 .unwrap_or_default();
             state.last_attempt_at = Some(now);
-            let _ = write_state(home, &state);
+            if !persist_state(home, &state, "pre_install") {
+                return false;
+            }
 
             if let Err(reason) =
                 _install::download_and_install_binary(home, &api_url, &target_binary, &target)
@@ -624,7 +688,7 @@ pub fn execute_pass(
                     UpdateFailureStage::Install,
                     &target.expected_release,
                 );
-                let _ = write_state(home, &state);
+                record_state(home, &state, "install_failed");
                 tracing::warn!(
                     event = "self_update_install_failed",
                     target = %target.expected_release,
@@ -646,7 +710,7 @@ pub fn execute_pass(
                 stage: ConvergenceStage::Converge,
             });
             state.assessment = Some(UpdateAssessment::Pending);
-            let _ = write_state(home, &state);
+            record_state(home, &state, "pending_converge");
 
             if from_service {
                 match _install::invoke_install(&target_binary, home, true) {
@@ -657,11 +721,19 @@ pub fn execute_pass(
                             stage: ConvergenceStage::Assess,
                         });
                         state.assessment = Some(UpdateAssessment::Pending);
-                        let _ = write_state(home, &state);
-                        tracing::info!(
-                            event = "self_update_restart_requested",
+                        if persist_state(home, &state, "pending_assess") {
+                            tracing::info!(
+                                event = "self_update_restart_requested",
+                                target = %target.expected_release,
+                            );
+                            return true;
+                        }
+                        tracing::error!(
+                            event = "self_update_restart_withheld",
                             target = %target.expected_release,
+                            reason = "failed to persist pending_convergence checkpoint",
                         );
+                        return false;
                     }
                     Err(reason) => {
                         let redacted = _state::redact_error(&reason);
@@ -677,15 +749,15 @@ pub fn execute_pass(
                             UpdateFailureStage::Converge,
                             &target.expected_release,
                         );
-                        let _ = write_state(home, &state);
+                        let persisted = persist_state(home, &state, "converge_failed");
                         tracing::error!(
                             event = "self_update_converge_failed",
                             target = %target.expected_release,
                             reason = %redacted,
                         );
+                        return persisted;
                     }
                 }
-                return true;
             }
 
             if let Err(reason) = _install::invoke_install(&target_binary, home, false) {
@@ -702,7 +774,7 @@ pub fn execute_pass(
                     UpdateFailureStage::Converge,
                     &target.expected_release,
                 );
-                let _ = write_state(home, &state);
+                record_state(home, &state, "converge_failed");
                 tracing::error!(
                     event = "self_update_converge_failed",
                     target = %target.expected_release,
@@ -752,7 +824,7 @@ pub fn execute_pass(
                     );
                 }
             }
-            let _ = write_state(home, &state);
+            record_state(home, &state, "install_settled");
             false
         }
     }
@@ -866,5 +938,46 @@ mod tests {
         assert!(matches!(third, PollAction::UpToDate));
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn persist_state_reports_false_when_state_file_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        assert!(persist_state(&home, &SelfUpdateState::default(), "test_ok"));
+
+        // Replace state/self-update.json with a symlink so write_state fails.
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, "{}").unwrap();
+        std::fs::remove_file(home.self_update_state_file()).unwrap();
+        std::os::unix::fs::symlink(&outside, home.self_update_state_file()).unwrap();
+        assert!(!persist_state(
+            &home,
+            &SelfUpdateState::default(),
+            "test_symlink_refused"
+        ));
+    }
+
+    #[test]
+    fn acquire_self_update_lock_returns_none_on_contention_and_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+
+        let held = acquire_self_update_lock(&home, "first").unwrap();
+        assert!(
+            acquire_self_update_lock(&home, "contended").is_none(),
+            "held self-update lock must report contention"
+        );
+        drop(held);
+
+        // Blocking the state directory with a regular file forces an I/O error
+        // when opening state/self-update.lock.
+        let bad_dir = tempfile::tempdir().unwrap();
+        let bad_home = Home::at_user_home(bad_dir.path().to_path_buf());
+        std::fs::create_dir_all(bad_home.root()).unwrap();
+        std::fs::write(bad_home.state_dir(), b"not-a-directory").unwrap();
+        assert!(acquire_self_update_lock(&bad_home, "io_error").is_none());
     }
 }
