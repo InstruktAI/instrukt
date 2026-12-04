@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::super::TestEnv;
 use super::_apps::configure_apps;
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
-use super::_model::{Canned, PausedRequest, Pull, Repo, State, Status};
+use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
 
 /// One request the fake received, with the status it answered.
 #[derive(Debug, Clone)]
@@ -71,6 +71,24 @@ pub struct IssueSeed {
     pub closed: bool,
     /// The author's login; the fake's own login when `None`.
     pub login: Option<String>,
+}
+
+/// One release asset served by [`FakeGitHub`].
+#[derive(Debug, Clone)]
+pub struct ReleaseAssetSeed {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub content_type: &'static str,
+    pub updated_at: Option<String>,
+}
+
+/// One GitHub release seeded on [`FakeGitHub`].
+#[derive(Debug, Clone)]
+pub struct ReleaseSeed {
+    pub tag_name: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub assets: Vec<ReleaseAssetSeed>,
 }
 
 /// How a pull request is seeded.
@@ -717,6 +735,48 @@ impl FakeGitHub {
             .unwrap()
             .reviews
             .clone()
+    }
+
+    /// Seeds or replaces a release under `repo` (creating `repo` if absent).
+    pub fn set_release(&self, repo: &str, seed: ReleaseSeed) {
+        let mut state = self.lock();
+        if !state.repos.contains_key(repo) {
+            let id = state.next_id();
+            let (owner, name) = repo.split_once('/').unwrap();
+            state
+                .repos
+                .insert(repo.to_owned(), Repo::new(id, owner, name));
+        }
+        let default_ts = state.now();
+        let html_url = format!("https://github.com/{repo}/releases/tag/{}", seed.tag_name);
+        let assets = seed
+            .assets
+            .into_iter()
+            .map(|asset| ReleaseAssetData {
+                name: asset.name,
+                bytes: asset.bytes,
+                content_type: asset.content_type,
+                updated_at: asset.updated_at.unwrap_or_else(|| default_ts.clone()),
+            })
+            .collect();
+        state.repo(repo).releases.insert(
+            seed.tag_name.clone(),
+            Release {
+                tag_name: seed.tag_name,
+                draft: seed.draft,
+                prerelease: seed.prerelease,
+                html_url,
+                assets,
+            },
+        );
+    }
+
+    /// Removes all seeded releases for `repo`.
+    pub fn clear_releases(&self, repo: &str) {
+        let mut state = self.lock();
+        if let Some(repo) = state.repos.get_mut(repo) {
+            repo.releases.clear();
+        }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {

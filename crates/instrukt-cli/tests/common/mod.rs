@@ -523,6 +523,7 @@ impl TestEnv {
         let home = instrukt_core::home::Home::at_user_home(self.home().into());
         let platform = home.platform_dir();
         std::fs::create_dir_all(&platform).unwrap();
+        std::fs::set_permissions(&platform, std::fs::Permissions::from_mode(0o700)).unwrap();
         self.place_runtime_project(&platform);
     }
 
