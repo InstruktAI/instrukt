@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "String::from_utf8_lossy(&repo_help.get_output().stdout)"
+---
+Attributed commits and reclaimed build output in the acting agent's authoring worktree
+
+Usage: instrukt repo
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version

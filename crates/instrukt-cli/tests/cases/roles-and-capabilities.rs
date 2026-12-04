@@ -66,6 +66,28 @@ fn focused_help_and_execution_use_the_recorded_binding() {
     assert_eq!(first_turn, (help.clone(), refusal.clone()));
     insta::assert_snapshot!("focused-role-help", help);
     insta::assert_snapshot!("focused-role-refusal", refusal);
+    // `instrukt repo submit` maps to `code-commit`, so a focused reviewer
+    // neither sees it in `repo --help` nor is admitted to run it.
+    let repo_help = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["repo", "--help"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        "focused-role-repo-help",
+        String::from_utf8_lossy(&repo_help.get_output().stdout)
+    );
+    let repo_submit = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["repo", "submit"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "focused-role-repo-submit-refusal",
+        String::from_utf8_lossy(&repo_submit.get_output().stderr)
+    );
     // Adding a company is a machine-wide repository write outside the
     // reviewer's grants: it is refused before anything is created.
     let company = env
