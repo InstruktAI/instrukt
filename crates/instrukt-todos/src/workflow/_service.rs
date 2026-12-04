@@ -26,8 +26,9 @@ use crate::evidence::{TodoEvidence, TodoStatus, WorkEvidence};
 use super::_flavor::{Flavor, FlavorError};
 use super::_observe::{ObservationError, observe};
 use super::_provider::{
-    PrerequisiteStanding, TodoLedger, derive_ledger, finalize_handoff_pending, live_role_attempt,
-    progress_fingerprint, standings, task_approval_satisfied, waiting_for_human_approval,
+    PrerequisiteStanding, TodoLedger, derive_ledger, dispatch_phase, finalize_handoff_pending,
+    live_role_attempt, progress_fingerprint, standings, task_approval_satisfied,
+    waiting_for_human_approval,
 };
 
 /// What deliberate pickup did about the execution claim before reading facts.
@@ -331,6 +332,9 @@ impl WorkflowAssignments for Workflow {
         }
         let state = progress_fingerprint(&evidence, &observed);
         let role_attempt_live = evidence.bindings.iter().any(live_role_attempt);
+        let autostart_phase = dispatch_phase(&evidence);
+        let work_gate_released =
+            crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts);
         if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
             return Ok(Some(Assignment {
                 lane: Lane::TaskRun,
@@ -339,6 +343,8 @@ impl WorkflowAssignments for Workflow {
                 holder: published.holder,
                 waits_on_person: published.waits_on_person,
                 role_attempt_live,
+                autostart_phase,
+                work_gate_released,
             }));
         }
         Ok(Some(Assignment {
@@ -348,6 +354,8 @@ impl WorkflowAssignments for Workflow {
             holder: published.holder,
             waits_on_person: published.waits_on_person,
             role_attempt_live,
+            autostart_phase,
+            work_gate_released,
         }))
     }
 }

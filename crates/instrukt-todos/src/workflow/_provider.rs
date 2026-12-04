@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use instrukt_core::config::AutostartPhase;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_runner::interfaces::{AssignmentKind, Lane, TodoKind};
 use serde::Serialize;
@@ -770,6 +771,47 @@ pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
     current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)
         .map(|(_, target)| target)
         == Some(digest)
+}
+
+/// Pure derivation of the lifecycle phase (`prep` or `work`) a todo's current
+/// recorded evidence places it in (`workflow` domain, `work-dispatch`).
+pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
+    if evidence.kind == TodoKind::Task {
+        return if task_approval_satisfied(evidence) {
+            AutostartPhase::Work
+        } else {
+            AutostartPhase::Prep
+        };
+    }
+    if crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts)
+        || crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
+    {
+        return AutostartPhase::Work;
+    }
+    let ledger = Ledger::new(evidence);
+    let plan_approved = ledger
+        .latest_after(
+            ledger.latest_invalidation(PreparationReview::PlanReview),
+            |fact| match fact {
+                StampFact::PreparationVerdict {
+                    phase: PreparationReview::PlanReview,
+                    verdict,
+                    target,
+                    report,
+                } => Some((*verdict, target, report)),
+                _ => None,
+            },
+        )
+        .is_some_and(|(verdict, target, report)| {
+            verdict == ReviewVerdict::Approve
+                && ledger.current(artifact_names::IMPLEMENTATION_PLAN) == Some(target)
+                && ledger.current(artifact_names::PLAN_REVIEW_FINDINGS) == Some(report)
+        });
+    if plan_approved && prd_approval_satisfied(evidence) {
+        AutostartPhase::Work
+    } else {
+        AutostartPhase::Prep
+    }
 }
 
 /// Whether current evidence still needs a human's approval (for board
@@ -1811,5 +1853,172 @@ mod tests {
             .push(stamp(StampFact::BuildComplete { head: head.clone() }, 2));
         assert_eq!(current_finalize_ready(&rebuilt), None);
         assert!(!finalize_handoff_pending(&rebuilt, &observed));
+    }
+
+    fn phase_stamp(fact: StampFact, seq: u64) -> crate::evidence::StampRecord {
+        crate::evidence::StampRecord {
+            source_comment: None,
+            fact,
+            at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+            actor: Actor::Session(session("lead")),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("todo-orchestrator").unwrap()),
+            human_involved: None,
+            sequence: seq,
+            model_provenance: Default::default(),
+        }
+    }
+
+    #[test]
+    fn dispatch_phase_is_prep_for_new_repository_todo() {
+        let evidence = todo(TodoKind::Change).build();
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_is_prep_for_feature_with_approved_prd_but_no_plan_review() {
+        let mut evidence = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: digest("prd-v1"),
+                carried_from: None,
+                reasoning: None,
+            },
+            10,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_is_work_when_plan_review_approved_and_prd_satisfied() {
+        let mut evidence = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .artifact(artifact_names::PLAN_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: digest("prd-v1"),
+                carried_from: None,
+                reasoning: None,
+            },
+            10,
+        ));
+        evidence.stamps.push(phase_stamp(
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("plan-v1"),
+                report: digest("findings-v1"),
+            },
+            11,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+    }
+
+    #[test]
+    fn dispatch_phase_returns_to_prep_after_kickback_following_build_started() {
+        let mut evidence = todo(TodoKind::Change)
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .artifact(artifact_names::PLAN_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("plan-v1"),
+                report: digest("findings-v1"),
+            },
+            10,
+        ));
+        evidence.stamps.push(phase_stamp(
+            StampFact::BuildStarted {
+                base: sha('a'),
+                plan: digest("plan-v1"),
+            },
+            11,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+        evidence.stamps.push(phase_stamp(
+            StampFact::Kickback {
+                reason: "replan".into(),
+                input: digest("input"),
+                invalidated_plan: Some(digest("plan-v1")),
+                invalidated_reviews: crate::evidence::plan_review_only(),
+            },
+            12,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_invalidates_work_gate_release_on_substantive_drift() {
+        let mut evidence = todo(TodoKind::Change)
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::WorkGateHeld {
+                plan: Some(digest("plan-v1")),
+            },
+            10,
+        ));
+        evidence.stamps.push(phase_stamp(
+            StampFact::WorkGateReleased {
+                plan: Some(digest("plan-v1")),
+            },
+            11,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+        evidence.stamps.push(phase_stamp(
+            StampFact::DriftReviewed {
+                artifact: crate::evidence::ArtifactName::new(artifact_names::ARCHITECTURE),
+                class: DriftClass::Substantive,
+                reason: "changed".into(),
+                examined: digest("arch-v1"),
+                grounding: Default::default(),
+            },
+            12,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_is_work_for_fast_track_with_released_work_gate() {
+        let mut evidence = todo(TodoKind::Bug)
+            .artifact(artifact_names::INPUT, "fix-bug")
+            .build();
+        evidence
+            .stamps
+            .push(phase_stamp(StampFact::WorkGateHeld { plan: None }, 10));
+        evidence
+            .stamps
+            .push(phase_stamp(StampFact::WorkGateReleased { plan: None }, 11));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+    }
+
+    #[test]
+    fn dispatch_phase_splits_task_before_and_after_task_approval() {
+        let mut evidence = todo(TodoKind::Task)
+            .artifact(artifact_names::TASK_PLAN, "task-plan-v1")
+            .build();
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+        evidence.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Task,
+                by: ApprovedBy::Human,
+                target: digest("task-plan-v1"),
+                carried_from: None,
+                reasoning: None,
+            },
+            10,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
     }
 }
