@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{
     AttentionHoldSource, CiResult, DataField, DataValueKind, DeadLettered, EmissionContext,
     EnvelopeError, Event, EventCatalog, EventDeclaration, EventEnvelope, EventHome, EventHomeOwner,
-    EventRef, HomeKind, LifecycleState, ProducerEvent, ReferenceKind, StalledCause,
+    EventRef, HomeKind, LifecycleState, ProducerEvent, ReferenceKind, ReleaseHeld, StalledCause,
     StateDeclaration, StateStanding, occurrence_id,
 };
 
@@ -796,6 +796,43 @@ fn a_github_hold_is_carried_with_its_source_and_placement_time() {
     assert_eq!(
         envelope.data.get("placed_at"),
         Some(&json!(placed_at.to_string()))
+    );
+}
+
+#[test]
+fn release_held_is_registered_in_builtin_catalog_with_platform_home_and_deterministic_id() {
+    let catalog = EventCatalog::builtin().unwrap();
+    let decl = catalog.get(ReleaseHeld::EVENT_TYPE).unwrap();
+    assert_eq!(
+        decl.delivery_kind,
+        instrukt_core::event_type::DeliveryKind::State
+    );
+    assert_eq!(decl.version, 1);
+    assert_eq!(decl.subject_kind, Some(ReferenceKind::Install));
+    assert!(decl.home_kinds.is_empty());
+    assert_eq!(decl.related_kinds, vec![ReferenceKind::Release]);
+
+    let fact = ReleaseHeld {
+        channel: "stable".into(),
+        active_release: "0.4.2".into(),
+        held_release: "0.5.0".into(),
+        held_tag: "v0.5.0".into(),
+        repository: "InstruktAI/instrukt".into(),
+        release_url: Some("https://github.com/InstruktAI/instrukt/releases/tag/v0.5.0".into()),
+    };
+    let ctx = context();
+    let first = fact.envelope(&ctx).unwrap();
+    let second = fact.envelope(&ctx).unwrap();
+    decl.validate_producer(&first).unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.home, EventHome::None);
+    assert_eq!(
+        first.subject,
+        EventRef::new(ReferenceKind::Install, &format!("{}/instrukt", ctx.source)).unwrap()
+    );
+    assert_eq!(
+        first.related,
+        vec![EventRef::new(ReferenceKind::Release, "InstruktAI/instrukt/v0.5.0").unwrap()]
     );
 }
 

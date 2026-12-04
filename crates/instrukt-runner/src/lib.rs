@@ -55,6 +55,7 @@ pub mod requested_review;
 pub mod review;
 pub mod runner;
 pub mod runtime;
+pub mod self_update;
 pub mod sessions;
 pub mod sources;
 pub mod standing;
