@@ -822,22 +822,6 @@ But when a project configuration or company home declares home backup, or the gl
 Then validation reports the offending setting and configuration writes refuse it
 ```
 
-<!-- planned:todos-default-on-and-conditional-integrator -->
-### UC-CL11: An adopted project repository inherits todos on by default and may opt out
-
-```gherkin
-Given an adopted project repository whose global and project layers omit modules.todos
-When an agent reads effective configuration inside that repository
-Then modules.todos resolves to true while modules.events remains false
-When the global layer sets modules.todos to false and the project layer omits it
-Then modules.todos resolves to false
-When the project layer sets modules.todos to true over a global false, or sets modules.todos to false over a default or global true
-Then modules.todos resolves to the project layer's value
-When an agent reads configuration globally or inside an unadopted repository without an explicit global setting
-Then modules.todos resolves to false
-```
-<!-- /planned:todos-default-on-and-conditional-integrator -->
-
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a

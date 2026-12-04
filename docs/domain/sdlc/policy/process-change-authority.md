@@ -21,6 +21,7 @@ instruction, classify and govern each consequence separately.
 
 ### Process changes are authored where the human is
 
+<!-- planned-change:todos-default-on-and-conditional-integrator -->
 A process change is authored by the session the human directs it with, in that
 session's worktree. The human-directed authoring session writes there; only the integrator merges the reviewed head to main. It is never handed to a dispatched worker, a peer, or another todo's
 preparation. That session designs the mechanism itself: it grounds the change in
@@ -29,6 +30,21 @@ before/after guarantee in the change description, authors the process contract
 before implementation, and carries it through the ordinary independent review
 lifecycle. Where the contract needs code, a todo whose stated purpose is that
 process change delivers it.
+<!-- change:todos-default-on-and-conditional-integrator -->
+A process change is authored by the session the human directs it with, placed
+under `general/policy/commits`: when `modules.todos` is `true` in an adopted
+project, the human-directed authoring session writes in its worktree and only
+the integrator merges the reviewed head to main; when `modules.todos` is `false`
+or outside an adopted project, no integrator merge is required while independent
+review and any separately required worktree isolation still apply. It is never
+handed to a dispatched worker, a peer, or another todo's preparation. That
+session designs the mechanism itself: it grounds the change in current contracts
+and verified substrate, records the material reason and before/after guarantee
+in the change description, authors the process contract before implementation,
+and carries it through the ordinary independent review lifecycle. Where the
+contract needs code in a project with `modules.todos: true`, a todo whose stated
+purpose is that process change delivers it.
+<!-- /planned-change:todos-default-on-and-conditional-integrator -->
 
 A delivery whose stated purpose is anything else carries no process change.
 Neither its pending contracts nor its code alter a lifecycle state machine, a
