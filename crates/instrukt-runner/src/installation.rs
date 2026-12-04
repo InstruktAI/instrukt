@@ -461,8 +461,50 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
     } else {
         ExecutionRootMode::Ensure
     };
+    let platform_dir = request.home.platform_dir();
     for (root, _, labels) in roots {
         let name = format!("runtime project {}", root.display());
+        if root == platform_dir {
+            if request.check {
+                match crate::standing::check_platform_dir(request.home) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        let cause =
+                            "platform execution root is absent; run `instrukt install`".to_owned();
+                        report.finding(&name, &cause);
+                        report.resource(
+                            ResourceKind::RuntimeProject,
+                            Disposition::Unmet,
+                            vec![root],
+                            &labels,
+                            cause,
+                        );
+                        continue;
+                    }
+                    Err(cause) => {
+                        report.finding(&name, &cause);
+                        report.resource(
+                            ResourceKind::RuntimeProject,
+                            Disposition::Unmet,
+                            vec![root],
+                            &labels,
+                            cause,
+                        );
+                        continue;
+                    }
+                }
+            } else if let Err(cause) = crate::standing::ensure_platform_dir(request.home) {
+                report.finding(&name, &cause);
+                report.resource(
+                    ResourceKind::RuntimeProject,
+                    Disposition::Unmet,
+                    vec![root],
+                    &labels,
+                    cause,
+                );
+                continue;
+            }
+        }
         let (disposition, detail) = match adapter.execution_root(&root, mode) {
             Ok(status) => match status.project_id {
                 Some(project) if status.created => (

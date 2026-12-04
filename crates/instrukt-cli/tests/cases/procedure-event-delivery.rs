@@ -1046,8 +1046,14 @@ fn home_identity_supplies_different_subjects_to_one_agent() {
 #[test]
 fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_company_context() {
     let r = Responsibility::new("");
-    let platform = documented::project(&r.computer.env, "instrukt", &[]);
-    documented::sync(&r.computer.env, &platform);
+    r.computer.env.place_platform_project();
+    let platform = r
+        .computer
+        .env
+        .instrukt_home()
+        .join("platform")
+        .canonicalize()
+        .unwrap();
     r.computer.project.write("docs/domain/reactions/procedure/platform.md",&documented::snippet("procedure","Platform response","Handle platform facts.","role: platform-responder\nsubscription_home: platform\nsubscriptions: [example.changed]\n",&[],"Reconcile platform facts.\n"));
     r.computer.project.write("docs/domain/reactions/procedure/company.md",&documented::snippet("procedure","Company response","Handle company facts.","role: company-responder\nsubscription_home: company\nsubscriptions: [example.changed]\n",&[],"Reconcile company facts.\n"));
     r.computer
@@ -1109,11 +1115,13 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
         .map(|id| r.runtime.folder(id).canonicalize().unwrap())
         .collect();
     folders.sort();
-    let mut expected: Vec<_> = [platform.path(), r.computer.project.path()]
-        .iter()
-        .map(|path| path.canonicalize().unwrap())
-        .chain([company.clone()])
-        .collect();
+    let mut expected: Vec<_> = [
+        platform.clone(),
+        r.computer.project.path().canonicalize().unwrap(),
+        company.clone(),
+    ]
+    .into_iter()
+    .collect();
     expected.sort();
     assert_eq!(folders, expected);
     // Each agent's assignment, as instrukt resolves it for that session,
@@ -1127,7 +1135,7 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
     for (event, folder) in [
         ("company", company.clone()),
         ("project", r.computer.project.path().canonicalize().unwrap()),
-        ("platform", platform.path().canonicalize().unwrap()),
+        ("platform", platform.clone()),
     ] {
         let session = r.delivered_to(event);
         assert_eq!(
