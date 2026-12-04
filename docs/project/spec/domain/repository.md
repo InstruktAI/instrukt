@@ -118,7 +118,8 @@ there and has publication sync the home.
   last run outcome and refused syncs; which hooks instrukt uses
   and what each hook run starts; composition of attributed commits: author,
   trailers, refusal of caller-written trailers, canonical-branch commit refusal
-  (staging stays with git), and the review-routing choice the commit command
+  when `modules.todos` is enabled in an adopted project (staging stays with
+  git), and the review-routing choice the commit command
   takes from the author and hands, when it is a no-review choice, to work as
   the commit's exemption.
 - **Does not own** — what a sync publishes and the ownership it records
@@ -332,8 +333,10 @@ runner (`project/instrukt/spec/domain/runner`,
 
 Independent review binds the complete worktree head before integration. Work
 records preparation and build review evidence; repository owns no per-commit
-notes ref or direct-main review exemption. Only the integrator advances main
-through the verified candidate gate.
+notes ref or direct-main review exemption. In an adopted project where
+`modules.todos` is enabled, only the integrator advances main through the
+verified candidate gate; when `modules.todos` is `false` (or outside an adopted
+project), no integrator restriction blocks canonical-branch commits.
 
 ### Company generation consumer
 

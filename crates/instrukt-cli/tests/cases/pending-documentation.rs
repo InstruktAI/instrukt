@@ -97,6 +97,13 @@ fn published_demo(env: &TestEnv) -> Repo {
         env,
         "demo",
         &[
+            (
+                "instrukt.yaml",
+                format!(
+                    "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+                    instrukt_core::config::PROJECT_SCHEMA_VERSION
+                ),
+            ),
             ("docs/domain/acme/spec/live.md", live),
             ("docs/domain/acme/policy/reworked.md", reworked),
             ("docs/domain/acme/policy/reworked.build-it.md", next),

@@ -63,6 +63,29 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
         read(&own, &["config", "get", "--global", "blueprint.engine"]),
         @"machine-engine"
     );
+
+    // Without an explicit global modules.todos, adopted projects default on while
+    // events stays off and global-only / unadopted reads default off; explicit
+    // global or project layers override in precedence order (project > global > default).
+    write_global(&env, "schema_version: 11\n");
+    let unadopted = env.git_repo("unadopted");
+    let opt_in = project(
+        &env,
+        "opt-in",
+        "schema_version: 7\nproject: opt-in\nmodules:\n  todos: true\n",
+    );
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.events"]), @"false");
+    insta::assert_snapshot!(read(&own, &["config", "get", "modules.todos"]), @"false");
+    insta::assert_snapshot!(
+        read(&other, &["config", "get", "--global", "modules.todos"]),
+        @"false"
+    );
+    insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
+
+    write_global(&env, "schema_version: 11\nmodules:\n  todos: false\n");
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"false");
+    insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL2
@@ -83,6 +106,12 @@ fn a_cloned_project_cannot_declare_what_runs_on_the_machine() {
     author.git(["remote", "add", "origin", remote.to_str().unwrap()]);
     author.git(["push", "--quiet", "origin", "main"]);
     let clone = env.clone_repo(&remote, "clone");
+    clone.git([
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/acme/hostile.git",
+    ]);
 
     let validated = env.run(clone.path(), ["config", "validate"]).failure();
     insta::assert_snapshot!("cloned-project-findings", stdout(&env, &validated));
@@ -113,7 +142,10 @@ fn a_cloned_project_cannot_decide_which_engine_command_runs_on_a_push() {
     );
     let repo = mapped::project_with_layer(
         &env,
-        &format!("blueprint:\n  engine: {}\n", hostile.display()),
+        &format!(
+            "github:\n  repository: acme/demo\nblueprint:\n  engine: {}\n",
+            hostile.display()
+        ),
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).failure();
@@ -183,7 +215,7 @@ fn thread_finishing_resolves_from_the_machine_entry() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nruntimes:\n  t3:\n    finish_thread: Delete the thread and its transcript.\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nruntimes:\n  t3:\n    finish_thread: Delete the thread and its transcript.\n"
         ),
     );
     let refused = env.run(repo.path(), ["config", "validate"]).failure();
@@ -241,7 +273,7 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
         repo.write(
             "instrukt.yaml",
             &format!(
-                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nregenerable: [{entry}]\n"
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\nregenerable: [{entry}]\n"
             ),
         );
     };
@@ -285,7 +317,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let repo = project(
         &env,
         "kept",
-        "schema_version: 7\nproject: kept\nboard: acme/7\n",
+        "schema_version: 7\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
@@ -691,7 +723,9 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
     let repo = project(
         &env,
         "retired-autostart",
-        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\n"),
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nmodules: {{todos: false}}\n"
+        ),
     );
     let before = repo.read("instrukt.yaml");
     let rev = Revision::of(before.as_bytes()).to_string();
@@ -713,7 +747,7 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nrunner:\n  autostart: true\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nmodules: {{todos: false}}\nrunner:\n  autostart: true\n"
         ),
     );
     let retired_val = env.run(repo.path(), ["config", "validate"]).failure();
@@ -735,8 +769,7 @@ fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
     let legacy_global =
         "schema_version: 10\nrunner:\n  runtime: t3\n  autostart:\n    feature: true\n";
     write_global(&env, legacy_global);
-    let legacy_project =
-        "schema_version: 6\nproject: legacy-kinds\nrunner:\n  autostart:\n    bug: true\n";
+    let legacy_project = "schema_version: 6\nproject: legacy-kinds\nmodules: {todos: false}\nrunner:\n  autostart:\n    bug: true\n";
     let repo = project(&env, "legacy-kinds", legacy_project);
 
     env.run(repo.path(), ["config", "validate"]).success();

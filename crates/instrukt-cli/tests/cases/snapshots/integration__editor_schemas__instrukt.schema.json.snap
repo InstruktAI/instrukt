@@ -68,7 +68,8 @@ expression: "String::from_utf8(bytes).unwrap()"
           "type": "boolean"
         },
         "todos": {
-          "type": "boolean"
+          "type": "boolean",
+          "default": true
         },
         "events": {
           "type": "boolean"

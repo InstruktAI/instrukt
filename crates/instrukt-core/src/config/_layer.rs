@@ -1106,7 +1106,7 @@ mod tests {
         .unwrap();
         let root = dir.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let legacy = b"schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n";
+        let legacy = b"schema_version: 6\nproject: demo\nmodules: {todos: false}\nrunner:\n  autostart:\n    bug: true\n";
         std::fs::write(root.join(CONFIG_FILE_NAME), legacy).unwrap();
         (dir, home, root, legacy.to_vec())
     }

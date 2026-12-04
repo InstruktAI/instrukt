@@ -128,10 +128,13 @@ pub fn commit(
     let started = Instant::now();
     refuse_owned_trailers(&request.message)?;
     let root = _git::root(cwd)?;
-    if git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)? {
+    let configuration = Configuration::load(home, Some(&root))?;
+    if configuration.project()?.is_some()
+        && configuration.module_enabled(crate::config::Module::Todos)?
+        && git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)?
+    {
         return Err(RepositoryError::CanonicalAuthoring);
     }
-    let configuration = Configuration::load(home, Some(&root))?;
     let admitted = admit_routing(
         configuration.project()?.is_some(),
         request.routing.as_ref(),
