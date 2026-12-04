@@ -5600,3 +5600,329 @@ fn conversation_envelopes_carry_canonical_speaker_emails_and_block_name_spoofing
         .expect("parsed member span");
     assert_eq!(member_email, Some("steven@example.com"));
 }
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV29
+#[test]
+fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound_callers() {
+    use crate::fixtures::conversing::wait_for_binding;
+    use crate::fixtures::slack::Person;
+
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.slack.change("USTEVEN", |p| p.is_admin = true);
+    let mut deleted = Person::member("UDELETED", "Former", "Former Staff", "gone@example.com");
+    deleted.deleted = true;
+    c.slack.add_person(deleted);
+    let mut external = Person::member(
+        "UEXT",
+        "External",
+        "External Partner",
+        "ext@partner.example",
+    );
+    external.team = "TOTHER".into();
+    c.slack.add_person(external);
+
+    c.slack.add_channel("C_GEN", "general", false, false, true);
+    c.slack
+        .add_channel("C_OPS", "ops-private", true, false, true);
+    c.slack
+        .add_channel("C_ARCH", "archived-old", false, true, true);
+    c.slack
+        .add_channel("C_UNJOINED", "not-invited", false, false, false);
+
+    c.run();
+    c.slack.direct("D1", "USTEVEN", "Who can you reach?");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+
+    let json_out = c.targets_cmd(Some(&session), true).assert().success();
+    let targets: instrukt_connector::ReachableTargets =
+        serde_json::from_slice(&json_out.get_output().stdout).expect("valid targets json");
+    let channel_addrs: Vec<&str> = targets
+        .channels
+        .iter()
+        .map(|ch| ch.address.as_str())
+        .collect();
+    assert_eq!(channel_addrs, vec!["#general", "#ops-private"]);
+    assert!(!targets.channels[0].is_private);
+    assert!(targets.channels[1].is_private);
+
+    let member_emails: Vec<Option<&str>> =
+        targets.members.iter().map(|m| m.email.as_deref()).collect();
+    assert_eq!(
+        member_emails,
+        vec![
+            Some("anna@example.com"),
+            Some("bram@example.com"),
+            Some("steven@example.com"),
+        ]
+    );
+    assert!(
+        targets
+            .members
+            .iter()
+            .find(|m| m.email.as_deref() == Some("steven@example.com"))
+            .is_some_and(|m| m.is_admin)
+    );
+
+    let text_out = c.targets_cmd(Some(&session), false).assert().success();
+    let rendered = String::from_utf8_lossy(&text_out.get_output().stdout).into_owned();
+    insta::assert_snapshot!(rendered, @r"
+    Channels:
+      #general (public, C_GEN)
+      #ops-private (private, C_OPS)
+    Members:
+      Anna <anna@example.com>
+      UBRAM <bram@example.com>
+      Steven <steven@example.com> (admin)
+    ");
+
+    // Outside any session and from an unbound session are both refused.
+    c.targets_cmd(None, false).assert().failure();
+    let unbound_err = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "targets"])
+        .assert()
+        .failure();
+    assert!(!unbound_err.get_output().stderr.is_empty());
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV30
+#[test]
+fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreachable_targets() {
+    use crate::fixtures::conversing::{MEMBERS, wait, wait_for_binding};
+    use crate::fixtures::slack::Person;
+
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut deleted = Person::member("UDELETED", "Former", "Former Staff", "gone@example.com");
+    deleted.deleted = true;
+    c.slack.add_person(deleted);
+    c.slack.add_channel("C_GEN", "general", false, false, true);
+    c.slack
+        .add_channel("C_OPS", "ops-private", true, false, true);
+    c.slack
+        .add_channel("C_ARCH", "archived-old", false, true, true);
+    c.slack
+        .add_channel("C_UNJOINED", "not-invited", false, false, false);
+    c.slack.set_dm_channel("UANNA", "D_ANNA");
+    c.slack.set_dm_channel("USTRANGER", "D_GUEST");
+
+    c.run();
+    c.slack
+        .direct("D1", "USTEVEN", "Please ask Anna to create my account.");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+
+    // 1. Direct email outreach (case-insensitive) posts via user_id without conversations.open.
+    let email_out = c
+        .message_cmd(
+            Some(&session),
+            "Anna@Example.COM",
+            "Please create an ERPNext account for Steven.",
+            true,
+        )
+        .assert()
+        .success();
+    let queued: instrukt_company::conversations::QueuedOutreach =
+        serde_json::from_slice(&email_out.get_output().stdout).expect("valid queued outreach");
+    assert!(queued.is_direct);
+    assert_eq!(queued.display, "anna@example.com");
+    assert_eq!(queued.conversation, "UANNA");
+
+    wait("email outreach posted to Anna's DM", || {
+        c.slack.posts().iter().any(|p| {
+            p.channel == "D_ANNA"
+                && p.markdown.as_deref() == Some("Please create an ERPNext account for Steven.")
+        })
+    });
+    assert_eq!(
+        c.slack.conversations_open_calls(),
+        0,
+        "email outreach must not call conversations.open (requires im:write)"
+    );
+
+    // Zero phantom connected_conversations row created for UANNA or D_ANNA,
+    // and Steven's active turn in D1 remains `sent` (not prematurely answered).
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let phantom_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM connected_conversations WHERE conversation IN ('UANNA','D_ANNA')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        phantom_count, 0,
+        "outreach must create no phantom conversation binding"
+    );
+    let steven_state: String = db
+        .query_row(
+            "SELECT state FROM conversation_messages WHERE conversation='D1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        steven_state, "sent",
+        "outreach must not settle the calling session's active turn"
+    );
+
+    // 2. Reachable #channel outreach and raw conversation ID fallback via stdin (`--text -`).
+    c.message_cmd(
+        Some(&session),
+        "#ops-private",
+        "Heads up on Q4 close.",
+        false,
+    )
+    .assert()
+    .success();
+    wait("channel outreach posted to C_OPS", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|p| p.channel == "C_OPS" && p.markdown.as_deref() == Some("Heads up on Q4 close."))
+    });
+
+    let native = c.runtime.native_id(&session);
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", &native)
+        .args(["company", "message", "--to", "C_GEN", "--text", "-"])
+        .write_stdin("Raw channel ID outreach.")
+        .assert()
+        .success();
+    wait("raw channel outreach posted to C_GEN", || {
+        c.slack.posts().iter().any(|p| {
+            p.channel == "C_GEN" && p.markdown.as_deref() == Some("Raw channel ID outreach.")
+        })
+    });
+
+    // 3. Ordinary conversation continuity: Anna's DM reply and a tagged channel
+    // message in C_OPS arrive as normal turns carrying the outreach post in context.
+    let before_dm = c.sessions();
+    c.slack
+        .direct("D_ANNA", "UANNA", "Done, created Steven's account.");
+    let anna_session = c.wait_for_new_session(&before_dm);
+    let anna_raw = c.runtime.message(&anna_session, 0);
+    let anna_ctx = instrukt_company::conversations::envelopes::segment(&anna_raw)
+        .into_iter()
+        .find_map(|span| match span {
+            instrukt_company::conversations::envelopes::Span::Context { body, .. } => {
+                instrukt_company::conversations::envelopes::context_body(body)
+            }
+            _ => None,
+        })
+        .expect("Anna DM context");
+    assert!(
+        anna_ctx
+            .entries
+            .iter()
+            .any(|e| { e.own && e.text == "Please create an ERPNext account for Steven." }),
+        "outreach message must appear as agent's own earlier post in Anna's DM context: {anna_ctx:?}"
+    );
+
+    let before_ch = c.sessions();
+    c.slack
+        .mention("C_OPS", "USTEVEN", "<@UAGENT> Saw the heads up.", None);
+    let ops_session = c.wait_for_new_session(&before_ch);
+    let ops_raw = c.runtime.message(&ops_session, 0);
+    let ops_ctx = instrukt_company::conversations::envelopes::segment(&ops_raw)
+        .into_iter()
+        .find_map(|span| match span {
+            instrukt_company::conversations::envelopes::Span::Context { body, .. } => {
+                instrukt_company::conversations::envelopes::context_body(body)
+            }
+            _ => None,
+        })
+        .expect("C_OPS context");
+    assert!(
+        ops_ctx
+            .entries
+            .iter()
+            .any(|e| e.own && e.text == "Heads up on Q4 close."),
+        "channel outreach must appear in C_OPS context: {ops_ctx:?}"
+    );
+
+    // 4. Refusals: unknown/deactivated/guest emails, unjoined/archived channels,
+    // raw guest DM, empty text, and outside-session caller post nothing.
+    let posts_before = c.slack.posts().len();
+    for (target, expected_needle) in [
+        ("nobody@example.com", "nobody@example.com"),
+        ("gone@example.com", "gone@example.com"),
+        ("guest@other.example", "guest@other.example"),
+        ("#not-invited", "#not-invited"),
+        ("#archived-old", "#archived-old"),
+        ("C_UNJOINED", "C_UNJOINED"),
+        ("D_GUEST", "D_GUEST"),
+    ] {
+        let out = c
+            .message_cmd(Some(&session), target, "Should not post.", false)
+            .assert()
+            .failure();
+        let err = String::from_utf8_lossy(&out.get_output().stderr);
+        assert!(
+            err.contains(expected_needle),
+            "refusal for `{target}` must name unresolved target: {err}"
+        );
+    }
+    c.message_cmd(Some(&session), "anna@example.com", "   ", false)
+        .assert()
+        .failure();
+    c.message_cmd(None, "anna@example.com", "Unbound caller.", false)
+        .assert()
+        .failure();
+    assert_eq!(
+        c.slack.posts().len(),
+        posts_before,
+        "refused outreach calls must post nothing"
+    );
+
+    // 5. `session_scope: company` posts outreach cleanly once with no double-posting.
+    let mut co = Company::on(
+        common::TestEnv::new(),
+        ", history: false",
+        "",
+        ", session_scope: company",
+    );
+    co.slack.set_dm_channel("UANNA", "D_ANNA");
+    co.run();
+    co.slack.direct("D1", "USTEVEN", "Check with Anna.");
+    let co_session = co.session();
+    wait_for_binding(&co.env, &co_session);
+    co.message_cmd(
+        Some(&co_session),
+        "anna@example.com",
+        "Company-scope outreach.",
+        false,
+    )
+    .assert()
+    .success();
+    wait("company-scope outreach posted to D_ANNA", || {
+        co.slack.posts().iter().any(|p| {
+            p.channel == "D_ANNA" && p.markdown.as_deref() == Some("Company-scope outreach.")
+        })
+    });
+    // Complete Steven's turn to drive another relay pass and verify zero duplicate outreach posts.
+    co.finish_turn(&co_session, 0, "I reached out to Anna.");
+    wait("company-scope reply posted to D1", || {
+        co.slack
+            .posts()
+            .iter()
+            .any(|p| p.channel == "D1" && p.markdown.as_deref() == Some("I reached out to Anna."))
+    });
+    let outreach_posts = co
+        .slack
+        .posts()
+        .into_iter()
+        .filter(|p| p.markdown.as_deref() == Some("Company-scope outreach."))
+        .count();
+    assert_eq!(
+        outreach_posts, 1,
+        "company-scope outreach must be posted exactly once"
+    );
+    let _ = MEMBERS;
+}

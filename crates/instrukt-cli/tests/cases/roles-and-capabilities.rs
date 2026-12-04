@@ -725,6 +725,45 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         )
     );
 
+    // `instrukt company targets` and `instrukt company message` follow the same
+    // `company-reply:own` capability boundary: admitted for `company-agent`
+    // (reaching the conversation-binding check) and refused by capability
+    // admission for `builder`.
+    for args in [
+        vec!["company", "targets"],
+        vec![
+            "company",
+            "message",
+            "--to",
+            "anna@example.com",
+            "--text",
+            "Hello",
+        ],
+    ] {
+        let admitted = env
+            .instrukt(env.home())
+            .env("T3CODE_THREAD_ID", "company")
+            .args(&args)
+            .assert()
+            .failure();
+        let admitted_err = String::from_utf8_lossy(&admitted.get_output().stderr);
+        assert!(
+            admitted_err.contains("not bound to an active company conversation"),
+            "company-agent should pass capability admission for {args:?}: {admitted_err}"
+        );
+        let denied = env
+            .instrukt(env.home())
+            .env("T3CODE_THREAD_ID", "builder-sess")
+            .args(&args)
+            .assert()
+            .failure();
+        let denied_err = String::from_utf8_lossy(&denied.get_output().stderr);
+        assert!(
+            denied_err.contains("builder") && !denied_err.contains("not bound"),
+            "builder should be refused by capability admission for {args:?}: {denied_err}"
+        );
+    }
+
     // An agents.yaml edited before `report` existed keeps working: its
     // company agent holds what that file gives it, and no `bug-report`.
     let file = env.instrukt_home().join("agents.yaml");

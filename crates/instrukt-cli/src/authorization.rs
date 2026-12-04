@@ -79,7 +79,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "todo",
             "create" | "update" | "freeze" | "unfreeze" | "remove" | "reactivate",
         ] => TodoWrite,
-        ["company", "reply" | "status"] => CompanyReply,
+        ["company", "reply" | "status" | "message" | "targets"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show"] => HistoryRead,
         ["history", "extract"] => HistoryRead,

@@ -18,6 +18,7 @@ mod _availability;
 mod _delivery;
 mod _envelopes;
 mod _intake;
+mod _outreach;
 mod _ports;
 mod _relay;
 mod _replies_db;
@@ -45,6 +46,7 @@ pub use _intake::{
     Intake, Refusal, Unread, admitted, admitted_demand, captured, demand, intake_failed,
     refusal_posted, refusals, refused, retain_with_policy, unread, waiting,
 };
+pub use _outreach::{QueuedOutreach, list_targets, queue_outreach};
 pub use _ports::Ports;
 pub use _relay::{ANSWER_OPERATOR_BOUND, Accepted, relay_state, split};
 pub use _replies_db::store as replies_store;
