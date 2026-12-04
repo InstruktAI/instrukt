@@ -1332,9 +1332,10 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     `project/instrukt/spec/domain/distribution`). A transient `404` on
     `SHA256SUMS` during an upstream `edge` refresh is treated as temporary
     unavailability and retried on the next due poll.
-  - Minimum poll cadence is 5 minutes (`300s`), persisted as `next_poll_at` in
-    `state/self-update.json` (reset immediately when `channel` or `api_url`
-    changes). Server rate-limit and backoff headers (`Retry-After`,
+  - Minimum poll cadence is enforced by `MIN_POLL_CADENCE` in
+    `crates/instrukt-runner/src/self_update/_poll.rs` and persisted as
+    `next_poll_at` in `state/self-update.json` (reset immediately when `channel`
+    or `api_url` changes). Server rate-limit and backoff headers (`Retry-After`,
     `x-ratelimit-reset` when `x-ratelimit-remaining == 0`, `X-Poll-Interval`)
     advance `next_poll_at` across short-lived `instrukt tick` invocations, and
     long-lived `instrukt run` additionally routes polls through the host's
@@ -1367,7 +1368,9 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   `project/instrukt/spec/feature/distribution/release-installer` directly in
   Rust: verifies host target support, enforces HTTPS-only asset URLs (permitting
   loopback `http` only when `github.api_url` targets loopback), downloads
-  `SHA256SUMS` (<= 64 KiB) and the target `.tar.gz` archive (<= 128 MiB) into a
+  `SHA256SUMS` and the target `.tar.gz` archive under their bounded byte limits
+  (`MAX_CHECKSUMS_BYTES` and `MAX_ARCHIVE_BYTES` in
+  `crates/instrukt-runner/src/self_update/`) into a
   private `0700` staging directory `state/.self-update-staging-XXXXXX`,
   verifies the exact single `SHA256SUMS` line with `sha2::Sha256`, inspects
   archive members and types before extraction (rejecting links, traversal, and
@@ -1498,7 +1501,7 @@ fixed lock set):
 
 | State | Nature and loss cost | Writer and write isolation | Lifecycle |
 | --- | --- | --- | --- |
-| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), atomic `0600` JSON (`< 8 KiB`, at most 16 recent edge identities) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), bounded single-record atomic `0600` JSON (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
 | `state/self-update.lock` | Transient advisory lock file; re-created on next self-update pass. | Exclusive non-blocking lock held by runner self-update; also acquired non-blocking in live-home `instrukt backup restore`'s fixed lock set. | Per-home, excluded from home backups. |
 | `state/.self-update-staging-*` | Transient private download and archive-verification staging; nothing lost. | Created and removed by runner self-update under `state/self-update.lock`. | Per-home `0700` temp directory, removed unconditionally on attempt exit, excluded from home backups. |
 | `platform/` | Authoritative machine-local execution root for `SubscriptionHome::Platform` standing agents; re-created empty on next activation or `instrukt install`. | Created `0700` symlink-confined under `INSTRUKT_HOME` by `instrukt install` and `standing::checkout`. | Per-home, outside home backups, independent of any local `instrukt` git checkout. |

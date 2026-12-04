@@ -16,7 +16,7 @@ use jiff::Timestamp;
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 
 /// Maximum number of recent `edge` build identities retained for replay
-/// absorption (`state/self-update.json` remains bounded under 8 KiB).
+/// absorption so `state/self-update.json` stays bounded.
 pub const MAX_APPLIED_EDGE_IDENTITIES: usize = 16;
 
 /// Maximum length of redacted `last_error` persisted in `state/self-update.json`.
