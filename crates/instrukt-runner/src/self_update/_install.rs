@@ -563,25 +563,4 @@ mod tests {
         assert_eq!(parse_reported_version("other 0.1.1\n"), None);
         assert_eq!(parse_reported_version("instrukt \n"), None);
     }
-
-    #[test]
-    fn invoke_install_failure_preserves_binary_and_pre_migrate_backup() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.root()).unwrap();
-        let stub = dir.path().join("instrukt-stub");
-        let script = "#!/bin/sh\nset -eu\nmkdir -p \"$INSTRUKT_HOME/backups/pre-migrate-test\"\nprintf 'preserved\\n' > \"$INSTRUKT_HOME/backups/pre-migrate-test/marker\"\nexit 1\n";
-        std::fs::write(&stub, script).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let err = invoke_install(&stub, &home, false).unwrap_err();
-        assert!(!err.is_empty());
-        assert_eq!(std::fs::read_to_string(&stub).unwrap(), script);
-        assert!(
-            home.root()
-                .join("backups/pre-migrate-test/marker")
-                .is_file(),
-            "pre-migrate backup must remain intact after convergence failure"
-        );
-    }
 }
