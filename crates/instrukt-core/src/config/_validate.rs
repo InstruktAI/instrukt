@@ -503,7 +503,9 @@ pub fn connector_procedure_finding(
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
     let global = if layer.kind() == LayerKind::Project {
-        read_usable(home, &Layer::Global).ok().flatten()
+        super::_layer::inspect_layer(home, &Layer::Global)
+            .ok()
+            .and_then(|view| view.value)
     } else {
         None
     };
@@ -565,7 +567,9 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
 /// Validate the addressed layer using machine records, without other checkout reads.
 pub fn validate_local(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
     let global = if layer.kind() == LayerKind::Project {
-        read_usable(home, &Layer::Global).ok().flatten()
+        super::_layer::inspect_layer(home, &Layer::Global)
+            .ok()
+            .and_then(|view| view.value)
     } else {
         None
     };

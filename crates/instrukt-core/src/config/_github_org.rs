@@ -37,7 +37,7 @@ pub fn admit_github_org(
     if &Revision::of(&doc.bytes) != expected {
         return Ok(());
     }
-    let (before, next) = patched(layer, &path, &doc, patch)?;
+    let (before, next) = patched(layer, &path, &doc, patch, None)?;
     let declared = |value: &Value| {
         value
             .get("github")

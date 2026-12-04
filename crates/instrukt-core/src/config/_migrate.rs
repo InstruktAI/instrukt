@@ -18,16 +18,10 @@ const AUTOSTART_SPLIT_PROJECT: u64 = 7;
 /// `value`, a document of `kind` at an older schema version, converted to its
 /// kind's current version: the archive preference of an earlier global
 /// document retired with destructive retention off, legacy `runner.autostart`
-/// shapes converted to explicit `prep`/`work` controls, every other setting
-/// kept, and the kind's version stamped.
-pub(super) fn upcycle(value: Value, kind: LayerKind) -> Value {
-    upcycle_over(value, kind, None)
-}
-
-/// Like [`upcycle`], additionally providing the resolved `global` layer when
-/// converting a legacy project document so legacy map-over-map `runner.autostart`
-/// inheritance preserves previously enabled global kinds.
-pub(super) fn upcycle_over(mut value: Value, kind: LayerKind, global: Option<&Value>) -> Value {
+/// shapes converted to explicit `prep`/`work` controls (inheriting explicit
+/// global kind settings when `kind == LayerKind::Project` and `global` is
+/// supplied), every other setting kept, and the kind's version stamped.
+pub(super) fn upcycle(mut value: Value, kind: LayerKind, global: Option<&Value>) -> Value {
     let from = value.get("schema_version").and_then(Value::as_u64);
     if let Some(from) = from {
         if kind == LayerKind::Global {
@@ -94,7 +88,7 @@ fn retire_archive_preference(value: &mut Value, from: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{retention_notice, upcycle, upcycle_over};
+    use super::{retention_notice, upcycle};
     use crate::config::{GLOBAL_SCHEMA_VERSION, LayerKind, PROJECT_SCHEMA_VERSION};
     use serde_yaml_ng::Value;
 
@@ -107,13 +101,13 @@ mod tests {
         let text = format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: p\nruntimes:\n  t3:\n    retire_thread: Archive it.\n"
         );
-        assert_eq!(upcycle(yaml(&text), LayerKind::Project), yaml(&text),);
+        assert_eq!(upcycle(yaml(&text), LayerKind::Project, None), yaml(&text),);
     }
 
     #[test]
     fn a_schema_9_archive_preference_converts_to_retention_off() {
         let text = "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\n";
-        let upcycled = upcycle(yaml(text), LayerKind::Global);
+        let upcycled = upcycle(yaml(text), LayerKind::Global, None);
         assert_eq!(
             upcycled["schema_version"].as_u64(),
             Some(GLOBAL_SCHEMA_VERSION)
@@ -177,7 +171,7 @@ backup:
             crate::config::inspect_global_screening(&home).unwrap(),
             crate::config::LlmAdmission::Unconfigured
         ));
-        let upcycled = upcycle(yaml(&golden_v8), LayerKind::Global);
+        let upcycled = upcycle(yaml(&golden_v8), LayerKind::Global, None);
         assert_eq!(
             upcycled["schema_version"].as_u64(),
             Some(GLOBAL_SCHEMA_VERSION)
@@ -199,6 +193,7 @@ backup:
         let upcycled = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart: false\n"),
             LayerKind::Global,
+            None,
         );
         assert_eq!(
             upcycled,
@@ -213,6 +208,7 @@ backup:
         let upcycled = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
             LayerKind::Global,
+            None,
         );
         assert_eq!(
             upcycled,
@@ -229,6 +225,7 @@ backup:
                 "schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    feature: true\n    bug: true\n",
             ),
             LayerKind::Project,
+            None,
         );
         assert_eq!(
             upcycled,
@@ -243,6 +240,7 @@ backup:
         let upcycled = upcycle(
             yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart: {}\n"),
             LayerKind::Project,
+            None,
         );
         assert_eq!(
             upcycled,
@@ -257,6 +255,7 @@ backup:
         let upcycled = upcycle(
             yaml("schema_version: 6\nproject: demo\nrunner:\n  runtime: t3\n"),
             LayerKind::Project,
+            None,
         );
         assert!(upcycled["runner"].get("autostart").is_none());
         assert_eq!(
@@ -268,7 +267,7 @@ backup:
     #[test]
     fn v10_global_autostart_with_non_boolean_map_value_stays_untouched_for_validation() {
         let doc = yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: 'yes'\n");
-        let upcycled = upcycle(doc, LayerKind::Global);
+        let upcycled = upcycle(doc, LayerKind::Global, None);
         assert_eq!(
             upcycled["runner"]["autostart"]["feature"].as_str(),
             Some("yes")
@@ -281,11 +280,22 @@ backup:
         let global = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),
             LayerKind::Global,
+            None,
         );
-        let project = upcycle_over(
+        let project = upcycle(
             yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n"),
             LayerKind::Project,
             Some(&global),
+        );
+        assert!(
+            project["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        assert!(
+            project["runner"]["autostart"]["work"]
+                .get("feature")
+                .is_none()
         );
         let effective =
             crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
@@ -306,11 +316,18 @@ backup:
         let global = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n    bug: true\n"),
             LayerKind::Global,
+            None,
         );
-        let project = upcycle_over(
+        let project = upcycle(
             yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: false\n"),
             LayerKind::Project,
             Some(&global),
+        );
+        assert!(project["runner"]["autostart"].get("enabled").is_none());
+        assert!(
+            project["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
         );
         let effective =
             crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
@@ -329,8 +346,9 @@ backup:
         let global = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
             LayerKind::Global,
+            None,
         );
-        let project = upcycle_over(
+        let project = upcycle(
             yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n"),
             LayerKind::Project,
             Some(&global),
@@ -352,8 +370,9 @@ backup:
         let global = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),
             LayerKind::Global,
+            None,
         );
-        let project = upcycle_over(
+        let project = upcycle(
             yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart: true\n"),
             LayerKind::Project,
             Some(&global),
