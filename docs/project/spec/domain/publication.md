@@ -293,11 +293,20 @@ means what its source means.
   modes and the root skill/catalog layout from
   `project/instrukt/spec/feature/publication/domain-plugin`; compressed-unit
   inspection, editor schemas, fingerprint and status contracts indexed below.
+<!-- planned-change:machine-channel-self-update -->
 - **Allowed dependencies** — docs' ordinary model/admitted selection; configuration's
   supplied-document identity and generic lookup; repository hook state for status;
   runtime's configured-agent targets and runner's backup-standing interface,
   each wired through core-declared ports. Rendering imports no runtime/runner/
   company/workflow implementation.
+<!-- change:machine-channel-self-update -->
+- **Allowed dependencies** — docs' ordinary model/admitted selection; configuration's
+  supplied-document identity and generic lookup; repository hook state for status;
+  runtime's configured-agent targets and runner's local-only backup-standing
+  (`HomeBackupStanding`) and self-update-standing (`SelfUpdateStanding`)
+  interfaces, each wired through core-declared ports. Rendering imports no
+  runtime/runner/company/workflow implementation.
+<!-- /planned-change:machine-channel-self-update -->
 - **Implementation roots** — publication in `crates/instrukt-core/` and its
   command adapter in `crates/instrukt-cli/`.
 
@@ -873,12 +882,27 @@ This context emits no events.
   the configured agent runtimes and their homes the global agent files are
   written for, through an interface core declares and the CLI wires
   (`project/instrukt/spec/domain/runtime`).
+<!-- planned-change:machine-channel-self-update -->
 - **runner** — Customer / Supplier, both ways. Publication supplies project
   checkout paths beside published commits in its existing state
   (`project/instrukt/spec/domain/runner`); runner supplies the local-only,
   lock-free home backup standing query rendered verbatim by `instrukt status`,
   through an interface core declares and the CLI wires
   (`project/instrukt/spec/feature/publication/instrukt-status`).
+<!-- change:machine-channel-self-update -->
+- **runner** — Customer / Supplier, both ways. Publication supplies project
+  checkout paths beside published commits in its existing state
+  (`project/instrukt/spec/domain/runner`); runner supplies both the local-only,
+  lock-free home backup standing query (`HomeBackupStanding`) and the
+  local-only, lock-free self-update standing query (`SelfUpdateStanding`)
+  rendered verbatim in `instrukt status`'s additive `backup` and `self_update`
+  sections (reporting unreadable-state `(path, reason)` errors in each
+  section's `errors` list and exiting non-zero without failing sibling sections
+  or adding status-side judgment), each through an interface core declares and
+  the CLI wires (`project/instrukt/spec/feature/publication/instrukt-status`).
+  `instrukt status`'s `instrukt` section reports core's canonical compiled
+  `BUILD_VERSION` (`project/instrukt/design/architecture/overview`).
+<!-- /planned-change:machine-channel-self-update -->
 - **Workflow** — Customer / Supplier. Publication supplies definitions, roles,
   actions and templates from `docs/domain/<x>/workflow/` to
   `~/.instrukt/docs/<x>/workflow/`. The engine selects the domain with
