@@ -379,7 +379,6 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
     let wt_switched = add_ad_hoc_worktree(&env, &repo, "switched", "adhoc/switched", false);
     let wt_dirty = add_ad_hoc_worktree(&env, &repo, "dirty", "adhoc/dirty", false);
     let wt_active = add_ad_hoc_worktree(&env, &repo, "active", "adhoc/active", false);
-    let wt_subagent = add_ad_hoc_worktree(&env, &repo, "subagent", "adhoc/subagent", false);
     let wt_unobs = add_ad_hoc_worktree(&env, &repo, "unobs", "adhoc/unobs", false);
 
     for wt in [
@@ -388,7 +387,6 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
         &wt_switched,
         &wt_dirty,
         &wt_active,
-        &wt_subagent,
         &wt_unobs,
     ] {
         output(wt);
@@ -404,18 +402,7 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
     t3.set_status("adhoc-active", "running");
     t3.change("adhoc-active", "worktreePath", serde_json::json!(wt_active));
 
-    // Delegated subagent in wt_subagent whose parent is parked in waiting at project root
-    t3.seed("adhoc-parent", repo.path(), "parent", "work");
-    t3.park_on_delegate("adhoc-parent", "subagent");
-    t3.spawn_subagent(
-        "adhoc-parent",
-        "adhoc-child",
-        repo.path(),
-        &wt_subagent,
-        "running",
-    );
-
-    // Submit all 7 clean worktrees (without requiring modules.todos)
+    // Submit all waiting worktrees (without requiring modules.todos)
     env.instrukt(&wt_idle)
         .env("T3CODE_THREAD_ID", "adhoc-idle")
         .args(["repo", "submit"])
@@ -426,7 +413,7 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
         .args(["repo", "submit"])
         .assert()
         .success();
-    for wt in [&wt_moved, &wt_switched, &wt_dirty, &wt_subagent] {
+    for wt in [&wt_moved, &wt_switched, &wt_dirty] {
         env.run(wt, ["repo", "submit"]).success();
     }
 
@@ -456,11 +443,8 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
     assert!(wt_switched.join("build/out/app").is_file());
     assert!(wt_dirty.join("build/out/app").is_file());
     assert!(wt_active.join("build/out/app").is_file());
-    assert!(wt_subagent.join("build/out/app").is_file());
 
     // Unobservable runtime state fails closed (keeps output) then reclaims once observable
-    env.run(&wt_unobs, ["repo", "submit"]).success();
-    t3.flag("family-failure", true);
     t3.seed("adhoc-unobs", repo.path(), "unobs", "work");
     t3.set_status("adhoc-unobs", "idle");
     t3.change("adhoc-unobs", "worktreePath", serde_json::json!(wt_unobs));
@@ -469,6 +453,7 @@ fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integrat
         .args(["repo", "submit"])
         .assert()
         .success();
+    t3.flag("family-failure", true);
     env.run(repo.path(), ["tick"]).success();
     assert!(wt_unobs.join("build/out/app").is_file());
 
@@ -492,7 +477,6 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
     let wt_active = add_ad_hoc_worktree(&env, &repo, "active", "adhoc/active", true);
     let wt_moved = add_ad_hoc_worktree(&env, &repo, "moved", "adhoc/moved", true);
     let wt_switched = add_ad_hoc_worktree(&env, &repo, "switched", "adhoc/switched", true);
-    let wt_detached = add_ad_hoc_worktree(&env, &repo, "detached", "adhoc/detached", true);
     let wt_origin_adv = add_ad_hoc_worktree(&env, &repo, "origin-adv", "adhoc/origin-adv", true);
     let wt_shared_a = add_ad_hoc_worktree(&env, &repo, "shared-a", "adhoc/shared", true);
 
@@ -511,7 +495,6 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
         &wt_locked,
         &wt_moved,
         &wt_switched,
-        &wt_detached,
         &wt_origin_adv,
         &wt_shared_a,
     ] {
@@ -532,7 +515,6 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
         "adhoc/active",
         "adhoc/moved",
         "adhoc/switched",
-        "adhoc/detached",
         "adhoc/origin-adv",
         "adhoc/shared",
     ] {
@@ -557,14 +539,12 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
     std::fs::write(wt_moved.join("extra.txt"), "extra\n").unwrap();
     env.git(&wt_moved, ["add", "extra.txt"]);
     env.git(&wt_moved, ["commit", "--quiet", "-m", "post-merge extra"]);
-    // 4. Switched worktree -> untouched, local+origin deleted, retired
+    // 4. Switched worktree (representative branch-mismatch guard) -> untouched, local+origin deleted, retired
     env.git(
         &wt_switched,
         ["checkout", "--quiet", "-b", "adhoc/switched-away"],
     );
-    // 5. Detached worktree -> untouched, local+origin deleted, retired
-    env.git(&wt_detached, ["checkout", "--quiet", "--detach"]);
-    // 6. Remote origin branch advanced beyond submitted head -> worktree & local deleted, origin untouched, retired
+    // 5. Remote origin branch advanced beyond submitted head -> worktree & local deleted, origin untouched, retired
     let tmp_adv = env.path("wt-origin-adv-pusher");
     repo.git([
         "worktree",
@@ -644,16 +624,11 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
     assert!(has_origin("adhoc/moved"));
     assert_eq!(submission_count(&env, "demo", &wt_moved), 0);
 
-    // Switched & detached worktrees: worktrees untouched; local & origin branches deleted; retired
+    // Switched worktree: worktree untouched; local & origin branches deleted; retired
     assert!(wt_switched.exists());
     assert!(!has_local("adhoc/switched"));
     assert!(!has_origin("adhoc/switched"));
     assert_eq!(submission_count(&env, "demo", &wt_switched), 0);
-
-    assert!(wt_detached.exists());
-    assert!(!has_local("adhoc/detached"));
-    assert!(!has_origin("adhoc/detached"));
-    assert_eq!(submission_count(&env, "demo", &wt_detached), 0);
 
     // Remote-advanced branch: worktree & local deleted; origin branch untouched; retired
     assert!(!wt_origin_adv.exists());

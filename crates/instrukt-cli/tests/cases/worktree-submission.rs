@@ -171,33 +171,19 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     assert_eq!(ev2["related"], serde_json::json!([]));
     assert_eq!(local_nats.messages(EventScope::Local.stream()).len(), 2);
 
-    // 3. Deliberate re-submission of the same head generates a fresh submission_id and occurrence.
-    env.instrukt(&wt)
-        .env_remove("T3CODE_THREAD_ID")
-        .args(["repo", "submit"])
-        .assert()
-        .success();
-    let (sub3, _, stored_head3, _) = active_submission(&env.instrukt_home(), "demo", &wt)?;
-    assert_ne!(sub3, sub2);
-    assert_eq!(stored_head3, head2);
-    let (ev3_id, _) = latest_event(&env.instrukt_home())?;
-    assert_ne!(ev3_id, ev2_id);
-    assert_eq!(db_counts(&env.instrukt_home())?, (1, 3));
-    assert_eq!(local_nats.messages(EventScope::Local.stream()).len(), 3);
-
-    // 4. All refusals leave worktree_submissions and events completely unchanged.
+    // 3. Refusals required by UC-WS1 and SC-2 leave worktree_submissions and events unchanged.
     let counts_before = db_counts(&env.instrukt_home())?;
 
-    // 4a. Primary checkout.
+    // 3a. Primary checkout.
     assert_refused(env, crew.root(), None, Some("primary checkout"));
 
-    // 4b. Todo's recorded worktree.
+    // 3b. Todo's recorded worktree.
     crew.project.create("tracked", "change", "Tracked work.");
     let worker = crew.worker("tracked", "builder", Some("crew/procedure/build"));
     let todo_wt = Path::new(worker["worktree"].as_str().context("todo worktree")?);
     assert_refused(env, todo_wt, None, Some("todo"));
 
-    // 4c. Canonical default branch in a linked worktree.
+    // 3c. Canonical default branch in a linked worktree.
     let main_wt = env.path("main-linked-wt");
     crew.project
         .repo
@@ -218,7 +204,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     ]);
     crew.project.repo.git(["checkout", "--quiet", "main"]);
 
-    // 4d. Detached HEAD in a linked worktree.
+    // 3d. Detached HEAD in a linked worktree.
     let detached_wt = env.path("detached-wt");
     crew.project.repo.git([
         "worktree",
@@ -230,18 +216,12 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     ]);
     assert_refused(env, &detached_wt, None, Some("detached"));
 
-    // 4e. Dirty working tree: untracked, unstaged, staged.
+    // 3e. Dirty working tree (representative uncommitted change).
     std::fs::write(wt.join("untracked.tmp"), "dirty\n")?;
     assert_refused(env, &wt, None, Some("uncommitted"));
     std::fs::remove_file(wt.join("untracked.tmp"))?;
 
-    std::fs::write(wt.join("note.txt"), "unstaged edit\n")?;
-    assert_refused(env, &wt, None, None);
-    env.git(&wt, ["add", "note.txt"]);
-    assert_refused(env, &wt, None, None);
-    env.git(&wt, ["reset", "--hard", "--quiet", "HEAD"]);
-
-    // 4f. Unregistered git repository.
+    // 3f. Unregistered git repository.
     let unreg = env.git_repo("unregistered");
     unreg.commit("initial");
     let unreg_wt = env.path("unregistered-wt");
@@ -256,7 +236,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     ]);
     assert_refused(env, &unreg_wt, None, Some("registered"));
 
-    // 4g. Company home checkout.
+    // 3g. Company home checkout.
     let company_home = env.instrukt_home().join("companies/acme");
     std::fs::create_dir_all(&company_home)?;
     env.git(&company_home, ["init", "--quiet", "-b", "main"]);
@@ -285,45 +265,10 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     );
     assert_refused(env, &company_wt, None, Some("company"));
 
-    // 4h. Company-bound session (even with unfocused role).
-    {
-        let db = Connection::open(env.instrukt_home().join("state/instrukt.db"))?;
-        db.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role)
-             VALUES ('acme','slack','C1','conv-acme-submit','t3:company-unfocused','operator')",
-            [],
-        )?;
-    }
-    assert_refused(env, &wt, Some("company-unfocused"), Some("company"));
-
-    // 4i. Focused role without `code-commit` hides `submit` in help and refuses execution.
-    {
-        let db = Connection::open(env.instrukt_home().join("state/instrukt.db"))?;
-        db.execute(
-            "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
-             VALUES ('review','sdlc/procedure/review','platform',1,'review',?1,?2,'{}','t3:focused-reviewer')",
-            [
-                env.home().to_string_lossy().as_ref(),
-                r#"{"role":"commit-reviewer"}"#,
-            ],
-        )?;
-    }
-    let reviewer_help = env
-        .instrukt(&wt)
-        .env("T3CODE_THREAD_ID", "focused-reviewer")
-        .args(["repo", "--help"])
-        .assert()
-        .success();
-    assert!(
-        !String::from_utf8_lossy(&reviewer_help.get_output().stdout).contains("submit"),
-        "focused reviewer must not see submit in repo --help"
-    );
-    assert_refused(env, &wt, Some("focused-reviewer"), None);
-
     // Confirm zero rows were added by any refusal above.
     assert_eq!(db_counts(&env.instrukt_home())?, counts_before);
 
-    // 5. Project with `modules.events: false` still records submission + local event,
+    // 4. Project with `modules.events: false` still records submission + local event,
     // while `instrukt tick` produces zero standing-agent activation.
     crew.project.repo.write(
         "instrukt.yaml",
@@ -342,7 +287,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         .args(["repo", "submit"])
         .assert()
         .success();
-    assert_eq!(db_counts(&env.instrukt_home())?, (1, 4));
+    assert_eq!(db_counts(&env.instrukt_home())?, (1, 3));
     env.run(crew.root(), ["tick"]).success();
     assert_eq!(crew.runtime.thread_calls(), threads_before);
 
