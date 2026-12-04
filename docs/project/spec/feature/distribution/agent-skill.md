@@ -81,16 +81,23 @@ way, whatever was done before:
      to main, which starts publication, to the human's word.
    - **Adopt another repository.** The same, in the repository the human
      names.
-   - **Switch on a module.** For todos, when status reports that this
-     repository's code is not on GitHub, say first that todos need the
-     project's code on GitHub, and go no further. When status reports a
-     feature the module needs unavailable on the configured runtime, name the
-     missing adapter capabilities or absent runtime choice and keep the module
-     off until a configured adapter supports it. Otherwise ask
-     what the module needs and only the human can say, write it with
-     `instrukt config patch`, check it with `instrukt config validate`, and
-     register the wake-up with `instrukt install` when the module runs
-     through the runner.
+   - **Configure or switch a module.** Adopted project repositories inherit
+     `modules.todos` on by default (while `modules.events` remains opt-in). For
+     todos, when status reports that this repository's code is not on GitHub or
+     the developer wants a core-only repository without an integrator, keep or
+     switch todos off explicitly with `modules.todos: false` via
+     `instrukt config patch`. When status reports a feature a module needs
+     unavailable on the configured runtime, name the missing adapter
+     capabilities or absent runtime choice and keep the module off until a
+     configured adapter supports it. When `modules.todos` is active (by default
+     or explicitly enabled) and `instrukt docs validate` flags unknown pending
+     slugs left over from a legacy TeleClaude workspace (`pending-slug-unknown`),
+     assess each legacy slug against its real remaining need before migrating it
+     into an instrukt todo or removing its stale pending doc references — never
+     blindly carry dead legacy slugs. Otherwise ask what the module needs and
+     only the human can say, write it with `instrukt config patch`, check it
+     with `instrukt config validate`, and register the wake-up with
+     `instrukt install` when the module runs through the runner.
    - **Reconfigure.** Change layered settings with `instrukt config patch`
      in their owning layer and validate. Model selection uses the configuration
      skill and user-owned `~/.instrukt/agents.yaml`, keyed by role; the skill

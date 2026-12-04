@@ -379,7 +379,10 @@ fn validating_or_publishing_a_project_whose_workflow_domain_is_unpublished_names
     // working tree.
     app.write(
         "instrukt.yaml",
-        &layer("app", "workflow: {domain: flows}\n"),
+        &layer(
+            "app",
+            "modules: {todos: false}\nworkflow: {domain: flows}\n",
+        ),
     );
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");

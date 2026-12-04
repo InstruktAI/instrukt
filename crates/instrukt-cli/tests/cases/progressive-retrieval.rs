@@ -393,6 +393,13 @@ const ABSENT: &str = "docs/elsewhere/spec/absent.md";
 fn published_closures(env: &TestEnv) -> Repo {
     let mut files = demo_files();
     files.extend(refused_files());
+    files.push((
+        "instrukt.yaml",
+        format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    ));
     let absent = env.instrukt_home().join(ABSENT);
     std::fs::create_dir_all(absent.parent().unwrap()).unwrap();
     std::fs::write(&absent, "published elsewhere\n").unwrap();

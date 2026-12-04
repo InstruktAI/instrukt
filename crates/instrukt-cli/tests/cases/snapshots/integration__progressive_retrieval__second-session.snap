@@ -27,7 +27,7 @@ The modules:
 
 ```
 blueprint: false
-todos: false
+todos: true
 events: false
 history: true
 ```

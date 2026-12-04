@@ -858,10 +858,17 @@ fn project_positions_publish_committed_files_and_pending_companions() {
     let repo = project(&env, "demo", &[]);
     let current = policy("House", "");
     let companion = policy("Next", "");
-    repo.write("docs/project/policy/house.md", &current)
-        .write("docs/project/policy/house.rework.md", &companion)
-        .write("docs/project/index.yaml", "expanded: []\n")
-        .write("docs/project/schema.yaml", "{}\n");
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .write("docs/project/policy/house.md", &current)
+    .write("docs/project/policy/house.rework.md", &companion)
+    .write("docs/project/index.yaml", "expanded: []\n")
+    .write("docs/project/schema.yaml", "{}\n");
     repo.commit("project position");
     repo.write("docs/project/policy/house.md", &policy("Uncommitted", ""))
         .write("docs/project/policy/draft.md", &policy("Draft", ""));

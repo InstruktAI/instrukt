@@ -172,6 +172,13 @@ Catalog what documentation already exists:
 - Architecture decision records (ADRs).
 - Inline documentation density and style.
 - Existing `docs/` directory content or documentation in other locations and formats.
+- Legacy pending documentation markers: when `modules.todos` is enabled
+  (including by default on an adopted project repository) and
+  `instrukt docs validate` reports unknown pending slugs carried over from a
+  legacy TeleClaude workspace (`pending-slug-unknown`), assess each slug against
+  its real remaining need before either migrating it into an `instrukt` todo or
+  removing the stale pending markers/companions — never blindly carry dead
+  legacy slugs forward.
 
 ### 11. Sampling Strategy for Large Codebases
 

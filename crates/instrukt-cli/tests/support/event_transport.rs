@@ -27,7 +27,7 @@ impl Computer {
             &[(
                 "instrukt.yaml",
                 format!(
-                    "schema_version: {}\nproject: fork\nevents:\n  watch:\n    - {{remote: upstream, ref: refs/heads/main}}\n",
+                    "schema_version: {}\nproject: fork\nmodules:\n  todos: false\nevents:\n  watch:\n    - {{remote: upstream, ref: refs/heads/main}}\n",
                     instrukt_core::config::PROJECT_SCHEMA_VERSION
                 ),
             )],
@@ -64,7 +64,7 @@ impl Computer {
         };
         std::fs::write(
             self.env.instrukt_home().join("instrukt.yaml"),
-            format!("schema_version: 10\nmodules: {{events: true}}\nrunner: {{runtime: t3}}\n{declaration}"),
+            format!("schema_version: 10\nmodules: {{events: true, todos: false}}\nrunner: {{runtime: t3}}\n{declaration}"),
         )
         .unwrap();
     }
