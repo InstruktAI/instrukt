@@ -646,19 +646,10 @@ impl Configuration {
             .collect()
     }
 
-    /// `runner.autostart` for todos of `kind` (default off; a map omitting
-    /// the kind is off).
-    pub fn runner_autostart(&self, kind: &str) -> Result<bool, ConfigError> {
-        match self.at(&["runner", "autostart"]) {
-            None => Ok(false),
-            Some(Value::Bool(on)) => Ok(*on),
-            Some(Value::Mapping(map)) => match map.get(kind) {
-                None => Ok(false),
-                Some(Value::Bool(on)) => Ok(*on),
-                Some(_) => Err(invalid("runner.autostart", "maps a kind to a non-boolean")),
-            },
-            Some(_) => Err(invalid("runner.autostart", "is not a boolean or a mapping")),
-        }
+    /// Effective `runner.autostart` configuration: master kill-switch plus
+    /// separate `prep` and `work` phase controls.
+    pub fn runner_autostart(&self) -> Result<super::AutostartConfig, ConfigError> {
+        super::_autostart::from_effective(self.at(&["runner", "autostart"]))
     }
 
     /// `runner.notify`.
@@ -847,7 +838,7 @@ mod tests {
     }
 
     const GLOBAL: &str = "schema_version: 1\nmodules: {todos: true, blueprint: true}\n\
-        runner: {autostart: true, runtime: t3, notify: 'notify-me'}\n\
+        runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
         agents: {order: [claude], tier: strong, claude: {git_author: 'C <c@x>'}}\n";
@@ -855,13 +846,15 @@ mod tests {
     #[test]
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
         let project = "schema_version: 1\nproject: demo\nmodules: {todos: false}\n\
-            runner: {autostart: {build: true}, runtime: a}\nruntimes: []\nticks: 'off'\n\
+            runner: {autostart: {work: {bug: false}}, runtime: a}\nruntimes: []\nticks: 'off'\n\
             agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
         assert!(cfg.module_enabled(Module::Blueprint).unwrap());
-        assert!(cfg.runner_autostart("build").unwrap());
-        assert!(!cfg.runner_autostart("bug").unwrap());
+        let autostart = cfg.runner_autostart().unwrap();
+        assert!(autostart.allows(super::super::AutostartPhase::Work, "change"));
+        assert!(!autostart.allows(super::super::AutostartPhase::Work, "bug"));
+        assert!(autostart.allows(super::super::AutostartPhase::Prep, "bug"));
         let global = config(GLOBAL, None);
         assert_eq!(
             cfg.runner_runtime().unwrap(),

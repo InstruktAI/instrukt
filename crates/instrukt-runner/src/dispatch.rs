@@ -71,15 +71,18 @@ pub enum Dispatched {
 
 /// The kinds `runner.autostart` picks up automatically in `config`.
 pub fn autostart_kinds(config: &Configuration) -> Vec<TodoKind> {
+    let autostart = match config.runner_autostart() {
+        Ok(autostart) => autostart,
+        Err(err) => {
+            tracing::warn!(event = "autostart_unreadable", error = %err);
+            return Vec::new();
+        }
+    };
     TodoKind::ALL
         .into_iter()
         .filter(|kind| {
-            config
-                .runner_autostart(kind.as_str())
-                .unwrap_or_else(|err| {
-                    tracing::warn!(event = "autostart_unreadable", error = %err);
-                    false
-                })
+            autostart.allows(instrukt_core::config::AutostartPhase::Prep, kind.as_str())
+                || autostart.allows(instrukt_core::config::AutostartPhase::Work, kind.as_str())
         })
         .collect()
 }
