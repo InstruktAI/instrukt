@@ -27,14 +27,17 @@
 //! the delivered release; the runner derives none of their answers. No state
 //! is kept: what is owed is read again on every invocation.
 
+mod _ad_hoc;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use instrukt_core::config::RegenerablePath;
+use instrukt_core::config::{Admitted, Env, RegenerablePath};
 use instrukt_core::fsx;
 use instrukt_core::git;
+use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef, TodoId};
 
 use crate::interfaces::{
@@ -468,136 +471,178 @@ fn kept_key(worktree: &str) -> String {
 /// of the runner's, so no pickup, event reaction or command waits on it: a
 /// one-shot tick runs it before it returns, the run loop on a thread of its
 /// own. It deletes the staging locations beside the todo worktrees of the
-/// considered projects and asks work to release each delivered todo's
-/// worktree and branches.
+/// considered projects, asks work to release each delivered todo's worktree
+/// and branches, and performs waiting and post-merge reclamation for active
+/// ad-hoc worktree submissions.
 pub struct Deferred {
-    projects: Vec<(ProjectRef, Vec<TodoWorktree>)>,
-    reclamation: Arc<dyn WorktreeReclamation>,
+    todo_projects: Vec<(ProjectRef, Vec<TodoWorktree>)>,
+    reclamation: Option<Arc<dyn WorktreeReclamation>>,
+    ad_hoc: _ad_hoc::AdHocContext,
 }
 
 impl Deferred {
-    /// The deferred work for the projects whose standing the wake read,
-    /// whatever stands at their declaration; `None` when there is none or
-    /// work is not wired.
-    pub fn prepare(standings: Standings, wiring: &RunnerWiring) -> Option<Self> {
-        let reclamation = wiring.work.as_ref()?.reclamation.clone();
-        (!standings.0.is_empty()).then_some(Self {
-            projects: standings.0,
+    /// The deferred work for the considered projects and any todo standings
+    /// the wake read; `None` when neither todo standings nor considered
+    /// projects need deferred work.
+    pub fn prepare(
+        home: &Home,
+        env: &Env,
+        admitted: &Admitted,
+        considered: &[Considered],
+        standings: Standings,
+        wiring: &RunnerWiring,
+    ) -> Option<Self> {
+        let reclamation = wiring.work.as_ref().map(|work| work.reclamation.clone());
+        let has_todo_work = !standings.0.is_empty() && reclamation.is_some();
+        let ad_hoc_projects: Vec<_ad_hoc::AdHocProject> = considered
+            .iter()
+            .map(|item| _ad_hoc::AdHocProject {
+                project: item.project.clone(),
+                reclamation: item.reclamation,
+                regenerable: item.regenerable.clone(),
+            })
+            .collect();
+        if !has_todo_work && ad_hoc_projects.is_empty() {
+            return None;
+        }
+        let runtime_name = admitted
+            .global()
+            .runner_runtime()
+            .ok()
+            .map(|runtime| runtime.name().to_owned());
+        Some(Self {
+            todo_projects: standings.0,
             reclamation,
+            ad_hoc: _ad_hoc::AdHocContext {
+                home: home.clone(),
+                env: env.clone(),
+                runtime_name,
+                wiring: wiring.clone(),
+                projects: ad_hoc_projects,
+            },
         })
     }
 
     /// Runs it, holding no lock of the runner's.
     pub fn run(self, reported: &mut Reported) {
-        for (project, worktrees) in &self.projects {
-            let beside: BTreeSet<PathBuf> = worktrees
-                .iter()
-                .filter_map(|todo| todo.worktree.as_ref()?.parent().map(Path::to_path_buf))
-                .collect();
-            let mut swept = Swept::default();
-            for dir in beside {
-                self.sweep(project, &dir, reported, &mut swept);
-            }
-            for todo in worktrees {
-                let WorktreeStanding::Delivered(remains) = todo.standing else {
-                    continue;
-                };
-                if !remains.any() {
-                    continue;
+        if let Some(reclamation) = &self.reclamation {
+            for (project, worktrees) in &self.todo_projects {
+                let beside: BTreeSet<PathBuf> = worktrees
+                    .iter()
+                    .filter_map(|todo| todo.worktree.as_ref()?.parent().map(Path::to_path_buf))
+                    .collect();
+                let mut swept = Swept::default();
+                for dir in beside {
+                    sweep_todo(reclamation.as_ref(), project, &dir, reported, &mut swept);
                 }
-                let what = format!("delivered todo {}", todo.todo);
-                if swept.holds_back(todo) {
-                    // The worktree stays where that output is found again.
-                    reported.owed(
-                        &project.slug,
-                        &what,
-                        "output moved out of its worktree is not deleted yet; the worktree stays until it is",
-                    );
-                    continue;
-                }
-                match self.reclamation.release_delivered(project, todo) {
-                    Ok(DeliveredRelease::Busy) => reported.owed(
-                        &project.slug,
-                        &what,
-                        "another delivered release runs on this computer; it is asked again on a later invocation",
-                    ),
-                    Ok(DeliveredRelease::Done { released, kept }) => {
-                        for resource in &released {
-                            tracing::info!(event = "delivered_worktree_released", project = %project.slug, todo = %todo.todo, released = %resource);
-                        }
-                        if kept.is_empty() {
-                            reported.settled(&project.slug, &what);
-                        } else {
-                            let causes: Vec<String> = kept
-                                .iter()
-                                .map(|(resource, cause)| format!("{resource}: {cause}"))
-                                .collect();
-                            reported.owed(&project.slug, &what, &causes.join("; "));
-                        }
+                for todo in worktrees {
+                    let WorktreeStanding::Delivered(remains) = todo.standing else {
+                        continue;
+                    };
+                    if !remains.any() {
+                        continue;
                     }
-                    Err(error) => reported.owed(&project.slug, &what, &error.to_string()),
+                    let what = format!("delivered todo {}", todo.todo);
+                    if swept.holds_back(todo) {
+                        // The worktree stays where that output is found again.
+                        reported.owed(
+                            &project.slug,
+                            &what,
+                            "output moved out of its worktree is not deleted yet; the worktree stays until it is",
+                        );
+                        continue;
+                    }
+                    match reclamation.release_delivered(project, todo) {
+                        Ok(DeliveredRelease::Busy) => reported.owed(
+                            &project.slug,
+                            &what,
+                            "another delivered release runs on this computer; it is asked again on a later invocation",
+                        ),
+                        Ok(DeliveredRelease::Done { released, kept }) => {
+                            for resource in &released {
+                                tracing::info!(event = "delivered_worktree_released", project = %project.slug, todo = %todo.todo, released = %resource);
+                            }
+                            if kept.is_empty() {
+                                reported.settled(&project.slug, &what);
+                            } else {
+                                let causes: Vec<String> = kept
+                                    .iter()
+                                    .map(|(resource, cause)| format!("{resource}: {cause}"))
+                                    .collect();
+                                reported.owed(&project.slug, &what, &causes.join("; "));
+                            }
+                        }
+                        Err(error) => reported.owed(&project.slug, &what, &error.to_string()),
+                    }
                 }
             }
         }
+        self.ad_hoc.run(reported);
     }
+}
 
-    /// Deletes each staging location in `dir` whose todo identity is one
-    /// this home's work record holds for `project`, noting in `swept` what
-    /// stays undeleted and a directory it could not read in full.
-    fn sweep(&self, project: &ProjectRef, dir: &Path, reported: &mut Reported, swept: &mut Swept) {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(entries) => entries,
+/// Deletes each staging location in `dir` whose todo identity is one
+/// this home's work record holds for `project`, noting in `swept` what
+/// stays undeleted and a directory it could not read in full.
+fn sweep_todo(
+    reclamation: &dyn WorktreeReclamation,
+    project: &ProjectRef,
+    dir: &Path,
+    reported: &mut Reported,
+    swept: &mut Swept,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            reported.owed(
+                &project.slug,
+                &dir.display().to_string(),
+                &error.to_string(),
+            );
+            swept.unread.insert(dir.to_path_buf());
+            return;
+        }
+    };
+    let mut complete = true;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
             Err(error) => {
+                complete = false;
+                swept.unread.insert(dir.to_path_buf());
+                // The rest of the directory may still be read.
                 reported.owed(
                     &project.slug,
                     &dir.display().to_string(),
-                    &error.to_string(),
+                    &format!("an entry could not be read: {error}"),
                 );
-                swept.unread.insert(dir.to_path_buf());
-                return;
+                continue;
             }
         };
-        let mut complete = true;
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    complete = false;
-                    swept.unread.insert(dir.to_path_buf());
-                    // The rest of the directory may still be read.
-                    reported.owed(
-                        &project.slug,
-                        &dir.display().to_string(),
-                        &format!("an entry could not be read: {error}"),
-                    );
-                    continue;
-                }
-            };
-            let Some(todo) = staged_for(&entry.file_name()) else {
+        let Some(todo) = staged_for(&entry.file_name()) else {
+            continue;
+        };
+        match reclamation.holds(project, &todo) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                reported.owed(&project.slug, "staging locations", &error.to_string());
+                swept.remaining.insert(todo);
                 continue;
-            };
-            match self.reclamation.holds(project, &todo) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    reported.owed(&project.slug, "staging locations", &error.to_string());
-                    swept.remaining.insert(todo);
-                    continue;
-                }
-            }
-            let staged = entry.path();
-            let what = staged.display().to_string();
-            match delete(&staged) {
-                Ok(()) => reported.settled(&project.slug, &what),
-                Err(error) => {
-                    reported.owed(&project.slug, &what, &error.to_string());
-                    swept.remaining.insert(todo);
-                }
             }
         }
-        if complete {
-            reported.settled(&project.slug, &dir.display().to_string());
+        let staged = entry.path();
+        let what = staged.display().to_string();
+        match delete(&staged) {
+            Ok(()) => reported.settled(&project.slug, &what),
+            Err(error) => {
+                reported.owed(&project.slug, &what, &error.to_string());
+                swept.remaining.insert(todo);
+            }
         }
+    }
+    if complete {
+        reported.settled(&project.slug, &dir.display().to_string());
     }
 }
 
