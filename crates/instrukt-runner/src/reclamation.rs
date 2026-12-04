@@ -234,10 +234,13 @@ fn examine(worktree: &Path, entry: &RegenerablePath) -> Result<(), Left> {
     Ok(())
 }
 
-/// A staging location beside the worktree at `worktree`, in the same
-/// directory, under a name no existing entry has: the prefix, the todo's
-/// identity, and a suffix fresh to this process and moment.
-fn fresh_staging(worktree: &Path, todo: &TodoId) -> std::io::Result<PathBuf> {
+/// A staging location beside `worktree` under `prefix` + `key` and a suffix
+/// fresh to this process and moment.
+pub(super) fn fresh_staging_with(
+    worktree: &Path,
+    prefix: &str,
+    key: &str,
+) -> std::io::Result<PathBuf> {
     let parent = worktree.parent().ok_or_else(|| {
         std::io::Error::other(format!("{} has no directory beside it", worktree.display()))
     })?;
@@ -246,7 +249,7 @@ fn fresh_staging(worktree: &Path, todo: &TodoId) -> std::io::Result<PathBuf> {
         .map_or(0, |since| since.as_nanos());
     for attempt in 0u32.. {
         let candidate = parent.join(format!(
-            "{STAGING_PREFIX}{todo}-{}-{moment}-{attempt}",
+            "{prefix}{key}-{}-{moment}-{attempt}",
             std::process::id()
         ));
         match std::fs::symlink_metadata(&candidate) {
@@ -256,6 +259,10 @@ fn fresh_staging(worktree: &Path, todo: &TodoId) -> std::io::Result<PathBuf> {
         }
     }
     Err(std::io::Error::other("no fresh staging name"))
+}
+
+fn fresh_staging(worktree: &Path, todo: &TodoId) -> std::io::Result<PathBuf> {
+    fresh_staging_with(worktree, STAGING_PREFIX, &todo.to_string())
 }
 
 /// Deletes the staging location `staged`, never following a symbolic link.
@@ -274,17 +281,20 @@ pub fn delete(staged: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The todo identity the staging location named `name` carries, when the
-/// name has exactly the form [`fresh_staging`] gives one: the prefix, a
-/// todo identity, then the process, the moment and the attempt, each
-/// decimal. Any other name is no staging location.
-fn staged_for(name: &OsStr) -> Option<TodoId> {
-    let rest = name.to_str()?.strip_prefix(STAGING_PREFIX)?;
+/// Parses `<prefix><key>-<pid>-<nanos>-<attempt>`, returning `<key>`.
+pub(super) fn staged_key<'a>(name: &'a OsStr, prefix: &str) -> Option<&'a str> {
+    let rest = name.to_str()?.strip_prefix(prefix)?;
     let mut parts = rest.split('-');
-    let identity = TodoId::parse(parts.next()?)?;
+    let key = parts.next()?;
     let suffix: Vec<&str> = parts.collect();
     let decimal = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    (suffix.len() == 3 && suffix.iter().all(decimal)).then_some(identity)
+    (suffix.len() == 3 && suffix.iter().all(decimal)).then_some(key)
+}
+
+/// The todo identity the staging location named `name` carries, when the
+/// name has exactly the form [`fresh_staging`] gives one.
+fn staged_for(name: &OsStr) -> Option<TodoId> {
+    TodoId::parse(staged_key(name, STAGING_PREFIX)?)
 }
 
 /// The owed causes this process last logged, so a cause is logged when it

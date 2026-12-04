@@ -2,15 +2,9 @@
 //! (`project/instrukt/spec/feature/runner/worktree-submission`).
 //!
 //! `submit` verifies only Git facts, registered ordinary-project ownership,
-//! company-home exclusion, and todo-workspace exclusion, then atomically
-//! upserts `worktree_submissions` and appends `runner.worktree_submitted` in
-//! one SQLite transaction under `state/writer.lock`. It performs zero review,
-//! exemption, CI, PR, or branch-naming checks.
-//!
-//! `list_active` reads lock-free and non-migrating; `retire` conditionally
-//! deletes matching `(project, worktree, submission_id)` under
-//! `state/writer.lock` (called by deferred reclamation under
-//! `ad-hoc-release` -> `writer` lock order).
+//! company-home exclusion, and todo-workspace exclusion, then atomically upserts
+//! `worktree_submissions` and appends `runner.worktree_submitted` under
+//! `state/writer.lock`. Performs zero review, exemption, CI, PR, or naming checks.
 
 use std::path::{Path, PathBuf};
 
@@ -49,44 +43,26 @@ pub enum SubmissionError {
         "company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit` (`project/instrukt/spec/domain/company`)"
     )]
     CompanyHome,
-    #[error(
-        "{} does not belong to a registered project on this computer; adopt and publish the project with `instrukt init` and `instrukt sync` first",
-        worktree.display()
-    )]
+    #[error("{} does not belong to a registered project on this computer; adopt and publish the project with `instrukt init` and `instrukt sync` first", worktree.display())]
     UnregisteredProject { worktree: PathBuf },
     #[error("cannot classify {}: {reason}", path.display())]
     UnreadableProjectConfig { path: PathBuf, reason: String },
-    #[error(
-        "{} is the repository's primary checkout; ad-hoc work belongs in a linked worktree (`general/policy/commits`)",
-        worktree.display()
-    )]
+    #[error("{} is the repository's primary checkout; ad-hoc work belongs in a linked worktree (`general/policy/commits`)", worktree.display())]
     PrimaryCheckout { worktree: PathBuf },
-    #[error(
-        "{} is not an active linked worktree registered with git; repair or recreate the worktree before submitting",
-        worktree.display()
-    )]
+    #[error("{} is not an active linked worktree registered with git; repair or recreate the worktree before submitting", worktree.display())]
     PrunableWorktree { worktree: PathBuf },
-    #[error(
-        "{} is a recorded todo worktree of `{project}`; hand off todo work through the todo lifecycle (`general/principle/trust-and-guardrails`), not `instrukt repo submit`",
-        worktree.display()
-    )]
+    #[error("{} is a recorded todo worktree of `{project}`; hand off todo work through the todo lifecycle (`general/principle/trust-and-guardrails`), not `instrukt repo submit`", worktree.display())]
     TodoOwnedWorktree {
         project: ProjectSlug,
         worktree: PathBuf,
     },
-    #[error(
-        "{} is on a detached HEAD; attach a non-canonical branch before running `instrukt repo submit` (`general/policy/commits`)",
-        worktree.display()
-    )]
+    #[error("{} is on a detached HEAD; attach a non-canonical branch before running `instrukt repo submit` (`general/policy/commits`)", worktree.display())]
     DetachedHead { worktree: PathBuf },
     #[error(
         "branch `{branch}` is the repository's canonical default branch; submit work from a non-canonical branch (`general/policy/commits`)"
     )]
     CanonicalBranch { branch: String },
-    #[error(
-        "{} has uncommitted changes; commit or clear staged, unstaged, and untracked changes before running `instrukt repo submit`",
-        worktree.display()
-    )]
+    #[error("{} has uncommitted changes; commit or clear staged, unstaged, and untracked changes before running `instrukt repo submit`", worktree.display())]
     DirtyWorktree { worktree: PathBuf },
     #[error("cannot resolve HEAD commit in {}: {detail}", worktree.display())]
     UnresolvableHead { worktree: PathBuf, detail: String },
@@ -110,10 +86,8 @@ pub enum SubmissionError {
     Machine(#[from] instrukt_core::machine::MachineError),
 }
 
-/// Verifies Git and worktree-ownership facts for the worktree containing `cwd`,
-/// upserts `worktree_submissions` (superseding any prior active submission for
-/// the same `(project, worktree)`), and appends one `runner.worktree_submitted`
-/// event in a single SQLite transaction under `state/writer.lock`.
+/// Verifies Git and worktree-ownership facts for `cwd`, upserts
+/// `worktree_submissions`, and appends `runner.worktree_submitted` atomically.
 pub fn submit(
     home: &Home,
     cwd: &Path,
@@ -121,107 +95,92 @@ pub fn submit(
     ownership: &dyn TodoWorkspaceOwnership,
     now: Timestamp,
 ) -> Result<WorktreeSubmission, SubmissionError> {
-    let Some(raw_root) = git::worktree_root(cwd)? else {
-        return Err(SubmissionError::NotInGitWorktree {
-            cwd: cwd.to_path_buf(),
-        });
-    };
-    let canonical_worktree = git::canonical_path(&raw_root);
-    let worktree_text = canonical_worktree
+    let raw_root = git::worktree_root(cwd)?.ok_or_else(|| SubmissionError::NotInGitWorktree {
+        cwd: cwd.to_path_buf(),
+    })?;
+    let canonical = git::canonical_path(&raw_root);
+    let worktree_text = canonical
         .to_str()
         .ok_or_else(|| SubmissionError::NonUtf8Worktree {
-            worktree: canonical_worktree.clone(),
+            worktree: canonical.clone(),
         })?
         .to_owned();
 
-    let initial_list = git::worktrees(&canonical_worktree)?;
-    let Some(primary) = initial_list.first() else {
-        return Err(SubmissionError::PrunableWorktree {
-            worktree: canonical_worktree,
-        });
-    };
-    let primary_checkout = git::canonical_path(&primary.path);
+    let listed = git::worktrees(&canonical)?;
+    let primary_checkout = listed
+        .first()
+        .map(|primary| git::canonical_path(&primary.path))
+        .ok_or_else(|| SubmissionError::PrunableWorktree {
+            worktree: canonical.clone(),
+        })?;
 
     let companies_dir = git::canonical_path(&home.companies_dir());
-    if canonical_worktree.starts_with(&companies_dir)
-        || primary_checkout.starts_with(&companies_dir)
-    {
+    if canonical.starts_with(&companies_dir) || primary_checkout.starts_with(&companies_dir) {
         return Err(SubmissionError::CompanyHome);
     }
     check_not_company_root(&primary_checkout)?;
 
-    let published = PublishedRecord::load_all(home)?;
-    let Some(project_record) = published
+    let project_record = PublishedRecord::load_all(home)?
         .into_iter()
         .find(|record| git::canonical_path(&record.checkout) == primary_checkout)
-    else {
-        return Err(SubmissionError::UnregisteredProject {
-            worktree: canonical_worktree,
-        });
-    };
-    let project = project_record.project;
-    let project_root = project_record.checkout;
+        .ok_or_else(|| SubmissionError::UnregisteredProject {
+            worktree: canonical.clone(),
+        })?;
+    let (project, project_root) = (project_record.project, project_record.checkout);
 
-    let listed = git::worktrees(&project_root)?;
-    let Some((index, entry)) = listed
+    let (index, entry) = listed
         .into_iter()
         .enumerate()
-        .find(|(_, entry)| git::canonical_path(&entry.path) == canonical_worktree)
-    else {
-        return Err(SubmissionError::PrunableWorktree {
-            worktree: canonical_worktree,
-        });
-    };
+        .find(|(_, entry)| git::canonical_path(&entry.path) == canonical)
+        .ok_or_else(|| SubmissionError::PrunableWorktree {
+            worktree: canonical.clone(),
+        })?;
     if index == 0 {
         return Err(SubmissionError::PrimaryCheckout {
-            worktree: canonical_worktree,
+            worktree: canonical,
         });
     }
     if entry.prunable {
         return Err(SubmissionError::PrunableWorktree {
-            worktree: canonical_worktree,
+            worktree: canonical,
         });
     }
-
-    if ownership.owns_worktree(&project, &canonical_worktree)? {
+    if ownership.owns_worktree(&project, &canonical)? {
         return Err(SubmissionError::TodoOwnedWorktree {
             project,
-            worktree: canonical_worktree,
+            worktree: canonical,
         });
     }
 
-    let Some(branch) = entry.branch else {
-        return Err(SubmissionError::DetachedHead {
-            worktree: canonical_worktree,
-        });
-    };
-    let default_branch = git::default_branch(&project_root, "origin")?;
-    if branch == default_branch {
+    let branch = entry.branch.ok_or_else(|| SubmissionError::DetachedHead {
+        worktree: canonical.clone(),
+    })?;
+    if branch == git::default_branch(&project_root, "origin")? {
         return Err(SubmissionError::CanonicalBranch { branch });
     }
-
-    let status = git::run(
-        &canonical_worktree,
+    if !git::run(
+        &canonical,
         ["status", "--porcelain", "--untracked-files=all"],
-    )?;
-    if !status.trim().is_empty() {
+    )?
+    .trim()
+    .is_empty()
+    {
         return Err(SubmissionError::DirtyWorktree {
-            worktree: canonical_worktree,
+            worktree: canonical,
         });
     }
 
-    let raw_head = git::run(
-        &canonical_worktree,
-        ["rev-parse", "--verify", "HEAD^{commit}"],
-    )
-    .map_err(|error| SubmissionError::UnresolvableHead {
-        worktree: canonical_worktree.clone(),
-        detail: error.to_string(),
-    })?;
+    let raw_head =
+        git::run(&canonical, ["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|err| {
+            SubmissionError::UnresolvableHead {
+                worktree: canonical.clone(),
+                detail: err.to_string(),
+            }
+        })?;
     let head =
-        CommitSha::parse(raw_head.trim()).map_err(|error| SubmissionError::UnresolvableHead {
-            worktree: canonical_worktree.clone(),
-            detail: error.to_string(),
+        CommitSha::parse(raw_head.trim()).map_err(|err| SubmissionError::UnresolvableHead {
+            worktree: canonical.clone(),
+            detail: err.to_string(),
         })?;
 
     let session = Configuration::load_global(home)?.caller(env)?;
@@ -230,7 +189,7 @@ pub fn submit(
 
     let submission = WorktreeSubmission {
         project: project.clone(),
-        worktree: canonical_worktree,
+        worktree: canonical,
         submission_id: submission_id.clone(),
         branch: branch.clone(),
         head: head.clone(),
@@ -278,12 +237,10 @@ pub fn submit(
         event_log::append(tx, &event, &context)?;
         Ok(())
     })?;
-
     Ok(submission)
 }
 
-/// Reads active ad-hoc worktree submissions for `project` lock-free and
-/// non-migrating; returns empty when no state database exists yet.
+/// Reads active ad-hoc worktree submissions for `project` lock-free and non-migrating.
 pub fn list_active(
     home: &Home,
     project: &ProjectSlug,
@@ -293,44 +250,37 @@ pub fn list_active(
         let mut stmt = conn
             .prepare(
                 "SELECT project, worktree, submission_id, branch, head, session, submitted_at
-                 FROM worktree_submissions
-                 WHERE project = ?1
-                 ORDER BY worktree ASC",
+                 FROM worktree_submissions WHERE project = ?1 ORDER BY worktree ASC",
             )
             .map_err(&sql)?;
         let rows = stmt
-            .query_map(params![project.as_str()], |row| {
+            .query_map(params![project.as_str()], |r| {
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             })
             .map_err(&sql)?;
         let mut out = Vec::new();
         for row in rows {
-            let (proj, wt, sub_id, branch, head, session, submitted_at) = row.map_err(&sql)?;
-            let project = ProjectSlug::parse(&proj).map_err(|err| state::invalid(path, err))?;
-            let head = CommitSha::parse(&head).map_err(|err| state::invalid(path, err))?;
-            let session = session
-                .map(|raw| SessionRef::parse(&raw))
-                .transpose()
-                .map_err(|err| state::invalid(path, err))?;
-            let submitted_at = submitted_at
-                .parse::<Timestamp>()
-                .map_err(|err| state::invalid(path, err))?;
+            let (proj, wt, submission_id, branch, head, session, submitted_at) =
+                row.map_err(&sql)?;
             out.push(WorktreeSubmission {
-                project,
+                project: ProjectSlug::parse(&proj).map_err(|e| state::invalid(path, e))?,
                 worktree: PathBuf::from(wt),
-                submission_id: sub_id,
+                submission_id,
                 branch,
-                head,
-                session,
-                submitted_at,
+                head: CommitSha::parse(&head).map_err(|e| state::invalid(path, e))?,
+                session: session
+                    .map(|raw| SessionRef::parse(&raw))
+                    .transpose()
+                    .map_err(|e| state::invalid(path, e))?,
+                submitted_at: submitted_at.parse().map_err(|e| state::invalid(path, e))?,
             });
         }
         Ok(out)
@@ -338,9 +288,8 @@ pub fn list_active(
     Ok(read.unwrap_or_default())
 }
 
-/// Conditionally retires a settled post-merge submission only if the row still
-/// carries `submission_id` (so a concurrent re-submission is never clobbered).
-/// Must be called only under `ad-hoc-release` -> `writer` lock order.
+/// Conditionally retires a post-merge submission matching `(project, worktree, submission_id)`.
+/// Called strictly under `ad-hoc-release` -> `writer` lock order.
 pub fn retire(
     home: &Home,
     project: &ProjectSlug,
@@ -362,14 +311,14 @@ pub fn retire(
 }
 
 fn check_not_company_root(primary_checkout: &Path) -> Result<(), SubmissionError> {
-    let config_path = primary_checkout.join(CONFIG_FILE_NAME);
-    let bytes = match std::fs::read(&config_path) {
+    let path = primary_checkout.join(CONFIG_FILE_NAME);
+    let bytes = match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
             return Err(SubmissionError::UnreadableProjectConfig {
-                path: config_path,
-                reason: error.to_string(),
+                path,
+                reason: err.to_string(),
             });
         }
     };
@@ -383,10 +332,9 @@ fn check_not_company_root(primary_checkout: &Path) -> Result<(), SubmissionError
             company_repository: true,
             ..
         } => Err(SubmissionError::CompanyHome),
-        RootDocument::Unreadable(reason) => Err(SubmissionError::UnreadableProjectConfig {
-            path: config_path,
-            reason,
-        }),
+        RootDocument::Unreadable(reason) => {
+            Err(SubmissionError::UnreadableProjectConfig { path, reason })
+        }
     }
 }
 
