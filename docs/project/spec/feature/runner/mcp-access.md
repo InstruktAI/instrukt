@@ -125,7 +125,9 @@ fail-closed active-speaker lookup (`project/instrukt/spec/domain/company`,
   per the table below without inheriting any prior member's identity or
   credentials.
 
-No argument and no value the agent passes selects a speaker or a member.
+Except for an authenticated workspace administrator invoking `list-tools` or
+`call` with `--obo <email>` (see On-behalf-of access below), no argument and no
+value the agent passes selects a speaker or a member.
 
 A speaker's stored logins are those of the one member entry of that company
 (`project/instrukt/spec/feature/configuration/company-homes`) whose email
@@ -157,6 +159,38 @@ that person. instrukt adds no restriction of its own, by tool, by kind of call
 or by where the message came from: what the person may do is decided by the
 server's own permissions for the login they signed in with. The server's
 answer, a refusal included, reaches the caller as it does for any call.
+
+#### On-behalf-of access (`--obo <email>`)
+
+During an active company conversation turn whose verified speaker is a workspace
+administrator (`is_admin = true` from the company context's fail-closed speaker
+lookup), `instrukt mcp list-tools` and `instrukt mcp call` accept
+`--obo <email>` to act on behalf of another company member identified by
+canonical email address (compared without regard to case), enforced in code
+before any credential is read or any server is contacted:
+
+- **Caller authorization:** Only a verified active company conversation speaker
+  with `is_admin = true` may pass `--obo <email>`. A non-administrator speaker,
+  a direct operator turn with no addressed member speaker, an unbound session,
+  or any caller outside a company conversation turn is refused before reading a
+  credential or contacting a server (`general/principle/trust-and-guardrails`).
+- **Target credential isolation (no fallback):** The call resolves strictly the
+  target member's own login for that company and server — their existing usable
+  signed-in login (renewed when needed) for `speaker_login: sign-in`, or their
+  matching stored member credential for `speaker_login: stored`. When the target
+  member has no usable login for that server (has not signed in yet, or lacks a
+  matching member entry or stored credential), the call is refused naming the
+  target member and the server; it never falls back to the administrator's own
+  login or the company's service login, and never starts an interactive sign-in
+  on the target member's behalf.
+- **Dual audit:** Every `list-tools` and `call` invoked with `--obo <email>`
+  attributes the operation in the audit record to both the calling administrator
+  and the `on_behalf_of` target email, disclosing no credential values
+  (`project/instrukt/spec/feature/configuration/logging`,
+  `sdlc/policy/security-awareness`).
+- **Scope:** `--obo <email>` applies only to `list-tools` and `call`. Signing
+  out another person remains the local operator's outside-session `sign-out`
+  command.
 
 ### Sign-in
 
@@ -558,8 +592,8 @@ the local operator's.
 | `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
 | `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider). Writes nothing. |
 | `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
-| `instrukt mcp list-tools <name>` | Returns that server's tool catalog: each tool's name, description and input shape. |
-| `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
+| `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
+| `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
 
@@ -741,6 +775,20 @@ Then instrukt refuses the command naming the direct-message administrator requir
 ```
 
 ### UC-MA15
+
+### UC-MA16: Administrator calls an MCP server on behalf of another company member
+
+```gherkin
+Given a company workspace administrator addresses the company's agent asking it to inspect tools or act on behalf of another company member
+When the agent runs an MCP tool listing or tool call on behalf of that member by canonical email
+And that member holds a usable login for that server
+Then the call reaches the server under that member's own login and permissions
+And the recorded audit trail attributes the operation to both the calling administrator and the target member
+But when that target member has not signed in to or lacks a login for that server
+Then the call is refused naming the target member and neither the administrator's login nor the company's login is used
+But when a non-administrator speaker attempts to act on behalf of another member
+Then the call is refused before contacting the server
+```
 
 ## Known caveats
 

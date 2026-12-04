@@ -272,6 +272,21 @@ and stamps; workflow owns authorization and derived workflow state.
   `instrukt-runtime-t3`). `instrukt-todos` depends on `instrukt-runner`;
   `instrukt-cli` wires these crates and the concrete runtime adapter together.
 
+MCP administrator on-behalf-of execution (`--obo <email>` on
+`instrukt mcp list-tools` and `instrukt mcp call`) is the runner's
+(`project/instrukt/spec/feature/runner/mcp-access`). The runner's MCP core
+enforces caller authorization (`is_admin = true` from company's published
+fail-closed active-speaker lookup, in both direct messages and channels) before
+any credential lookup or network call, resolves strictly the target member's
+own login by case-insensitive canonical email (existing usable signed-in login
+with renewal only and never starting an interactive sign-in, matching stored
+member credential, or no login for an open server), refuses naming the target
+member with no fallback to administrator or company credentials when no usable
+login exists, and emits production `INFO`-level dual-attribution audit records
+(`caller` and `on_behalf_of`, with zero credential values) under
+`project/instrukt/spec/feature/configuration/logging`.
+
+
 Fleet attention is the runner's: which facts of a project's active work are
 attention conditions, the `runner.attention.*` vocabulary, each condition's
 occurrence identity, a project's attention episode, the fleet-attention

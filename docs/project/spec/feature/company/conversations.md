@@ -225,12 +225,14 @@ the state-database spec.
   `instrukt-company` (`general/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
   accompanying earlier messages as data, each
-  with its speaker and time and with the agent's own earlier posts marked as
+  with its speaker, canonical email address when the provider supplies one, and
+  time and with the agent's own earlier posts marked as
   its own, and saying so when the connector left earlier messages out,
   followed by a member envelope (`[Member (... · boundary)]`) carrying the
   addressed message's text as the
-  connector supplies it, with connector, conversation, member, `admin`,
-  `direct`, and time in its opening.
+  connector supplies it, with connector, conversation, member, canonical email
+  address when the provider supplies one, `admin`, `direct`, and time in its
+  opening.
   Both carry the delivery's boundary token, so a line inside them that looks
   like an opening or a closing stays content.
 - The speaker of a turn is the person who wrote its addressed message. Their
@@ -391,6 +393,39 @@ gives.
   an addressed turn whose retries exhausted or that finished idle without
   replying, a start that stays unresolved, a key conflict, or an archived
   session — appear there, never disclosed to the member.
+
+### Direct outreach and target discovery
+
+Alongside `instrukt company reply` (which remains dedicated to explicit replies
+into conversations the session's binding already admits), an active company
+conversation session may discover reachable targets and send direct outreach
+messages within its own company and connector, riding the company conversation
+and explicit reply outbox home with no separate messaging queue
+(`project/instrukt/principle/one-home-per-concern`,
+`project/instrukt/design/architecture/homes`):
+
+- **Reachable targets (`instrukt company targets`):** Lists on demand the
+  channels the caller's connector can reach and the company's full workspace
+  members with their canonical email addresses, strictly scoped to the calling
+  session's bound `(company, connector)`. Refused outside an active company
+  conversation binding.
+- **Direct outreach (`instrukt company message --to <email | #channel | conversation-id> --text <text>`):**
+  Sends a verbatim outreach message (with `--text -` reading from stdin) within
+  the calling session's bound `(company, connector)` to a workspace member
+  addressed by canonical email (resolved to a direct message with that member),
+  a reachable channel addressed by `#channel` name (resolved to that channel),
+  or an optional raw conversation identifier. Refused outside an active company
+  conversation binding, when the text is empty, when a target email does not
+  match a full workspace member of that connector, or when a `#channel` or
+  conversation target is not reachable by that connector; a refused call posts
+  nothing and names the unresolved target.
+- **Ordinary conversation continuity:** Unlike private platform notices such as
+  MCP sign-in links, an outreach message posted via `instrukt company message`
+  is an ordinary post from the company's agent in that direct message or
+  channel, so when a member addresses the agent in that conversation under the
+  connector's addressing rules (any reply in a direct message; a tagged message
+  in a channel), it reaches the agent as a normal addressed turn with the
+  outreach message visible as conversation context.
 
 ### What a person experiences
 
@@ -728,6 +763,36 @@ Then the hosted connector's connection state, the pending conversations and the 
 And a connector that no running runner hosts is still shown as stopped
 ```
 
+### UC-CV28: Identify each speaker by canonical email in conversation envelopes
+
+```gherkin
+Given company members with recorded email addresses speak in a connected channel
+When a member addresses the company's agent following earlier messages
+Then the addressed message delivered to the agent identifies its speaker by canonical email address
+And each earlier member message in the accompanying conversation context identifies its speaker by canonical email address when the provider supplies one
+```
+
+### UC-CV29: Discover reachable company channels and members on demand
+
+```gherkin
+Given an active company conversation session is bound to a company's connector
+When the agent lists reachable targets for that connector
+Then it sees the connector's reachable channels and the company's workspace members with their canonical email addresses
+But when a session outside an active company conversation binding requests company targets
+Then the command is refused
+```
+
+### UC-CV30: Send direct outreach to a company member or reachable channel
+
+```gherkin
+Given an active company conversation session is bound to a company's connector
+When the agent sends a direct outreach message addressed to a workspace member by canonical email or to a reachable channel by name
+Then the message is posted to that member's direct-message conversation or to that channel under the same company and connector
+And a member addressing the agent in that conversation under the connector's addressing rules reaches the company's agent as a normal turn with the outreach message visible as conversation context
+But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
+Then the command is refused naming the unresolved target and nothing is posted
+```
+
 ## Known caveats
 
 - If a session is deleted after the relay checks readiness and before it
@@ -738,9 +803,11 @@ And a connector that no running runner hosts is still shown as stopped
   access and rate limits are its only limits.
 - A turn that failed may already have acted; its message is delivered again
   within the retry bound and the agent checks before acting again.
-- The agent cannot start a conversation. It posts only explicit replies into a
-  conversation its binding already admits. The direct messages instrukt sends
-  about a person's sign-ins are instrukt's own, not the agent's.
+- `instrukt company reply` posts only explicit replies into a conversation its
+  binding already admits; direct outreach to another member or reachable channel
+  uses `instrukt company message` strictly within the session's own company and
+  connector. The direct messages instrukt sends about a person's sign-ins remain
+  instrukt's own, not the agent's.
 - A conversation session loads its procedure, and its agent program reads
   the company's knowledge from the home's committed `AGENTS.md`, when the
   session starts. A later change to either

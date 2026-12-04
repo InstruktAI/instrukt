@@ -28,9 +28,11 @@ use serde_json::{Value, json};
 
 use super::_discover::{self, DiscoveredAuth, discover_auth};
 use super::_http;
+use super::_obo::SignInMode;
 use super::_registrations::{
     Registration, ensure_company_client_registration, ensure_dynamic_registration,
-    ensure_host_client_registration, random_base64url_256, random_hex_128,
+    ensure_host_client_registration, find_active_dynamic_registration, random_base64url_256,
+    random_hex_128,
 };
 use super::_sign_in_store::{SignInReturnEntry, SignInStore};
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
@@ -446,11 +448,16 @@ fn start_oauth_authorization(
 }
 
 /// Obtain a speaker's Bearer login for a `speaker_login: sign-in` server.
+///
+/// Under [`SignInMode::ExistingOnly`] (admin `--obo`), short-circuits right
+/// after Step 2 when no refreshable cached login exists (avoiding discovery,
+/// DCR, NATS, or sign-in DMs) and never opens [`SignInStore`] or starts Step 7.
 pub(crate) fn resolve_sign_in_login(
     home: &Home,
     company: &ProjectSlug,
     server: &McpServer,
     speaker: &Speaker,
+    mode: SignInMode,
     rejected_access_token: Option<&str>,
     now: Timestamp,
 ) -> Result<(Login, Vec<Login>), McpError> {
@@ -534,6 +541,26 @@ pub(crate) fn resolve_sign_in_login(
         return Ok(bearer_logins(&server.name, row.access_token.clone()));
     }
 
+    // Under ExistingOnly (--obo), short-circuit immediately when there is no
+    // refreshable cached login for this resource and registration: zero
+    // discovery, zero NATS/SignInStore, zero ingress.url, zero DCR, zero fallback.
+    if mode == SignInMode::ExistingOnly {
+        let can_refresh = cached.as_ref().is_some_and(|row| {
+            row.resource == server.url
+                && prechecked_reg
+                    .as_ref()
+                    .is_none_or(|reg| reg.return_id == row.return_id)
+                && row.refresh_token.is_some()
+        });
+        if !can_refresh {
+            return Err(McpError::OboMissingLogin {
+                target: person,
+                server: server.name.to_string(),
+                company: company.to_string(),
+            });
+        }
+    }
+
     // 3. Discover AS metadata and enforce security gates before resolving any client secret.
     let auth = discover_auth(&server.url)?;
     if !auth.report.pkce_s256_supported {
@@ -573,17 +600,24 @@ pub(crate) fn resolve_sign_in_login(
         });
     }
 
-    // 4. Resolve ingress.url & the cluster NATS endpoint.
-    let ingress_url = ingress_url_opt.ok_or_else(|| McpError::Server {
-        server: server.name.to_string(),
-        cause: "global `ingress.url` must be configured for MCP sign-in".into(),
-    })?;
-    let store = SignInStore::open(&global).map_err(|error| McpError::Server {
-        server: server.name.to_string(),
-        cause: format!("the cluster NATS endpoint is unavailable for MCP sign-in: {error}"),
-    })?;
+    // 4. Resolve ingress.url & the cluster NATS endpoint (Interactive mode only;
+    //    ExistingOnly refresh needs neither ingress.url nor SignInStore).
+    let interactive_store = match mode {
+        SignInMode::Interactive => {
+            let ingress_url = ingress_url_opt.clone().ok_or_else(|| McpError::Server {
+                server: server.name.to_string(),
+                cause: "global `ingress.url` must be configured for MCP sign-in".into(),
+            })?;
+            let store = SignInStore::open(&global).map_err(|error| McpError::Server {
+                server: server.name.to_string(),
+                cause: format!("the cluster NATS endpoint is unavailable for MCP sign-in: {error}"),
+            })?;
+            Some((ingress_url, store))
+        }
+        SignInMode::ExistingOnly => None,
+    };
 
-    // 5. Enforce issuer pinning BEFORE resolving client secret.
+    // 5. Enforce issuer pinning BEFORE resolving client secret across all three client modes.
     let (registration, client_secret) = if let Some(ref client_ref) = sign_in_cfg.client_ref {
         let slug = ProjectSlug::parse(client_ref).map_err(|e| McpError::Server {
             server: server.name.to_string(),
@@ -605,9 +639,13 @@ pub(crate) fn resolve_sign_in_login(
         }
         let reg = match prechecked_reg {
             Some(reg) => reg,
-            None => {
-                ensure_host_client_registration(home, &slug, host_client, Some(&ingress_url), now)?
-            }
+            None => ensure_host_client_registration(
+                home,
+                &slug,
+                host_client,
+                ingress_url_opt.as_deref(),
+                now,
+            )?,
         };
         let secret = host_client
             .secret
@@ -622,7 +660,7 @@ pub(crate) fn resolve_sign_in_login(
             &server.name,
             local_client,
             &auth.issuer,
-            Some(&ingress_url),
+            ingress_url_opt.as_deref(),
             now,
         )?;
         let secret = local_client
@@ -631,9 +669,34 @@ pub(crate) fn resolve_sign_in_login(
             .map(|r| resolve_secret_from(home, &SecretSource::Company(company.clone()), r))
             .transpose()?;
         (reg, secret)
-    } else {
+    } else if mode == SignInMode::ExistingOnly {
+        let return_id = cached
+            .as_ref()
+            .map(|row| row.return_id.as_str())
+            .ok_or_else(|| McpError::OboMissingLogin {
+                target: person.clone(),
+                server: server.name.to_string(),
+                company: company.to_string(),
+            })?;
         let reg =
-            ensure_dynamic_registration(home, company, &server.name, &auth, &ingress_url, now)?;
+            find_active_dynamic_registration(home, company, &server.name, return_id, &auth.issuer)?
+                .ok_or_else(|| McpError::OboMissingLogin {
+                    target: person.clone(),
+                    server: server.name.to_string(),
+                    company: company.to_string(),
+                })?;
+        let secret = reg.client_secret.clone();
+        (reg, secret)
+    } else {
+        let ingress_url = interactive_store
+            .as_ref()
+            .map(|(url, _)| url.as_str())
+            .ok_or_else(|| McpError::Server {
+                server: server.name.to_string(),
+                cause: "global `ingress.url` must be configured for MCP sign-in".into(),
+            })?;
+        let reg =
+            ensure_dynamic_registration(home, company, &server.name, &auth, ingress_url, now)?;
         let secret = reg.client_secret.clone();
         (reg, secret)
     };
@@ -676,6 +739,14 @@ pub(crate) fn resolve_sign_in_login(
             return Ok(renewed);
         }
     }
+
+    let Some((_ingress_url, store)) = interactive_store else {
+        return Err(McpError::OboMissingLogin {
+            target: person,
+            server: server.name.to_string(),
+            company: company.to_string(),
+        });
+    };
 
     // 7. Build PKCE S256 authorization URL via `rmcp` and persist pending sign-in + waiter.
     let mut scopes = if !sign_in_cfg.scopes.is_empty() {

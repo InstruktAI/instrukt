@@ -178,7 +178,7 @@ impl Connectors for Directory {
 
 /// A declared entry's fields as values: text as text, whole numbers as
 /// counts; what a field means is its kind's declaration.
-fn declared_values(entry: &Value) -> Declared {
+pub(crate) fn declared_values(entry: &Value) -> Declared {
     let mut declared = Declared::default();
     for (name, value) in entry.as_mapping().into_iter().flatten() {
         let Some(name) = name.as_str() else {

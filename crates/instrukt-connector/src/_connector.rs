@@ -9,8 +9,9 @@ use tokio::sync::watch;
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Captured, ConnectorError, ContextSnapshot,
-    DirectMessageError, DirectMessageReceipt, Incoming, Limits, Place, ReadBackError, ReadBackGap,
-    ReadBackPage, RefusalReason, Status,
+    DirectMessageError, DirectMessageReceipt, Incoming, Limits, Place, ReachableTargets,
+    ReadBackError, ReadBackGap, ReadBackPage, RefusalReason, ResolvedTarget, Status, TargetError,
+    TargetSpec,
 };
 
 /// The host's side of [`Connector::listen`].
@@ -96,6 +97,19 @@ pub trait Connector: Send + Sync {
     /// Show `state` at `place`, or clear what is shown there with `None`;
     /// best effort.
     async fn status(&self, place: &Place, state: Option<&Status>) -> Result<(), ConnectorError>;
+    /// List reachable channels and full workspace members for this connector.
+    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support listing targets",
+        ))
+    }
+    /// Resolve a target address (`email`, `#channel`, or raw conversation id)
+    /// to an opaque provider conversation destination within this connector.
+    async fn resolve_target(&self, _spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+        Err(TargetError::Provider(ConnectorError::new(
+            "this connector does not support direct outreach",
+        )))
+    }
 }
 
 /// Resolves a `${NAME}` reference against the declaring company's secrets.

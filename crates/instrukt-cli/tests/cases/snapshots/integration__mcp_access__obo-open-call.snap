@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: open_out
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "open answered nobody, carrying no login"
+    }
+  ],
+  "isError": false
+}

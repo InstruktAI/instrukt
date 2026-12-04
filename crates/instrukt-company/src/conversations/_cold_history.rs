@@ -594,6 +594,7 @@ mod tests {
             connector: "chat",
             conversation: "conversation",
             member: "member",
+            email: None,
             is_admin: false,
             is_direct: true,
             at: Some("2026-01-01T00:00:00Z".parse().unwrap()),
