@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: "format!(\"[outside-session]\\n{}\\n[unbound-session]\\n{}\",\nString::from_utf8_lossy(&outside_err.get_output().stderr).trim(),\nString::from_utf8_lossy(&unbound_err.get_output().stderr).trim(),)"
+---
+[outside-session]
+instrukt: `instrukt company targets` requires a recognized active company conversation session
+[unbound-session]
+instrukt: conversation: this session is not bound to an active company conversation

@@ -1,0 +1,22 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: "refusals.join(\"\\n\")"
+---
+[nobody@example.com]
+instrukt: conversation: no workspace member found for email `nobody@example.com`
+[gone@example.com]
+instrukt: conversation: `gone@example.com` is not an active full member of this workspace
+[guest@other.example]
+instrukt: conversation: `guest@other.example` is not an active full member of this workspace
+[#not-invited]
+instrukt: conversation: channel `#not-invited` was not found or the connector is not a member of it
+[#archived-old]
+instrukt: conversation: channel `#archived-old` was not found or the connector is not a member of it
+[C_UNJOINED]
+instrukt: conversation: connector is not a member of conversation `C_UNJOINED`
+[D_GUEST]
+instrukt: conversation: direct-message target `D_GUEST` is not an active full member of this workspace
+[empty-text]
+instrukt: conversation: message text must not be empty
+[outside-session]
+instrukt: `instrukt company message` requires a recognized active company conversation session

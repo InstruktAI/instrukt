@@ -156,23 +156,56 @@ pub fn queue_explicit_reply(
     }
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
     let reply_id = format!("reply:{}", keyed::request_id()?);
+    write_outbox_pieces(
+        home,
+        &OutboxEntry {
+            company: &binding.company,
+            connector: &binding.connector,
+            conversation: &target,
+            reply_id: &reply_id,
+            origin: &origin,
+            parts: &parts,
+            now,
+        },
+    )
+}
+
+/// Parameters for one atomic outbox write shared by explicit replies and
+/// direct outreach.
+pub(super) struct OutboxEntry<'a> {
+    pub company: &'a instrukt_core::ids::ProjectSlug,
+    pub connector: &'a str,
+    pub conversation: &'a str,
+    pub reply_id: &'a str,
+    pub origin: &'a ReplyOrigin,
+    pub parts: &'a [String],
+    pub now: Timestamp,
+}
+
+/// Atomically persist pre-split reply or direct-outreach pieces into
+/// `state/company-replies.db` under `state/company-replies.lock`, then
+/// opportunistically prune confirmed-posted expired rows.
+pub(super) fn write_outbox_pieces(
+    home: &Home,
+    entry: &OutboxEntry<'_>,
+) -> Result<QueuedReply, ConversationError> {
     let mut db = StoreDb::open(&store(home)).map_err(|err| {
         ConversationError::Refused(format!("cannot open company replies outbox: {err}"))
     })?;
-    let (turn_message, turn_input_id) = origin.columns();
-    let queued_at = now.to_string();
+    let (turn_message, turn_input_id) = entry.origin.columns();
+    let queued_at = entry.now.to_string();
     db.write::<_, StoreError>(|tx| {
         let path = db_path(tx);
-        for (piece, part) in parts.iter().enumerate() {
+        for (piece, part) in entry.parts.iter().enumerate() {
             tx.execute(
                 "INSERT INTO explicit_replies(reply_id,piece,company,connector,conversation,turn_message,turn_input_id,text,queued_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
-                    reply_id,
+                    entry.reply_id,
                     i64::try_from(piece).unwrap_or(i64::MAX),
-                    binding.company.as_str(),
-                    binding.connector,
-                    target,
+                    entry.company.as_str(),
+                    entry.connector,
+                    entry.conversation,
                     turn_message,
                     turn_input_id,
                     part,
@@ -184,13 +217,13 @@ pub fn queue_explicit_reply(
         Ok(())
     })
     .map_err(|err| ConversationError::Refused(format!("cannot write company replies outbox: {err}")))?;
-    prune_posted_replies(home, &mut db, now);
+    prune_posted_replies(home, &mut db, entry.now);
     Ok(QueuedReply {
-        company: binding.company.to_string(),
-        connector: binding.connector,
-        conversation: target,
-        turn: reply_id,
-        pieces: parts.len(),
+        company: entry.company.to_string(),
+        connector: entry.connector.to_owned(),
+        conversation: entry.conversation.to_owned(),
+        turn: entry.reply_id.to_owned(),
+        pieces: entry.parts.len(),
     })
 }
 

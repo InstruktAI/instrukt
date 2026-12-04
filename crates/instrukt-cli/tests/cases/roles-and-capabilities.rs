@@ -725,6 +725,47 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         )
     );
 
+    // `instrukt company targets` and `instrukt company message` follow the same
+    // `company-reply:own` capability boundary: admitted for `company-agent`
+    // (reaching the conversation-binding check) and refused by capability
+    // admission for `builder`.
+    let mut outreach_admission = Vec::new();
+    for (label, args) in [
+        ("targets", vec!["company", "targets"]),
+        (
+            "message",
+            vec![
+                "company",
+                "message",
+                "--to",
+                "anna@example.com",
+                "--text",
+                "Hello",
+            ],
+        ),
+    ] {
+        let admitted = env
+            .instrukt(env.home())
+            .env("T3CODE_THREAD_ID", "company")
+            .args(&args)
+            .assert()
+            .failure();
+        let admitted_err = String::from_utf8_lossy(&admitted.get_output().stderr);
+        let denied = env
+            .instrukt(env.home())
+            .env("T3CODE_THREAD_ID", "builder-sess")
+            .args(&args)
+            .assert()
+            .failure();
+        let denied_err = String::from_utf8_lossy(&denied.get_output().stderr);
+        outreach_admission.push(format!(
+            "[{label}:company-agent]\n{}\n[{label}:builder]\n{}",
+            admitted_err.trim(),
+            denied_err.trim()
+        ));
+    }
+    insta::assert_snapshot!("company-outreach-admission", outreach_admission.join("\n"));
+
     // An agents.yaml edited before `report` existed keeps working: its
     // company agent holds what that file gives it, and no `bug-report`.
     let file = env.instrukt_home().join("agents.yaml");
