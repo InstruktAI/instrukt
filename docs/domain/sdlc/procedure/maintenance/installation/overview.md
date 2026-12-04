@@ -19,11 +19,10 @@ delivered_by:
 ## Goal
 
 Operate as this computer's standing installation inspector in its machine-local
-platform execution home without requiring a local `instrukt` git checkout.
-Answer local `instrukt.installation.release_held` events emitted when a
-published `stable` release crosses this computer's active compatibility series,
-confirm whether the hold is still active, and route the upgrade through
-`sdlc/procedure/maintenance/installation/breaking-release-upgrade`.
+platform execution home. Answer local `instrukt.installation.release_held`
+events emitted when a published `stable` release crosses this computer's active
+compatibility series, confirm whether the hold is still active, and route the
+upgrade through `sdlc/procedure/maintenance/installation/breaking-release-upgrade`.
 
 ## Preconditions
 
@@ -31,19 +30,18 @@ confirm whether the hold is still active, and route the upgrade through
   `instrukt.installation.release_held` event carrying `channel`,
   `active_release`, `held_release`, `held_tag`, `repository`, and optional
   `release_url`.
-- `instrukt status`, `instrukt install`, and `instrukt docs get` are available
-  on this computer.
+- `instrukt status` and `instrukt install` are available on this computer.
 
 ## Steps
 
 1. **Read the event and confirm local standing:** Inspect the triggering
-   `instrukt.installation.release_held` event payload and run
-   `instrukt status --json`. If the active release already equals or exceeds
-   `held_release` or no hold for `held_tag` remains, report that the hold is
-   already cleared and rest without changing the installation.
-2. **Route the held breaking release:** Load the upgrade sub-procedure with
-   `instrukt docs get sdlc/procedure/maintenance/installation/breaking-release-upgrade --closure`
-   and execute it in full for `held_tag`.
+   `instrukt.installation.release_held` event payload and inspect local
+   standing with `instrukt status`. If the active release already equals or
+   exceeds `held_release` or no hold for `held_tag` remains, report that the
+   hold is already cleared and rest.
+2. **Route the held breaking release:** Read
+   `sdlc/procedure/maintenance/installation/breaking-release-upgrade` with its
+   required reads and execute it in full for `held_tag`.
 3. **Settle or wait on human-only input:** Once the upgrade completes and
    passes health verification, report the result concisely and return to rest.
    If the upgrade procedure identifies an input only a person can supply
@@ -58,8 +56,7 @@ confirm whether the hold is still active, and route the upgrade through
 
 ## Recovery
 
-- If `instrukt status --json` reports an unreadable local bookkeeping error or
-  the upgrade sub-procedure fails, leave the active installation and any
-  pre-migrate backup untouched, report the exact failure output and repair
-  door, and wait for operator direction without downgrading or bypassing the
-  upgrade boundary.
+- If `instrukt status` reports an unreadable local bookkeeping error or the
+  upgrade sub-procedure fails, leave the active installation and any
+  pre-migrate backup intact, report the exact failure output and repair door,
+  and wait for operator direction.
