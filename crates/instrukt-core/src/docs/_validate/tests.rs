@@ -428,18 +428,23 @@ fn validate_project_docs(
 }
 
 #[test]
-fn default_on_todos_skips_workflow_domain_check_when_unset_and_no_workflow_procedures() {
+fn default_on_todos_skips_workflow_domain_check_for_bare_project() {
     let wiring = CoreWiring {
         todo_existence: Some(Arc::new(Todos(vec!["known"]))),
         flavor_roles: Some(Arc::new(FailingRoles)),
         ..CoreWiring::default()
     };
-
-    // Bare adopted project with default-on todos and unpublished sdlc validates cleanly.
     let bare = validate_project_docs("", &[], false, &wiring).unwrap();
     assert!(bare.findings.is_empty());
+}
 
-    // Subscribed project procedures declaring a role are independent of workflow roles.
+#[test]
+fn default_on_todos_skips_workflow_domain_check_for_subscribed_project_procedure() {
+    let wiring = CoreWiring {
+        todo_existence: Some(Arc::new(Todos(vec!["known"]))),
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
     let subscribed = validate_project_docs(
         "",
         &[(
@@ -453,8 +458,15 @@ fn default_on_todos_skips_workflow_domain_check_when_unset_and_no_workflow_proce
     )
     .unwrap();
     assert!(subscribed.findings.is_empty(), "{:?}", subscribed.findings);
+}
 
-    // Other todos-enabled checks (pending-slug-unknown) still run while workflow lookup is skipped.
+#[test]
+fn default_on_todos_keeps_pending_slug_validation_while_skipping_workflow_domain_check() {
+    let wiring = CoreWiring {
+        todo_existence: Some(Arc::new(Todos(vec!["known"]))),
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
     let pending = validate_project_docs(
         "",
         &[(
@@ -469,56 +481,101 @@ fn default_on_todos_skips_workflow_domain_check_when_unset_and_no_workflow_proce
 }
 
 #[test]
-fn workflow_domain_check_runs_for_explicit_domain_or_project_workflow_procedures() {
+fn explicit_workflow_domain_requires_publication_without_project_procedures() {
     let failing = CoreWiring {
         flavor_roles: Some(Arc::new(FailingRoles)),
         ..CoreWiring::default()
     };
+    assert!(matches!(
+        validate_project_docs("workflow:\n  domain: sdlc\n", &[], false, &failing),
+        Err(DocsError::DomainUnpublished { .. })
+    ));
+}
+
+#[test]
+fn live_nonsubscribed_project_procedure_with_role_requires_workflow_domain_publication() {
+    let failing = CoreWiring {
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let body = procedure("role: builder\nactivation_trigger: t\n");
+    assert!(matches!(
+        validate_project_docs(
+            "",
+            &[("docs/project/procedure/build.md", body.as_str())],
+            false,
+            &failing,
+        ),
+        Err(DocsError::DomainUnpublished { .. })
+    ));
+}
+
+#[test]
+fn live_nonsubscribed_project_procedure_with_role_validates_against_declared_workflow_roles() {
     let declared = CoreWiring {
         flavor_roles: Some(Arc::new(Roles {
             roles: vec!["reviewer"],
         })),
         ..CoreWiring::default()
     };
+    let body = procedure("role: builder\nactivation_trigger: t\n");
+    let checked = validate_project_docs(
+        "",
+        &[("docs/project/procedure/build.md", body.as_str())],
+        true,
+        &declared,
+    )
+    .unwrap();
+    assert_eq!(codes(&checked.findings), [FindingCode::RoleUndeclared]);
+}
 
-    // Explicit workflow.domain enforces publication even with no project procedures.
+#[test]
+fn pending_companion_adding_role_to_project_procedure_requires_workflow_domain_publication() {
+    let failing = CoreWiring {
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let live = procedure("");
+    let companion = procedure("role: builder\nactivation_trigger: t\n");
     assert!(matches!(
-        validate_project_docs("workflow:\n  domain: sdlc\n", &[], false, &failing),
-        Err(DocsError::DomainUnpublished { .. })
-    ));
-
-    // Live non-subscribed project procedure declaring a role enforces publication and role membership.
-    let live_files = [(
-        "docs/project/procedure/build.md",
-        procedure("role: builder\nactivation_trigger: t\n"),
-    )];
-    let live_refs: Vec<(&str, &str)> = live_files.iter().map(|(p, c)| (*p, c.as_str())).collect();
-    assert!(matches!(
-        validate_project_docs("", &live_refs, false, &failing),
-        Err(DocsError::DomainUnpublished { .. })
-    ));
-    let live_checked = validate_project_docs("", &live_refs, true, &declared).unwrap();
-    assert_eq!(codes(&live_checked.findings), [FindingCode::RoleUndeclared]);
-
-    // Non-empty pending companion adding a role to a non-subscribed project procedure also triggers.
-    let companion_files = [
-        ("docs/project/procedure/work.md", procedure("")),
-        (
-            "docs/project/procedure/work.add-role.md",
-            procedure("role: builder\nactivation_trigger: t\n"),
+        validate_project_docs(
+            "",
+            &[
+                ("docs/project/procedure/work.md", live.as_str()),
+                (
+                    "docs/project/procedure/work.add-role.md",
+                    companion.as_str()
+                ),
+            ],
+            false,
+            &failing,
         ),
-    ];
-    let companion_refs: Vec<(&str, &str)> = companion_files
-        .iter()
-        .map(|(p, c)| (*p, c.as_str()))
-        .collect();
-    assert!(matches!(
-        validate_project_docs("", &companion_refs, false, &failing),
         Err(DocsError::DomainUnpublished { .. })
     ));
-    let companion_checked = validate_project_docs("", &companion_refs, true, &declared).unwrap();
-    assert_eq!(
-        codes(&companion_checked.findings),
-        [FindingCode::RoleUndeclared]
-    );
+}
+
+#[test]
+fn pending_companion_adding_role_to_project_procedure_validates_against_declared_workflow_roles() {
+    let declared = CoreWiring {
+        flavor_roles: Some(Arc::new(Roles {
+            roles: vec!["reviewer"],
+        })),
+        ..CoreWiring::default()
+    };
+    let live = procedure("");
+    let companion = procedure("role: builder\nactivation_trigger: t\n");
+    let checked = validate_project_docs(
+        "",
+        &[
+            ("docs/project/procedure/work.md", live.as_str()),
+            (
+                "docs/project/procedure/work.add-role.md",
+                companion.as_str(),
+            ),
+        ],
+        true,
+        &declared,
+    )
+    .unwrap();
+    assert_eq!(codes(&checked.findings), [FindingCode::RoleUndeclared]);
 }

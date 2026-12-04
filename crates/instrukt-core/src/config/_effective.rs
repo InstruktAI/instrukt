@@ -966,76 +966,88 @@ mod tests {
     }
 
     #[test]
-    fn todos_defaults_on_for_adopted_projects_and_respects_layer_overrides() {
-        let bare_global = "schema_version: 10\n";
-        let bare_project = "schema_version: 6\nproject: demo\n";
-
-        let adopted_default = config(bare_global, Some(bare_project));
-        assert!(adopted_default.module_enabled(Module::Todos).unwrap());
-        assert!(!adopted_default.module_enabled(Module::Events).unwrap());
-        assert!(adopted_default.module_enabled(Module::History).unwrap());
-
-        let global_only = config(bare_global, None);
-        assert!(!global_only.module_enabled(Module::Todos).unwrap());
-
-        let global_off = config(
-            "schema_version: 10\nmodules: {todos: false}\n",
-            Some(bare_project),
-        );
-        assert!(!global_off.module_enabled(Module::Todos).unwrap());
-
-        let project_on_over_global_off = config(
-            "schema_version: 10\nmodules: {todos: false}\n",
-            Some("schema_version: 6\nproject: demo\nmodules: {todos: true}\n"),
-        );
-        assert!(
-            project_on_over_global_off
-                .module_enabled(Module::Todos)
-                .unwrap()
-        );
-
-        let project_off_over_default = config(
-            bare_global,
-            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
-        );
-        assert!(
-            !project_off_over_default
-                .module_enabled(Module::Todos)
-                .unwrap()
-        );
-
-        let project_off_over_global_on = config(
-            "schema_version: 10\nmodules: {todos: true}\n",
-            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
-        );
-        assert!(
-            !project_off_over_global_on
-                .module_enabled(Module::Todos)
-                .unwrap()
-        );
-    }
-
-    #[test]
-    fn workflow_domain_configured_reports_explicit_project_declaration() {
-        let bare = config(
+    fn todos_defaults_on_for_an_adopted_project_while_events_stays_off() {
+        let cfg = config(
             "schema_version: 10\n",
             Some("schema_version: 6\nproject: demo\n"),
         );
-        assert!(!bare.workflow_domain_configured());
+        assert!(cfg.module_enabled(Module::Todos).unwrap());
+        assert!(!cfg.module_enabled(Module::Events).unwrap());
+        assert!(cfg.module_enabled(Module::History).unwrap());
+    }
 
-        let global_only = config("schema_version: 10\n", None);
-        assert!(!global_only.workflow_domain_configured());
+    #[test]
+    fn todos_defaults_off_without_a_project_layer() {
+        let cfg = config("schema_version: 10\n", None);
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
 
-        let explicit_null = config(
+    #[test]
+    fn explicit_global_todos_false_overrides_the_adopted_project_default() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_true_overrides_global_todos_false() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: true}\n"),
+        );
+        assert!(cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_false_opts_out_of_the_adopted_project_default() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_false_overrides_global_todos_true() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: true}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_when_the_project_omits_it() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_without_a_project_layer() {
+        let cfg = config("schema_version: 10\n", None);
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_when_project_declares_null() {
+        let cfg = config(
             "schema_version: 10\n",
             Some("schema_version: 6\nproject: demo\nworkflow: {domain: ~}\n"),
         );
-        assert!(!explicit_null.workflow_domain_configured());
+        assert!(!cfg.workflow_domain_configured());
+    }
 
-        let configured = config(
+    #[test]
+    fn workflow_domain_configured_is_true_when_project_declares_a_domain() {
+        let cfg = config(
             "schema_version: 10\n",
             Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
         );
-        assert!(configured.workflow_domain_configured());
+        assert!(cfg.workflow_domain_configured());
     }
 }
