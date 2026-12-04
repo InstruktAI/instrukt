@@ -786,4 +786,43 @@ fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
         assert_eq!(effective[phase]["task"].as_bool(), Some(false));
     }
     assert_eq!(repo.read("instrukt.yaml"), legacy_project);
+
+    // An unrelated write converts the v6 project layer to v7 while preserving
+    // live inheritance of global kinds rather than materializing false leaves.
+    let rev = Revision::of(legacy_project.as_bytes()).to_string();
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            &rev,
+            "--yaml",
+            "board: acme/7\n",
+        ],
+    )
+    .success();
+    let persisted_project: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&repo.read("instrukt.yaml")).unwrap();
+    assert_eq!(
+        persisted_project["schema_version"].as_u64(),
+        Some(PROJECT_SCHEMA_VERSION)
+    );
+    for phase in ["prep", "work"] {
+        assert!(
+            persisted_project["runner"]["autostart"][phase]
+                .get("feature")
+                .is_none()
+        );
+        assert_eq!(
+            persisted_project["runner"]["autostart"][phase]["bug"].as_bool(),
+            Some(true)
+        );
+    }
+    let after_write = env
+        .run(repo.path(), ["config", "get", "runner.autostart"])
+        .success();
+    let effective_after_write: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&after_write.get_output().stdout).unwrap();
+    assert_eq!(effective_after_write, effective);
 }

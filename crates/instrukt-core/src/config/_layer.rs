@@ -405,10 +405,16 @@ pub(crate) fn inspected_over(
     global: Option<&Value>,
 ) -> Result<Value, ConfigError> {
     if let Version::Older(_) = version(&value, layer.kind()) {
-        value = super::_migrate::upcycle_over(value, layer.kind(), global);
+        value = super::_migrate::upcycle(value, layer.kind(), global);
     }
     require_usable(layer, path, &value)?;
     Ok(value)
+}
+
+/// The resolved global layer available when converting an older project layer
+/// so legacy map-over-map `runner.autostart` inheritance stays intact.
+fn global_for_project_conversion(home: &Home) -> Result<Option<Value>, ConfigError> {
+    Ok(inspect_layer(home, &Layer::Global)?.value)
 }
 
 /// A committed project layer inspected without acquiring a Home or writing
@@ -490,7 +496,14 @@ pub fn patch(
     if layer.machine_owned() {
         require_usable(layer, &path, &doc.value)?;
     }
-    let (before, next) = patched(layer, &path, &doc, patch)?;
+    let global = if layer.kind() == LayerKind::Project
+        && matches!(version(&doc.value, LayerKind::Project), Version::Older(_))
+    {
+        global_for_project_conversion(home)?
+    } else {
+        None
+    };
+    let (before, next) = patched(layer, &path, &doc, patch, global.as_ref())?;
     let current = Revision::of(&doc.bytes);
     if &inspected_revision != expected {
         return Err(ConfigError::RevisionMismatch {
@@ -565,10 +578,11 @@ pub(super) fn patched(
     path: &Path,
     doc: &Document,
     patch: &Value,
+    global: Option<&Value>,
 ) -> Result<(Value, Value), ConfigError> {
     let mut before = doc.value.clone();
     if let Version::Older(_) = version(&before, layer.kind()) {
-        before = super::_migrate::upcycle(before, layer.kind());
+        before = super::_migrate::upcycle(before, layer.kind(), global);
     }
     require_usable(layer, path, &before)?;
     let mut next = before.clone();
@@ -597,7 +611,12 @@ pub fn review_switch(
     if &Revision::of(&doc.bytes) != expected {
         return Ok(None);
     }
-    let (before, next) = patched(layer, &path, &doc, patch)?;
+    let global = if matches!(version(&doc.value, LayerKind::Project), Version::Older(_)) {
+        global_for_project_conversion(home)?
+    } else {
+        None
+    };
+    let (before, next) = patched(layer, &path, &doc, patch, global.as_ref())?;
     if !super::_review::switches_on(&before, &next)
         || !refused_findings(home, layer, &path, &before, &next)?.is_empty()
     {
@@ -677,7 +696,11 @@ pub fn bring_current(home: &Home, layer: &Layer) -> Result<(), ConfigError> {
 /// writes it; `None` when it is already
 /// current. A newer or unknown version is refused. The pre-commit hook
 /// converts the version a commit is being made from with this.
-pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, ConfigError> {
+pub fn converted_project_layer(
+    home: &Home,
+    root: &Path,
+    bytes: &[u8],
+) -> Result<Option<Vec<u8>>, ConfigError> {
     let path = root.join(CONFIG_FILE_NAME);
     let value = parse(&path, bytes)?;
     match version(&value, LayerKind::Project) {
@@ -690,7 +713,8 @@ pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u
         Version::Unsupported(found) => Err(unsupported(path, found, LayerKind::Project)),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
         Version::Older(_) => {
-            let value = super::_migrate::upcycle(value, LayerKind::Project);
+            let global = global_for_project_conversion(home)?;
+            let value = super::_migrate::upcycle(value, LayerKind::Project, global.as_ref());
             render(&path, bytes, &value).map(Some)
         }
     }
@@ -744,7 +768,12 @@ pub(super) fn convert(
             require_usable(layer, &path, &doc.value).map(|()| MigrationOutcome::AlreadyCurrent)
         }
         Version::Older(from) => {
-            let migrated = super::_migrate::upcycle(doc.value, layer.kind());
+            let global = if layer.kind() == LayerKind::Project {
+                global_for_project_conversion(home)?
+            } else {
+                None
+            };
+            let migrated = super::_migrate::upcycle(doc.value, layer.kind(), global.as_ref());
             let revision = write(&path, &doc.bytes, &migrated)?;
             tracing::debug!(
                 event = "config_migrated",
@@ -955,15 +984,17 @@ mod tests {
 
     #[test]
     fn a_current_committed_project_layer_needs_no_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         let root = Path::new("repo");
         let current = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: p\n");
         assert_eq!(
-            converted_project_layer(root, current.as_bytes()).unwrap(),
+            converted_project_layer(&home, root, current.as_bytes()).unwrap(),
             None
         );
         let newer = format!("schema_version: {}\n", PROJECT_SCHEMA_VERSION + 1);
         assert!(matches!(
-            converted_project_layer(root, newer.as_bytes()),
+            converted_project_layer(&home, root, newer.as_bytes()),
             Err(ConfigError::NewerSchema { .. })
         ));
     }
@@ -1058,5 +1089,109 @@ mod tests {
                 Err(ConfigError::PatchNotAMapping)
             ));
         }
+    }
+
+    fn legacy_inheritance_fixture() -> (tempfile::TempDir, Home, PathBuf, Vec<u8>) {
+        super::super::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\nrunner:\n  runtime: t3\n  autostart:\n    enabled: true\n    prep: {{enabled: true, feature: true, change: false, bug: false, task: false}}\n    work: {{enabled: true, feature: true, change: false, bug: false, task: false}}\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = b"schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n";
+        std::fs::write(root.join(CONFIG_FILE_NAME), legacy).unwrap();
+        (dir, home, root, legacy.to_vec())
+    }
+
+    #[test]
+    fn patch_converting_v6_project_kind_map_preserves_inherited_global_kinds() {
+        let (_dir, home, root, _legacy) = legacy_inheritance_fixture();
+        let layer = Layer::Project(root.clone());
+        let expected = revision(&home, &layer).unwrap();
+        patch(&home, &layer, &expected, &yaml("board: acme/7\n")).unwrap();
+
+        let written: Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(CONFIG_FILE_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(
+            written["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+        assert!(
+            written["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let cfg = super::super::Configuration::load(&home, Some(&root))
+            .unwrap()
+            .runner_autostart()
+            .unwrap();
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn migrate_converting_v6_project_kind_map_preserves_inherited_global_kinds() {
+        let (_dir, home, root, _legacy) = legacy_inheritance_fixture();
+        let layer = Layer::Project(root.clone());
+        assert_eq!(
+            migrate(&home, &layer).unwrap(),
+            MigrationOutcome::Migrated { from: 6 }
+        );
+
+        let written: Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(CONFIG_FILE_NAME)).unwrap())
+                .unwrap();
+        assert!(
+            written["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let cfg = super::super::Configuration::load(&home, Some(&root))
+            .unwrap()
+            .runner_autostart()
+            .unwrap();
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn converted_project_layer_preserves_inherited_global_kinds_for_pre_commit() {
+        let (_dir, home, root, legacy) = legacy_inheritance_fixture();
+        let converted = converted_project_layer(&home, &root, &legacy)
+            .unwrap()
+            .expect("v6 project layer converts to v7");
+        std::fs::write(root.join(CONFIG_FILE_NAME), &converted).unwrap();
+
+        let written: Value = serde_yaml_ng::from_slice(&converted).unwrap();
+        assert_eq!(
+            written["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+        assert!(
+            written["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let cfg = super::super::Configuration::load(&home, Some(&root))
+            .unwrap()
+            .runner_autostart()
+            .unwrap();
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
     }
 }
