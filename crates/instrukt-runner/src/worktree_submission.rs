@@ -115,36 +115,23 @@ pub fn submit(
         })?;
 
     let companies_dir = git::canonical_path(&home.companies_dir());
-    if canonical.starts_with(&companies_dir) || primary_checkout.starts_with(&companies_dir) {
-        return Err(SubmissionError::CompanyHome);
-    }
-    check_not_company_root(&primary_checkout)?;
+    let config_path = primary_checkout.join(CONFIG_FILE_NAME);
+    check_company_home(
+        &canonical,
+        &primary_checkout,
+        &companies_dir,
+        &config_path,
+        read_optional_config,
+    )?;
 
-    let project_record = PublishedRecord::load_all(home)?
-        .into_iter()
-        .find(|record| git::canonical_path(&record.checkout) == primary_checkout)
-        .ok_or_else(|| SubmissionError::UnregisteredProject {
-            worktree: canonical.clone(),
-        })?;
+    let project_record = find_registered_project(
+        &canonical,
+        &primary_checkout,
+        PublishedRecord::load_all(home)?,
+    )?;
     let (project, project_root) = (project_record.project, project_record.checkout);
 
-    let (index, entry) = listed
-        .into_iter()
-        .enumerate()
-        .find(|(_, entry)| git::canonical_path(&entry.path) == canonical)
-        .ok_or_else(|| SubmissionError::PrunableWorktree {
-            worktree: canonical.clone(),
-        })?;
-    if index == 0 {
-        return Err(SubmissionError::PrimaryCheckout {
-            worktree: canonical,
-        });
-    }
-    if entry.prunable {
-        return Err(SubmissionError::PrunableWorktree {
-            worktree: canonical,
-        });
-    }
+    let entry = select_linked_worktree(&canonical, listed)?;
     if ownership.owns_worktree(&project, &canonical)? {
         return Err(SubmissionError::TodoOwnedWorktree {
             project,
@@ -152,23 +139,17 @@ pub fn submit(
         });
     }
 
-    let branch = entry.branch.ok_or_else(|| SubmissionError::DetachedHead {
-        worktree: canonical.clone(),
-    })?;
-    if branch == git::default_branch(&project_root, "origin")? {
-        return Err(SubmissionError::CanonicalBranch { branch });
-    }
-    if !git::run(
+    let branch = validate_branch_and_status(
         &canonical,
-        ["status", "--porcelain", "--untracked-files=all"],
-    )?
-    .trim()
-    .is_empty()
-    {
-        return Err(SubmissionError::DirtyWorktree {
-            worktree: canonical,
-        });
-    }
+        entry.branch,
+        || Ok(git::default_branch(&project_root, "origin")?),
+        || {
+            Ok(git::run(
+                &canonical,
+                ["status", "--porcelain", "--untracked-files=all"],
+            )?)
+        },
+    )?;
 
     let raw_head =
         git::run(&canonical, ["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|err| {
@@ -310,18 +291,28 @@ pub fn retire(
     })
 }
 
-fn check_not_company_root(primary_checkout: &Path) -> Result<(), SubmissionError> {
-    let path = primary_checkout.join(CONFIG_FILE_NAME);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => {
-            return Err(SubmissionError::UnreadableProjectConfig {
-                path,
-                reason: err.to_string(),
-            });
-        }
-    };
+fn read_optional_config(path: &Path) -> Result<Option<Vec<u8>>, SubmissionError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(SubmissionError::UnreadableProjectConfig {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        }),
+    }
+}
+
+fn check_company_home(
+    canonical: &Path,
+    primary_checkout: &Path,
+    companies_dir: &Path,
+    config_path: &Path,
+    read_config: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, SubmissionError>,
+) -> Result<(), SubmissionError> {
+    if canonical.starts_with(companies_dir) || primary_checkout.starts_with(companies_dir) {
+        return Err(SubmissionError::CompanyHome);
+    }
+    let bytes = read_config(config_path)?;
     match config::classify_root(bytes.as_deref()) {
         RootDocument::Absent
         | RootDocument::ProjectLayer {
@@ -332,10 +323,68 @@ fn check_not_company_root(primary_checkout: &Path) -> Result<(), SubmissionError
             company_repository: true,
             ..
         } => Err(SubmissionError::CompanyHome),
-        RootDocument::Unreadable(reason) => {
-            Err(SubmissionError::UnreadableProjectConfig { path, reason })
-        }
+        RootDocument::Unreadable(reason) => Err(SubmissionError::UnreadableProjectConfig {
+            path: config_path.to_path_buf(),
+            reason,
+        }),
     }
+}
+
+fn find_registered_project(
+    canonical: &Path,
+    primary_checkout: &Path,
+    records: Vec<PublishedRecord>,
+) -> Result<PublishedRecord, SubmissionError> {
+    records
+        .into_iter()
+        .find(|record| git::canonical_path(&record.checkout) == primary_checkout)
+        .ok_or_else(|| SubmissionError::UnregisteredProject {
+            worktree: canonical.to_path_buf(),
+        })
+}
+
+fn select_linked_worktree(
+    canonical: &Path,
+    listed: Vec<git::Worktree>,
+) -> Result<git::Worktree, SubmissionError> {
+    let (index, entry) = listed
+        .into_iter()
+        .enumerate()
+        .find(|(_, entry)| git::canonical_path(&entry.path) == canonical)
+        .ok_or_else(|| SubmissionError::PrunableWorktree {
+            worktree: canonical.to_path_buf(),
+        })?;
+    if index == 0 {
+        return Err(SubmissionError::PrimaryCheckout {
+            worktree: canonical.to_path_buf(),
+        });
+    }
+    if entry.prunable {
+        return Err(SubmissionError::PrunableWorktree {
+            worktree: canonical.to_path_buf(),
+        });
+    }
+    Ok(entry)
+}
+
+fn validate_branch_and_status(
+    canonical: &Path,
+    branch: Option<String>,
+    default_branch: impl FnOnce() -> Result<String, SubmissionError>,
+    porcelain_status: impl FnOnce() -> Result<String, SubmissionError>,
+) -> Result<String, SubmissionError> {
+    let branch = branch.ok_or_else(|| SubmissionError::DetachedHead {
+        worktree: canonical.to_path_buf(),
+    })?;
+    if branch == default_branch()? {
+        return Err(SubmissionError::CanonicalBranch { branch });
+    }
+    if !porcelain_status()?.trim().is_empty() {
+        return Err(SubmissionError::DirtyWorktree {
+            worktree: canonical.to_path_buf(),
+        });
+    }
+    Ok(branch)
 }
 
 fn generate_submission_id() -> Result<String, SubmissionError> {
@@ -344,4 +393,148 @@ fn generate_submission_id() -> Result<String, SubmissionError> {
         .fill(&mut bytes)
         .map_err(|_| SubmissionError::Random("system RNG unavailable".into()))?;
     Ok(hex::encode(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::config::PROJECT_SCHEMA_VERSION;
+    use instrukt_core::git::Worktree;
+
+    fn wt(path: &str, branch: Option<&str>, prunable: bool) -> Worktree {
+        Worktree {
+            path: PathBuf::from(path),
+            head: None,
+            branch: branch.map(str::to_owned),
+            locked: None,
+            prunable,
+        }
+    }
+
+    #[test]
+    fn company_home_exclusion_rejects_company_paths_and_company_repository_roots() {
+        let companies = Path::new("/home/instrukt/companies");
+        let cfg = Path::new("/repo/instrukt.yaml");
+        assert!(matches!(
+            check_company_home(
+                Path::new("/home/instrukt/companies/acme-wt"),
+                Path::new("/repo"),
+                companies,
+                cfg,
+                |_| Ok(None),
+            ),
+            Err(SubmissionError::CompanyHome)
+        ));
+        let company_yaml = format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\n"
+        );
+        assert!(matches!(
+            check_company_home(
+                Path::new("/wt"),
+                Path::new("/repo"),
+                companies,
+                cfg,
+                |_| Ok(Some(company_yaml.into_bytes())),
+            ),
+            Err(SubmissionError::CompanyHome)
+        ));
+        let project_yaml = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n");
+        assert!(
+            check_company_home(
+                Path::new("/wt"),
+                Path::new("/repo"),
+                companies,
+                cfg,
+                |_| Ok(Some(project_yaml.into_bytes())),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn registered_project_lookup_matches_primary_checkout_and_rejects_unregistered()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let record = PublishedRecord {
+            project: ProjectSlug::parse("demo")?,
+            commit: CommitSha::parse("0123456789abcdef0123456789abcdef01234567")?,
+            checkout: PathBuf::from("/workspace/demo"),
+            remote: None,
+        };
+        let found = find_registered_project(
+            Path::new("/workspace/wt"),
+            Path::new("/workspace/demo"),
+            vec![record.clone()],
+        )?;
+        assert_eq!(found.project.as_str(), "demo");
+        assert!(matches!(
+            find_registered_project(
+                Path::new("/workspace/wt"),
+                Path::new("/workspace/other"),
+                vec![record],
+            ),
+            Err(SubmissionError::UnregisteredProject { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn linked_worktree_selection_rejects_primary_prunable_and_missing_entries() {
+        let listed = vec![
+            wt("/repo", Some("main"), false),
+            wt("/wt/active", Some("fix/one"), false),
+            wt("/wt/gone", Some("fix/gone"), true),
+        ];
+        assert!(matches!(
+            select_linked_worktree(Path::new("/repo"), listed.clone()),
+            Err(SubmissionError::PrimaryCheckout { .. })
+        ));
+        assert!(matches!(
+            select_linked_worktree(Path::new("/wt/gone"), listed.clone()),
+            Err(SubmissionError::PrunableWorktree { .. })
+        ));
+        assert!(matches!(
+            select_linked_worktree(Path::new("/wt/missing"), listed.clone()),
+            Err(SubmissionError::PrunableWorktree { .. })
+        ));
+        assert!(matches!(
+            select_linked_worktree(Path::new("/wt/active"), listed),
+            Ok(selected) if selected.branch.as_deref() == Some("fix/one")
+        ));
+    }
+
+    #[test]
+    fn branch_and_status_validation_rejects_detached_canonical_and_dirty_checkouts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let wt_path = Path::new("/wt/active");
+        assert!(matches!(
+            validate_branch_and_status(wt_path, None, || Ok("main".into()), || Ok(String::new())),
+            Err(SubmissionError::DetachedHead { .. })
+        ));
+        assert!(matches!(
+            validate_branch_and_status(
+                wt_path,
+                Some("main".into()),
+                || Ok("main".into()),
+                || Ok(String::new()),
+            ),
+            Err(SubmissionError::CanonicalBranch { .. })
+        ));
+        assert!(matches!(
+            validate_branch_and_status(
+                wt_path,
+                Some("fix/one".into()),
+                || Ok("main".into()),
+                || Ok("?? dirty.txt\n".into()),
+            ),
+            Err(SubmissionError::DirtyWorktree { .. })
+        ));
+        let ok = validate_branch_and_status(
+            wt_path,
+            Some("fix/one".into()),
+            || Ok("main".into()),
+            || Ok(String::new()),
+        )?;
+        assert_eq!(ok, "fix/one");
+        Ok(())
+    }
 }

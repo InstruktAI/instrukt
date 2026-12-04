@@ -369,196 +369,237 @@ fn session_launches(t3: &crate::fixtures::t3::FakeT3) -> Vec<String> {
         .collect()
 }
 
+fn seed_worktree_session(
+    t3: &crate::fixtures::t3::FakeT3,
+    repo: &Path,
+    id: &str,
+    status: &str,
+    worktree: &Path,
+) {
+    t3.seed(id, repo, id, "work");
+    t3.set_status(id, status);
+    t3.change(id, "worktreePath", serde_json::json!(worktree));
+}
+
+fn submit_worktree(env: &crate::common::TestEnv, worktree: &Path, session: Option<&str>) {
+    let mut cmd = env.instrukt(worktree);
+    match session {
+        Some(id) => {
+            cmd.env("T3CODE_THREAD_ID", id);
+        }
+        None => {
+            cmd.env_remove("T3CODE_THREAD_ID");
+        }
+    }
+    cmd.args(["repo", "submit"]).assert().success();
+}
+
+fn merge_to_origin_main(repo: &crate::common::Repo, branch: &str) {
+    repo.git([
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        &format!("merge {branch}"),
+        branch,
+    ]);
+    repo.git(["push", "--quiet", "origin", "main"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+}
+
+fn has_branch(repo_path: &Path, branch: &str) -> bool {
+    instrukt_core::git::ref_tip(repo_path, &format!("refs/heads/{branch}"))
+        .unwrap()
+        .is_some()
+}
+
 // spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR3
 #[test]
-fn submitted_ad_hoc_worktrees_reclaim_declared_output_while_waiting_for_integration() {
+fn waiting_submitted_ad_hoc_worktree_reclaims_declared_output() {
     let (env, repo, _origin, t3, _nats) = ad_hoc_project(true);
+    let wt = add_ad_hoc_worktree(&env, &repo, "idle", "adhoc/idle", false);
+    output(&wt);
+    seed_worktree_session(&t3, repo.path(), "adhoc-idle", "idle", &wt);
+    submit_worktree(&env, &wt, Some("adhoc-idle"));
 
-    let wt_idle = add_ad_hoc_worktree(&env, &repo, "idle", "adhoc/idle", false);
-    let wt_moved = add_ad_hoc_worktree(&env, &repo, "moved", "adhoc/moved", false);
-    let wt_switched = add_ad_hoc_worktree(&env, &repo, "switched", "adhoc/switched", false);
-    let wt_dirty = add_ad_hoc_worktree(&env, &repo, "dirty", "adhoc/dirty", false);
-    let wt_active = add_ad_hoc_worktree(&env, &repo, "active", "adhoc/active", false);
-    let wt_unobs = add_ad_hoc_worktree(&env, &repo, "unobs", "adhoc/unobs", false);
-
-    for wt in [
-        &wt_idle,
-        &wt_moved,
-        &wt_switched,
-        &wt_dirty,
-        &wt_active,
-        &wt_unobs,
-    ] {
-        output(wt);
-    }
-
-    // Idle T3 thread in wt_idle
-    t3.seed("adhoc-idle", repo.path(), "idle", "work");
-    t3.set_status("adhoc-idle", "idle");
-    t3.change("adhoc-idle", "worktreePath", serde_json::json!(wt_idle));
-
-    // Active T3 thread in wt_active
-    t3.seed("adhoc-active", repo.path(), "active", "work");
-    t3.set_status("adhoc-active", "running");
-    t3.change("adhoc-active", "worktreePath", serde_json::json!(wt_active));
-
-    // Submit all waiting worktrees (without requiring modules.todos)
-    env.instrukt(&wt_idle)
-        .env("T3CODE_THREAD_ID", "adhoc-idle")
-        .args(["repo", "submit"])
-        .assert()
-        .success();
-    env.instrukt(&wt_active)
-        .env("T3CODE_THREAD_ID", "adhoc-active")
-        .args(["repo", "submit"])
-        .assert()
-        .success();
-    for wt in [&wt_moved, &wt_switched, &wt_dirty] {
-        env.run(wt, ["repo", "submit"]).success();
-    }
-
-    // Mutate guarded worktrees after submission
-    std::fs::write(wt_moved.join("newer.txt"), "newer\n").unwrap();
-    env.git(&wt_moved, ["add", "newer.txt"]);
-    env.git(&wt_moved, ["commit", "--quiet", "-m", "newer commit"]);
-    env.git(&wt_switched, ["checkout", "--quiet", "-b", "adhoc/other"]);
-    std::fs::write(wt_dirty.join("uncommitted.txt"), "dirty\n").unwrap();
-
-    let before_idle = git_state_at(&env, &wt_idle);
-    let start_or_send_before = session_launches(&t3);
+    let before = git_state_at(&env, &wt);
+    let launches_before = session_launches(&t3);
 
     env.run(repo.path(), ["tick"]).success();
 
-    // Waiting clean + idle worktree had declared build/out removed and stayed intact
-    assert!(!wt_idle.join("build/out").exists());
-    assert!(ad_hoc_staged_beside(&wt_idle).is_empty());
-    assert_eq!(git_state_at(&env, &wt_idle), before_idle);
-    assert!(wt_idle.join("target/debug/app").is_file());
-    assert!(wt_idle.join("out/keep.txt").is_file());
-    assert!(wt_idle.join("vendored/lib.txt").is_file());
-    assert_eq!(submission_count(&env, "demo", &wt_idle), 1);
+    assert!(!wt.join("build/out").exists());
+    assert!(ad_hoc_staged_beside(&wt).is_empty());
+    assert_eq!(git_state_at(&env, &wt), before);
+    assert!(wt.join("target/debug/app").is_file());
+    assert!(wt.join("out/keep.txt").is_file());
+    assert!(wt.join("vendored/lib.txt").is_file());
+    assert_eq!(submission_count(&env, "demo", &wt), 1);
+    assert_eq!(session_launches(&t3), launches_before);
+}
 
-    // Every guarded waiting worktree kept its declared output
-    assert!(wt_moved.join("build/out/app").is_file());
-    assert!(wt_switched.join("build/out/app").is_file());
-    assert!(wt_dirty.join("build/out/app").is_file());
-    assert!(wt_active.join("build/out/app").is_file());
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR5
+#[test]
+fn waiting_submitted_ad_hoc_worktree_with_uncommitted_changes_keeps_output() {
+    let (env, repo, _origin, t3, _nats) = ad_hoc_project(true);
+    let wt = add_ad_hoc_worktree(&env, &repo, "dirty", "adhoc/dirty", false);
+    output(&wt);
+    submit_worktree(&env, &wt, None);
+    // Representative row of UC-WR5 Scenario Outline (uncommitted changes); head/branch
+    // movement guards are covered by colocated pure unit tests in reclamation/_ad_hoc.rs.
+    std::fs::write(wt.join("uncommitted.txt"), "dirty\n").unwrap();
 
-    // Unobservable runtime state fails closed (keeps output) then reclaims once observable
-    t3.seed("adhoc-unobs", repo.path(), "unobs", "work");
-    t3.set_status("adhoc-unobs", "idle");
-    t3.change("adhoc-unobs", "worktreePath", serde_json::json!(wt_unobs));
-    env.instrukt(&wt_unobs)
-        .env("T3CODE_THREAD_ID", "adhoc-unobs")
-        .args(["repo", "submit"])
-        .assert()
-        .success();
+    let launches_before = session_launches(&t3);
+    env.run(repo.path(), ["tick"]).success();
+
+    assert!(wt.join("build/out/app").is_file());
+    assert_eq!(session_launches(&t3), launches_before);
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR6
+#[test]
+fn waiting_submitted_ad_hoc_worktree_with_active_turn_keeps_output() {
+    let (env, repo, _origin, t3, _nats) = ad_hoc_project(true);
+    let wt = add_ad_hoc_worktree(&env, &repo, "active", "adhoc/active", false);
+    output(&wt);
+    seed_worktree_session(&t3, repo.path(), "adhoc-active", "running", &wt);
+    submit_worktree(&env, &wt, Some("adhoc-active"));
+
+    let launches_before = session_launches(&t3);
+    env.run(repo.path(), ["tick"]).success();
+
+    assert!(wt.join("build/out/app").is_file());
+    assert_eq!(session_launches(&t3), launches_before);
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR7
+#[test]
+fn waiting_submitted_ad_hoc_worktree_fails_safe_during_runtime_outage_then_reclaims() {
+    let (env, repo, _origin, t3, _nats) = ad_hoc_project(true);
+    let wt = add_ad_hoc_worktree(&env, &repo, "unobs", "adhoc/unobs", false);
+    output(&wt);
+    seed_worktree_session(&t3, repo.path(), "adhoc-unobs", "idle", &wt);
+    submit_worktree(&env, &wt, Some("adhoc-unobs"));
+
+    let launches_before = session_launches(&t3);
     t3.flag("family-failure", true);
     env.run(repo.path(), ["tick"]).success();
-    assert!(wt_unobs.join("build/out/app").is_file());
+    assert!(wt.join("build/out/app").is_file());
 
     t3.flag("family-failure", false);
     env.run(repo.path(), ["tick"]).success();
-    assert!(!wt_unobs.join("build/out").exists());
-
-    // Mechanical: no agent thread was started or messaged
-    assert_eq!(session_launches(&t3), start_or_send_before);
+    assert!(!wt.join("build/out").exists());
+    assert_eq!(session_launches(&t3), launches_before);
 }
 
 // spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR4
 #[test]
-fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
+fn merged_submitted_ad_hoc_worktree_and_branches_are_removed_mechanically() {
     let (env, repo, origin, t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "merged", "adhoc/merged", true);
+    submit_worktree(&env, &wt, None);
+    merge_to_origin_main(&repo, "adhoc/merged");
 
-    let wt_merged = add_ad_hoc_worktree(&env, &repo, "merged", "adhoc/merged", true);
-    let wt_local_only = add_ad_hoc_worktree(&env, &repo, "local-only", "adhoc/local-only", false);
-    let wt_dirty = add_ad_hoc_worktree(&env, &repo, "dirty", "adhoc/dirty", true);
-    let wt_locked = add_ad_hoc_worktree(&env, &repo, "locked", "adhoc/locked", true);
-    let wt_active = add_ad_hoc_worktree(&env, &repo, "active", "adhoc/active", true);
-    let wt_moved = add_ad_hoc_worktree(&env, &repo, "moved", "adhoc/moved", true);
-    let wt_switched = add_ad_hoc_worktree(&env, &repo, "switched", "adhoc/switched", true);
-    let wt_origin_adv = add_ad_hoc_worktree(&env, &repo, "origin-adv", "adhoc/origin-adv", true);
-    let wt_shared_a = add_ad_hoc_worktree(&env, &repo, "shared-a", "adhoc/shared", true);
+    let launches_before = session_launches(&t3);
+    env.run(repo.path(), ["tick"]).success();
 
-    t3.seed("merged-active", repo.path(), "active", "work");
-    t3.set_status("merged-active", "running");
-    t3.change(
-        "merged-active",
-        "worktreePath",
-        serde_json::json!(wt_active),
-    );
+    assert!(!wt.exists());
+    assert!(!has_branch(repo.path(), "adhoc/merged"));
+    assert!(!has_branch(&origin, "adhoc/merged"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+    assert_eq!(session_launches(&t3), launches_before);
+}
 
-    for wt in [
-        &wt_merged,
-        &wt_local_only,
-        &wt_dirty,
-        &wt_locked,
-        &wt_moved,
-        &wt_switched,
-        &wt_origin_adv,
-        &wt_shared_a,
-    ] {
-        env.run(wt, ["repo", "submit"]).success();
-    }
-    env.instrukt(&wt_active)
-        .env("T3CODE_THREAD_ID", "merged-active")
-        .args(["repo", "submit"])
-        .assert()
-        .success();
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR8
+#[test]
+fn held_merged_ad_hoc_worktree_gates_branch_deletion_until_hold_clears() {
+    let (env, repo, origin, t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "held", "adhoc/held", true);
+    submit_worktree(&env, &wt, None);
+    merge_to_origin_main(&repo, "adhoc/held");
+    // Representative row of UC-WR8 Scenario Outline (uncommitted changes); lock, active,
+    // and unobservable hold branches are covered by colocated unit tests in _ad_hoc.rs.
+    std::fs::write(wt.join("uncommitted.txt"), "unsaved\n").unwrap();
 
-    // Merge all submitted branch heads into origin/main
-    for branch in [
-        "adhoc/merged",
-        "adhoc/local-only",
-        "adhoc/dirty",
-        "adhoc/locked",
-        "adhoc/active",
-        "adhoc/moved",
-        "adhoc/switched",
-        "adhoc/origin-adv",
-        "adhoc/shared",
-    ] {
-        repo.git([
-            "merge",
-            "--quiet",
-            "--no-ff",
-            "-m",
-            &format!("merge {branch}"),
-            branch,
-        ]);
-    }
-    repo.git(["push", "--quiet", "origin", "main"]);
-    repo.git(["fetch", "--quiet", "origin"]);
+    let launches_before = session_launches(&t3);
+    env.run(repo.path(), ["tick"]).success();
 
-    // Prepare post-merge guard conditions:
-    // 1. Dirty worktree -> held
-    std::fs::write(wt_dirty.join("uncommitted.txt"), "unsaved\n").unwrap();
-    // 2. Locked worktree -> held
-    repo.git(["worktree", "lock", wt_locked.to_str().unwrap()]);
-    // 3. Moved worktree (newer commit on same branch) -> untouched + local/origin untouched + retired
-    std::fs::write(wt_moved.join("extra.txt"), "extra\n").unwrap();
-    env.git(&wt_moved, ["add", "extra.txt"]);
-    env.git(&wt_moved, ["commit", "--quiet", "-m", "post-merge extra"]);
-    // 4. Switched worktree (representative branch-mismatch guard) -> untouched, local+origin deleted, retired
-    env.git(
-        &wt_switched,
-        ["checkout", "--quiet", "-b", "adhoc/switched-away"],
-    );
-    // 5. Remote origin branch advanced beyond submitted head -> worktree & local deleted, origin untouched, retired
-    let tmp_adv = env.path("wt-origin-adv-pusher");
+    assert!(wt.exists());
+    assert!(has_branch(repo.path(), "adhoc/held"));
+    assert!(has_branch(&origin, "adhoc/held"));
+    assert_eq!(submission_count(&env, "demo", &wt), 1);
+
+    std::fs::remove_file(wt.join("uncommitted.txt")).unwrap();
+    env.run(repo.path(), ["tick"]).success();
+
+    assert!(!wt.exists());
+    assert!(!has_branch(repo.path(), "adhoc/held"));
+    assert!(!has_branch(&origin, "adhoc/held"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+    assert_eq!(session_launches(&t3), launches_before);
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR9
+#[test]
+fn merged_ad_hoc_worktree_switched_to_another_branch_stays_while_branch_cleans_up() {
+    let (env, repo, origin, _t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "switched", "adhoc/switched", true);
+    submit_worktree(&env, &wt, None);
+    merge_to_origin_main(&repo, "adhoc/switched");
+    // Representative row of UC-WR9 Scenario Outline (switched to another branch);
+    // detached-head departure is covered by colocated pure unit tests in _ad_hoc.rs.
+    env.git(&wt, ["checkout", "--quiet", "-b", "adhoc/switched-away"]);
+
+    env.run(repo.path(), ["tick"]).success();
+
+    assert!(wt.exists());
+    assert!(!has_branch(repo.path(), "adhoc/switched"));
+    assert!(!has_branch(&origin, "adhoc/switched"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR10
+#[test]
+fn merged_submitted_branch_with_newer_local_commits_preserves_local_and_origin_branches() {
+    let (env, repo, origin, _t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "moved", "adhoc/moved", true);
+    submit_worktree(&env, &wt, None);
+    merge_to_origin_main(&repo, "adhoc/moved");
+    // Representative row of UC-WR10 Scenario Outline (newer local commits); checked-out-elsewhere
+    // branch guard is covered by colocated pure unit tests in reclamation/_ad_hoc.rs.
+    std::fs::write(wt.join("extra.txt"), "extra\n").unwrap();
+    env.git(&wt, ["add", "extra.txt"]);
+    env.git(&wt, ["commit", "--quiet", "-m", "post-merge extra"]);
+
+    env.run(repo.path(), ["tick"]).success();
+
+    assert!(wt.exists());
+    assert!(has_branch(repo.path(), "adhoc/moved"));
+    assert!(has_branch(&origin, "adhoc/moved"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR11
+#[test]
+fn merged_submission_with_newer_origin_commits_preserves_origin_branch() {
+    let (env, repo, origin, _t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "origin-adv", "adhoc/origin-adv", true);
+    submit_worktree(&env, &wt, None);
+    merge_to_origin_main(&repo, "adhoc/origin-adv");
+
+    let pusher = env.path("wt-origin-adv-pusher");
     repo.git([
         "worktree",
         "add",
         "--quiet",
         "--detach",
-        tmp_adv.to_str().unwrap(),
+        pusher.to_str().unwrap(),
         "adhoc/origin-adv",
     ]);
-    std::fs::write(tmp_adv.join("remote-only.txt"), "remote\n").unwrap();
-    env.git(&tmp_adv, ["add", "remote-only.txt"]);
-    env.git(&tmp_adv, ["commit", "--quiet", "-m", "remote advance"]);
+    std::fs::write(pusher.join("remote-only.txt"), "remote\n").unwrap();
+    env.git(&pusher, ["add", "remote-only.txt"]);
+    env.git(&pusher, ["commit", "--quiet", "-m", "remote advance"]);
     env.git(
-        &tmp_adv,
+        &pusher,
         [
             "push",
             "--quiet",
@@ -566,140 +607,41 @@ fn merged_submitted_ad_hoc_worktrees_and_branches_are_removed_mechanically() {
             "HEAD:refs/heads/adhoc/origin-adv",
         ],
     );
-    repo.git(["worktree", "remove", "--force", tmp_adv.to_str().unwrap()]);
+    repo.git(["worktree", "remove", "--force", pusher.to_str().unwrap()]);
     repo.git(["fetch", "--quiet", "origin"]);
-    // 7. Local branch checked out in another worktree while original worktree is gone -> local & origin untouched, retired
-    repo.git(["worktree", "remove", wt_shared_a.to_str().unwrap()]);
-    let wt_shared_b = env.path("wt-shared-b");
-    repo.git([
-        "worktree",
-        "add",
-        "--quiet",
-        wt_shared_b.to_str().unwrap(),
-        "adhoc/shared",
-    ]);
 
-    let has_local = |branch: &str| {
-        instrukt_core::git::ref_tip(repo.path(), &format!("refs/heads/{branch}"))
-            .unwrap()
-            .is_some()
-    };
-    let has_origin = |branch: &str| {
-        instrukt_core::git::ref_tip(&origin, &format!("refs/heads/{branch}"))
-            .unwrap()
-            .is_some()
-    };
-
-    let start_or_send_before = session_launches(&t3);
-
-    // First tick
     env.run(repo.path(), ["tick"]).success();
 
-    // Happy path (pushed): worktree, local branch, origin branch removed; submission retired
-    assert!(!wt_merged.exists());
-    assert!(!has_local("adhoc/merged"));
-    assert!(!has_origin("adhoc/merged"));
-    assert_eq!(submission_count(&env, "demo", &wt_merged), 0);
+    assert!(!wt.exists());
+    assert!(!has_branch(repo.path(), "adhoc/origin-adv"));
+    assert!(has_branch(&origin, "adhoc/origin-adv"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+}
 
-    // Happy path (unpushed): worktree & local branch removed; submission retired
-    assert!(!wt_local_only.exists());
-    assert!(!has_local("adhoc/local-only"));
-    assert_eq!(submission_count(&env, "demo", &wt_local_only), 0);
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR12
+#[test]
+fn transient_origin_outage_keeps_merged_submission_owed_until_remote_cleanup_succeeds() {
+    let (env, repo, origin, t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "outage", "adhoc/outage", true);
+    submit_worktree(&env, &wt, None);
+    merge_to_origin_main(&repo, "adhoc/outage");
 
-    // Held worktrees: worktree, local branch, origin branch, AND submission ALL stay!
-    for (wt, branch) in [
-        (&wt_dirty, "adhoc/dirty"),
-        (&wt_locked, "adhoc/locked"),
-        (&wt_active, "adhoc/active"),
-    ] {
-        assert!(wt.exists(), "held worktree {branch} must stay");
-        assert!(has_local(branch), "held local branch {branch} must stay");
-        assert!(has_origin(branch), "held origin branch {branch} must stay");
-        assert_eq!(submission_count(&env, "demo", wt), 1);
-    }
-
-    // Moved worktree: worktree, local branch, and origin branch untouched; submission retired
-    assert!(wt_moved.exists());
-    assert!(has_local("adhoc/moved"));
-    assert!(has_origin("adhoc/moved"));
-    assert_eq!(submission_count(&env, "demo", &wt_moved), 0);
-
-    // Switched worktree: worktree untouched; local & origin branches deleted; retired
-    assert!(wt_switched.exists());
-    assert!(!has_local("adhoc/switched"));
-    assert!(!has_origin("adhoc/switched"));
-    assert_eq!(submission_count(&env, "demo", &wt_switched), 0);
-
-    // Remote-advanced branch: worktree & local deleted; origin branch untouched; retired
-    assert!(!wt_origin_adv.exists());
-    assert!(!has_local("adhoc/origin-adv"));
-    assert!(has_origin("adhoc/origin-adv"));
-    assert_eq!(submission_count(&env, "demo", &wt_origin_adv), 0);
-
-    // Local branch checked out in wt_shared_b: local & origin untouched; retired
-    assert!(has_local("adhoc/shared"));
-    assert!(has_origin("adhoc/shared"));
-    assert_eq!(submission_count(&env, "demo", &wt_shared_a), 0);
-
-    // Unobservable runtime holds wt_active even after setting it idle, then releases when observable
-    t3.set_status("merged-active", "idle");
-    t3.flag("family-failure", true);
-    env.run(repo.path(), ["tick"]).success();
-    assert!(wt_active.exists());
-    assert!(has_local("adhoc/active"));
-    assert!(has_origin("adhoc/active"));
-    assert_eq!(submission_count(&env, "demo", &wt_active), 1);
-
-    // Release all three held conditions during an ordinary external origin outage:
-    // local worktrees and local branches are removed, while the unavailable origin
-    // keeps each submission active and owed for retry rather than retiring it.
-    t3.flag("family-failure", false);
-    std::fs::remove_file(wt_dirty.join("uncommitted.txt")).unwrap();
-    repo.git(["worktree", "unlock", wt_locked.to_str().unwrap()]);
+    let launches_before = session_launches(&t3);
     let origin_offline = env.path("origin-offline.git");
     std::fs::rename(&origin, &origin_offline).unwrap();
+
     env.run(repo.path(), ["tick"]).success();
 
-    for (wt, branch) in [
-        (&wt_dirty, "adhoc/dirty"),
-        (&wt_locked, "adhoc/locked"),
-        (&wt_active, "adhoc/active"),
-    ] {
-        assert!(!wt.exists(), "released worktree {branch} must be removed");
-        assert!(
-            !has_local(branch),
-            "released local branch {branch} must be deleted"
-        );
-        assert_eq!(
-            submission_count(&env, "demo", wt),
-            1,
-            "transient origin failure must keep submission {branch} active for retry"
-        );
-    }
+    assert!(!wt.exists());
+    assert!(!has_branch(repo.path(), "adhoc/outage"));
+    assert_eq!(submission_count(&env, "demo", &wt), 1);
 
-    // Once origin returns, the next invocation completes the owed remote deletion
-    // and retires each settled submission.
     std::fs::rename(&origin_offline, &origin).unwrap();
-    for branch in ["adhoc/dirty", "adhoc/locked", "adhoc/active"] {
-        assert!(
-            has_origin(branch),
-            "origin branch {branch} must still exist before retry"
-        );
-    }
+    assert!(has_branch(&origin, "adhoc/outage"));
+
     env.run(repo.path(), ["tick"]).success();
 
-    for (wt, branch) in [
-        (&wt_dirty, "adhoc/dirty"),
-        (&wt_locked, "adhoc/locked"),
-        (&wt_active, "adhoc/active"),
-    ] {
-        assert!(
-            !has_origin(branch),
-            "retried origin branch {branch} must be deleted"
-        );
-        assert_eq!(submission_count(&env, "demo", wt), 0);
-    }
-
-    // Mechanical: no agent session started or messaged
-    assert_eq!(session_launches(&t3), start_or_send_before);
+    assert!(!has_branch(&origin, "adhoc/outage"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+    assert_eq!(session_launches(&t3), launches_before);
 }

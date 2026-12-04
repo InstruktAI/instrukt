@@ -11,7 +11,7 @@ use instrukt_core::config::{Env, RegenerablePath};
 use instrukt_core::fsx::{self, LockGuard};
 use instrukt_core::git::{self, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept};
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, SessionRef};
+use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_runtime::{RuntimeAdapter, RuntimeError, WorktreeActivity};
 use sha2::Digest as _;
 
@@ -283,14 +283,8 @@ fn resolve_remote_main(root: &Path) -> Result<(String, instrukt_core::ids::Commi
     Ok((default_branch, tip))
 }
 
-fn check_activity(
-    adapter: Result<&dyn RuntimeAdapter, &str>,
-    checkout: &Path,
-    worktree: &Path,
-    hint: Option<&SessionRef>,
-) -> Result<(), String> {
-    let adapter = adapter.map_err(|cause| format!("runtime unavailable: {cause}"))?;
-    match adapter.worktree_activity(checkout, worktree, hint) {
+fn classify_activity(result: Result<WorktreeActivity, RuntimeError>) -> Result<(), String> {
+    match result {
         Ok(WorktreeActivity::Idle) => Ok(()),
         Ok(WorktreeActivity::Active { session, reason }) => {
             Err(format!("active session {session} ({reason})"))
@@ -305,12 +299,84 @@ fn check_activity(
     }
 }
 
+fn check_activity(
+    adapter: Result<&dyn RuntimeAdapter, &str>,
+    checkout: &Path,
+    worktree: &Path,
+    hint: Option<&SessionRef>,
+) -> Result<(), String> {
+    let adapter = adapter.map_err(|cause| format!("runtime unavailable: {cause}"))?;
+    classify_activity(adapter.worktree_activity(checkout, worktree, hint))
+}
+
 fn format_kept(kept: WorktreeKept) -> String {
     match kept {
         WorktreeKept::Locked(reason) if reason.is_empty() => "worktree is locked".into(),
         WorktreeKept::Locked(reason) => format!("worktree is locked ({reason})"),
         WorktreeKept::Uncommitted => "worktree holds uncommitted changes".into(),
     }
+}
+
+fn matches_submitted_head(wt: &Worktree, sub_branch: &str, sub_head: &CommitSha) -> bool {
+    wt.branch.as_deref() == Some(sub_branch) && wt.head.as_ref() == Some(sub_head)
+}
+
+fn waiting_worktree_eligible(
+    wt: &Worktree,
+    sub_branch: &str,
+    sub_head: &CommitSha,
+    porcelain_status: impl FnOnce() -> Result<String, String>,
+) -> Result<bool, String> {
+    if !matches_submitted_head(wt, sub_branch, sub_head) {
+        return Ok(false);
+    }
+    Ok(porcelain_status()?.trim().is_empty())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MergedWorktreeDecision {
+    LeaveSettled,
+    Hold(String),
+    Remove,
+}
+
+fn classify_merged_worktree(
+    wt: &Worktree,
+    sub_branch: &str,
+    sub_head: &CommitSha,
+    kept: impl FnOnce() -> Result<Option<WorktreeKept>, String>,
+    activity: impl FnOnce() -> Result<(), String>,
+) -> Result<MergedWorktreeDecision, String> {
+    if !matches_submitted_head(wt, sub_branch, sub_head) {
+        return Ok(MergedWorktreeDecision::LeaveSettled);
+    }
+    if let Some(kept) = kept()? {
+        return Ok(MergedWorktreeDecision::Hold(format_kept(kept)));
+    }
+    match activity() {
+        Ok(()) => Ok(MergedWorktreeDecision::Remove),
+        Err(cause) => Ok(MergedWorktreeDecision::Hold(cause)),
+    }
+}
+
+fn local_branch_deletable(
+    sub_branch: &str,
+    default_branch: &str,
+    todo_owned: impl FnOnce() -> Result<bool, String>,
+    listed: impl FnOnce() -> Result<Vec<Worktree>, String>,
+    tip_in_submitted_head: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    if sub_branch == default_branch || todo_owned()? {
+        return Ok(false);
+    }
+    if listed()?
+        .iter()
+        .filter(|w| !w.prunable)
+        .any(|w| w.branch.as_deref() == Some(sub_branch))
+    {
+        return Ok(false);
+    }
+    tip_in_submitted_head()
 }
 
 /// Returns `Ok(Some(wt))` if the waiting worktree is listed, on `sub.branch` at
@@ -331,12 +397,10 @@ fn waiting_ready(
     else {
         return Ok(None);
     };
-    if wt.branch.as_deref() != Some(sub.branch.as_str()) || wt.head.as_ref() != Some(&sub.head) {
-        return Ok(None);
-    }
-    let changes = git::run(&wt.path, ["status", "--porcelain", "--untracked-files=all"])
-        .map_err(|err| format!("working tree status could not be read: {err}"))?;
-    if !changes.trim().is_empty() {
+    if !waiting_worktree_eligible(&wt, &sub.branch, &sub.head, || {
+        git::run(&wt.path, ["status", "--porcelain", "--untracked-files=all"])
+            .map_err(|err| format!("working tree status could not be read: {err}"))
+    })? {
         return Ok(None);
     }
     check_activity(adapter, &project.root, &wt.path, sub.session.as_ref())?;
@@ -382,15 +446,22 @@ fn release_merged_worktree(
     else {
         return Ok(());
     };
-    if wt.branch.as_deref() != Some(sub.branch.as_str()) || wt.head.as_ref() != Some(&sub.head) {
-        return Ok(());
-    }
-    if let Some(kept) = git::worktree_kept(&wt).map_err(|e| e.to_string())? {
-        return Err(format_kept(kept));
-    }
-    check_activity(adapter, &project.root, &wt.path, sub.session.as_ref())?;
-    if already_staged {
-        check_activity(adapter, &project.root, &sub.worktree, sub.session.as_ref())?;
+    match classify_merged_worktree(
+        &wt,
+        &sub.branch,
+        &sub.head,
+        || git::worktree_kept(&wt).map_err(|e| e.to_string()),
+        || {
+            check_activity(adapter, &project.root, &wt.path, sub.session.as_ref())?;
+            if already_staged {
+                check_activity(adapter, &project.root, &sub.worktree, sub.session.as_ref())?;
+            }
+            Ok(())
+        },
+    )? {
+        MergedWorktreeDecision::LeaveSettled => return Ok(()),
+        MergedWorktreeDecision::Hold(cause) => return Err(cause),
+        MergedWorktreeDecision::Remove => {}
     }
     match git::move_aside_and_remove(
         &project.root,
@@ -398,9 +469,7 @@ fn release_merged_worktree(
         &staging,
         already_staged,
         |staged| {
-            if staged.branch.as_deref() != Some(sub.branch.as_str())
-                || staged.head.as_ref() != Some(&sub.head)
-            {
+            if !matches_submitted_head(staged, &sub.branch, &sub.head) {
                 return Err("worktree moved off submitted branch or head during move-aside".into());
             }
             if let Some(kept) = git::worktree_kept(staged).map_err(|e| e.to_string())? {
@@ -433,26 +502,28 @@ fn release_local_branch(
     else {
         return Ok(true);
     };
-    if sub.branch == default_branch
-        || ownership
-            .owns_branch(&project.slug, &sub.branch)
-            .map_err(|e| e.to_string())?
-        || git::worktrees(&project.root)
-            .map_err(|e| e.to_string())?
-            .iter()
-            .filter(|w| !w.prunable)
-            .any(|w| w.branch.as_deref() == Some(sub.branch.as_str()))
-        || !git::answers(
-            &project.root,
-            [
-                "merge-base",
-                "--is-ancestor",
-                tip.as_str(),
-                sub.head.as_str(),
-            ],
-        )
-        .map_err(|e| e.to_string())?
-    {
+    if !local_branch_deletable(
+        &sub.branch,
+        default_branch,
+        || {
+            ownership
+                .owns_branch(&project.slug, &sub.branch)
+                .map_err(|e| e.to_string())
+        },
+        || git::worktrees(&project.root).map_err(|e| e.to_string()),
+        || {
+            git::answers(
+                &project.root,
+                [
+                    "merge-base",
+                    "--is-ancestor",
+                    tip.as_str(),
+                    sub.head.as_str(),
+                ],
+            )
+            .map_err(|e| e.to_string())
+        },
+    )? {
         return Ok(false);
     }
     git::delete_local_branch_cas(&project.root, &sub.branch, &tip)
@@ -511,7 +582,25 @@ fn sweep_waiting_staging(parent: &Path, key: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use instrukt_runtime::Capability;
+
     use super::*;
+
+    fn sha(digit: char) -> Result<CommitSha, Box<dyn std::error::Error>> {
+        Ok(CommitSha::parse(&digit.to_string().repeat(40))?)
+    }
+
+    fn wt(path: &str, branch: Option<&str>, head: Option<CommitSha>, prunable: bool) -> Worktree {
+        Worktree {
+            path: PathBuf::from(path),
+            head,
+            branch: branch.map(str::to_owned),
+            locked: None,
+            prunable,
+        }
+    }
 
     #[test]
     fn waiting_staging_name_parser_matches_only_well_formed_keys() {
@@ -533,5 +622,153 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn waiting_eligibility_rejects_dirty_advanced_and_switched_worktrees()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let head2 = sha('2')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
+        assert!(waiting_worktree_eligible(
+            &matching,
+            "adhoc/a",
+            &head1,
+            || Ok(String::new())
+        )?);
+        assert!(!waiting_worktree_eligible(
+            &matching,
+            "adhoc/a",
+            &head1,
+            || Ok("?? dirty.txt\n".into()),
+        )?);
+        let moved = wt("/wt", Some("adhoc/a"), Some(head2), false);
+        assert!(!waiting_worktree_eligible(
+            &moved,
+            "adhoc/a",
+            &head1,
+            || Ok(String::new())
+        )?);
+        let switched = wt("/wt", Some("adhoc/other"), Some(head1.clone()), false);
+        assert!(!waiting_worktree_eligible(
+            &switched,
+            "adhoc/a",
+            &head1,
+            || Ok(String::new())
+        )?);
+        let detached = wt("/wt", None, Some(head1.clone()), false);
+        assert!(!waiting_worktree_eligible(
+            &detached,
+            "adhoc/a",
+            &head1,
+            || Ok(String::new())
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn merged_worktree_classification_separates_departures_holds_and_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let head2 = sha('2')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
+        // Departures settle the worktree step without deleting the worktree (UC-WR9).
+        for departed in [
+            wt("/wt", Some("adhoc/other"), Some(head1.clone()), false),
+            wt("/wt", None, Some(head1.clone()), false),
+            wt("/wt", Some("adhoc/a"), Some(head2), false),
+        ] {
+            assert_eq!(
+                classify_merged_worktree(&departed, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
+                MergedWorktreeDecision::LeaveSettled
+            );
+        }
+        // All four hold conditions gate downstream branch deletion (UC-WR8).
+        assert!(matches!(
+            classify_merged_worktree(
+                &matching,
+                "adhoc/a",
+                &head1,
+                || Ok(Some(WorktreeKept::Uncommitted)),
+                || Ok(()),
+            )?,
+            MergedWorktreeDecision::Hold(_)
+        ));
+        assert!(matches!(
+            classify_merged_worktree(
+                &matching,
+                "adhoc/a",
+                &head1,
+                || Ok(Some(WorktreeKept::Locked("busy".into()))),
+                || Ok(()),
+            )?,
+            MergedWorktreeDecision::Hold(_)
+        ));
+        let active = classify_activity(Ok(WorktreeActivity::Active {
+            session: SessionRef::parse("t3:run-1")?,
+            reason: "running".into(),
+        }));
+        assert!(matches!(
+            classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || active)?,
+            MergedWorktreeDecision::Hold(_)
+        ));
+        let unobs = classify_activity(Err(RuntimeError::MissingCapability {
+            runtime: "t3".into(),
+            capability: Capability::WorktreeActivity,
+        }));
+        assert!(matches!(
+            classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || unobs)?,
+            MergedWorktreeDecision::Hold(_)
+        ));
+        // Clean, unlocked, idle at matching head is removable.
+        assert_eq!(
+            classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
+            MergedWorktreeDecision::Remove
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn local_branch_guard_preserves_advanced_checked_out_default_and_todo_branches()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head = sha('1')?;
+        let prunable = vec![wt("/wt/gone", Some("adhoc/a"), Some(head.clone()), true)];
+        let active_checkout = vec![wt("/wt/other", Some("adhoc/a"), Some(head), false)];
+        assert!(local_branch_deletable(
+            "adhoc/a",
+            "main",
+            || Ok(false),
+            || Ok(prunable),
+            || Ok(true),
+        )?);
+        assert!(!local_branch_deletable(
+            "adhoc/a",
+            "main",
+            || Ok(false),
+            || Ok(Vec::new()),
+            || Ok(false),
+        )?);
+        assert!(!local_branch_deletable(
+            "adhoc/a",
+            "main",
+            || Ok(false),
+            || Ok(active_checkout),
+            || Ok(true),
+        )?);
+        assert!(!local_branch_deletable(
+            "main",
+            "main",
+            || Ok(false),
+            || Ok(Vec::new()),
+            || Ok(true),
+        )?);
+        assert!(!local_branch_deletable(
+            "adhoc/a",
+            "main",
+            || Ok(true),
+            || Ok(Vec::new()),
+            || Ok(true),
+        )?);
+        Ok(())
     }
 }
