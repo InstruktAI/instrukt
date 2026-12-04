@@ -16,6 +16,10 @@ Commands:
   reclaim  Reclaim the declared regenerable output of the worktree this session's todo assignment
            records; it takes no location. Prints each path removed and each declared path left with
            why
+  submit   Submit this clean, non-canonical linked ad-hoc worktree head for integration
+           (`project/instrukt/spec/feature/runner/worktree-submission`). Takes no location argument;
+           verifies Git and worktree-ownership facts, records a durable submission, and emits
+           `runner.worktree_submitted`
   help     Print this message or the help of the given subcommand(s)
 
 Options:
