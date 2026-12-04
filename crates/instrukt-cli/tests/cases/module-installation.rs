@@ -85,7 +85,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 11\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     repo.write(
@@ -136,7 +136,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let _core = project(&env, "core", "{todos: false, events: false}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 11\nmodules: {todos: true, events: true}\n",
+        "schema_version: 12\nmodules: {todos: true, events: true}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -217,7 +217,7 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     env.run(env.home(), ["install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 11\nticks: off\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nticks: off\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -776,7 +776,7 @@ fi
     assert!(registration.exists());
     std::fs::write(
         another.join("instrukt.yaml"),
-        "schema_version: 11\nmodules: {history: false}\n",
+        "schema_version: 12\nmodules: {history: false}\n",
     )
     .unwrap();
     env.set_env("INSTRUKT_HOME", another.to_str().unwrap());
@@ -1112,7 +1112,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 11\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let github = env.with_fake_github();
@@ -1644,7 +1644,7 @@ fn history_fixture() -> (TestEnv, Repo) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: 11\nrunner: {{runtime: t3}}\n{}",
+            "schema_version: 12\nrunner: {{runtime: t3}}\n{}",
             env.nats_declaration()
         ),
     )
@@ -2529,7 +2529,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 11; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 12; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let taken: Vec<_> = std::fs::read_dir(&backups)
@@ -3109,7 +3109,7 @@ fn nats_home(cluster: Option<&common::nats::NatsServer>) -> (TestEnv, common::na
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: 11\n{}", local.declaration(&env, cluster)),
+        format!("schema_version: 12\n{}", local.declaration(&env, cluster)),
     )
     .unwrap();
     (env, local)

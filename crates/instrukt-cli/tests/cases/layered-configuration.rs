@@ -37,7 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str = "schema_version: 11\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 12\nrunner: {runtime: t3}\nagents: {}\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -45,7 +45,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 11\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
+        "schema_version: 12\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
     );
     let own = project(
         &env,
@@ -67,7 +67,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     // Without an explicit global modules.todos, adopted projects default on while
     // events stays off and global-only / unadopted reads default off; explicit
     // global or project layers override in precedence order (project > global > default).
-    write_global(&env, "schema_version: 11\n");
+    write_global(&env, "schema_version: 12\n");
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
@@ -83,7 +83,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 11\nmodules:\n  todos: false\n");
+    write_global(&env, "schema_version: 12\nmodules:\n  todos: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -322,7 +322,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 11; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 12; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
@@ -347,7 +347,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 11; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 12; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());

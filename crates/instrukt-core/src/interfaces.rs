@@ -516,3 +516,136 @@ pub trait HomeBackupStanding: Send + Sync {
         now: jiff::Timestamp,
     ) -> Result<BackupStanding, BackupStandingError>;
 }
+
+/// Summary of a breaking `stable` release held on this computer pending
+/// standing `installation-inspector` or operator upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeldReleaseSummary {
+    pub version: String,
+    pub tag: String,
+    pub release_url: Option<String>,
+    pub detected_at: jiff::Timestamp,
+}
+
+/// High-level local self-update standing derived by the runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStandingStatus {
+    NeverChecked,
+    Ok,
+    Held,
+    Pending,
+    Failed,
+}
+
+impl UpdateStandingStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NeverChecked => "never_checked",
+            Self::Ok => "ok",
+            Self::Held => "held",
+            Self::Pending => "pending",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Post-install health assessment standing for the active release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateAssessment {
+    NotAssessed,
+    Pending,
+    Healthy,
+    Unhealthy,
+}
+
+impl UpdateAssessment {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotAssessed => "not_assessed",
+            Self::Pending => "pending",
+            Self::Healthy => "healthy",
+            Self::Unhealthy => "unhealthy",
+        }
+    }
+}
+
+/// Stage at which the latest self-update pass failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateFailureStage {
+    Poll,
+    Install,
+    Converge,
+    Assessment,
+}
+
+impl UpdateFailureStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Install => "install",
+            Self::Converge => "converge",
+            Self::Assessment => "assessment",
+        }
+    }
+}
+
+/// Local self-update standing reported by runner's lock-free query and rendered
+/// verbatim by `publication::status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateStanding {
+    pub channel: crate::config::ReleaseChannel,
+    pub active_release: String,
+    pub standing: UpdateStandingStatus,
+    pub assessment: UpdateAssessment,
+    pub held_release: Option<HeldReleaseSummary>,
+    pub last_checked_at: Option<jiff::Timestamp>,
+    pub last_attempt_at: Option<jiff::Timestamp>,
+    pub last_success_at: Option<jiff::Timestamp>,
+    pub last_assessed_at: Option<jiff::Timestamp>,
+    pub assessed_release: Option<String>,
+    pub failure_stage: Option<UpdateFailureStage>,
+    pub last_error: Option<String>,
+}
+
+impl UpdateStanding {
+    /// Structured JSON representation rendered verbatim by `instrukt status --json`.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "channel": self.channel.as_str(),
+            "active_release": self.active_release,
+            "standing": self.standing.as_str(),
+            "assessment": self.assessment.as_str(),
+            "held_release": self.held_release.as_ref().map(|held| serde_json::json!({
+                "version": held.version,
+                "tag": held.tag,
+                "release_url": held.release_url,
+                "detected_at": held.detected_at.to_string(),
+            })),
+            "last_checked_at": self.last_checked_at.map(|ts| ts.to_string()),
+            "last_attempt_at": self.last_attempt_at.map(|ts| ts.to_string()),
+            "last_success_at": self.last_success_at.map(|ts| ts.to_string()),
+            "last_assessed_at": self.last_assessed_at.map(|ts| ts.to_string()),
+            "assessed_release": self.assessed_release,
+            "failure_stage": self.failure_stage.map(UpdateFailureStage::as_str),
+            "last_error": self.last_error,
+        })
+    }
+}
+
+/// Local self-update standing could not be read (unreadable, symlinked,
+/// malformed, or newer-schema bookkeeping).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {reason}", path.display())]
+pub struct UpdateStandingError {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+/// Runner-owned local-only, lock-free self-update standing query consumed by
+/// `publication::status` (`runner -> publication` inversion seam).
+pub trait SelfUpdateStanding: Send + Sync {
+    fn standing(&self, home: &crate::home::Home) -> Result<UpdateStanding, UpdateStandingError>;
+}
