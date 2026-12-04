@@ -1,0 +1,50 @@
+---
+source: crates/instrukt-cli/tests/cases/event-discovery.rs
+expression: "String::from_utf8_lossy(&schema.get_output().stdout)"
+---
+{
+  "name": "runner.worktree_submitted",
+  "delivery_kind": "state",
+  "version": 1,
+  "description": "A clean, non-canonical ad-hoc linked worktree head was submitted for integration.",
+  "subject_kind": "repository_ref",
+  "home_kinds": [
+    "project"
+  ],
+  "data_fields": [
+    {
+      "name": "project",
+      "kind": "string",
+      "nullable": false
+    },
+    {
+      "name": "branch",
+      "kind": "string",
+      "nullable": false
+    },
+    {
+      "name": "head",
+      "kind": "string",
+      "nullable": false
+    },
+    {
+      "name": "worktree",
+      "kind": "string",
+      "nullable": false
+    },
+    {
+      "name": "session",
+      "kind": "string",
+      "nullable": true
+    },
+    {
+      "name": "submission_id",
+      "kind": "string",
+      "nullable": false
+    }
+  ],
+  "related_kinds": [
+    "session"
+  ],
+  "state": null
+}

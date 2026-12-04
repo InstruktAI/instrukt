@@ -26,6 +26,7 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "reflection.lock",
     "withdrawal.lock",
     "delivered-release.lock",
+    "ad-hoc-release.lock",
     "company-generation.lock",
     "company-replies.lock",
     "review.lock",

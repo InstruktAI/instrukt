@@ -342,6 +342,14 @@ impl Home {
         self.state_dir().join("delivered-release.lock")
     }
 
+    /// `~/.instrukt/state/ad-hoc-release.lock` — held by runner deferred
+    /// reclamation across ad-hoc waiting and post-merge git, runtime,
+    /// filesystem, and remote steps, outside the runner and writer locks;
+    /// taken without waiting and ordered strictly before `writer.lock`.
+    pub fn ad_hoc_release_lock_file(&self) -> PathBuf {
+        self.state_dir().join("ad-hoc-release.lock")
+    }
+
     /// `~/.instrukt/state/runner.lock` — serializes runner invocations; it
     /// guards no data.
     pub fn runner_lock_file(&self) -> PathBuf {
@@ -583,6 +591,7 @@ mod tests {
             home.reflection_lock_file(),
             home.withdrawal_lock_file(),
             home.delivered_release_lock_file(),
+            home.ad_hoc_release_lock_file(),
             home.runner_lock_file(),
             home.runner_workers_dir(),
             home.computer_fleet_file(),
