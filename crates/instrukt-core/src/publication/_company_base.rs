@@ -247,9 +247,28 @@ mod tests {
         let base = company_base_source().unwrap();
         let corpus = Corpus::from_sources(None, None, base.sources().iter().cloned());
         assert!(!base.index().expanded.is_empty());
-        assert!(!base.index().listed.is_empty());
+        let triggered: Vec<_> = corpus
+            .snippets()
+            .iter()
+            .filter(|snippet| {
+                snippet
+                    .current()
+                    .frontmatter()
+                    .entry
+                    .activation_trigger
+                    .is_some()
+            })
+            .map(|snippet| snippet.id().clone())
+            .collect();
+        assert!(!triggered.is_empty());
         let mut prerequisite_seen = false;
-        for id in base.index().expanded.iter().chain(&base.index().listed) {
+        for id in base
+            .index()
+            .expanded
+            .iter()
+            .chain(&base.index().listed)
+            .chain(&triggered)
+        {
             let snippet = corpus.snippet(id).unwrap();
             for reference in snippet.current().required_reads() {
                 prerequisite_seen = true;
