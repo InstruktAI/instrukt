@@ -11,6 +11,8 @@
 //! further GitHub requests are sent on that tick (`github-apps`,
 //! "Installation credentials").
 
+use std::collections::HashSet;
+
 use instrukt_core::config::BoardRef;
 use instrukt_core::git;
 use instrukt_core::github;
@@ -47,6 +49,10 @@ pub(super) struct ReflectionSession<'w> {
     reflection_busy: Option<String>,
     /// A cockpit setup failure retained independently of item reflection.
     board_setup_failure: Option<String>,
+    /// Todos whose inbound `on-hold` events could not be fully read or
+    /// verified during this pass's `pull_inbound`, so `flush_pass` preserves
+    /// their remote `on-hold` label rather than overwriting an unverified edit.
+    pub(super) defer_on_hold: HashSet<super::_model::TodoId>,
 }
 
 impl<'w> ReflectionSession<'w> {
@@ -67,6 +73,7 @@ impl<'w> ReflectionSession<'w> {
             remote: None,
             reflection_busy: None,
             board_setup_failure: None,
+            defer_on_hold: HashSet::new(),
         })
     }
 
@@ -328,6 +335,7 @@ impl<'w> ReflectionSession<'w> {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
                 } else {
+                    let preserve_remote_on_hold = self.defer_on_hold.contains(&id);
                     let result = match self.remote.as_ref() {
                         Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
                             gh,
@@ -336,6 +344,7 @@ impl<'w> ReflectionSession<'w> {
                             &self.session.base,
                             card.map(|(board, _)| board),
                             card.is_some_and(|(_, needs_you)| needs_you),
+                            preserve_remote_on_hold,
                         )),
                         _ => None,
                     };
