@@ -15,8 +15,8 @@ use instrukt_core::{
 };
 use instrukt_runner::process;
 use instrukt_runtime::{
-    ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter, RuntimeStart, SessionState,
-    cold_text::Role,
+    Capability, ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter, RuntimeStart,
+    SessionState, WorktreeActivity, cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ use tungstenite::{Message, client::IntoClientRequest};
 
 pub const TEST: &str = "t3_contract::a_release_and_its_fake_are_checked_without_a_model_account";
 pub const VERSION: &str = include_str!("../../../instrukt-runtime-t3/t3.version");
+pub const WORKTREE_IDLE_THREAD: &str = "contract-wt-idle";
+pub const WORKTREE_ACTIVE_THREAD: &str = "contract-wt-active";
 const BOUND: Duration = Duration::from_secs(20);
 const REAL_WORKER_TIMEOUT: Duration = Duration::from_secs(180);
 const FAKE_WORKER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1506,6 +1508,232 @@ pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
     }))
 }
 
+/// Provider-free `worktree_activity` agreement across real T3 and its fake:
+/// unregistered checkout -> Idle, idle/other/missing-hint/deleted -> Idle,
+/// active (deferred start -> preparing) -> Active with or without hint_session.
+pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> {
+    let adapter = T3::default();
+    ensure!(
+        adapter.supports(Capability::WorktreeActivity),
+        "T3 adapter must advertise Capability::WorktreeActivity"
+    );
+    let idle_wt = root.join("wt-idle");
+    let active_wt = root.join("wt-active");
+    let other_wt = root.join("wt-other");
+    let unregistered = root.join("wt-unregistered");
+    for dir in [&idle_wt, &active_wt, &other_wt, &unregistered] {
+        fs::create_dir_all(dir)?;
+    }
+
+    let idle_session = SessionRef::parse(&format!("t3:{WORKTREE_IDLE_THREAD}"))?;
+    let active_session = SessionRef::parse(&format!("t3:{WORKTREE_ACTIVE_THREAD}"))?;
+    let missing_session = SessionRef::parse("t3:contract-missing")?;
+
+    let unregistered_idle =
+        adapter.worktree_activity(&unregistered, &unregistered, None)? == WorktreeActivity::Idle;
+    let idle_with_hint = adapter.worktree_activity(project, &idle_wt, Some(&idle_session))?
+        == WorktreeActivity::Idle;
+    let idle_without_hint =
+        adapter.worktree_activity(project, &idle_wt, None)? == WorktreeActivity::Idle;
+    let active_with_hint =
+        match adapter.worktree_activity(project, &active_wt, Some(&active_session))? {
+            WorktreeActivity::Active { session, .. } => format!("active:{}", session.id),
+            WorktreeActivity::Idle => "idle".into(),
+        };
+    let active_without_hint = match adapter.worktree_activity(project, &active_wt, None)? {
+        WorktreeActivity::Active { session, .. } => format!("active:{}", session.id),
+        WorktreeActivity::Idle => "idle".into(),
+    };
+    let other_worktree_idle =
+        adapter.worktree_activity(project, &other_wt, Some(&active_session))?
+            == WorktreeActivity::Idle
+            && adapter.worktree_activity(project, &other_wt, None)? == WorktreeActivity::Idle;
+    let missing_hint_idle =
+        adapter.worktree_activity(project, &other_wt, Some(&missing_session))?
+            == WorktreeActivity::Idle;
+
+    let mut token = Token::issue(true)?;
+    rpc(
+        &token.secret,
+        "orchestration.dispatchCommand",
+        json!({
+            "type": "thread.delete",
+            "commandId": "contract-wt-active-delete",
+            "threadId": WORKTREE_ACTIVE_THREAD,
+        }),
+    )?;
+    token.revoke()?;
+
+    let deleted_idle = adapter.worktree_activity(project, &active_wt, Some(&active_session))?
+        == WorktreeActivity::Idle
+        && adapter.worktree_activity(project, &active_wt, None)? == WorktreeActivity::Idle;
+
+    Ok(json!({
+        "supports": true,
+        "unregistered_idle": unregistered_idle,
+        "idle_with_hint": idle_with_hint,
+        "idle_without_hint": idle_without_hint,
+        "active_with_hint": active_with_hint,
+        "active_without_hint": active_without_hint,
+        "other_worktree_idle": other_worktree_idle,
+        "missing_hint_idle": missing_hint_idle,
+        "deleted_idle": deleted_idle,
+    }))
+}
+
+/// Fake-only controls for provider-dependent live shell states and fault modes.
+pub fn fake_worktree_activity_controls(root: &Path, project: &Path) -> Result<Value> {
+    let adapter = T3::default();
+    let state = root.join("t3-state");
+    let wt_ctrl = root.join("wt-control");
+    let wt_sub = root.join("wt-subagent");
+    fs::create_dir_all(&wt_ctrl)?;
+    fs::create_dir_all(&wt_sub)?;
+
+    let seed = |id: &str, mut value: Value| -> Result<()> {
+        let project_id = serde_json::from_slice::<Value>(&fs::read(
+            state.join("contract-thread.json"),
+        )?)?["projectId"]
+            .clone();
+        value["threadId"] = json!(id);
+        value["projectId"] = project_id;
+        value["checkout"] = json!(project.to_string_lossy());
+        value["title"] = json!(id);
+        value["messages"] = json!([]);
+        fs::write(state.join(format!("{id}.json")), value.to_string())?;
+        Ok(())
+    };
+
+    // Pending runtime request on an idle-status shell -> Active
+    seed(
+        "ctrl-req",
+        json!({"status":"idle","pendingRequestCount":1,"archived":false,"worktreePath":wt_ctrl}),
+    )?;
+    ensure!(
+        matches!(
+            adapter.worktree_activity(project, &wt_ctrl, None)?,
+            WorktreeActivity::Active { ref session, .. } if session.id.as_str() == "ctrl-req"
+        ),
+        "pendingRuntimeRequest must report Active"
+    );
+
+    // Archived thread with running status -> Idle
+    seed(
+        "ctrl-req",
+        json!({"status":"running","pendingRequestCount":0,"archived":true,"archivedAt":"2026-11-10T00:00:00Z","worktreePath":wt_ctrl}),
+    )?;
+    ensure!(
+        adapter.worktree_activity(project, &wt_ctrl, Some(&SessionRef::parse("t3:ctrl-req")?))?
+            == WorktreeActivity::Idle,
+        "archived thread must report Idle"
+    );
+
+    // activityRunStatus on idle shell -> Active
+    seed(
+        "ctrl-req",
+        json!({"status":"idle","pendingRequestCount":0,"archived":false,"activityRunStatus":"running","worktreePath":wt_ctrl}),
+    )?;
+    ensure!(
+        matches!(
+            adapter.worktree_activity(
+                project,
+                &wt_ctrl,
+                Some(&SessionRef::parse("t3:ctrl-req")?)
+            )?,
+            WorktreeActivity::Active { .. }
+        ),
+        "non-null activityRunStatus must report Active"
+    );
+
+    // pendingBackgroundTasks & blockedOnThreadWait -> Active
+    seed(
+        "ctrl-req",
+        json!({"status":"idle","pendingRequestCount":0,"archived":false,"pendingBackgroundTasks":[{"taskId":"bg-1"}],"worktreePath":wt_ctrl}),
+    )?;
+    ensure!(
+        matches!(
+            adapter.worktree_activity(project, &wt_ctrl, None)?,
+            WorktreeActivity::Active { .. }
+        ),
+        "pendingBackgroundTasks must report Active"
+    );
+
+    seed(
+        "ctrl-req",
+        json!({"status":"idle","pendingRequestCount":0,"archived":false,"blockedOnThreadWait":true,"worktreePath":wt_ctrl}),
+    )?;
+    ensure!(
+        matches!(
+            adapter.worktree_activity(project, &wt_ctrl, None)?,
+            WorktreeActivity::Active { .. }
+        ),
+        "blockedOnThreadWait must report Active"
+    );
+    fs::remove_file(state.join("ctrl-req.json"))?;
+
+    // Delegated subagent in wt_sub whose parent sits in project root (parent parked in waiting;
+    // subagent omitted from `t3 thread list` and discovered via `getThreadFamily`).
+    seed(
+        "ctrl-parent",
+        json!({"status":"waiting","pendingRequestCount":0,"archived":false,"worktreePath":null,"pendingBackgroundTasks":[{"taskId":"bg-sub","childThreadId":"ctrl-child"}]}),
+    )?;
+    seed(
+        "ctrl-child",
+        json!({"status":"running","pendingRequestCount":0,"archived":false,"worktreePath":wt_sub,"lineage":{"parentThreadId":"ctrl-parent","rootThreadId":"ctrl-parent","relationshipToParent":"subagent"}}),
+    )?;
+    ensure!(
+        matches!(
+            adapter.worktree_activity(project, &wt_sub, None)?,
+            WorktreeActivity::Active { ref session, .. } if session.id.as_str() == "ctrl-child"
+        ),
+        "delegated subagent running in target worktree must report Active"
+    );
+
+    // Malformed family response -> Err(RuntimeError)
+    fs::write(
+        state.join("family-malformed"),
+        json!({"_tag":"Success","value":{"threads":"not-an-array"}}).to_string(),
+    )?;
+    ensure!(
+        adapter
+            .worktree_activity(
+                project,
+                &wt_sub,
+                Some(&SessionRef::parse("t3:ctrl-parent")?)
+            )
+            .is_err(),
+        "malformed getThreadFamily envelope must fail closed"
+    );
+    fs::remove_file(state.join("family-malformed"))?;
+
+    // Unreachable family RPC -> Err(RuntimeError)
+    fs::write(state.join("family-failure"), "")?;
+    ensure!(
+        adapter
+            .worktree_activity(
+                project,
+                &wt_sub,
+                Some(&SessionRef::parse("t3:ctrl-parent")?)
+            )
+            .is_err(),
+        "unreachable getThreadFamily must fail closed"
+    );
+    fs::remove_file(state.join("family-failure"))?;
+    fs::remove_file(state.join("ctrl-child.json"))?;
+    fs::remove_file(state.join("ctrl-parent.json"))?;
+
+    Ok(json!({
+        "pending_request_active": true,
+        "archived_idle": true,
+        "activity_run_status_active": true,
+        "pending_background_tasks_active": true,
+        "blocked_on_thread_wait_active": true,
+        "delegated_subagent_active": true,
+        "malformed_fails_closed": true,
+        "unreachable_fails_closed": true,
+    }))
+}
+
 pub fn real(root: &Path) -> Result<()> {
     grammar()?;
     let _server = Server::start(root)?;
@@ -1632,6 +1860,26 @@ pub fn real(root: &Path) -> Result<()> {
     );
     let result = observe(id)?;
     let websocket = websocket_dispatch(id)?;
+    let idle_wt = root.join("wt-idle");
+    let active_wt = root.join("wt-active");
+    fs::create_dir_all(&idle_wt)?;
+    fs::create_dir_all(&active_wt)?;
+    rpc(
+        &token.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"thread.create","commandId":"contract-wt-idle-create","threadId":WORKTREE_IDLE_THREAD,"projectId":project,"title":"contract wt idle","modelSelection":{"instanceId":"codex","model":"default"},"runtimeMode":"approval-required","interactionMode":"default","createdBy":"user","creationSource":"web","branch":"contract/wt-idle","worktreePath":idle_wt}),
+    )?;
+    rpc(
+        &token.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"thread.create","commandId":"contract-wt-active-create","threadId":WORKTREE_ACTIVE_THREAD,"projectId":project,"title":"contract wt active","modelSelection":{"instanceId":"codex","model":"default"},"runtimeMode":"approval-required","interactionMode":"default","createdBy":"user","creationSource":"web","branch":"contract/wt-active","worktreePath":active_wt}),
+    )?;
+    rpc(
+        &token.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"message.dispatch","commandId":"contract-wt-active-defer","threadId":WORKTREE_ACTIVE_THREAD,"messageId":"contract-wt-active-input","text":"contract wt active input","attachments":[],"createdBy":"user","creationSource":"web","dispatchMode":{"type":"defer_start"}}),
+    )?;
+    let worktree_activity = worktree_activity_contract(root, &root.join("project"))?;
     retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
     ensure!(
@@ -1754,7 +2002,7 @@ pub fn real(root: &Path) -> Result<()> {
     );
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity})
             .to_string(),
     )?;
     Ok(())
