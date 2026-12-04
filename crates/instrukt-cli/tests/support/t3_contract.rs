@@ -1581,7 +1581,7 @@ pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> 
         "missing hint session must report WorktreeActivity::Idle"
     );
 
-    let mut token = Token::issue(true)?;
+    let mut token = Token::scoped(&["orchestration:operate"])?;
     rpc(
         &token.secret,
         "orchestration.dispatchCommand",
