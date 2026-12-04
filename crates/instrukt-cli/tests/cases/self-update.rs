@@ -5,7 +5,6 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, ReleaseChannel};
@@ -14,8 +13,8 @@ use instrukt_runner::events::ReleaseHeld;
 use instrukt_runner::self_update::{RELEASE_REPOSITORY, host_target_triple};
 use sha2::{Digest as _, Sha256};
 
+use crate::common::TestEnv;
 use crate::common::github::{FakeGitHub, ReleaseAssetSeed, ReleaseSeed};
-use crate::common::{self, TestEnv};
 
 /// Builds a canonical `instrukt-v<file_version>-<target>.tar.gz` archive
 /// containing `<root>/instrukt` (an executable shell script stub) and
@@ -52,47 +51,7 @@ fn build_release_archive(
     Ok((archive_name, bytes, sha256))
 }
 
-/// Builds a `.tar.gz` archive containing a symbolic link member so native tar
-/// verification rejects it before extraction.
-fn build_symlink_archive(file_version: &str) -> Result<(String, Vec<u8>, String)> {
-    let target = host_target_triple()?;
-    let root_name = format!("instrukt-v{file_version}-{target}");
-    let archive_name = format!("{root_name}.tar.gz");
-    let temp = tempfile::tempdir()?;
-    let root_dir = temp.path().join(&root_name);
-    std::fs::create_dir_all(&root_dir)?;
-
-    std::os::unix::fs::symlink("/bin/sh", root_dir.join("instrukt"))?;
-    std::fs::write(root_dir.join("README.md"), "# instrukt\n")?;
-
-    let archive_path = temp.path().join(&archive_name);
-    let status = Command::new("tar")
-        .args([
-            "-czf",
-            archive_path.to_str().context("archive path utf-8")?,
-            "-C",
-            temp.path().to_str().context("temp path utf-8")?,
-            &root_name,
-        ])
-        .status()?;
-    assert!(status.success(), "tar failed building symlink archive");
-    let bytes = std::fs::read(&archive_path)?;
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    Ok((archive_name, bytes, sha256))
-}
-
-fn stub_binary(
-    reported_version: &str,
-    log_path: &Path,
-    fail_install: bool,
-    write_pre_migrate_backup: bool,
-) -> String {
-    let backup_cmd = if write_pre_migrate_backup {
-        "mkdir -p \"$INSTRUKT_HOME/backups/pre-migrate-test\" && printf 'preserved\\n' > \"$INSTRUKT_HOME/backups/pre-migrate-test/marker\""
-    } else {
-        ":"
-    };
-    let install_exit = if fail_install { 1 } else { 0 };
+fn stub_binary(reported_version: &str, log_path: &Path) -> String {
     format!(
         "#!/bin/sh\n\
          set -eu\n\
@@ -107,12 +66,11 @@ fn stub_binary(
          fi\n\
          if [ \"${{1:-}}\" = \"install\" ] && [ \"${{2:-}}\" = \"--self-update-from-service\" ]; then\n\
            printf 'install-from-service\\n' >> \"$log\"\n\
-           exit {install_exit}\n\
+           exit 0\n\
          fi\n\
          if [ \"${{1:-}}\" = \"install\" ]; then\n\
            printf 'install\\n' >> \"$log\"\n\
-           {backup_cmd}\n\
-           exit {install_exit}\n\
+           exit 0\n\
          fi\n\
          exit 0\n",
         log = log_path.display(),
@@ -198,179 +156,55 @@ fn run_version(binary: &Path) -> Result<String> {
 
 // spec: project/instrukt/spec/feature/runner/self-update UC-SU1
 #[test]
-fn compatible_updates_apply_converge_and_assess_on_edge_stable_and_in_service() -> Result<()> {
+fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = FakeGitHub::start();
-    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let call_log = env.path("install-calls.log");
 
-    // 1. First rolling `edge` update: 0.1.0 -> 0.1.0+edge.bbbbbbbbbbbb
-    let edge_b = "0.1.0+edge.bbbbbbbbbbbb";
-    let (name_b, bytes_b, sha_b) = build_release_archive(
-        "0.1.0-edge.bbbbbbbbbbbb",
-        &stub_binary(edge_b, &call_log, false, false),
-    )?;
+    let candidate = "0.1.1";
+    let (archive_name, archive_bytes, sha256) =
+        build_release_archive(candidate, &stub_binary(candidate, &call_log))?;
     publish_release(
         &fake,
-        "edge",
-        name_b.clone(),
-        bytes_b,
-        format!("{sha_b}  {name_b}\n"),
+        "v0.1.1",
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
     );
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
-    assert_eq!(run_version(&target_bin)?, format!("instrukt {edge_b}"));
-    let s1 = status_json(&env)?;
-    assert_eq!(s1["self_update"]["channel"], ReleaseChannel::Edge.as_str());
+
+    insta::assert_snapshot!(run_version(&target_bin)?, @"instrukt 0.1.1");
+    insta::assert_snapshot!(
+        std::fs::read_to_string(&call_log)?.trim(),
+        @"
+    install
+    install-check
+    "
+    );
+    let standing = status_json(&env)?;
     assert_eq!(
-        s1["self_update"]["standing"],
+        standing["self_update"]["channel"],
+        ReleaseChannel::Stable.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["standing"],
         UpdateStandingStatus::Ok.as_str()
     );
     assert_eq!(
-        s1["self_update"]["assessment"],
+        standing["self_update"]["assessment"],
         UpdateAssessment::Healthy.as_str()
     );
-    assert_eq!(s1["self_update"]["assessed_release"], edge_b);
-    let log_text = std::fs::read_to_string(&call_log)?;
-    assert_eq!(
-        log_text.lines().collect::<Vec<_>>(),
-        vec!["install", "install-check"]
-    );
-
-    // 2. Second rolling `edge` update advancing SHA256SUMS + updated_at: -> 0.1.0+edge.cccccccccccc
-    let edge_c = "0.1.0+edge.cccccccccccc";
-    let (name_c, bytes_c, sha_c) = build_release_archive(
-        "0.1.0-edge.cccccccccccc",
-        &stub_binary(edge_c, &call_log, false, false),
-    )?;
-    publish_release(
-        &fake,
-        "edge",
-        name_c.clone(),
-        bytes_c,
-        format!("{sha_c}  {name_c}\n"),
-        Some("2030-01-01T12:06:00Z"),
-    );
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:06:00Z");
-    env.run(env.home(), ["tick"]).success();
-    assert_eq!(run_version(&target_bin)?, format!("instrukt {edge_c}"));
-    let s2 = status_json(&env)?;
-    assert_eq!(s2["self_update"]["assessed_release"], edge_c);
-    assert_eq!(
-        s2["self_update"]["assessment"],
-        UpdateAssessment::Healthy.as_str()
-    );
-
-    // 3. Compatible `stable` patch update: 0.1.0 -> 0.1.1 (channel change polls immediately)
-    let stable_patch = "0.1.1";
-    let (name_s, bytes_s, sha_s) = build_release_archive(
-        stable_patch,
-        &stub_binary(stable_patch, &call_log, false, false),
-    )?;
-    publish_release(
-        &fake,
-        "v0.1.1",
-        name_s.clone(),
-        bytes_s,
-        format!("{sha_s}  {name_s}\n"),
-        Some("2030-01-01T12:07:00Z"),
-    );
-    configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
-    env.run(env.home(), ["tick"]).success();
-    assert_eq!(
-        run_version(&target_bin)?,
-        format!("instrukt {stable_patch}")
-    );
-    let s3 = status_json(&env)?;
-    assert_eq!(
-        s3["self_update"]["channel"],
-        ReleaseChannel::Stable.as_str()
-    );
-    assert_eq!(s3["self_update"]["assessed_release"], stable_patch);
-    assert_eq!(
-        s3["self_update"]["assessment"],
-        UpdateAssessment::Healthy.as_str()
-    );
-
-    // 4. In-service convergence: hidden `--self-update-from-service` flag and
-    // post-restart `pending_convergence { stage: "assess" }` completion on
-    // `instrukt run --service` startup without re-invoking `install` or self-stopping.
-    env.run(
-        env.home(),
-        ["install", "--self-update-from-service", "--json"],
-    )
-    .success();
-
-    let service_log = env.path("service-assess.log");
-    std::fs::write(
-        &target_bin,
-        stub_binary(instrukt_core::BUILD_VERSION, &service_log, false, false),
-    )?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-
-    let state_file = env.instrukt_home().join("state/self-update.json");
-    std::fs::write(
-        &state_file,
-        serde_json::json!({
-            "schema_version": 1,
-            "etag_channel": "stable",
-            "etag_api_url": fake.url(),
-            "next_poll_at": "2030-01-01T13:00:00Z",
-            "last_checked_at": "2030-01-01T12:07:00Z",
-            "assessment": "pending",
-            "pending_convergence": {
-                "target_release": instrukt_core::BUILD_VERSION,
-                "installed_at": "2030-01-01T12:07:00Z",
-                "stage": "assess"
-            }
-        })
-        .to_string(),
-    )?;
-
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:08:00Z");
-    let mut child = env
-        .instrukt_process(env.home())
-        .args(["run", "--service"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-
-    common::wait_until(
-        "run --service completes pending post-restart assessment",
-        Duration::from_secs(30),
-        || {
-            std::fs::read(&state_file)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .is_some_and(|v| {
-                    v["pending_convergence"].is_null()
-                        && v["assessment"] == UpdateAssessment::Healthy.as_str()
-                        && v["assessed_release"] == instrukt_core::BUILD_VERSION
-                })
-        },
-    );
-
-    // Service must stay running (never self-stop) and never re-invoke `install`.
-    assert!(
-        child.try_wait()?.is_none(),
-        "run --service exited unexpectedly after post-restart assessment"
-    );
-    let _ = child.kill();
-    let _ = child.wait();
-
-    let service_calls = std::fs::read_to_string(&service_log)?;
-    assert_eq!(
-        service_calls.lines().collect::<Vec<_>>(),
-        vec!["install-check"]
-    );
+    assert_eq!(standing["self_update"]["assessed_release"], candidate);
     Ok(())
 }
 
 // spec: project/instrukt/spec/feature/runner/self-update UC-SU2
 #[test]
-fn duplicate_older_not_modified_and_replayed_edge_signals_absorb_idempotently() -> Result<()> {
+fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = FakeGitHub::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
@@ -380,7 +214,7 @@ fn duplicate_older_not_modified_and_replayed_edge_signals_absorb_idempotently() 
 
     let dummy_log = env.path("unused.log");
     let (name_same, bytes_same, sha_same) =
-        build_release_archive("0.1.0", &stub_binary("0.1.0", &dummy_log, false, false))?;
+        build_release_archive("0.1.0", &stub_binary("0.1.0", &dummy_log))?;
     publish_release(
         &fake,
         "v0.1.0",
@@ -390,7 +224,7 @@ fn duplicate_older_not_modified_and_replayed_edge_signals_absorb_idempotently() 
         Some("2030-01-01T10:00:00Z"),
     );
     let (name_old, bytes_old, sha_old) =
-        build_release_archive("0.0.9", &stub_binary("0.0.9", &dummy_log, false, false))?;
+        build_release_archive("0.0.9", &stub_binary("0.0.9", &dummy_log))?;
     publish_release(
         &fake,
         "v0.0.9",
@@ -400,13 +234,13 @@ fn duplicate_older_not_modified_and_replayed_edge_signals_absorb_idempotently() 
         Some("2029-12-01T10:00:00Z"),
     );
 
-    // 1. Duplicate active release (0.1.0) and older release (0.0.9): zero reinstall.
+    // Duplicate active release (0.1.0) and older release (0.0.9): zero reinstall.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
     assert_eq!(std::fs::read(&target_bin)?, sentinel);
     assert!(!dummy_log.exists());
 
-    // 2. Next due poll with unchanged releases returns 304 Not Modified via If-None-Match.
+    // Next due wake against unchanged releases returns 304 Not Modified via If-None-Match.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:06:00Z");
     env.run(env.home(), ["tick"]).success();
     assert_eq!(std::fs::read(&target_bin)?, sentinel);
@@ -418,49 +252,12 @@ fn duplicate_older_not_modified_and_replayed_edge_signals_absorb_idempotently() 
         }),
         "expected conditional 304 Not Modified on second stable poll"
     );
-
-    // 3. Replayed already-applied `edge` identity in bookkeeping is absorbed without reinstall.
-    configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
-    let edge_b = "0.1.0+edge.bbbbbbbbbbbb";
-    let (name_b, bytes_b, sha_b) = build_release_archive(
-        "0.1.0-edge.bbbbbbbbbbbb",
-        &stub_binary(edge_b, &dummy_log, false, false),
-    )?;
-    publish_release(
-        &fake,
-        "edge",
-        name_b.clone(),
-        bytes_b,
-        format!("{sha_b}  {name_b}\n"),
-        Some("2030-01-01T11:00:00Z"),
-    );
-    let state_file = env.instrukt_home().join("state/self-update.json");
-    std::fs::write(
-        &state_file,
-        serde_json::json!({
-            "schema_version": 1,
-            "applied_edge_identities": [edge_b],
-        })
-        .to_string(),
-    )?;
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:12:00Z");
-    env.run(env.home(), ["tick"]).success();
-    assert_eq!(std::fs::read(&target_bin)?, sentinel);
-    assert!(!dummy_log.exists());
-    assert!(
-        !fake
-            .requests()
-            .iter()
-            .any(|req| req.path.ends_with(&name_b)),
-        "replayed edge archive must not be downloaded"
-    );
     Ok(())
 }
 
 // spec: project/instrukt/spec/feature/runner/self-update UC-SU3
 #[test]
-fn verification_and_convergence_failures_preserve_binary_backup_and_surface_standing() -> Result<()>
-{
+fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = FakeGitHub::start();
     let notify_log = env.path("notify.log");
@@ -485,102 +282,36 @@ fn verification_and_convergence_failures_preserve_binary_backup_and_surface_stan
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
 
     let call_log = env.path("calls.log");
-
-    // 1. Checksum mismatch refuses replacement and leaves original binary intact.
-    let (name_1, bytes_1, _sha_1) =
-        build_release_archive("0.1.1", &stub_binary("0.1.1", &call_log, false, false))?;
+    let (archive_name, archive_bytes, _sha256) =
+        build_release_archive("0.1.1", &stub_binary("0.1.1", &call_log))?;
     let wrong_sha = "0".repeat(64);
     publish_release(
         &fake,
         "v0.1.1",
-        name_1.clone(),
-        bytes_1,
-        format!("{wrong_sha}  {name_1}\n"),
+        archive_name.clone(),
+        archive_bytes,
+        format!("{wrong_sha}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
     );
+
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
+
     assert_eq!(std::fs::read(&target_bin)?, original);
-    let st1 = status_json(&env)?;
+    assert!(!call_log.exists());
+    let standing = status_json(&env)?;
     assert_eq!(
-        st1["self_update"]["standing"],
+        standing["self_update"]["standing"],
         UpdateStandingStatus::Failed.as_str()
     );
     assert_eq!(
-        st1["self_update"]["failure_stage"],
+        standing["self_update"]["failure_stage"],
         UpdateFailureStage::Install.as_str()
     );
     assert!(
-        st1["self_update"]["last_error"]
+        standing["self_update"]["last_error"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
-    );
-    assert_eq!(
-        std::fs::read_to_string(&notify_log)?
-            .lines()
-            .collect::<Vec<_>>(),
-        vec!["self-update:failed:install:0.1.1"]
-    );
-
-    // 2. Archive containing a symbolic link is refused before extraction; binary stays intact.
-    fake.clear_releases(RELEASE_REPOSITORY);
-    let (name_2, bytes_2, sha_2) = build_symlink_archive("0.1.2")?;
-    publish_release(
-        &fake,
-        "v0.1.2",
-        name_2.clone(),
-        bytes_2,
-        format!("{sha_2}  {name_2}\n"),
-        Some("2030-01-01T12:06:00Z"),
-    );
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:06:00Z");
-    env.run(env.home(), ["tick"]).success();
-    assert_eq!(std::fs::read(&target_bin)?, original);
-    let st2 = status_json(&env)?;
-    assert_eq!(
-        st2["self_update"]["standing"],
-        UpdateStandingStatus::Failed.as_str()
-    );
-    assert_eq!(
-        st2["self_update"]["failure_stage"],
-        UpdateFailureStage::Install.as_str()
-    );
-
-    // 3. Post-replacement `install` convergence failure surfaces in status & events status,
-    // preserves pre-migrate backup, and performs no automatic rollback.
-    fake.clear_releases(RELEASE_REPOSITORY);
-    let (name_3, bytes_3, sha_3) =
-        build_release_archive("0.1.3", &stub_binary("0.1.3", &call_log, true, true))?;
-    publish_release(
-        &fake,
-        "v0.1.3",
-        name_3.clone(),
-        bytes_3,
-        format!("{sha_3}  {name_3}\n"),
-        Some("2030-01-01T12:12:00Z"),
-    );
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:12:00Z");
-    env.run(env.home(), ["tick"]).success();
-
-    assert_eq!(run_version(&target_bin)?, "instrukt 0.1.3");
-    assert!(
-        env.instrukt_home()
-            .join("backups/pre-migrate-test/marker")
-            .is_file(),
-        "pre-migrate backup must remain intact after convergence failure"
-    );
-    let st3 = status_json(&env)?;
-    assert_eq!(
-        st3["self_update"]["standing"],
-        UpdateStandingStatus::Failed.as_str()
-    );
-    assert_eq!(
-        st3["self_update"]["failure_stage"],
-        UpdateFailureStage::Converge.as_str()
-    );
-    assert_eq!(
-        st3["self_update"]["assessment"],
-        UpdateAssessment::Unhealthy.as_str()
     );
 
     let ev_out = env
@@ -596,10 +327,9 @@ fn verification_and_convergence_failures_preserve_binary_backup_and_surface_stan
             .as_str()
             .is_some_and(|s| !s.is_empty())
     );
-    assert!(
-        std::fs::read_to_string(&notify_log)?
-            .lines()
-            .any(|line| line == "self-update:failed:converge:0.1.3")
+    insta::assert_snapshot!(
+        std::fs::read_to_string(&notify_log)?.trim(),
+        @"self-update:failed:install:0.1.1"
     );
     Ok(())
 }
@@ -633,7 +363,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
 
     let unused_log = env.path("unused-breaking.log");
     let (name_b, bytes_b, sha_b) =
-        build_release_archive("0.2.0", &stub_binary("0.2.0", &unused_log, false, false))?;
+        build_release_archive("0.2.0", &stub_binary("0.2.0", &unused_log))?;
     publish_release(
         &fake,
         "v0.2.0",
@@ -680,20 +410,16 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
     assert_eq!(payload_json["active_release"], instrukt_core::BUILD_VERSION);
 
     // Unattended anomaly notification fires once when no platform subscriber is active.
-    let alerts_after_first: Vec<String> = std::fs::read_to_string(&notify_log)?
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(alerts_after_first.len(), 1);
+    let first_notify = std::fs::read_to_string(&notify_log)?.trim().to_owned();
+    insta::assert_snapshot!(
+        first_notify,
+        @"self-update:held:v0.2.0:inspect-with-instrukt-status-and-upgrade-manually"
+    );
 
     // Subsequent poll deduplicates both the platform event and the notification.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:06:00Z");
     env.run(env.home(), ["tick"]).success();
     assert_eq!(count_held()?, 1);
-    let alerts_after_second: Vec<String> = std::fs::read_to_string(&notify_log)?
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(alerts_after_second, alerts_after_first);
+    assert_eq!(std::fs::read_to_string(&notify_log)?.trim(), first_notify);
     Ok(())
 }

@@ -339,9 +339,9 @@ mod tests {
     fn redact_error_scrubs_url_userinfo_query_and_tokens() {
         let raw = "download failed for https://user:secret@example.test/releases/v0.2.0?token=abc#frag with ghp_1234567890";
         let redacted = redact_error(raw);
-        assert!(!redacted.contains("secret"));
-        assert!(!redacted.contains("token=abc"));
-        assert!(!redacted.contains("ghp_1234567890"));
-        assert!(redacted.contains("https://example.test/releases/v0.2.0"));
+        insta::assert_snapshot!(
+            redacted,
+            @"download failed for https://example.test/releases/v0.2.0 with <redacted>"
+        );
     }
 }
