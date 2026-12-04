@@ -43,7 +43,9 @@ facts and worktree ownership from the caller's worktree:
 | Cleanliness | No staged, unstaged, or untracked changes in the working tree. | Refused; names the dirty working tree and the door of committing or clearing uncommitted changes. |
 | Head | The exact commit SHA at `HEAD`. | Refused if `HEAD` cannot be resolved as a commit. |
 
-A refused invocation records no submission fact and emits no event.
+A refused invocation records no submission fact and emits no event. Company
+homes submit knowledge proposals through pull-request review
+(`project/instrukt/spec/domain/company`), not ad-hoc worktree submission.
 
 ### Submission aggregate and lifecycle
 
@@ -98,8 +100,44 @@ Given a developer's agent has committed work on a non-canonical branch in a clea
 When the agent submits the worktree for integration
 Then a durable submission is recorded for that project, branch, exact head commit, worktree and session
 And the submission is published for integration without gating on review verdicts or checks
-But when the caller stands in the primary checkout, in a todo's recorded worktree, on the canonical branch, on a detached head, or in a dirty worktree
-Then the submission is refused and nothing is recorded or emitted
+```
+
+### UC-WS2: Supersede an active ad-hoc worktree submission with a newer commit
+
+```gherkin
+Given a developer's ad-hoc worktree already has an active submission for an earlier commit
+And the developer commits a newer change on that branch outside any agent session
+When the developer submits the worktree again
+Then the prior active submission for that worktree is replaced with the newer commit and no guessed session
+And a fresh submission notice is published for integration
+```
+
+### UC-WS3: Refuse ad-hoc submission from an ineligible checkout state
+
+```gherkin
+Scenario Outline: Refuse ad-hoc submission when checkout preconditions are not met
+  Given a developer's checkout fails ad-hoc submission eligibility because it is <ineligible_state>
+  When the developer submits that checkout for integration
+  Then the submission is refused naming the cause and remedy
+  And no submission is recorded or published
+
+  Examples:
+    | ineligible_state              |
+    | a dirty working tree          |
+    | the primary checkout          |
+    | on the canonical branch       |
+    | on a detached head            |
+    | in an unregistered repository |
+```
+
+### UC-WS4: Keep todo-owned worktrees on the todo lifecycle
+
+```gherkin
+Given a developer's registered project has work tracking enabled
+And a clean linked worktree on a non-canonical branch is recorded as a todo's workspace
+When a developer's agent attempts to submit that worktree as an ad-hoc worktree
+Then the submission is refused naming the todo ownership boundary
+And no submission is recorded or published
 ```
 
 ## Known caveats
