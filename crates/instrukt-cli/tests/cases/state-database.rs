@@ -351,10 +351,47 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
+    assert_eq!(current, 48);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
             .unwrap(),
+        1
+    );
+
+    // Golden forward migration from v47 to v48: a pre-v48 reader refuses with
+    // `instrukt install`, and the upgrade boundary creates `worktree_submissions`.
+    drop(db);
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch(
+        "DROP TABLE worktree_submissions;
+         PRAGMA user_version=47;",
+    )
+    .unwrap();
+    let refused_v47 = project.todo(["list"]).failure();
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_v47.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 47, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+    );
+    env.upgrade().success();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        48
+    );
+    db.execute(
+        "INSERT INTO worktree_submissions(project, worktree, submission_id, branch, head, session, submitted_at)
+         VALUES ('demo', '/tmp/migrated-wt', '0123456789abcdef0123456789abcdef', 'fix/migrated', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 't3:migrated', '2030-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM worktree_submissions WHERE project = 'demo'",
+            [],
+            |row| row.get::<_, u32>(0)
+        )
+        .unwrap(),
         1
     );
 

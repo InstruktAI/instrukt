@@ -91,6 +91,15 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     dual access).
   - Notification (`notify`).
   - Conversation link (`link`).
+  - Worktree activity observation (`worktree_activity`) — live observation of
+    whether any non-archived, non-absent session of a registered project
+    checkout (including delegated subagent children) holds an active turn,
+    pending input/approval request, or pending background work in a
+    canonicalized linked worktree path (with an optional hint session
+    reference), returning typed neutral `Active` or `Idle` or distinguishing
+    `MissingCapability` from transient `RuntimeError` observation failures
+    (both failing closed, with confirmed archived or deleted/purged sessions
+    non-active and zero live reads against any runtime internal database).
 
 ### Runtime declarations and composition-root wiring
 

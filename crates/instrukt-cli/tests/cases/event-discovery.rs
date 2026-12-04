@@ -9,6 +9,16 @@ fn declared_events_are_discoverable_without_configuration_or_transport() {
     let env = TestEnv::new();
     let run = env.run(&env.path(""), ["events", "list"]).success();
     insta::assert_snapshot!(String::from_utf8_lossy(&run.get_output().stdout));
+    let schema = env
+        .run(
+            &env.path(""),
+            ["events", "schema", "runner.worktree_submitted"],
+        )
+        .success();
+    insta::assert_snapshot!(
+        "worktree-submitted-schema",
+        String::from_utf8_lossy(&schema.get_output().stdout)
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-discovery UC-ED2

@@ -16,7 +16,7 @@ use instrukt_runtime::{
     ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus, InputObservation, Message,
     NativeActivity, NativeCause, NativeDiagnostic, ObservedSnapshot, Presence, ProviderSnapshot,
     RUNTIME_COMMAND_TIMEOUT, Readiness, RuntimeAdapter, RuntimeError, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionState, Thread, diagnose,
+    SelectionOperation, SendEvidence, SessionState, Thread, WorktreeActivity, diagnose,
 };
 use serde::Deserialize;
 
@@ -57,12 +57,16 @@ impl T3 {
         }
     }
 
-    fn default_read_timeout(&self) -> Duration {
+    pub(crate) fn default_read_timeout(&self) -> Duration {
         if self.read_lease.is_some() {
             LONG_LIVED_READ_TIMEOUT
         } else {
             ONE_SHOT_READ_TIMEOUT
         }
+    }
+
+    pub(crate) fn read_lease(&self) -> Option<&ReadTokenLease> {
+        self.read_lease.as_deref()
     }
 
     pub(crate) fn operation_home(&self) -> Result<Home, RuntimeError> {
@@ -72,6 +76,14 @@ impl T3 {
             .filter(|v| !v.is_empty())
             .ok_or_else(|| failure("launch", "machine home unavailable"))?;
         Ok(Home::at_user_home(user_home.into()))
+    }
+
+    pub(crate) fn call_cli(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Result<String, RuntimeError> {
+        self.call(args, input)
     }
 
     fn call(&self, args: &[&str], input: Option<&str>) -> Result<String, RuntimeError> {
@@ -481,7 +493,8 @@ impl RuntimeAdapter for T3 {
             | Capability::AgentSelection
             | Capability::InputConsumption
             | Capability::AssignmentEvidence
-            | Capability::ConfiguredRuntimes => true,
+            | Capability::ConfiguredRuntimes
+            | Capability::WorktreeActivity => true,
             Capability::Link | Capability::Notify => false,
         }
     }
@@ -637,6 +650,15 @@ impl RuntimeAdapter for T3 {
 
     fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
         Ok(self)
+    }
+
+    fn worktree_activity(
+        &self,
+        checkout: &Path,
+        worktree: &Path,
+        hint_session: Option<&SessionRef>,
+    ) -> Result<WorktreeActivity, RuntimeError> {
+        crate::_t3_activity::observe(self, checkout, worktree, hint_session)
     }
 
     fn shutdown(&self) {

@@ -145,6 +145,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
         work: _work::ports(ctx)?,
+        todo_ownership: Some(_work::todo_ownership(ctx)?),
         workflow: _workflow::assignments(ctx, evidence.clone())?,
         standings: _workflow::standings(ctx, evidence)?,
         company: Some(company()),
@@ -171,6 +172,14 @@ pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts
     std::sync::Arc::new(instrukt_company::conversations::Ports::new(
         crate::connectors::builders(),
     ))
+}
+
+/// Work's lock-free todo workspace/branch ownership lookup, wired
+/// unconditionally for ad-hoc submission and reclamation.
+pub fn todo_ownership(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::TodoWorkspaceOwnership>> {
+    _work::todo_ownership(ctx)
 }
 
 /// Work's command contract, for `instrukt todo work`'s deliberate

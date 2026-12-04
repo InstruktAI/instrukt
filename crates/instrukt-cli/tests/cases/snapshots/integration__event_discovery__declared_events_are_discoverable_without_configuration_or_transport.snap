@@ -34,5 +34,7 @@ runner.review_needed v1 — A commit is owed an independent review: the current 
   instrukt events schema runner.review_needed
 runner.upstream_changed v1 — A watched upstream ref changed. (subject: repository_ref, delivery: state)
   instrukt events schema runner.upstream_changed
+runner.worktree_submitted v1 — A clean, non-canonical ad-hoc linked worktree head was submitted for integration. (subject: repository_ref, delivery: state)
+  instrukt events schema runner.worktree_submitted
 workflow.finalized v1 — A finalize-ready todo was handed off to integration. (subject: todo, delivery: occurrence)
   instrukt events schema workflow.finalized

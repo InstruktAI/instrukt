@@ -126,6 +126,13 @@ and stamps; workflow owns authorization and derived workflow state.
   (`project/instrukt/spec/domain/company`) holds an approving verdict, and the
   company's standing integrator is woken to integrate that exact head.
 
+**Worktree submission**
+: A computer-local record created by `instrukt repo submit` naming an ad-hoc
+  linked worktree's project, branch, exact `HEAD` commit, canonicalized path,
+  optional submitting session and fresh submission identity, paired with the
+  local fact `runner.worktree_submitted` that wakes the project's standing
+  integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
+
 **Computer fleet**
 : The computers that share one cluster NATS endpoint, each named by its instrukt
   computer identity. The identity belongs to an instrukt home, so two homes on
@@ -328,6 +335,26 @@ standing, owned by workflow; the attempt lock and the release of a delivered
 todo's worktree and work branch, owned by work; or the declaration of
 regenerable output and its validation, owned by configuration
 (`project/instrukt/spec/feature/runner/worktree-reclamation`).
+
+The runner also owns ad-hoc worktree submission and its mechanical reclamation:
+recording submitted ad-hoc linked worktrees through `instrukt repo submit` in
+its runner-owned `worktree_submissions` table inside `state/instrukt.db`
+atomically with `runner.worktree_submitted` in `events` under
+`state/writer.lock`, announcing unconfirmed local facts immediately after
+commit to the local NATS JetStream endpoint (`INSTRUKT_LOCAL`), reclaiming
+declared regenerable output from waiting clean idle submitted ad-hoc
+worktrees, releasing merged ad-hoc worktrees and their branches under
+non-blocking `state/ad-hoc-release.lock` via `instrukt-core::git` primitives,
+and retiring settled post-merge submissions via conditional deletion in
+`state/instrukt.db` (`project/instrukt/spec/feature/runner/worktree-submission`,
+`project/instrukt/spec/feature/runner/worktree-reclamation`). Its published
+contract there is `instrukt repo submit` (sharing the `repo` namespace beside
+`instrukt repo reclaim` and repository's `instrukt repo commit`). It does not
+own todo workspace or branch ownership (owned by work and queried through the
+runner-declared `TodoWorkspaceOwnership` interface), live active-turn
+observation (owned by runtime behind `RuntimeAdapter::worktree_activity`),
+review verdicts or integration admission (owned by work and workflow), or the
+declaration of regenerable output (owned by configuration).
 
 The runner owns retention selection and the reporting of its deletion outcomes
 through `project/instrukt/spec/feature/runner/thread-retention`. It consumes runtime's
@@ -672,6 +699,57 @@ responsibility is distinct from its configured role class.
   due work. A recurring schedule supplies later occurrences without per-task
   external scheduler registration.
 
+#### Worktree submission
+
+- **Root entity:** A computer-local ad-hoc worktree submission.
+- **Contains:** `project`, canonicalized `worktree` path, fresh 32-character
+  lowercase hex `submission_id`, `branch`, exact `head` commit SHA, optional
+  submitting `session`, and `submitted_at` (RFC 3339 UTC).
+- **Invariants:** Admits only linked worktrees of an ordinary registered
+  project — never the primary checkout, never an unregistered repository, never
+  a company home repository (`project/instrukt/spec/domain/company`, where only
+  admitted knowledge proposals enter automated integration via
+  `runner.proposal_approved`), never a company-bound session
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`), and
+  never a todo-owned worktree (`project/instrukt/spec/domain/work`, queried
+  unconditionally regardless of invocation working directory or transient
+  `todos` configuration findings) — on a non-canonical local branch (never
+  detached `HEAD`), with a clean working tree and resolvable `HEAD`. Performs
+  no git push, no review-verdict check, no CI check, and no branch-name
+  policing (`general/principle/intelligence-boundaries`,
+  `general/principle/trust-and-guardrails`). Re-submitting from the same
+  `(project, worktree)` supersedes the active submission row in place with a
+  fresh `submission_id` in the same transaction that appends
+  `runner.worktree_submitted` to `events`. Retiring a settled post-merge
+  submission deletes only the row matching `(project, worktree, submission_id)`
+  so a concurrent newer re-submission is never clobbered.
+- **Identifier:** Keyed by `(project, worktree)` for the current active slot;
+  each admitted submission carries a unique `submission_id`.
+- **Lifecycle:** Created by interactive `instrukt repo submit` in one
+  `state/instrukt.db` transaction together with `runner.worktree_submitted` in
+  `events` (`project/instrukt/design/architecture/homes`,
+  `project/instrukt/spec/feature/runner/event-transport`), followed immediately
+  post-commit by `transport::announce` outside `state/writer.lock`. Retired by
+  background runner reclamation once post-merge worktree, local-branch, and
+  `origin`-branch cleanup has no owed retry remaining by deleting the matching
+  `(project, worktree, submission_id)` row in `state/instrukt.db` under
+  `ad-hoc-release` → `writer` lock order. Historical submissions remain in
+  `events` as operational accounting.
+
+`worktree_submissions` in `state/instrukt.db` is durable state
+(`sdlc/policy/state-storage`, `project/instrukt/spec/feature/work/state-database`):
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative computer-local record of active submitted ad-hoc worktrees awaiting integration or post-merge reclamation. |
+| Owner | The runner (runner table in `state/instrukt.db`, schema migration 48). |
+| Loss cost | Pending submitted ad-hoc worktrees lose automatic waiting-output reclamation and post-merge cleanup until re-submitted with `instrukt repo submit`; no git history, commit, work record, or already-published event is lost. |
+| Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and sidecar-free non-migrating reader contract without a separate SQLite store. |
+| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). All git, runtime, filesystem, and remote reclamation work runs outside `state/writer.lock` and `state/runner.lock`, serialized by non-blocking `state/ad-hoc-release.lock` (registered in live-home restore's fixed lock set beside `state/delivered-release.lock`, never taken by interactive commands); only the single-row conditional retirement delete takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order. |
+| Scope | One home (`~/.instrukt`). |
+| Durability | Persisted across invocations, crashes, and restarts until superseded or retired on post-merge settlement. |
+| Bound and retirement | Strictly bounded to currently active submitted ad-hoc worktrees on this computer (one row per `(project, worktree)`); re-submissions replace in place and settled post-merge rows are deleted conditionally on `(project, worktree, submission_id)`, keeping current state apart from history in `events`. |
+
 ### Events and conversations
 
 Two paths bring the outside world to agents, and they never cross. Events carry
@@ -727,18 +805,122 @@ of event enablement and without a GitHub API call or a main-ahead event.
 
 ### Mechanical worktree reclamation
 
-On each invocation, after its dispatch and event work, the runner reclaims the
-disk todo worktrees hold on its computer, for each considered project whose
-work tracking is admitted there. It removes the project's declared regenerable
-output from the worktrees workflow reports idle, and has work release the
-worktree and work branch of each delivered todo. `instrukt repo reclaim` gives
-a session working a todo the same removal in its own worktree; it is the
-runner's command in the `repo` namespace, beside repository's commit
-composition (`project/instrukt/spec/domain/repository`). The contract is
-`project/instrukt/spec/feature/runner/worktree-reclamation`: this work starts
-no session, emits no event and keeps no state of its own. It reaches only the
-worktrees the work record assigns to todos; every other checkout stays with
-its creator.
+On each invocation, after its dispatch and event work, the runner reclaims
+worktree disk across every considered project (`todos` or `events` switched
+on; registered projects with both off are not considered and add no wake-up
+demand) under `project/instrukt/spec/feature/runner/worktree-reclamation`.
+This work starts no session and emits no event:
+
+- **Todo worktrees (gated by admitted work tracking):** For each considered
+  project whose work tracking is admitted, the runner removes the project's
+  declared regenerable output from the worktrees workflow reports idle, and
+  has work release the worktree and work branch of each delivered todo, keeping
+  no reclamation state of its own for todo worktrees. `instrukt repo reclaim`
+  gives a session working a todo the same removal in its own worktree; it is
+  the runner's command in the `repo` namespace, beside `instrukt repo submit`
+  and repository's commit composition
+  (`project/instrukt/spec/domain/repository`).
+- **Submitted ad-hoc worktrees (all considered projects, including `events`-only):**
+  Ad-hoc submission reclamation runs for every considered project independent
+  of todo enablement or admission, reading active submissions lock-free from
+  `worktree_submissions` in `state/instrukt.db` and retiring settled post-merge
+  submissions via conditional single-row deletion in `state/instrukt.db`.
+  Todo-owned worktrees and branches (`project/instrukt/spec/domain/work`,
+  queried unconditionally) and unsubmitted checkouts stay untouched.
+  - **Stable staging, orphan sweep, and hold-back:** Waiting-output staging
+    reuses the same real-directory, git-ignored, atomic-rename staging
+    discipline as idle todo worktrees, keying each ad-hoc staging directory,
+    orphan sweep match, and post-merge hold-back guard by a deterministic
+    worktree identity derived from `(project, canonicalized worktree path)` —
+    never by the ephemeral per-submission `submission_id` — so re-submitting
+    the same worktree neither orphans earlier staged output nor defeats the
+    hold-back guard while staged output beside it remains undeleted.
+  - **Waiting ad-hoc output reclamation:** Gated by admitted non-empty
+    `regenerable` paths, independent of todo enablement. If remote canonical
+    main cannot be observed (missing remote-tracking canonical main ref or git
+    error), reclamation fails closed — neither staging waiting output nor
+    entering post-merge release or retirement. While remote canonical main does
+    not contain the submitted `head`, the runner verifies (using canonicalized
+    porcelain worktree lookup) that the worktree is registered and non-primary,
+    is not todo-owned (failing closed on an ownership read error), still has
+    the submitted branch checked out at the submitted `head`, is clean, and is
+    observed `Idle` via `runtime`'s optional `worktree_activity` capability
+    (`Capability::WorktreeActivity`, re-checking immediately before renaming
+    each admitted path out, and failing closed on `Active`, unsupported
+    capability — reported distinctly from transient failure — or observation
+    error; confirmed archived or purged/absent sessions are non-active and do
+    not block).
+  - **Merged ad-hoc worktree and branch release:** Runs in deferred work for
+    every considered project (regardless of `regenerable` or todo enablement),
+    outside `state/runner.lock` and `state/writer.lock`, serialized across
+    concurrent runner invocations by non-blocking `state/ad-hoc-release.lock`
+    (parallel to `state/delivered-release.lock`) and reusing shared mechanical
+    Git release operations in strict staged-output sweep → worktree → local
+    branch → `origin` remote branch → retirement order. No pre-effect durable
+    intent record or git ref marker is written: git state and the filesystem
+    alone determine what remains owed on retry. When remote canonical main
+    contains the submitted `head`:
+    1. **Staged-output sweep and hold-back (gates release and retirement):**
+       Sweep staged waiting-output directories in the worktree's parent
+       directory matching the stable `(project, canonicalized worktree path)`
+       identity (a confirmed-absent parent directory has no staged output to
+       sweep). Whenever staged output for that worktree identity remains
+       undeleted, or an existing parent directory could not be read in full,
+       hold back the entire post-merge release and keep the
+       `worktree_submissions` row active and owed for retry — regardless of
+       whether the worktree itself is present, absent, moved, switched, or
+       detached — so staged output is never orphaned (matching delivered-todo
+       release's hold-back guard).
+    2. **Worktree release (runs only once step 1 holds nothing back; gates all
+       branch cleanup):** Query `owns_worktree` (`project/instrukt/spec/domain/work`).
+       An ownership read error fails closed without touching the worktree or
+       any local or `origin` branch and keeps post-merge cleanup owed for
+       retry. If the worktree is confirmed todo-owned (`owns_worktree == true`)
+       or is the primary checkout, leave it untouched (never entering ad-hoc
+       removal; todo-owned worktrees stay exclusively under `workflow` and
+       `work`) and settle step 2. Otherwise look up the worktree in
+       `git worktree list --porcelain` using canonicalized path comparison
+       across both the recorded worktree path and its deterministic move-aside
+       staging location beside the worktree (keyed by the stable worktree
+       identity and distinct from delivered-todo and regenerable-output staging
+       locations) so a crash between move-aside and removal resumes removal or
+       restoration rather than misclassifying the worktree as absent. If
+       neither path is listed, or if the listed worktree moved to newer
+       commits, switched to another branch, or became detached, leave it
+       untouched and settle step 2. Otherwise (still on the submitted branch at
+       the merged `head`), remove it via deterministic move-aside / recheck /
+       remove / restore-on-failure only if unlocked, clean, and observed `Idle`
+       via `runtime`'s optional `worktree_activity` capability (failing closed
+       and keeping cleanup owed for retry on locked, dirty, `Active`, missing
+       capability — reported distinctly from transient failure — observation
+       error, or transient removal failure).
+    3. **Local branch deletion (runs only once step 2 is settled; gates
+       `origin` cleanup):** When the local submitted branch still exists, check
+       that it is non-canonical, checked out in no worktree, not owned by a
+       todo (`project/instrukt/spec/domain/work`), and holds no commits beyond
+       the submitted `head`. An ownership read error fails closed without
+       touching local or `origin` branches and keeps cleanup owed for retry. If
+       the local branch is owned by a todo, checked out in any worktree, or
+       holds commits beyond the submitted `head`, leave both the local branch
+       and any `origin` remote branch (and its tracking ref) untouched and
+       settle branch cleanup with no retry owed. Otherwise delete it atomically
+       via compare-and-swap (`git update-ref -d refs/heads/<branch> <tip>`),
+       keeping cleanup owed for retry on transient deletion failure.
+    4. **Remote branch deletion on `origin` (runs only once step 2 is settled
+       and the local branch is deleted or absent):** When an `origin`
+       remote-tracking ref exists for the submitted branch, inspect `origin`'s
+       live branch tip. Remote operations target the fully qualified submitted
+       branch reference and run without requesting credentials or other
+       terminal input. If the branch is already absent on `origin`, prune its
+       stale tracking ref and settle. If the live tip holds commits beyond the
+       submitted `head`, leave `origin` untouched and settle. Otherwise delete
+       the remote branch only with a lease requiring its live tip to remain
+       equal to the inspected tip. A transient remote-operation or tracking-ref
+       pruning failure keeps cleanup owed for retry.
+    5. **Retirement:** Once no staged-output sweep, worktree, local-branch, or
+       `origin`-branch cleanup remains owed, delete the matching `(project,
+       worktree, submission_id)` row from `worktree_submissions` in
+       `state/instrukt.db` under `ad-hoc-release` → `writer` lock order.
 
 ### Mechanical thread retention
 
@@ -1196,6 +1378,16 @@ commit stays in data.
 | --- | --- | --- | --- | --- |
 | `runner.proposal_approved` | In a company home admitted for automatic review, an open pull request's current head is an admitted proposal, holds an approving verdict work answers is current and covers the canonical branch, and is not contained in the remote-tracking canonical branch | Project, the pull request's number, head branch and base branch, the exact head commit and the pinned base its verdict was admitted against | Project, head commit | Workflow's subscribed integrator, which composes that exact head into a candidate; the event authorizes nothing by itself |
 
+`runner.worktree_submitted` is a state: a newer submission for the same branch
+takes the place of an older one that delivery has not selected for handover.
+Its subject is the local branch ref,
+`repository_ref:<project>/refs/heads/<branch>`; the head commit, worktree
+path, optional submitting session, and submission identity stay in data.
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.worktree_submitted` | `instrukt repo submit` admits a clean non-todo, non-company-home linked worktree on a non-canonical branch of an ordinary registered project and persists its submission record | Project, branch, exact `head` commit, canonicalized `worktree` path, nullable `session`, and `submission_id` (with `session` as related reference when present) | Project, `submission_id`: a deliberate re-submission of the same `head` wakes the integrator afresh, while undelivered duplicates on the same branch coalesce via state supersession and transport retries retain the same ID | Workflow's subscribed integrator, which assesses review coverage and composes the head into a candidate; the event authorizes nothing by itself |
+
 Fleet attention's conditions are occurrences with a todo subject in their
 project origin; which facts count, and from what point, is
 `project/instrukt/spec/feature/runner/fleet-attention`'s.
@@ -1303,6 +1495,9 @@ related references.
 
 - **Worktree reclamation** — [project/instrukt/spec/feature/runner/worktree-reclamation](../feature/runner/worktree-reclamation.md)
   — get the disk idle and delivered todo worktrees hold back without anyone running a deletion command, and reclaim one's own worktree during work.
+
+- **Worktree submission** — [project/instrukt/spec/feature/runner/worktree-submission](../feature/runner/worktree-submission.md)
+  — record an ad-hoc linked worktree for integration and mechanical post-merge reclamation and wake the standing integrator with `runner.worktree_submitted`.
 
 - **Thread retention** — [project/instrukt/spec/feature/runner/thread-retention](../feature/runner/thread-retention.md)
   — have long-quiet finished threads leave the thread list without anyone archiving them.
@@ -1416,6 +1611,16 @@ regenerable output, workflow each todo worktree's standing and what a
 delivered todo still owes, and work the section of its record in which no
 role attempt opens, together with the release of a delivered todo's worktree
 and work branch (`project/instrukt/spec/domain/context-map`).
+
+For ad-hoc worktree submission and reclamation, work supplies the read-only,
+lock-free `TodoWorkspaceOwnership` query wired unconditionally by the CLI
+(`project/instrukt/spec/domain/work`), runtime supplies the optional
+`worktree_activity` capability (`Capability::WorktreeActivity`, failing closed
+on unsupported capability or observation error,
+`project/instrukt/spec/domain/runtime`),
+`instrukt-core::git` supplies the shared mechanical worktree-and-branch release
+primitives, and the runner routes `runner.worktree_submitted` to an ordinary
+project's standing integrator (`project/instrukt/spec/domain/context-map`).
 
 For cold maintenance and retention the runner composes the supplier contracts
 in `project/instrukt/spec/domain/context-map`: configuration admission,

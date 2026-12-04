@@ -15,7 +15,7 @@ use crate::{
     AssignmentEvidence, Capability, CapacityOutcome, Conversation, DeliveryRealization,
     DispatchError, ExecutionRootMode, ExecutionRootStatus, InputObservation, NativeDiagnostic,
     ObservedSnapshot, ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation,
-    SendEvidence, Thread, diagnose,
+    SendEvidence, Thread, WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -202,6 +202,18 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
             capability: Capability::Purge,
+        })
+    }
+
+    fn worktree_activity(
+        &self,
+        _checkout: &Path,
+        _worktree: &Path,
+        _hint_session: Option<&SessionRef>,
+    ) -> Result<WorktreeActivity, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::WorktreeActivity,
         })
     }
 

@@ -11,6 +11,7 @@ subscriptions:
   - runner.main_failing
   - runner.dependency_failing
   - runner.proposal_approved
+  - runner.worktree_submitted
 subscription_home: project
 interruptible: false
 ---
@@ -43,7 +44,9 @@ failure interpretation, promotion and recovery.
   `runner.main_failing` identifies remote main's head commit whose CI completed red,
   or `runner.dependency_failing` identifies a dependency branch, commit and failed check run for assessment,
   or `runner.proposal_approved` identifies a company home's open pull request,
-  its branch and the exact head commit whose approving verdict was admitted.
+  its branch and the exact head commit whose approving verdict was admitted,
+  or `runner.worktree_submitted` identifies an ordinary project's submitted
+  ad-hoc worktree branch and exact head commit.
 - One standing integrator session is recorded per subscribing procedure and
   project; the runner starts or wakes that session.
 - The integrator operates in its runtime-recognized isolated checkout,
@@ -113,6 +116,16 @@ Apply these configured action values to the identified assignment and session.
   exact head under Step 2 as a ready one-off head. A replay of the same
   project and head commit is the same logical handoff. The event authorizes
   nothing by itself: the approving verdict on that exact head does.
+- **`runner.worktree_submitted`:** an ordinary project's ad-hoc worktree head
+  was handed off via `instrukt repo submit` (`general/policy/commits`). Inspect
+  the submitted branch and exact `head` commit (never in a company home, where
+  only `runner.proposal_approved` admits proposals). Verify review coverage or
+  recorded author exemptions for the range under `general/policy/commits`
+  (`instrukt review show <head>`), and compose that exact head under Step 2
+  onto `origin/integrate` through the existing CI and review-coverage gate. A
+  replay of the same project, branch, and head is the same logical handoff. The
+  event authorizes nothing by itself: independent review coverage or exemptions
+  and green CI do.
 
 Event delivery retains idempotency keys and per-consumer cursors. A wake-up
 carries a reason to inspect current evidence, not authority to repeat a merge
@@ -298,13 +311,19 @@ confirm that remote main contains its exact head; GitHub then marks its pull
 request merged, and its branch and authoring worktree are its author's to
 remove.
 
+A submitted ad-hoc worktree (`runner.worktree_submitted`) likewise has no todo
+and no delivery record. After its promotion, confirm that remote main contains
+its exact head; the runner mechanically removes the submitted ad-hoc worktree
+and deletes its local and `origin` branches once merged
+(`general/policy/shared-machine-resources`).
+
 When all current work is settled — no open candidate in verification, no
 pending delivery or conflict, and no open human question — park as the standing
 integrator and finish this thread under `general/procedure/event-handling/overview`.
 The next `workflow.finalized`, `runner.ci_completed`, `runner.candidate_held`,
-`runner.main_failing`, `runner.dependency_failing` or `runner.proposal_approved`
-resumes this session in place; its mandate continues
-across idle turns under the recorded standing-session binding.
+`runner.main_failing`, `runner.dependency_failing`, `runner.proposal_approved`
+or `runner.worktree_submitted` resumes this session in place; its mandate
+continues across idle turns under the recorded standing-session binding.
 
 ## Outputs
 

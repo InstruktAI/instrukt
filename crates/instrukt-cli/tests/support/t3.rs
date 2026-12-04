@@ -252,8 +252,8 @@ def create_worktree(t,folder,base,branch):
     subprocess.run(['git','-C',t['checkout'],'worktree','add','--quiet']+(['-b',branch] if branch is not None else [])+[str(folder),base],check=True)
     t['worktreePath']=str(folder); t['branch']=base if branch is None else branch; t['base']=base
 if command=='list':
-    # As T3 lists a project's threads: archived ones are left out.
-    threads=[t for t in all_threads() if not t.get('archived')]
+    # As T3 lists a project's threads: archived ones and delegated subagents are left out.
+    threads=[t for t in all_threads() if not t.get('archived') and (t.get('lineage') or {}).get('relationshipToParent')!='subagent']
     if '--project' in flags:
         project=project_for(flags['--project'])
         threads=[t for t in threads if project is not None and (t.get('projectId') or project_for(t['checkout']))==project]
@@ -1187,6 +1187,35 @@ impl FakeT3 {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
         self.change(id, "archived", true.into());
+        self.change(id, "archivedAt", "2026-11-06T10:05:00Z".into());
+    }
+    /// Seeds a delegated subagent child thread in `parent`'s thread family attached
+    /// to `worktree` (omitted from `t3 thread list`, returned by `getThreadFamily`).
+    pub fn spawn_subagent(
+        &self,
+        parent: &str,
+        child: &str,
+        checkout: &Path,
+        worktree: &Path,
+        status: &str,
+    ) {
+        let parent_id = self.native_id(parent);
+        self.seed(child, checkout, "delegated subagent", "subagent task");
+        self.set_status(child, status);
+        self.change(
+            child,
+            "worktreePath",
+            worktree.to_string_lossy().into_owned().into(),
+        );
+        self.change(
+            child,
+            "lineage",
+            serde_json::json!({
+                "parentThreadId": parent_id,
+                "rootThreadId": parent_id,
+                "relationshipToParent": "subagent"
+            }),
+        );
     }
     /// The sessions issued so far, in order: read under the lock the fake's
     /// issue takes to reserve each number, so the count never goes back.

@@ -61,9 +61,13 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(root, &root.join("project"))?;
+                let worktree_activity =
+                    release::worktree_activity_contract(root, &root.join("project"))?;
+                let worktree_activity_controls =
+                    release::fake_worktree_activity_controls(root, &root.join("project"))?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -218,6 +222,50 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "messages",
             real["fixture"]["messages"].clone(),
         );
+        // Worktree-activity fixture threads matching the real worker's setup.
+        let fake_idle_wt = fake_env.path("wt-idle");
+        let fake_active_wt = fake_env.path("wt-active");
+        fs::create_dir_all(&fake_idle_wt).unwrap();
+        fs::create_dir_all(&fake_active_wt).unwrap();
+        fake.seed(
+            release::WORKTREE_IDLE_THREAD,
+            project.path(),
+            "contract wt idle",
+            "",
+        );
+        fake.change(release::WORKTREE_IDLE_THREAD, "messages", json!([]));
+        fake.set_status(release::WORKTREE_IDLE_THREAD, "idle");
+        fake.change(
+            release::WORKTREE_IDLE_THREAD,
+            "worktreePath",
+            json!(fake_idle_wt),
+        );
+        fake.change(
+            release::WORKTREE_IDLE_THREAD,
+            "branch",
+            json!("contract/wt-idle"),
+        );
+        fake.project(&fake_env, release::WORKTREE_IDLE_THREAD);
+
+        fake.seed(
+            release::WORKTREE_ACTIVE_THREAD,
+            project.path(),
+            "contract wt active",
+            "contract wt active input",
+        );
+        fake.set_status(release::WORKTREE_ACTIVE_THREAD, "preparing");
+        fake.change(
+            release::WORKTREE_ACTIVE_THREAD,
+            "worktreePath",
+            json!(fake_active_wt),
+        );
+        fake.change(
+            release::WORKTREE_ACTIVE_THREAD,
+            "branch",
+            json!("contract/wt-active"),
+        );
+        fake.project(&fake_env, release::WORKTREE_ACTIVE_THREAD);
+
         // The retention fixture thread: settled long enough ago and opened
         // since, through the fake's controls for what the release reaches
         // with management commands.
@@ -267,6 +315,27 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["projects"] = real["projects"].clone();
         manifest["fake_operations"]["project add/snapshot"] = json!(
             "compared check, ensure with the title T3 gives a root and a company home's repository-name title, duplicate refusal, reuse and ancestor-only pending launch"
+        );
+        manifest["operation"] = json!("live worktree_activity observation");
+        assert_eq!(
+            real["worktree_activity"],
+            json!({
+                "supports": true,
+                "unregistered_idle": true,
+                "idle_with_hint": true,
+                "idle_without_hint": true,
+                "active_with_hint": format!("active:{}", release::WORKTREE_ACTIVE_THREAD),
+                "active_without_hint": format!("active:{}", release::WORKTREE_ACTIVE_THREAD),
+                "other_worktree_idle": true,
+                "missing_hint_idle": true,
+                "deleted_idle": true,
+            })
+        );
+        assert_eq!(real["worktree_activity"], emulated["worktree_activity"]);
+        manifest["worktree_activity"] = real["worktree_activity"].clone();
+        manifest["worktree_activity_controls"] = emulated["worktree_activity_controls"].clone();
+        manifest["fake_operations"]["worktree_activity"] = json!(
+            "compared unregistered checkout Idle, idle/other/missing-hint/deleted Idle, and active deferred-start Active (with and without hint) on both boundaries; provider-dependent shell signals (pendingRuntimeRequest, pendingBackgroundTasks, blockedOnThreadWait, activityRunStatus, delegated subagents) and fault injection are exercised as fake controls"
         );
         manifest["operation"] = json!("WebSocket queued dispatch, replay, and required fields");
         assert_eq!(real["native_launch"], emulated["native_launch"]);

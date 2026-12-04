@@ -24,7 +24,7 @@ use tungstenite::{Message, client::IntoClientRequest};
 
 const RPC_REQUEST_ID: &str = "instrukt-readiness";
 /// Default limit on one T3 CLI launch and on one snapshot read.
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounded single-attempt synchronous revoke cap for one-shot live reads and drop cleanup.
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The lifetime T3 gives a readiness / live-read token (`--ttl`).
@@ -741,44 +741,14 @@ pub(crate) fn get_thread_projection(
     thread_id: &str,
     timeout: Duration,
 ) -> Result<serde_json::Value, RuntimeError> {
-    let endpoint = server_endpoint(home, env)?;
-    let payload = json!({ "threadId": thread_id });
-    if let Some(lease) = lease {
-        let token = lease.get_or_issue(timeout)?;
-        match rpc_within(
-            &endpoint,
-            &token,
-            "orchestration.getThreadProjection",
-            "thread projection",
-            payload.clone(),
-            timeout,
-            &mut || Ok(()),
-        ) {
-            Ok(value) => return Ok(value),
-            Err(RpcFailure::Unauthorized(_)) => {
-                lease.invalidate_if_matching(&token);
-                let fresh = lease.get_or_issue(timeout)?;
-                return rpc_within(
-                    &endpoint,
-                    &fresh,
-                    "orchestration.getThreadProjection",
-                    "thread projection",
-                    payload,
-                    timeout,
-                    &mut || Ok(()),
-                )
-                .map_err(|err| err.into_dispatch().into_inner());
-            }
-            Err(err) => return Err(err.into_dispatch().into_inner()),
-        }
-    }
-
-    one_shot_read(
-        &endpoint,
+    read_rpc_with_lease(
+        home,
+        env,
+        lease,
         NativeRead {
             tag: "orchestration.getThreadProjection",
             operation: "thread projection",
-            payload,
+            payload: json!({ "threadId": thread_id }),
             timeout,
         },
     )
@@ -791,21 +761,65 @@ struct NativeRead {
     timeout: Duration,
 }
 
+/// Calls `orchestration.getThreadFamily` over a held `ReadTokenLease` (in long-lived mode)
+/// or a short-lived one-shot `orchestration:read` token bounded to `timeout`.
 pub(crate) fn get_thread_family(
     home: &Home,
     env: &Env,
+    lease: Option<&ReadTokenLease>,
     thread: &str,
+    timeout: Duration,
 ) -> Result<serde_json::Value, RuntimeError> {
-    let endpoint = server_endpoint(home, env)?;
-    one_shot_read(
-        &endpoint,
+    read_rpc_with_lease(
+        home,
+        env,
+        lease,
         NativeRead {
             tag: "orchestration.getThreadFamily",
             operation: "thread family",
-            payload: json!({"threadId":thread}),
-            timeout: TIMEOUT,
+            payload: json!({ "threadId": thread }),
+            timeout,
         },
     )
+}
+
+fn read_rpc_with_lease(
+    home: &Home,
+    env: &Env,
+    lease: Option<&ReadTokenLease>,
+    request: NativeRead,
+) -> Result<serde_json::Value, RuntimeError> {
+    let endpoint = server_endpoint(home, env)?;
+    if let Some(lease) = lease {
+        let token = lease.get_or_issue(request.timeout)?;
+        match rpc_within(
+            &endpoint,
+            &token,
+            request.tag,
+            request.operation,
+            request.payload.clone(),
+            request.timeout,
+            &mut || Ok(()),
+        ) {
+            Ok(value) => return Ok(value),
+            Err(RpcFailure::Unauthorized(_)) => {
+                lease.invalidate_if_matching(&token);
+                let fresh = lease.get_or_issue(request.timeout)?;
+                return rpc_within(
+                    &endpoint,
+                    &fresh,
+                    request.tag,
+                    request.operation,
+                    request.payload,
+                    request.timeout,
+                    &mut || Ok(()),
+                )
+                .map_err(|err| err.into_dispatch().into_inner());
+            }
+            Err(err) => return Err(err.into_dispatch().into_inner()),
+        }
+    }
+    one_shot_read(&endpoint, request)
 }
 
 fn one_shot_read(
@@ -861,6 +875,7 @@ fn decode_rpc_exit_error(
         "orchestration.dispatchCommand"
             | "orchestration.launchThread"
             | "orchestration.getThreadProjection"
+            | "orchestration.getThreadFamily"
     ) {
         let detail = exit
             .pointer("/cause/0/error/detail")
