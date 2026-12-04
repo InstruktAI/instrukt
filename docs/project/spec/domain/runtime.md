@@ -52,16 +52,6 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
   - `list` — operator-facing session summaries for a registered checkout with
     native identity, display title, neutral state, and native activity
     timestamps with provenance.
-<!-- planned:ad-hoc-worktree-submission -->
-  - `worktree_activity` — observing whether any non-archived, non-absent
-    session of a registered project checkout has an active turn, pending
-    input/approval request, or pending background work in a canonicalized
-    linked worktree path (with an optional hint session reference), returning
-    typed neutral `Active` or `Idle`, or `RuntimeError` when active-turn state
-    cannot be observed (failing closed; confirmed archived or deleted/purged
-    sessions report `gone` / non-active, with zero live reads against any
-    runtime internal database).
-<!-- /planned:ad-hoc-worktree-submission -->
 - **Structured turn correlation:**
   Live session observations keep active execution distinct from queued or
   completed runs and carry bounded recent run history so callers never lose an
@@ -101,6 +91,17 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     dual access).
   - Notification (`notify`).
   - Conversation link (`link`).
+<!-- planned:ad-hoc-worktree-submission -->
+  - Worktree activity observation (`worktree_activity`) — live observation of
+    whether any non-archived, non-absent session of a registered project
+    checkout (including delegated subagent children) holds an active turn,
+    pending input/approval request, or pending background work in a
+    canonicalized linked worktree path (with an optional hint session
+    reference), returning typed neutral `Active` or `Idle` or distinguishing
+    `MissingCapability` from transient `RuntimeError` observation failures
+    (both failing closed, with confirmed archived or deleted/purged sessions
+    non-active and zero live reads against any runtime internal database).
+<!-- /planned:ad-hoc-worktree-submission -->
 
 ### Runtime declarations and composition-root wiring
 

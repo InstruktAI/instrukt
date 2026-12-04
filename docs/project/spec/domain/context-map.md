@@ -214,7 +214,7 @@ are `project/instrukt/spec/feature/runner/worktree-submission` and
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | work → runner | Customer / Supplier | Read-only, lock-free local todo-workspace ownership query (`owns_worktree` and `owns_branch` under `project/instrukt/spec/domain/work`), declared by runner, implemented by `instrukt-todos`, and wired unconditionally by the CLI |
-| runtime → runner | Customer / Supplier | Live `RuntimeAdapter::worktree_activity` active-turn observation for a linked worktree (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`, zero live internal runtime-database reads) |
+| runtime → runner | Customer / Supplier | Live optional `worktree_activity` capability (`Capability::WorktreeActivity` on `RuntimeAdapter`) for linked-worktree active-turn observation (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`, zero live internal runtime-database reads) |
 | runner → workflow | Published language | `runner.worktree_submitted` wakes an ordinary project's standing `integrator` with the submitted branch, exact head, worktree path, optional submitting session, and submission identity (company homes keep `runner.proposal_approved` under `project/instrukt/spec/domain/company`) |
 <!-- /planned:ad-hoc-worktree-submission -->
 

@@ -73,12 +73,16 @@ assigned to regular checkouts and company homes under
 <!-- planned:ad-hoc-worktree-submission -->
 Real-vs-fake agreement also covers `worktree_activity` over `GET /api/projects`,
 `t3 thread list --project <checkout> --json`, and
-`orchestration.getThreadProjection` (with zero reads against `statev2.sqlite`):
-unregistered project checkouts returning `Idle` rather than failing on
-`thread list`, active/needs-input/pending-background threads attached to the
-target worktree returning `Active`, idle, archived, deleted/absent, and
-other-worktree threads returning `Idle`, and unreachable or unrecognized
-observations returning `Err(RuntimeError)` (`project/instrukt/spec/feature/runtime/t3`).
+`orchestration.getThreadFamily` (live `OrchestrationV2ThreadShell` rows
+carrying `status`, `activityRunStatus`, `pendingRuntimeRequest`,
+`pendingBackgroundTasks`, `blockedOnThreadWait`, `worktreePath`, `archivedAt`,
+and `deletedAt`, with zero reads against `statev2.sqlite`): unregistered
+project checkouts returning `Idle` rather than failing on `thread list`,
+active/needs-input/pending-background/blocked-on-thread-wait/delegated-subagent
+threads attached to the target worktree returning `Active`, idle, archived,
+deleted/absent, and other-worktree threads returning `Idle`, and unreachable,
+unrecognized, or malformed observations returning `Err(RuntimeError)`
+(`project/instrukt/spec/feature/runtime/t3`).
 <!-- /planned:ad-hoc-worktree-submission -->
 
 ### Consumed upstream surfaces
