@@ -625,65 +625,114 @@ mod tests {
     }
 
     #[test]
-    fn waiting_eligibility_rejects_dirty_advanced_and_switched_worktrees()
+    fn waiting_worktree_eligible_accepts_clean_worktree_at_submitted_head()
     -> Result<(), Box<dyn std::error::Error>> {
         let head1 = sha('1')?;
-        let head2 = sha('2')?;
         let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
         assert!(waiting_worktree_eligible(
             &matching,
             "adhoc/a",
             &head1,
-            || Ok(String::new())
+            || Ok(String::new()),
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_worktree_eligible_rejects_dirty_worktree() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let head1 = sha('1')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
         assert!(!waiting_worktree_eligible(
             &matching,
             "adhoc/a",
             &head1,
             || Ok("?? dirty.txt\n".into()),
         )?);
-        let moved = wt("/wt", Some("adhoc/a"), Some(head2), false);
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_worktree_eligible_rejects_advanced_head() -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let moved = wt("/wt", Some("adhoc/a"), Some(sha('2')?), false);
         assert!(!waiting_worktree_eligible(
             &moved,
             "adhoc/a",
             &head1,
-            || Ok(String::new())
-        )?);
-        let switched = wt("/wt", Some("adhoc/other"), Some(head1.clone()), false);
-        assert!(!waiting_worktree_eligible(
-            &switched,
-            "adhoc/a",
-            &head1,
-            || Ok(String::new())
-        )?);
-        let detached = wt("/wt", None, Some(head1.clone()), false);
-        assert!(!waiting_worktree_eligible(
-            &detached,
-            "adhoc/a",
-            &head1,
-            || Ok(String::new())
+            || { Ok(String::new()) }
         )?);
         Ok(())
     }
 
     #[test]
-    fn merged_worktree_classification_separates_departures_holds_and_removal()
+    fn waiting_worktree_eligible_rejects_switched_branch() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let head1 = sha('1')?;
+        let switched = wt("/wt", Some("adhoc/other"), Some(head1.clone()), false);
+        assert!(!waiting_worktree_eligible(
+            &switched,
+            "adhoc/a",
+            &head1,
+            || Ok(String::new()),
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_worktree_eligible_rejects_detached_head() -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let detached = wt("/wt", None, Some(head1.clone()), false);
+        assert!(!waiting_worktree_eligible(
+            &detached,
+            "adhoc/a",
+            &head1,
+            || Ok(String::new()),
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_leaves_settled_when_branch_switched()
     -> Result<(), Box<dyn std::error::Error>> {
         let head1 = sha('1')?;
-        let head2 = sha('2')?;
+        let switched = wt("/wt", Some("adhoc/other"), Some(head1.clone()), false);
+        assert_eq!(
+            classify_merged_worktree(&switched, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
+            MergedWorktreeDecision::LeaveSettled
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_leaves_settled_when_head_detached()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let detached = wt("/wt", None, Some(head1.clone()), false);
+        assert_eq!(
+            classify_merged_worktree(&detached, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
+            MergedWorktreeDecision::LeaveSettled
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_leaves_settled_when_head_advanced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let advanced = wt("/wt", Some("adhoc/a"), Some(sha('2')?), false);
+        assert_eq!(
+            classify_merged_worktree(&advanced, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
+            MergedWorktreeDecision::LeaveSettled
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_holds_uncommitted_worktree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
         let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
-        // Departures settle the worktree step without deleting the worktree (UC-WR9).
-        for departed in [
-            wt("/wt", Some("adhoc/other"), Some(head1.clone()), false),
-            wt("/wt", None, Some(head1.clone()), false),
-            wt("/wt", Some("adhoc/a"), Some(head2), false),
-        ] {
-            assert_eq!(
-                classify_merged_worktree(&departed, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
-                MergedWorktreeDecision::LeaveSettled
-            );
-        }
-        // All four hold conditions gate downstream branch deletion (UC-WR8).
         assert!(matches!(
             classify_merged_worktree(
                 &matching,
@@ -694,6 +743,13 @@ mod tests {
             )?,
             MergedWorktreeDecision::Hold(_)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_holds_locked_worktree() -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
         assert!(matches!(
             classify_merged_worktree(
                 &matching,
@@ -704,6 +760,14 @@ mod tests {
             )?,
             MergedWorktreeDecision::Hold(_)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_holds_active_runtime_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
         let active = classify_activity(Ok(WorktreeActivity::Active {
             session: SessionRef::parse("t3:run-1")?,
             reason: "running".into(),
@@ -712,6 +776,14 @@ mod tests {
             classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || active)?,
             MergedWorktreeDecision::Hold(_)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_holds_when_runtime_activity_is_unobservable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
         let unobs = classify_activity(Err(RuntimeError::MissingCapability {
             runtime: "t3".into(),
             capability: Capability::WorktreeActivity,
@@ -720,7 +792,14 @@ mod tests {
             classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || unobs)?,
             MergedWorktreeDecision::Hold(_)
         ));
-        // Clean, unlocked, idle at matching head is removable.
+        Ok(())
+    }
+
+    #[test]
+    fn classify_merged_worktree_removes_clean_unlocked_idle_worktree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head1 = sha('1')?;
+        let matching = wt("/wt", Some("adhoc/a"), Some(head1.clone()), false);
         assert_eq!(
             classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
             MergedWorktreeDecision::Remove
@@ -729,11 +808,9 @@ mod tests {
     }
 
     #[test]
-    fn local_branch_guard_preserves_advanced_checked_out_default_and_todo_branches()
+    fn local_branch_deletable_accepts_prunable_only_worktree_at_submitted_head()
     -> Result<(), Box<dyn std::error::Error>> {
-        let head = sha('1')?;
-        let prunable = vec![wt("/wt/gone", Some("adhoc/a"), Some(head.clone()), true)];
-        let active_checkout = vec![wt("/wt/other", Some("adhoc/a"), Some(head), false)];
+        let prunable = vec![wt("/wt/gone", Some("adhoc/a"), Some(sha('1')?), true)];
         assert!(local_branch_deletable(
             "adhoc/a",
             "main",
@@ -741,6 +818,12 @@ mod tests {
             || Ok(prunable),
             || Ok(true),
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn local_branch_deletable_preserves_advanced_branch() -> Result<(), Box<dyn std::error::Error>>
+    {
         assert!(!local_branch_deletable(
             "adhoc/a",
             "main",
@@ -748,6 +831,13 @@ mod tests {
             || Ok(Vec::new()),
             || Ok(false),
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn local_branch_deletable_preserves_branch_checked_out_in_active_worktree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let active_checkout = vec![wt("/wt/other", Some("adhoc/a"), Some(sha('1')?), false)];
         assert!(!local_branch_deletable(
             "adhoc/a",
             "main",
@@ -755,6 +845,11 @@ mod tests {
             || Ok(active_checkout),
             || Ok(true),
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn local_branch_deletable_preserves_default_branch() -> Result<(), Box<dyn std::error::Error>> {
         assert!(!local_branch_deletable(
             "main",
             "main",
@@ -762,6 +857,12 @@ mod tests {
             || Ok(Vec::new()),
             || Ok(true),
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn local_branch_deletable_preserves_todo_owned_branch() -> Result<(), Box<dyn std::error::Error>>
+    {
         assert!(!local_branch_deletable(
             "adhoc/a",
             "main",
