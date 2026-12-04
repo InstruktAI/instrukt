@@ -1378,50 +1378,106 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   a deduplicated non-session anomaly via `runner.notify`.
 - **Service convergence and deterministic local health assessment:**
   Immediately after atomic binary replacement, the runner persists
-  `pending_convergence` (`target_release`, `installed_at`) and `assessment:
-  "pending"` in `state/self-update.json` and invokes `<target_binary> install`
-  with the active `INSTRUKT_HOME` so the newly installed binary performs
-  backup-first home migrations and converges units/services
+  `pending_convergence` (`target_release`, `installed_at`, `stage: "converge"`)
+  and `assessment: "pending"` in `state/self-update.json` so the newly installed
+  binary performs backup-first home migrations and converges units/services
   (`project/instrukt/policy/deployment-authority`,
-  `project/instrukt/spec/feature/runner/module-installation`). If an owned
-  `instrukt run --service` is restarted mid-convergence by the service manager,
-  the restarted new binary observes `pending_convergence` matching
-  `BUILD_VERSION` on its first wake and completes convergence and health
-  assessment automatically. Once convergence succeeds, the runner executes
-  deterministic local post-install health assessment (`<target_binary>
-  --version` identity match, read-only `<target_binary> install --check`
-  returning zero unmet findings, and current-schema global config load) without
-  requiring an agent runtime or enabled `events`, recording `last_outcome:
-  "ok"`, `assessment: "healthy"`, `assessed_release`, `last_assessed_at`,
-  `last_success_at`, clearing `pending_convergence`, and clearing any
-  superseded `held_release`. A convergence or assessment failure records
-  `last_outcome: "failed"` (`failure_stage: "converge"` or `"assessment"`),
-  `assessment: "unhealthy"`, and redacted `last_error`, preserves any
-  `backups/pre-migrate-*` and the `instrukt install` repair door without
-  automatic binary or migration rollback, and raises a deduplicated non-session
-  anomaly via `runner.notify`.
+  `project/instrukt/spec/feature/runner/module-installation`):
+  - **Outside an owned runner service (`instrukt tick` and non-service
+    `instrukt run`):** the runner invokes `<target_binary> install` with the
+    active `INSTRUKT_HOME` and, once convergence succeeds, immediately runs
+    deterministic local post-install health assessment.
+  - **Inside an owned `instrukt run --service`:** the runner never invokes an
+    unconditional `stop(desired)` (`launchctl unload` / `systemctl --user
+    disable --now`) against its own service unit mid-convergence. Instead, it
+    invokes `<target_binary> install --self-update-from-service` (an internal
+    `Opening::Boundary` mode of `instrukt install`), which executes the full
+    backup-first home upgrade (`installation::upgrade` across global config and
+    all module stores) and converges every demanded resource (`nats`, `backup`,
+    `runtime_projects`, `wake-up`, `receiver`, `fleet_permissions`,
+    `boot_prerequisite`) while reconciling `runner_service` without stopping or
+    disabling the active unit:
+    - When the runner service definition is unchanged and no other service
+      manager holds it, `runner_service` marks the unit `Reused` without
+      unloading or stopping it.
+    - When the runner service definition changed on systemd and no other service
+      manager holds it, `runner_service` writes the updated unit file and runs
+      `systemctl --user daemon-reload` and `systemctl --user enable <unit>` (never
+      `disable --now`) so the subsequent restart launches under the reloaded unit.
+    - When the runner service plist definition changed on launchd, or another
+      service manager holds the unit, `runner_service` performs no destructive
+      unload and instead reports an unmet finding naming `instrukt install` so
+      remaining convergence steps finish cleanly.
+    - On successful convergence, the runner advances `pending_convergence.stage`
+      to `"assess"` and signals `instrukt run --service`'s main loop for a
+      graceful self-update exit (stopping in-process workers and releasing
+      `state/runner.lock` while the unit stays loaded and enabled). The service
+      manager (`KeepAlive=true` on launchd, `Restart=always` on systemd)
+      automatically starts `<target_binary> run --service` onto the new binary.
+    - On convergence failure (or unmet findings), the runner records
+      `last_outcome: "failed"`, `failure_stage: "converge"`,
+      `assessment: "unhealthy"`, and redacted `last_error`, clears
+      `pending_convergence`, raises a deduplicated `runner.notify` anomaly,
+      preserves any `backups/pre-migrate-*` and the `instrukt install` repair
+      door without automatic binary or migration rollback, and still performs a
+      graceful exit so the service manager launches `<target_binary> run
+      --service` without entering a convergence loop.
+    - When the restarted `<target_binary> run --service` starts up and observes
+      `pending_convergence` matching `BUILD_VERSION`, it completes only the
+      remaining stage without re-triggering an unconditional self-stop: when
+      `stage == "assess"`, it runs only deterministic local post-install health
+      assessment (never re-invoking `instrukt install`); when
+      `stage == "converge"` (after an unexpected crash before convergence
+      completed), it invokes `<target_binary> install --self-update-from-service`
+      once, runs deterministic local post-install health assessment, and clears
+      `pending_convergence` on either outcome.
+  - **Deterministic local post-install health assessment:** executes
+    `<target_binary> --version` identity match, read-only `<target_binary>
+    install --check` returning zero unmet findings, and current-schema global
+    config load — without requiring an agent runtime or enabled `events` —
+    recording `last_outcome: "ok"`, `assessment: "healthy"`,
+    `assessed_release`, `last_assessed_at`, `last_success_at`, clearing
+    `pending_convergence`, and clearing any superseded `held_release`. A
+    convergence or assessment failure records `last_outcome: "failed"`
+    (`failure_stage: "converge"` or `"assessment"`), `assessment: "unhealthy"`,
+    and redacted `last_error`, clears `pending_convergence`, preserves any
+    `backups/pre-migrate-*` and the `instrukt install` repair door without
+    automatic binary or migration rollback, and raises a deduplicated
+    non-session anomaly via `runner.notify`.
 - **Breaking `stable` release hold and platform-event handoff:** A breaking
   `stable` release is never auto-installed. The runner records `held_release`
-  (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`,
-  appends `instrukt.installation.release_held` to the local event log
+  (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
+  and appends `instrukt.installation.release_held` to the local event log
   (`DbEventLog` in `state/instrukt.db`, `EventScope::Local`, once per
   `(active_release, held_release)` pair) so enabled `events` publishes it to
-  `INSTRUKT_LOCAL` and activates the local standing `installation-inspector`,
-  and when `events` is off raises a deduplicated non-session anomaly via
-  `runner.notify`. The hold clears automatically once `BUILD_VERSION` reaches
-  or exceeds `held_release.version`.
+  `INSTRUKT_LOCAL` and activates any matching local platform standing
+  procedure. Whenever no local standing procedure will activate to handle the
+  hold — because global `modules.events` is off, because this computer only
+  receives (`global.receives_only(home)` holds), or because no active published
+  `SubscriptionHome::Platform` procedure in `GlobalIndex` matches
+  `instrukt.installation.release_held` (including an absent or unreadable
+  publication index) — the runner raises a deduplicated non-session anomaly via
+  `runner.notify` (once per `(active_release, held_release)` pair) naming the
+  held release tag, `instrukt status`, and the manual upgrade door. The hold
+  clears automatically once `BUILD_VERSION` reaches or exceeds
+  `held_release.version`.
 - **Checkout-free platform execution home:** Platform-home standing procedures
   (`SubscriptionHome::Platform`, `exact_home == "platform"`) execute in the
   machine-local directory `<INSTRUKT_HOME>/platform/` (`0700`, symlink-confined
   under `INSTRUKT_HOME`) with no project slug and no company context, requiring
   no registered local `instrukt` git checkout
   (`project/instrukt/spec/feature/runner/procedure-standing-agent`). When
-  global `modules.events` is enabled, `instrukt install` demands the platform
-  execution root's runtime project (creating `<INSTRUKT_HOME>/platform/` when
-  absent, or reporting it unmet under `install --check`), and records global
-  platform `events` demand when no adopted project or company home enables
-  `events` so local NATS and the shared minute wake-up converge on checkout-free
-  hosts.
+  global `modules.events` is enabled and this computer activates standing
+  procedures (excluding receive-only ingress computers where
+  `global.receives_only(home)` holds, per
+  `project/instrukt/spec/feature/runner/module-installation`), `instrukt
+  install` checks `Feature::StandingAgents` and demands the platform execution
+  root's runtime project (creating `<INSTRUKT_HOME>/platform/` when absent, or
+  reporting it unmet under `install --check`); receive-only ingress computers
+  demand neither `Feature::StandingAgents` nor a platform runtime project. When
+  global `modules.events` is enabled and no adopted project or company home
+  enables `events`, `instrukt install` records global platform `events` demand
+  so local NATS and the shared minute wake-up converge on checkout-free hosts.
 - **Local update standing query (`runner → publication`):** Runner implements
   the core-declared `SelfUpdateStanding` trait, reading global `channel`,
   compiled `BUILD_VERSION`, and `state/self-update.json` lock-free without
@@ -1440,7 +1496,7 @@ fixed lock set):
 
 | State | Nature and loss cost | Writer and write isolation | Lifecycle |
 | --- | --- | --- | --- |
-| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass. Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or failure notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), atomic `0600` JSON (`< 8 KiB`, at most 16 recent edge identities) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), atomic `0600` JSON (`< 8 KiB`, at most 16 recent edge identities) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
 | `state/self-update.lock` | Transient advisory lock file; re-created on next self-update pass. | Exclusive non-blocking lock held by runner self-update; also acquired non-blocking in live-home `instrukt backup restore`'s fixed lock set. | Per-home, excluded from home backups. |
 | `state/.self-update-staging-*` | Transient private download and archive-verification staging; nothing lost. | Created and removed by runner self-update under `state/self-update.lock`. | Per-home `0700` temp directory, removed unconditionally on attempt exit, excluded from home backups. |
 | `platform/` | Authoritative machine-local execution root for `SubscriptionHome::Platform` standing agents; re-created empty on next activation or `instrukt install`. | Created `0700` symlink-confined under `INSTRUKT_HOME` by `instrukt install` and `standing::checkout`. | Per-home, outside home backups, independent of any local `instrukt` git checkout. |

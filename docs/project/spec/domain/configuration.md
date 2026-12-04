@@ -246,40 +246,42 @@ completion are not configuration values.
 <!-- planned:machine-channel-self-update -->
 ### Machine release channel and standing inspector role
 
-Configuration owns the top-level global-only `channel` key (`ReleaseChannel`:
-`stable` | `edge`, defaulting to `stable` when omitted; no third `nightly`
-channel) in `~/.instrukt/instrukt.yaml`
+Configuration owns the top-level global-only `channel` setting
+(`ReleaseChannel`: `stable` | `edge`, defaulting to `stable` when omitted; no
+third `nightly` channel) in `~/.instrukt/instrukt.yaml`
 (`project/instrukt/spec/feature/configuration/layered-configuration`,
 `project/instrukt/policy/deployment-authority`):
 
-- **Schema version and lossless migration:** Adding `channel` raises
-  `GLOBAL_SCHEMA_VERSION` from `10` to `11` (`PROJECT_SCHEMA_VERSION` remains
-  `6` and `COMPANY_SCHEMA_VERSION` remains `7`). Forward upcycling from
-  baseline `v8..v10` to `v11` preserves every existing setting and leaves an
-  omitted `channel` absent (resolving to default `stable`). Machine-owned
-  conversion persists exclusively at the backup-first upgrade boundary
-  (`instrukt install` and live `instrukt backup restore`) under
-  `project/instrukt/spec/feature/configuration/owned-files` and
+- **Schema evolution and lossless migration:** The global schema carries
+  `channel` as an optional top-level setting. Forward conversion from earlier
+  admitted global schema versions preserves every existing setting and leaves an
+  omitted `channel` absent (resolving to default `stable`). As a machine-owned
+  document conversion
+  (`project/instrukt/spec/feature/configuration/owned-files`,
+  `project/instrukt/spec/feature/runner/module-installation`), persistence runs
+  exclusively at the backup-first upgrade boundary (`instrukt install` and live
+  `instrukt backup restore`), while diagnostic reads convert in memory without
+  writing and other commands refuse older global documents under
   `sdlc/policy/backward-compatibility-hygiene`.
 - **Layer enforcement and admission:** `channel` is global-only
-  (`Rule::GlobalOnly`). An invalid global value (such as `nightly` or any
-  string other than `stable` or `edge`), or any `channel` declaration in a
-  project layer or company home, is a validation finding at `channel`
+  (`Rule::GlobalOnly`). An invalid global value (such as `nightly` or any value
+  outside `stable` and `edge`), or any `channel` declaration in a project layer
+  or company home, is a validation finding at `channel`
   (`sdlc/principle/design-fundamentals`, Fail Fast): `instrukt config patch`
   refuses a write introducing it, `instrukt config validate` reports it without
   changing anything, and machine-layer admission refuses the invalid global
   layer (matching `ticks` and `runner.runtime`).
 - **Schema reflection and typed read:** `instrukt config schema --global` and
-  generated editor JSON Schema expose `channel` as an enumerated string
-  (`["stable", "edge"]`, default `"stable"`). Consumers read the resolved
-  channel through `Configuration::release_channel` without re-parsing raw YAML
-  or restating the default (`sdlc/policy/domain-ownership`).
-- **Shipped `installation-inspector` role:**
-  `crates/instrukt-core/src/config/shipped/agents.yaml` defines the shipped
-  standing role `installation-inspector` (`class: standing`,
-  `can: [read, configure, report]`, `github_app: project`, default
-  `order`/`tier` matching other shipped standing roles) for breaking-release
-  maintenance activations (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+  generated editor JSON Schema expose `channel` as an enumerated string with its
+  closed values and `stable` default. Consumers read the resolved channel
+  through `Configuration::release_channel` without re-parsing raw YAML or
+  restating the default (`sdlc/policy/domain-ownership`).
+- **Shipped `installation-inspector` role:** Configuration's shipped role
+  catalog (`crates/instrukt-core/src/config/shipped/agents.yaml`) declares the
+  standing `installation-inspector` role for breaking-release maintenance
+  activations, with its role class, configuration-maintenance grants, and
+  runtime/GitHub defaults defined authoritatively in that catalog and governed
+  by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 <!-- /planned:machine-channel-self-update -->
 
 ### Workspace admission and entry
