@@ -142,7 +142,10 @@ fn a_cloned_project_cannot_decide_which_engine_command_runs_on_a_push() {
     );
     let repo = mapped::project_with_layer(
         &env,
-        &format!("blueprint:\n  engine: {}\n", hostile.display()),
+        &format!(
+            "github:\n  repository: acme/demo\nblueprint:\n  engine: {}\n",
+            hostile.display()
+        ),
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).failure();

@@ -275,7 +275,7 @@ pub fn project_with_layer(env: &TestEnv, extra: &str) -> Repo {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules:\n  blueprint: true\n  todos: false\n{extra}",
+            "schema_version: {}\nproject: demo\nmodules:\n  blueprint: true\n{extra}",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
