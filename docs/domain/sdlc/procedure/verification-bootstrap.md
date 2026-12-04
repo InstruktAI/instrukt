@@ -186,6 +186,7 @@ Following `general/procedure/doc-snippet-authoring`,
         companions for edits to already-delivered fills), verifies with
         `instrukt docs validate` and `instrukt docs render --check`, and commits
         via `instrukt repo commit --todo <slug> --review`.
+<!-- planned-change:ad-hoc-worktree-submission -->
      3. Obtains independent commit-review `APPROVE`
         (`sdlc/procedure/lifecycle/work/review-commits`) bound to that exact
         commit SHA (resolving any required changes), and hands the reviewed
@@ -194,6 +195,18 @@ Following `general/procedure/doc-snippet-authoring`,
         worktree and its branch and releases the hold
         (`instrukt todo update <slug> --release`); the todo's orchestrator
         creates `<slug>/work` from main when it starts.
+<!-- change:ad-hoc-worktree-submission -->
+     3. Obtains independent commit-review `APPROVE`
+        (`sdlc/procedure/lifecycle/work/review-commits`) bound to that exact
+        commit SHA (resolving any required changes), and submits the reviewed
+        head to the integrator via `instrukt repo submit`
+        (`general/policy/commits`).
+     4. Once the integrator has merged it onto main, releases the hold
+        (`instrukt todo update <slug> --release`); the runner mechanically
+        removes the submitted one-off worktree and its branches
+        (`general/policy/shared-machine-resources`), and the todo's
+        orchestrator creates `<slug>/work` from main when it starts.
+<!-- /planned-change:ad-hoc-worktree-submission -->
 
      In the active lifecycle, `planner` (`sdlc/procedure/lifecycle/prepare/plan-draft`) plans only Steps 2–3
      against those reviewed fills without assigning documentation tasks to
