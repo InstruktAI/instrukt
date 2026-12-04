@@ -5,16 +5,18 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, ReleaseChannel};
+use instrukt_core::fsx::LockGuard;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage, UpdateStandingStatus};
 use instrukt_runner::events::ReleaseHeld;
 use instrukt_runner::self_update::{RELEASE_REPOSITORY, host_target_triple};
 use sha2::{Digest as _, Sha256};
 
-use crate::common::TestEnv;
 use crate::common::github::{FakeGitHub, ReleaseAssetSeed, ReleaseSeed};
+use crate::common::{self, TestEnv};
 
 /// Builds a canonical `instrukt-v<file_version>-<target>.tar.gz` archive
 /// containing `<root>/instrukt` (an executable shell script stub) and
@@ -421,5 +423,162 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
     env.run(env.home(), ["tick"]).success();
     assert_eq!(count_held()?, 1);
     assert_eq!(std::fs::read_to_string(&notify_log)?.trim(), first_notify);
+    Ok(())
+}
+
+/// Rule 5 wiring smoke test: real `instrukt run --service` detects a newer
+/// compatible release, atomically replaces the binary, invokes
+/// `install --self-update-from-service`, persists `pending_convergence` at
+/// `stage: "assess"`, exits cleanly (code 0), and releases `state/runner.lock`.
+#[test]
+fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = FakeGitHub::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let call_log = env.path("service-handoff.log");
+
+    let candidate = "0.1.1";
+    let (archive_name, archive_bytes, sha256) =
+        build_release_archive(candidate, &stub_binary(candidate, &call_log))?;
+    publish_release(
+        &fake,
+        "v0.1.1",
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
+        Some("2030-01-01T11:00:00Z"),
+    );
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    let mut child = env
+        .instrukt_process(env.home())
+        .args(["run", "--service"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+
+    let mut exit_status = None;
+    common::wait_until(
+        "run --service completes in-service self-update handoff and exits cleanly",
+        Duration::from_secs(30),
+        || match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_status = Some(status);
+                true
+            }
+            _ => false,
+        },
+    );
+    let status = exit_status.context("run --service did not exit after self-update handoff")?;
+    assert!(
+        status.success(),
+        "run --service must exit cleanly (code 0) for service-manager restart, got {status}"
+    );
+
+    // Clean exit must release state/runner.lock so the restarted service can start immediately.
+    let runner_lock = env.instrukt_home().join("state/runner.lock");
+    let guard = LockGuard::try_acquire(&runner_lock)?;
+    assert!(
+        guard.is_some(),
+        "state/runner.lock must be released before run --service exits"
+    );
+    drop(guard);
+
+    insta::assert_snapshot!(run_version(&target_bin)?, @"instrukt 0.1.1");
+    insta::assert_snapshot!(
+        std::fs::read_to_string(&call_log)?.trim(),
+        @"install-from-service"
+    );
+
+    let state_file = env.instrukt_home().join("state/self-update.json");
+    let persisted: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_file)?)?;
+    assert_eq!(
+        persisted["pending_convergence"]["target_release"],
+        candidate
+    );
+    assert_eq!(persisted["pending_convergence"]["stage"], "assess");
+
+    let standing = status_json(&env)?;
+    assert_eq!(
+        standing["self_update"]["standing"],
+        UpdateStandingStatus::Pending.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["assessment"],
+        UpdateAssessment::Pending.as_str()
+    );
+    Ok(())
+}
+
+/// Rule 5 wiring smoke test: after the service manager restarts `instrukt run --service`
+/// on the new binary, startup completes `pending_convergence { stage: "assess" }`
+/// by running `install --check` without re-invoking `install` or self-stopping.
+#[test]
+fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_running() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = FakeGitHub::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let service_log = env.path("service-assess.log");
+    std::fs::write(
+        &target_bin,
+        stub_binary(instrukt_core::BUILD_VERSION, &service_log),
+    )?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+
+    let state_dir = env.instrukt_home().join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    let state_file = state_dir.join("self-update.json");
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "etag_channel": "stable",
+            "etag_api_url": fake.url(),
+            "next_poll_at": "2030-01-01T13:00:00Z",
+            "last_checked_at": "2030-01-01T12:07:00Z",
+            "assessment": "pending",
+            "pending_convergence": {
+                "target_release": instrukt_core::BUILD_VERSION,
+                "installed_at": "2030-01-01T12:07:00Z",
+                "stage": "assess"
+            }
+        })
+        .to_string(),
+    )?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:08:00Z");
+    let mut child = env
+        .instrukt_process(env.home())
+        .args(["run", "--service"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+
+    common::wait_until(
+        "run --service completes pending post-restart assessment",
+        Duration::from_secs(30),
+        || {
+            std::fs::read(&state_file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|v| {
+                    v["pending_convergence"].is_null()
+                        && v["assessment"] == UpdateAssessment::Healthy.as_str()
+                        && v["assessed_release"] == instrukt_core::BUILD_VERSION
+                })
+        },
+    );
+
+    assert!(
+        child.try_wait()?.is_none(),
+        "run --service exited unexpectedly after post-restart assessment"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+
+    insta::assert_snapshot!(
+        std::fs::read_to_string(&service_log)?.trim(),
+        @"install-check"
+    );
     Ok(())
 }
