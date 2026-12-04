@@ -411,130 +411,172 @@ mod tests {
         }
     }
 
-    #[test]
-    fn company_home_exclusion_rejects_company_paths_and_company_repository_roots() {
-        let companies = Path::new("/home/instrukt/companies");
-        let cfg = Path::new("/repo/instrukt.yaml");
-        assert!(matches!(
-            check_company_home(
-                Path::new("/home/instrukt/companies/acme-wt"),
-                Path::new("/repo"),
-                companies,
-                cfg,
-                |_| Ok(None),
-            ),
-            Err(SubmissionError::CompanyHome)
-        ));
-        let company_yaml = format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\n"
-        );
-        assert!(matches!(
-            check_company_home(
-                Path::new("/wt"),
-                Path::new("/repo"),
-                companies,
-                cfg,
-                |_| Ok(Some(company_yaml.into_bytes())),
-            ),
-            Err(SubmissionError::CompanyHome)
-        ));
-        let project_yaml = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n");
-        assert!(
-            check_company_home(
-                Path::new("/wt"),
-                Path::new("/repo"),
-                companies,
-                cfg,
-                |_| Ok(Some(project_yaml.into_bytes())),
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn registered_project_lookup_matches_primary_checkout_and_rejects_unregistered()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let record = PublishedRecord {
+    fn demo_record() -> Result<PublishedRecord, Box<dyn std::error::Error>> {
+        Ok(PublishedRecord {
             project: ProjectSlug::parse("demo")?,
             commit: CommitSha::parse("0123456789abcdef0123456789abcdef01234567")?,
             checkout: PathBuf::from("/workspace/demo"),
             remote: None,
-        };
+        })
+    }
+
+    fn sample_worktrees() -> Vec<Worktree> {
+        vec![
+            wt("/repo", Some("main"), false),
+            wt("/wt/active", Some("fix/one"), false),
+            wt("/wt/gone", Some("fix/gone"), true),
+        ]
+    }
+
+    #[test]
+    fn check_company_home_rejects_worktree_under_companies_directory() {
+        let result = check_company_home(
+            Path::new("/home/instrukt/companies/acme-wt"),
+            Path::new("/repo"),
+            Path::new("/home/instrukt/companies"),
+            Path::new("/repo/instrukt.yaml"),
+            |_| Ok(None),
+        );
+        assert!(matches!(result, Err(SubmissionError::CompanyHome)));
+    }
+
+    #[test]
+    fn check_company_home_rejects_company_repository_config() {
+        let company_yaml = format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\n"
+        );
+        let result = check_company_home(
+            Path::new("/wt"),
+            Path::new("/repo"),
+            Path::new("/home/instrukt/companies"),
+            Path::new("/repo/instrukt.yaml"),
+            |_| Ok(Some(company_yaml.into_bytes())),
+        );
+        assert!(matches!(result, Err(SubmissionError::CompanyHome)));
+    }
+
+    #[test]
+    fn check_company_home_accepts_ordinary_project_config() {
+        let project_yaml = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n");
+        let result = check_company_home(
+            Path::new("/wt"),
+            Path::new("/repo"),
+            Path::new("/home/instrukt/companies"),
+            Path::new("/repo/instrukt.yaml"),
+            |_| Ok(Some(project_yaml.into_bytes())),
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn find_registered_project_returns_record_matching_primary_checkout()
+    -> Result<(), Box<dyn std::error::Error>> {
         let found = find_registered_project(
             Path::new("/workspace/wt"),
             Path::new("/workspace/demo"),
-            vec![record.clone()],
+            vec![demo_record()?],
         )?;
         assert_eq!(found.project.as_str(), "demo");
+        Ok(())
+    }
+
+    #[test]
+    fn find_registered_project_rejects_unregistered_primary_checkout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let result = find_registered_project(
+            Path::new("/workspace/wt"),
+            Path::new("/workspace/other"),
+            vec![demo_record()?],
+        );
         assert!(matches!(
-            find_registered_project(
-                Path::new("/workspace/wt"),
-                Path::new("/workspace/other"),
-                vec![record],
-            ),
+            result,
             Err(SubmissionError::UnregisteredProject { .. })
         ));
         Ok(())
     }
 
     #[test]
-    fn linked_worktree_selection_rejects_primary_prunable_and_missing_entries() {
-        let listed = vec![
-            wt("/repo", Some("main"), false),
-            wt("/wt/active", Some("fix/one"), false),
-            wt("/wt/gone", Some("fix/gone"), true),
-        ];
+    fn select_linked_worktree_rejects_primary_checkout() {
+        let result = select_linked_worktree(Path::new("/repo"), sample_worktrees());
         assert!(matches!(
-            select_linked_worktree(Path::new("/repo"), listed.clone()),
+            result,
             Err(SubmissionError::PrimaryCheckout { .. })
         ));
+    }
+
+    #[test]
+    fn select_linked_worktree_rejects_prunable_entry() {
+        let result = select_linked_worktree(Path::new("/wt/gone"), sample_worktrees());
         assert!(matches!(
-            select_linked_worktree(Path::new("/wt/gone"), listed.clone()),
+            result,
             Err(SubmissionError::PrunableWorktree { .. })
         ));
+    }
+
+    #[test]
+    fn select_linked_worktree_rejects_missing_entry() {
+        let result = select_linked_worktree(Path::new("/wt/missing"), sample_worktrees());
         assert!(matches!(
-            select_linked_worktree(Path::new("/wt/missing"), listed.clone()),
+            result,
             Err(SubmissionError::PrunableWorktree { .. })
         ));
+    }
+
+    #[test]
+    fn select_linked_worktree_accepts_active_linked_worktree() {
+        let result = select_linked_worktree(Path::new("/wt/active"), sample_worktrees());
         assert!(matches!(
-            select_linked_worktree(Path::new("/wt/active"), listed),
+            result,
             Ok(selected) if selected.branch.as_deref() == Some("fix/one")
         ));
     }
 
     #[test]
-    fn branch_and_status_validation_rejects_detached_canonical_and_dirty_checkouts()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let wt_path = Path::new("/wt/active");
+    fn validate_branch_and_status_rejects_detached_head() {
+        let result = validate_branch_and_status(
+            Path::new("/wt/active"),
+            None,
+            || Ok("main".into()),
+            || Ok(String::new()),
+        );
+        assert!(matches!(result, Err(SubmissionError::DetachedHead { .. })));
+    }
+
+    #[test]
+    fn validate_branch_and_status_rejects_canonical_default_branch() {
+        let result = validate_branch_and_status(
+            Path::new("/wt/active"),
+            Some("main".into()),
+            || Ok("main".into()),
+            || Ok(String::new()),
+        );
         assert!(matches!(
-            validate_branch_and_status(wt_path, None, || Ok("main".into()), || Ok(String::new())),
-            Err(SubmissionError::DetachedHead { .. })
-        ));
-        assert!(matches!(
-            validate_branch_and_status(
-                wt_path,
-                Some("main".into()),
-                || Ok("main".into()),
-                || Ok(String::new()),
-            ),
+            result,
             Err(SubmissionError::CanonicalBranch { .. })
         ));
-        assert!(matches!(
-            validate_branch_and_status(
-                wt_path,
-                Some("fix/one".into()),
-                || Ok("main".into()),
-                || Ok("?? dirty.txt\n".into()),
-            ),
-            Err(SubmissionError::DirtyWorktree { .. })
-        ));
-        let ok = validate_branch_and_status(
-            wt_path,
+    }
+
+    #[test]
+    fn validate_branch_and_status_rejects_dirty_worktree() {
+        let result = validate_branch_and_status(
+            Path::new("/wt/active"),
+            Some("fix/one".into()),
+            || Ok("main".into()),
+            || Ok("?? dirty.txt\n".into()),
+        );
+        assert!(matches!(result, Err(SubmissionError::DirtyWorktree { .. })));
+    }
+
+    #[test]
+    fn validate_branch_and_status_accepts_clean_feature_branch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let branch = validate_branch_and_status(
+            Path::new("/wt/active"),
             Some("fix/one".into()),
             || Ok("main".into()),
             || Ok(String::new()),
         )?;
-        assert_eq!(ok, "fix/one");
+        assert_eq!(branch, "fix/one");
         Ok(())
     }
 }
