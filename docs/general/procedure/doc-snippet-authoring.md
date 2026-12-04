@@ -1,6 +1,6 @@
 ---
-activation_trigger: 'First considering creating/changing/retiring a snippet under `docs/general/`, `docs/domain/<name>/`, `docs/project/` (incl. companions), or company home (`docs/` + index); not README/website prose.'
-description: 'Check readiness/authority, then author or retire snippets and company docs.'
+activation_trigger: 'First considering creating/changing/retiring a snippet under `docs/general/`, `docs/domain/<name>/`, `docs/project/` (incl. companions); not README/website prose.'
+description: 'Check readiness/authority, then author or retire snippets.'
 visibility: public
 ---
 
@@ -28,7 +28,7 @@ tooling.
 
 ## Steps
 
-For taxonomy snippets, authoring reads and edits the snippet's source file in the repository. `instrukt docs get` is for knowledge: it renders the snippet, filters pending content and resolves references, so its output is not the file you are changing. Before committing taxonomy snippets, run `instrukt docs validate` on the authored docs. Sync refuses committed docs with findings and retains the previous publication; no pre-commit hook is installed. For company home knowledge (the documents anywhere under `docs/` in a company repository and the `docs/index.yaml` that selects them), follow Step 0 and **Company home knowledge** below, and verify with `instrukt docs render --check` instead of `instrukt docs validate`.
+For taxonomy snippets, authoring reads and edits the snippet's source file in the repository. `instrukt docs get` is for knowledge: it renders the snippet, filters pending content and resolves references, so its output is not the file you are changing. Before committing taxonomy snippets, run `instrukt docs validate` on the authored docs. Sync refuses committed docs with findings and retains the previous publication; no pre-commit hook is installed.
 
 0.  **Establish authoring authority, then earn the snippet.** Load this procedure
     when a snippet first enters consideration, before drafting its shape. A
@@ -100,6 +100,15 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     reader would need "the overview minus a few", split the overview into the
     parts readers need separately and require the parts that apply; never
     subtract.
+    For a body selected for skill publication, establish its self-contained
+    reference boundary before adding prerequisites or citations
+    (`general/policy/referencing-doc-snippets`). Read the selected source
+    documents and their transitive prerequisites within that declared body.
+    Retain its complete specialised instructions when correcting an outside
+    dependency.
+    Assess the complete authored body, including each declared layer, as well
+    as the rendered selection: importing an outside document, or merely
+    removing its link, does not establish the body's own complete instructions.
 6.  Run `instrukt docs schema <folder>` for the target folder and author the
     sections it names for the snippet's type, starting from its skeleton.
 7.  Organize content inside those valid sections. Use subordinate headings such as `###` when they improve readability; do not flatten useful structure just to avoid internal headings.
@@ -119,19 +128,27 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     authority.
 11. **Decide what the position's `index.yaml` carries.** A snippet reaches
     agents through `expanded`, `listed` or `agents` in its position's
-    `index.yaml`, or through another snippet's required reads; one with none of
-    these is found only through `instrukt docs index`. Every `expanded` entry,
-    with its whole closure, and every `listed` line is read by every agent the
-    position reaches — for `docs/general/`, every agent on every adopting
-    computer — and an `agents` entry by every session of that CLI, before any
-    task begins (`general/policy/snippet-value-contract`). Put a snippet in
-    `expanded` only when every one of those
-    agents acts on it in ordinary work; put it in `listed` when they need to
-    know it exists and fetch it when it applies; otherwise leave it out and
-    let the overview or the procedure that needs it require it. Keep a `listed`
-    id out of the closure of `expanded`. An `agents` entry is a correction for
-    one agent CLI's observed default, written as a `policy` snippet. Never
-    edit the generated documentation index; publication writes it.
+    `index.yaml`, through a procedure's `activation_trigger` (rendered
+    automatically in its position without an `index.yaml` entry), or through
+    another snippet's required reads; every other snippet on disk is discovered
+    on demand through `instrukt docs index`.
+    Every `expanded` entry, with its whole closure, and every `listed` line is
+    ambient — read by every agent the position reaches (`docs/general/` on
+    every adopting computer, `docs/domain/<x>/` on every domain entry, and
+    `docs/project/` on every session landing in that repository) — and an
+    `agents` entry by every session of that CLI, before any task begins
+    (`general/policy/snippet-value-contract`). Put a snippet in `expanded` only
+    when every one of those agents acts on it in ordinary work; put it in
+    `listed` only when every one of those agents needs to know it exists before
+    a task names it (such as a project extension-point fill); otherwise leave
+    it out of `index.yaml` so it stays discoverable via `instrukt docs index`,
+    a `## See Also` pointer, or the overview or procedure that requires it.
+    ADRs, feature specs, subsystem designs, reference specs, and procedures
+    that already carry `activation_trigger` belong outside `listed`. Keep a
+    `listed` id out of the closure of `expanded`. An `agents` entry is a
+    correction for one agent CLI's observed default, written as a `policy`
+    snippet. Never edit the generated documentation index; publication writes
+    it.
 
     **Project extension points.** Ask: "Does this procedure have to behave
     differently per project? Then declare an extension point." The general
@@ -144,11 +161,13 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     A procedure declaring a project-focus extension point reports when no
     project fill exists.
 
-    For project baselines, put what every agent needs on every run in
-    `expanded`, including policies and contracts mandatory routines always
-    apply; put what only a specific procedure needs when it runs in `listed`.
-    Everything else in the project index remains the publisher's choice.
-    Project baseline rendering is owned by
+    For project baselines (`docs/project/index.yaml`), put what every agent
+    landing in the repository needs on every run in `expanded`, including
+    policies and contracts mandatory routines always apply; put in `listed`
+    only project extension-point fills and rare ambient pointers that every
+    session needs to know exist before a task names them. Leave every other
+    project snippet out of `index.yaml` so progressive retrieval works through
+    `instrukt docs index`. Project baseline rendering is owned by
     `general/policy/agent-artifact-governance`.
 
 12. **Give a procedure an `activation_trigger` only when an agent must
@@ -269,49 +288,31 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     enters its awareness only when that event arrives
     (`general/principle/priming`).
 
-18. **Company home knowledge.** A company repository's documents anywhere
-    under `docs/` carry no taxonomy ID and reference nothing outside the
-    company's own documents, so taxonomy placement, snippet schemas,
-    `instrukt docs validate`, and pending markers do not apply; retain
-    ordinary Markdown and relative required reads. The repository's
-    `docs/index.yaml` selects what the company's rendered `AGENTS.md` and
-    the company's plugin hold, each entry a document's path relative to `docs/`: `expanded` names the
-    documents every agent of the company acts on in ordinary work, held in
-    full; `listed` names the documents an agent fetches when they apply, each
-    shown as one line with its `description`. Keep a `listed` document out of
-    the required reads of the `expanded` ones. Give each
-    document under `docs/` frontmatter with a non-empty `description` (and
-    optional `visibility`, `internal` or `public`, `internal` when omitted:
-    the rendering of the company's plugin refuses any other value, and a
-    `public` document that requires or references an `internal` one).
-    Apply Step 0, `general/policy/snippet-value-contract`, and
-    `general/policy/agent-facing-text`. Author routine knowledge updates in
-    documents under `docs/` and in that index inside a separate worktree
-    (keeping the serving company home checkout on the reviewed default
-    branch), render with
-    `instrukt docs render` (or commit through the installed pre-commit hook)
-    and verify the committed worktree with `instrukt docs render --check`, then
-    route the committed worktree head through independent review before
-    integration onto the default branch (`general/policy/commits`,
-    `general/policy/documentation-discipline`).
+18. **Company home knowledge.** A company repository's knowledge is its
+    ordinary project position: snippets selected by id in that position's
+    index and checked by `instrukt docs validate` as every project's are
+    (`general/spec/snippet-authoring-schema`). It is a
+    body selected for skill publication, so Step 5's self-contained reference
+    boundary applies. Author routine knowledge updates inside a separate
+    worktree (keeping the serving company home checkout on the reviewed
+    default branch), then route the committed worktree head through
+    independent review before integration onto the default branch
+    (`general/policy/commits`, `general/policy/documentation-discipline`).
 
-**Compressed units of the sources you change.** A source an entrypoint
-rendering holds in full may have a compressed unit under `docs/_compressed/`
-(`general/spec/snippet-authoring-schema`). Changing the source leaves that
-unit stale: the renderings then hold the source in its prose until the unit
-is renewed, and nothing refuses the change. Renewing the unit in the same
-change is optional; when you do, follow
-`general/procedure/compressed-unit-authoring`, and otherwise the
-repository's post-merge automation renews it. A change that deletes or moves
-a source removes or moves its unit with it, and one that takes a `general`,
-project or company source out of every entrypoint selection of its
-repository removes its unit; a domain snippet's unit stays while the snippet
-exists. `instrukt docs units` names every unit left orphaned.
+**Compressed units of the sources you change.** A source selected by its
+position's compression scope may have a unit under the placement contract in
+`general/spec/snippet-authoring-schema`. Changing the source leaves its unit
+stale, so rendering holds that source in prose until renewal. Renewal in the
+same change is optional and follows
+`general/procedure/compressed-unit-authoring`; otherwise the repository's
+post-merge automation renews it. A deletion or move removes or moves the unit
+with its source. A scope or selection change removes a unit whose source is no
+longer in scope, domain sources included. `instrukt docs units` names leftover orphaned units.
 
 ## Outputs
 
-- New or updated snippet or company home document with correct structure.
+- New or updated snippet with correct structure.
 
 ## Recovery
 
-- If `instrukt docs validate` (for taxonomy snippets) or `instrukt docs render --check` (for company home knowledge) reports findings, fix them and rerun it.
+- If `instrukt docs validate` reports findings, fix them and rerun it.

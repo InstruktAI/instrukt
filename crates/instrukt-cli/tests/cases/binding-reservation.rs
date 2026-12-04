@@ -44,7 +44,7 @@ fn restated(slug: &str, id: &str) -> String {
 
 fn project(env: &TestEnv, spec_text: &str) -> Repo {
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 1\nproject: demo\n")
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
         .write(SPEC_PATH, spec_text);
     repo
 }

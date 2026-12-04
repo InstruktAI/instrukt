@@ -4,7 +4,9 @@ folder on `daemon-reload`; enabled, loaded and active are kept apart; a
 service's ExecStart runs with its Environment lines; `Restart=` and
 `RestartSec=` decide whether and when an exited process starts again.
 Enabling a unit wants it from the targets its [Install] section names, and
-nothing else: a unit without `WantedBy=default.target` is not enabled. A
+nothing else: a service without `WantedBy=default.target` is not enabled,
+and a timer is enabled when `timers.target` wants it. A started timer is
+active without running a process; this fixture does not fire it. A
 simulated restart of the computer ends every process and starts the units
 the user manager's default target wants."""
 import json
@@ -16,6 +18,8 @@ import sys
 import time
 from dataclasses import dataclass, field
 from typing import cast
+
+from home_versions import HomeVersions, home_versions
 
 
 @dataclass
@@ -29,6 +33,8 @@ class Unit:
     due: float | None = None
     starts: int = 0
     wanted_by: list[str] = field(default_factory=list)
+    timer: bool = False
+    armed: bool = False
 
 
 def unquote(value: str) -> list[str]:
@@ -56,6 +62,7 @@ def parse(path: str) -> Unit:
 
 def stop(unit: Unit) -> None:
     unit.due = None
+    unit.armed = False
     if unit.pid is not None:
         try:
             os.kill(unit.pid, signal.SIGKILL)
@@ -65,11 +72,20 @@ def stop(unit: Unit) -> None:
         unit.pid = None
 
 
+# What the home held at each start of each unit, kept across reloads that
+# drop and recreate the unit.
+LAUNCHES: dict[str, list[HomeVersions]] = {}
+
+
 def start(unit: Unit) -> None:
     stop(unit)
+    if unit.timer:
+        unit.armed = True
+        return
     if not unit.argv:
         return
     unit.starts += 1
+    LAUNCHES.setdefault(" ".join(unit.argv), []).append(home_versions(unit.environment))
     pid = os.fork()
     if pid == 0:
         os.execve(unit.argv[0], unit.argv, dict(os.environ, **unit.environment))
@@ -95,10 +111,11 @@ def supervise(units: dict[str, Unit]) -> None:
 def reload(folder: str, units: dict[str, Unit]) -> None:
     present = set()
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        if not name.endswith(".service"):
+        if not name.endswith((".service", ".timer")):
             continue
         present.add(name)
         fresh = parse(os.path.join(folder, name))
+        fresh.timer = name.endswith(".timer")
         if name in units:
             # A running process keeps the command it was started with.
             old = units[name]
@@ -108,7 +125,12 @@ def reload(folder: str, units: dict[str, Unit]) -> None:
         else:
             units[name] = fresh
     for name in list(units):
-        if name not in present and units[name].pid is None and not units[name].enabled:
+        if (
+            name not in present
+            and units[name].pid is None
+            and not units[name].armed
+            and not units[name].enabled
+        ):
             del units[name]
 
 
@@ -149,8 +171,9 @@ def handle(args: list[str], folder: str, units: dict[str, Unit], state: dict[str
         target = units[rest[0]]
         # Enabling links the unit into the targets that want it; a unit
         # without an installation target stays not enabled.
-        target.enabled = "default.target" in target.wanted_by
-        if now and target.pid is None:
+        wanting = "timers.target" if target.timer else "default.target"
+        target.enabled = wanting in target.wanted_by
+        if now and target.pid is None and not target.armed:
             start(target)
     elif operation == "disable":
         if unit is not None:
@@ -163,7 +186,7 @@ def handle(args: list[str], folder: str, units: dict[str, Unit], state: dict[str
         if unit is not None:
             stop(unit)
     elif operation == "is-active":
-        result["ok"] = unit is not None and unit.pid is not None
+        result["ok"] = unit is not None and (unit.pid is not None or unit.armed)
         result["stdout"] = "" if quiet else ("active" if result["ok"] else "inactive")
     elif operation == "is-enabled":
         result["ok"] = unit is not None and unit.enabled
@@ -192,7 +215,7 @@ def handle(args: list[str], folder: str, units: dict[str, Unit], state: dict[str
             stop(each)
         reload(folder, units)
         for each in units.values():
-            if each.enabled and "default.target" in each.wanted_by:
+            if each.enabled and ("timers.target" if each.timer else "default.target") in each.wanted_by:
                 start(each)
     elif operation == "kill-process":
         if unit is not None and unit.pid is not None:
@@ -201,12 +224,13 @@ def handle(args: list[str], folder: str, units: dict[str, Unit], state: dict[str
         result["pid"] = unit.pid if unit is not None else None
         result["enabled"] = unit is not None and unit.enabled
         result["starts"] = unit.starts if unit is not None else 0
+        result["launches"] = LAUNCHES.get(" ".join(unit.argv), []) if unit is not None else []
         result["environment"] = unit.environment if unit is not None else {}
     elif operation == "list-units":
         result["stdout"] = "".join(
-            f"{name} loaded {'active' if each.pid else 'inactive'} running\n"
+            f"{name} loaded {'active' if each.pid or each.armed else 'inactive'} running\n"
             for name, each in units.items()
-            if each.pid is not None or each.enabled
+            if each.pid is not None or each.armed or each.enabled
         )
     else:
         result["ok"] = False

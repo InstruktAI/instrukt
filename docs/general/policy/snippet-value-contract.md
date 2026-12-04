@@ -55,6 +55,10 @@ The default is **skip unless justified**, not "produce when applicable."
   (`general/policy/referencing-doc-snippets`). This holds between two
   policies, between a principle and the policy that operationalizes it, and
   between a snippet's own sections.
+  The permitted reference boundary governs this citation rule
+  (`general/policy/referencing-doc-snippets`); an author's duty to keep a
+  skill body complete is not discharged by an outside citation or by bundling
+  material outside its declared authored body.
 - **Section echo.** A required section that restates another section of the
   same snippet. Enforcement names who detects a violation and where — the gate,
   the review lane, the check — and never re-lists the Rules as "X is a
@@ -92,11 +96,14 @@ The default is **skip unless justified**, not "produce when applicable."
   snippets that an always-on rule names at the moment it applies. A `listed`
   line and a procedure's `activation_trigger` are ambient too: each is one line
   in the context of every session its position reaches, earned only by knowledge
-  those agents need to know exists before a task names it. Each ambient
+  those agents need to know exists before a task names it — never by ADRs,
+  feature specs, subsystem designs, or a catalog of every snippet in a position
+  (all of which `instrukt docs index` already discovers on demand). Each ambient
   character is paid by every session that loads its position — for
   `docs/general/`, every session on every computer that adopts it; for a domain,
-  every session that loads that domain — and dilutes the attention every other
-  rule receives.
+  every session that loads that domain; for `docs/project/`, every session
+  landing in that repository — and dilutes the attention every other rule
+  receives.
 - **Genericity.** Asserting things true of every repository in the same
   language or framework. The global language policy already covers it.
 - **Vendor restatement.** Stating how a system we do not own behaves as if it
@@ -302,11 +309,11 @@ Applies to all snippet authoring contexts and company home knowledge:
 - Manual snippet authoring via `general/procedure/doc-snippet-authoring`.
 - Automated authoring during `sdlc/procedure/project-analysis` via
   `sdlc/procedure/project-analysis`.
-- Company home knowledge (the documents anywhere under `docs/` in a company
-  repository and the `docs/index.yaml` that selects them): the value test,
-  `general/policy/agent-facing-text`, and all anti-patterns (including
-  Narration) apply in full while company documents remain self-contained
-  without taxonomy IDs or external doctrine references.
+- Company home knowledge (a company repository's ordinary project snippets
+  and their index): the value test, `general/policy/agent-facing-text`, and
+  all anti-patterns (including Narration) apply in full, within the
+  self-contained reference boundary of a body selected for skill publication
+  (`general/policy/referencing-doc-snippets`).
 - Future authoring flows (scaffolding, manual updates).
 
 The contract is procedural, not structural. It is enforced by the author

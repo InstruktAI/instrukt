@@ -1,4 +1,5 @@
 # yaml-language-server: $schema=../../.instrukt/schemas/general-index.schema.json
+compression: baseline
 expanded:
   - general/principle/stewardship
   - general/principle/autonomy
@@ -10,6 +11,7 @@ expanded:
   - general/policy/context-retrieval
   - general/policy/message-identity-headers
 listed:
+  - general/concept/conversation-search-layers
   - general/principle/trust-and-guardrails
   - general/concept/lineage-vs-authorship
   - general/policy/conflict-resolution
@@ -22,7 +24,6 @@ listed:
   - general/policy/commits
   - general/policy/documentation-discipline
   - general/spec/snippet-authoring-schema
-  - general/spec/third-party-docs
   - general/concept/failure-modes
   - general/concept/application-placement
   - general/policy/grounding

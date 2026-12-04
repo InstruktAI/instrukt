@@ -175,13 +175,10 @@ fn binding_rows(
 /// attempts its runner `starts` name; [`select_assignment`] decides among
 /// several attempts.
 pub fn recorded_assignment(
-    home: &Home,
+    db: &StateRead,
     caller: &SessionRef,
     starts: &[RecordedStart],
 ) -> Result<Option<Assignment>, StateDbError> {
-    let Some(db) = StateRead::open(home)? else {
-        return Ok(None);
-    };
     let (conn, path) = (db.conn(), db.path());
     // Every row comes from one read snapshot. A binding work records on
     // the caller between two separate reads would be missed by

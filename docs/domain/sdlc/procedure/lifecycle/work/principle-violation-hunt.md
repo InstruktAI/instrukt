@@ -194,16 +194,21 @@ Patterns to detect:
 
 Per `sdlc/policy/substrate-anchoring`, `general/principle/grounding`, and
 `general/policy/adr-discipline`. External protocols, API clients, auth/OAuth
-flows, and retry/backoff mechanisms adopt a maintained off-the-shelf SDK or
-library unless a grounded ADR proves a concrete gap; externally defined data or
+flows, retry/backoff mechanisms, and general-purpose machinery an established
+library already provides (parsing, encoding, scheduling, schema generation,
+migrations, storage formats) adopt a maintained off-the-shelf SDK or library
+unless a grounded ADR proves a concrete gap; a dependency already in the
+lockfile is adopted before anything is built beside it; serving the provider
+side of a protocol is new infrastructure the approved intent names explicitly; externally defined data or
 markup grammars and formats use a conforming implementation unless the change
 declares a project-owned subset and refuses all inputs outside it (or carries a
 grounded ADR).
 
 Patterns to detect:
 
-- Hand-rolled client, protocol, auth/OAuth, or retry/backoff code introduced or
-  extended where an established SDK or library exists, without an outward
+- Hand-rolled client, protocol, auth/OAuth, retry/backoff, or general-purpose
+  machinery introduced or extended where an established SDK or library exists,
+  or beside a lockfile dependency that already provides it, without an outward
   assessment and grounded ADR (a "subset" claim never exempts a protocol, API,
   auth/OAuth, or retry client from ADR grounding).
 - Hand-rolled parser or formatter for an externally defined grammar/format that

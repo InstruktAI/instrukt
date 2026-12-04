@@ -155,18 +155,15 @@ pub fn init(
     };
     parts.push((InitPart::ProjectLayer, layer));
     let project = project_slug(&root)?;
-    // A company's repository keeps its knowledge in its own `docs/`: it is
-    // given no project position and publishes none
+    // A company's repository is adopted as every project is: its own
+    // knowledge is its ordinary project position
     // (`project/instrukt/spec/feature/repository/project-initialization`).
-    let company = publication::is_company_repository(&root)?;
-    if !company {
-        parts.push((InitPart::ProjectDocs, project_docs(&docs)?));
-        parts.push((
-            InitPart::ProjectIndex,
-            create(&index, EMPTY_INDEX.as_bytes())?,
-        ));
-        parts.push((InitPart::ProjectSchema, project_schema(home, &schema)?));
-    }
+    parts.push((InitPart::ProjectDocs, project_docs(&docs)?));
+    parts.push((
+        InitPart::ProjectIndex,
+        create(&index, EMPTY_INDEX.as_bytes())?,
+    ));
+    parts.push((InitPart::ProjectSchema, project_schema(home, &schema)?));
     // The copy is kept whenever none has been: on a first adoption, and on
     // the retry of one interrupted before the copy was written. Once a copy
     // exists it is never written again.
@@ -189,9 +186,7 @@ pub fn init(
     parts.push((InitPart::Ignores, ensure_lines(&ignore, &IGNORED)?));
     let hooks = hooks_plan.apply()?;
     parts.push((InitPart::HookSections, hooks_outcome(&hooks)));
-    let claims = if company {
-        None
-    } else {
+    let claims = {
         let claims = publication::preview_claims(home, &root, &project, runtimes)?;
         (!claims.is_empty()).then_some(claims)
     };

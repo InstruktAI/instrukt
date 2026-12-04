@@ -31,7 +31,7 @@ codes! {
     /// A file directly under `docs/domain/`, or a domain folder whose name
     /// is not a domain name.
     MissingDomain => "identity-missing-domain",
-    /// A domain folder named `general`, `project` or `third-party`.
+    /// A domain folder named `general` or `project`.
     ReservedDomain => "identity-reserved-domain",
     /// A local snippet in a repository that declares no `project`.
     UndeclaredProject => "identity-undeclared-project",
@@ -128,6 +128,9 @@ codes! {
     /// snippet may not reference: references run upward only, from a
     /// specific body toward the generic one.
     ReferenceDirection => "reference-direction-invalid",
+    SkillSource => "skill-source-invalid",
+    SkillReference => "skill-reference-invalid",
+    SkillConfig => "skill-config-unresolved",
 
     // Baselines
     BaselineLineInvalid => "baseline-line-invalid",
@@ -170,11 +173,6 @@ codes! {
     MarkerOverlapping => "pending-marker-overlapping",
     /// `delivered_by`, a companion or a planned block on an `adr`.
     AdrPendingCarrier => "pending-carrier-on-adr",
-
-    // Third-party
-    SourceInvalid => "third-party-source-invalid",
-    /// A frontmatter field other than `description` on a third-party doc.
-    ThirdPartyFieldNotAllowed => "third-party-field-not-allowed",
 
     // Workflow flavor
     /// A workflow schema finding, located in its file.
@@ -231,7 +229,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    pub(super) fn new(path: impl Into<PathBuf>, code: FindingCode, value: Option<String>) -> Self {
+    pub(crate) fn new(path: impl Into<PathBuf>, code: FindingCode, value: Option<String>) -> Self {
         Self {
             path: path.into(),
             code,

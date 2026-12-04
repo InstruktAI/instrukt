@@ -16,24 +16,25 @@ mod clock;
 mod commands;
 mod connectors;
 mod context;
+mod diagnostics;
 mod output;
+mod runtimes;
 mod wiring;
 
-use std::io::Write as _;
 use std::process::ExitCode;
-use std::sync::OnceLock;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
-    agents, backup, blueprint, bugs, company, config, docs, eval, events, history, mcp, repository,
-    review, runner, secrets, specs, sync, todo, webhooks,
+    agents, backup, blueprint, bugs, company, config, docs, eval, events, fleet, history, is_safe,
+    mcp, repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
+use instrukt_core::home::Opening;
 
 /// Context engineering for coding agents.
 #[derive(Debug, Parser)]
-#[command(name = "instrukt", version, propagate_version = true)]
+#[command(name = "instrukt", version = env!("INSTRUKT_CLI_VERSION"), propagate_version = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -52,7 +53,7 @@ enum Command {
     /// Reach the MCP servers declared for this caller: list them, list one's
     /// tools, call a tool.
     Mcp(mcp::McpArgs),
-    /// Queue explicit replies to company conversations.
+    /// Queue explicit replies and active-turn progress updates for company conversations.
     Company(company::CompanyArgs),
     /// Store or generate protected machine-local secrets.
     Secrets(secrets::SecretsArgs),
@@ -60,6 +61,8 @@ enum Command {
     Config(config::ConfigArgs),
     /// Validate, list and read documentation snippets.
     Docs(docs::DocsArgs),
+    /// Create, discover and continue scoped living workspaces.
+    Workspace(workspace::WorkspaceArgs),
     /// Publish the current project's committed docs into the home.
     Sync(sync::SyncArgs),
     /// Adopt instrukt in the current git repository.
@@ -90,29 +93,31 @@ enum Command {
     Tick(runner::TickArgs),
     /// Scheduled tick status.
     Ticks(runner::TicksArgs),
+    /// Read the live fleet membership record and capability-removal readiness.
+    Fleet(fleet::FleetArgs),
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),
     /// Converge/check machine backup timer and module infrastructure across adopted projects; repair with the same command.
+    ///
+    /// It is also the upgrade of a home an earlier release left behind: owned
+    /// stores and machine configuration older than this build, which every
+    /// other command refuses and the diagnostic reads report, are backed up
+    /// under the home's `backups/` and then migrated, and only then is a
+    /// registered runner service restarted onto the migrated home.
     Install(runner::InstallArgs),
     /// Encrypted offsite backup, generation listing and guarded restore of this instrukt home.
     Backup(backup::BackupArgs),
+    /// Check whether untrusted text is safe (free of prompt injection) before reading it.
+    IsSafe(is_safe::IsSafeArgs),
 }
-
-/// The log source of this run, once tracing writes to it: the panic hook
-/// names its file.
-enum LogDestination {
-    File(&'static str),
-    Stderr,
-}
-
-static LOG_DESTINATION: OnceLock<LogDestination> = OnceLock::new();
 
 fn main() -> ExitCode {
-    install_panic_hook();
+    diagnostics::install_panic_hook();
     instrukt_outside::http::ensure_crypto_provider();
-    // The connector kinds this binary supports reach configuration before
-    // anything reads it.
+    // The connector kinds and runtime adapters this binary supports reach
+    // configuration before anything reads it.
     instrukt_core::config::install_connector_declarations(&connectors::DECLARATIONS);
+    instrukt_core::config::install_runtime_declarations(&runtimes::DECLARATIONS);
     if let Err(error) = instrukt_core::fsx::fence(&instrukt_core::config::Env::from_process()) {
         eprintln!("instrukt: {error}");
         return ExitCode::from(instrukt_core::fsx::FENCE_EXIT);
@@ -131,7 +136,7 @@ fn run() -> ExitCode {
         Ok(matches) => matches,
         Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
             let result = (|| -> anyhow::Result<Option<clap::Error>> {
-                let ctx = Ctx::inspection()?;
+                let ctx = Ctx::open(Opening::Quiet)?;
                 let Some((assignment, caps)) = authorization::caller(&ctx)? else {
                     return Ok(None);
                 };
@@ -151,13 +156,16 @@ fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    if matches!(&cli.command, Command::Workspace(_)) {
+        diagnostics::file_free();
+    }
     // A machine configuration that cannot be loaded stops every command;
     // `config validate --global` names the file's own problem.
     if let Some(code) = unloadable_machine_layer(&matches) {
         return code;
     }
     if let Command::Status(args) = &cli.command {
-        return match Ctx::inspection().and_then(|mut ctx| {
+        return match Ctx::open(Opening::Diagnostic).and_then(|mut ctx| {
             let caller_error = match authorization::check(&ctx, &matches) {
                 Ok(()) => None,
                 Err(error) if error.is::<authorization::PermissionRefused>() => return Err(error),
@@ -170,7 +178,7 @@ fn run() -> ExitCode {
         };
     }
     let mut activated = if matches!(&cli.command,Command::Webhooks(args) if args.managed()) {
-        let mut ctx = match Ctx::inspection() {
+        let mut ctx = match Ctx::open(Opening::Quiet) {
             Ok(ctx) => ctx,
             Err(error) => return report(&error),
         };
@@ -204,34 +212,45 @@ fn run() -> ExitCode {
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
     let company_init = authorization::company_init(&matches);
-    let mut ctx = match if let Some(ctx) = activated.take() {
-        Ok(ctx)
-    } else if deferred_patch
-        || company_init
-        || matches!(&cli.command, Command::Backup(_))
-        || authorization::strict_inspection(&matches)
-        || authorization::untraced(&matches)
-    {
-        Ctx::inspection()
-    } else if authorization::state_inspection(&matches) {
-        // A documentation read, and its admission, inspect the state database.
-        Ctx::inspection()
-    } else if authorization::read_only(&matches)
-        || authorization::repository_local(&matches)
-        || authorization::deferred_writing(&matches)
-    {
-        Ctx::configuration_read()
-    } else {
-        Ctx::from_process()
-    } {
+    let opening = match authorization::opening(&matches) {
+        Ok(opening) => opening,
+        Err(error) => return report(&error),
+    };
+    let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
     };
-    if authorization::read_only(&matches)
-        && !authorization::repository_local(&matches)
-        && !matches!(&cli.command, Command::Install(_) | Command::Backup(_))
-    {
+    let workspace_scope = match &cli.command {
+        Command::Workspace(args) => match args.resolve_scope(&ctx.cwd) {
+            Ok(scope) => Some(scope),
+            Err(error) => return report(&error),
+        },
+        _ => None,
+    };
+    // The diagnostic reads report what an older machine-owned document
+    // converts to; every other read refuses it instead. The reads that show
+    // the agents file report a recognised copy of earlier shipped defaults,
+    // which the next writing command removes.
+    let diagnostic = opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_));
+    let shows_agents = authorization::read_only(&matches)
+        && matches.subcommand().is_some_and(|(name, args)| {
+            name == "agents"
+                || (name == "config"
+                    && (args.subcommand_name() == Some("show")
+                        || args
+                            .subcommand_matches("get")
+                            .is_some_and(|get| get.get_flag("agents"))))
+        });
+    if diagnostic || shows_agents {
         let notice_result = (|| -> anyhow::Result<()> {
+            if shows_agents
+                && let Some(notice) = instrukt_core::config::Agents::inspection_notice(&ctx.home)?
+            {
+                eprintln!("instrukt: {notice}");
+            }
+            if !diagnostic {
+                return Ok(());
+            }
             let mut layers = vec![instrukt_core::config::Layer::Global];
             // A read naming its owning project reads that project's layer,
             // wherever the caller stands; one this computer does not record is
@@ -246,17 +265,6 @@ fn run() -> ExitCode {
             if let Some(root) = root {
                 layers.push(instrukt_core::config::Layer::Project(root));
             }
-            if matches.subcommand().is_some_and(|(name, args)| {
-                name == "agents"
-                    || (name == "config"
-                        && (args.subcommand_name() == Some("show")
-                            || args
-                                .subcommand_matches("get")
-                                .is_some_and(|get| get.get_flag("agents"))))
-            }) && let Some(notice) = instrukt_core::config::Agents::inspection_notice(&ctx.home)?
-            {
-                eprintln!("instrukt: {notice}");
-            }
             for layer in layers {
                 if let Some(notice) =
                     instrukt_core::config::inspect_layer(&ctx.home, &layer)?.migration
@@ -270,7 +278,10 @@ fn run() -> ExitCode {
         // notice about converting it does not stand in its way.
         match notice_result {
             Ok(()) => {}
-            Err(error) if authorization::strict_inspection(&matches) => {
+            Err(error)
+                if authorization::strict_inspection(&matches)
+                    || matches.subcommand_name() == Some("company") =>
+            {
                 tracing::debug!(event = "inspection_notice_unavailable", %error);
             }
             Err(error) => return report(&error),
@@ -278,7 +289,11 @@ fn run() -> ExitCode {
     }
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
-    match authorization::check(&ctx, &matches) {
+    let admission = match &workspace_scope {
+        Some(scope) => authorization::check_workspace(&ctx, &matches, scope),
+        None => authorization::check(&ctx, &matches),
+    };
+    match admission {
         Ok(()) => {}
         Err(error)
             if authorization::strict_inspection(&matches)
@@ -288,8 +303,18 @@ fn run() -> ExitCode {
         }
         Err(error) => return report(&error),
     }
+    if matches!(&cli.command, Command::Workspace(args) if args.writes()) {
+        ctx.home = ctx.home.opened(Opening::Write);
+        if let Err(error) = (|| -> anyhow::Result<()> {
+            instrukt_core::config::Agents::converge_file(&ctx.home)?;
+            instrukt_core::config::Configuration::load(&ctx.home, None)?;
+            init_tracing(&cli.command)
+        })() {
+            return report(&error);
+        }
+    }
     if deferred_patch || company_init {
-        ctx.home = ctx.home.for_writing();
+        ctx.home = ctx.home.opened(Opening::Write);
         if !agents_patch && let Err(error) = instrukt_core::config::Agents::converge_file(&ctx.home)
         {
             return report(&error.into());
@@ -311,6 +336,10 @@ fn run() -> ExitCode {
         Command::Secrets(args) => secrets::run(args, &mut ctx),
         Command::Config(args) => config::run(args, &mut ctx),
         Command::Docs(args) => docs::run(args, &mut ctx),
+        Command::Workspace(args) => workspace_scope
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("workspace scope was not resolved"))
+            .and_then(|scope| workspace::run(args, scope, &mut ctx)),
         Command::Sync(args) => sync::run(args, &mut ctx),
         Command::Init(args) => repository::run_init(args, &mut ctx),
         Command::Hooks(args) => repository::run_hooks(args, &mut ctx),
@@ -326,9 +355,11 @@ fn run() -> ExitCode {
         Command::Run(args) => runner::run_run(args, &mut ctx),
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
+        Command::Fleet(args) => fleet::run(args, &mut ctx),
         Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
+        Command::IsSafe(args) => is_safe::run(args, &mut ctx),
     };
     match outcome.and_then(|code| ctx.out.flush().map(|()| code)) {
         Ok(code) => code,
@@ -387,51 +418,7 @@ fn unloadable_machine_layer(matches: &clap::ArgMatches) -> Option<ExitCode> {
     Some(ExitCode::FAILURE)
 }
 
-/// A panic ends the command with one line naming the log, never the panic's
-/// message, location or backtrace; those go to the log.
-fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let location = info.location().map_or_else(String::new, |location| {
-            format!(
-                "{}:{}:{}",
-                location.file(),
-                location.line(),
-                location.column()
-            )
-        });
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("a panic without a message");
-        if matches!(LOG_DESTINATION.get(), Some(LogDestination::Stderr)) {
-            let _ = writeln!(std::io::stderr(), "instrukt stopped unexpectedly");
-            return;
-        }
-        tracing::error!(event = "panic", %location, message);
-        let log = LOG_DESTINATION
-            .get()
-            .and_then(|destination| match destination {
-                LogDestination::File(source) => {
-                    instrukt_ai_logging::resolve_log_file("instrukt", Some(source)).ok()
-                }
-                LogDestination::Stderr => None,
-            })
-            .or_else(|| instrukt_ai_logging::resolve_log_dir("instrukt").ok())
-            .map_or_else(
-                || "instrukt's log".to_owned(),
-                |path| path.display().to_string(),
-            );
-        // A hook that panics aborts the process: a write that fails is left.
-        let _ = writeln!(
-            std::io::stderr(),
-            "instrukt stopped unexpectedly; the details are in {log}"
-        );
-    }));
-}
-
-/// Initialise the contract writer before constructing the invocation context.
+/// Select the command source at the composition root.
 fn init_tracing(command: &Command) -> anyhow::Result<()> {
     let source = match command {
         Command::DevSeed => "dev-seed",
@@ -443,6 +430,7 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Secrets(_) => "secrets",
         Command::Config(_) => "config",
         Command::Docs(_) => "docs",
+        Command::Workspace(_) => "workspace",
         Command::Sync(_) => "sync",
         Command::Init(_) => "init",
         Command::Hooks(_) => "hooks",
@@ -458,76 +446,19 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Run(_) => "run",
         Command::Tick(_) => "tick",
         Command::Ticks(_) => "ticks",
+        Command::Fleet(_) => "fleet",
         Command::Sessions(_) => "sessions",
         Command::Install(_) => "install",
         Command::Backup(_) => "backup",
+        Command::IsSafe(_) => "is-safe",
     };
-    // The logger creates its directory and file itself: under a fence, both
-    // are admitted where the library names them, before it does.
-    if instrukt_core::fsx::fence_active() {
-        instrukt_core::fsx::admit(&instrukt_ai_logging::resolve_log_dir("instrukt")?)?;
-        instrukt_core::fsx::admit(&instrukt_ai_logging::resolve_log_file(
-            "instrukt",
-            Some(source),
-        )?)?;
-    }
-    const APP_TARGETS: &[&str] = &[
-        "instrukt",
-        "instrukt_cli",
-        "instrukt_core",
-        "instrukt_blueprint",
-        "instrukt_runner",
-        "instrukt_todos",
-        "instrukt_company",
-        "instrukt_connector",
-        "instrukt_connector_slack",
-        "instrukt_outside",
-    ];
-    let suppress_third_party = matches!(command, Command::Mcp(_) | Command::Backup(_));
-    let builder = || {
-        APP_TARGETS.iter().fold(
-            instrukt_ai_logging::Builder::new("instrukt").source(source),
-            |builder, prefix| builder.app_prefix(*prefix),
-        )
-    };
-    let mut file = builder();
-    if suppress_third_party {
-        // Third-party HTTP, MCP, and S3 SDK loggers can emit raw payloads or
-        // unexpected pre-initialization messages at WARN/ERROR before instrukt
-        // scrubs credentials: suppress all third-party targets for `mcp` and
-        // `backup`.
-        file = file.env_lookup(|name| match name {
-            "INSTRUKT_THIRD_PARTY_LOG_LEVEL" => Some("CRITICAL".into()),
-            "INSTRUKT_THIRD_PARTY_LOGGERS" => None,
-            other => std::env::var_os(other),
-        });
-    }
-    let destination = match file.init() {
-        Ok(_) => LogDestination::File(source),
-        Err(error) => {
-            let mut fallback = builder();
-            if suppress_third_party {
-                fallback = fallback.env_lookup(|name| match name {
-                    "INSTRUKT_THIRD_PARTY_LOG_LEVEL" => Some("CRITICAL".into()),
-                    "INSTRUKT_THIRD_PARTY_LOGGERS" => None,
-                    _ => None,
-                });
-            } else {
-                fallback = fallback.env_lookup(|_| None);
-            }
-            if fallback.init_writer(std::io::stderr()).is_ok() {
-                tracing::warn!(event = "file_logging_unavailable", %error, "logging to stderr");
-            } else {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "instrukt: cannot initialise diagnostic logging"
-                );
-            }
-            LogDestination::Stderr
-        }
-    };
-    let _ = LOG_DESTINATION.set(destination);
-    Ok(())
+    diagnostics::init(
+        source,
+        matches!(
+            command,
+            Command::Mcp(_) | Command::Backup(_) | Command::IsSafe(_)
+        ),
+    )
 }
 
 fn seed_development(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {

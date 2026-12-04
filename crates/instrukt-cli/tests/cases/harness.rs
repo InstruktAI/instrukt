@@ -87,7 +87,7 @@ fn instrukt_children_see_only_the_injected_environment() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 1\nproject: demo\ngithub:\n  repository: \"${{{INJECTED}}}\"\n  approvers: [\"${{{AMBIENT}}}\"]\n"
+            "schema_version: 6\nproject: demo\ngithub:\n  repository: \"${{{INJECTED}}}\"\n  approvers: [\"${{{AMBIENT}}}\"]\n"
         ),
     );
     let injected = env
@@ -353,17 +353,18 @@ fn live_database(live: &Live) -> std::path::PathBuf {
     database
 }
 
-/// Extracts history from T3 on a computer whose runtime is T3, and returns
-/// the exit status. Extraction opens T3's database read-only.
+/// Runs history maintenance from T3 on a computer whose runtime is T3, and
+/// returns the exit status. Maintenance is the reader that opens T3's
+/// database read-only; `history extract` only records a request for it.
 fn extract(env: &TestEnv) -> Option<i32> {
     history::computer(env, "aaaaaaaaaaaaaaaa");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\n",
+        "schema_version: 10\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.instrukt(env.home())
-        .args(["history", "extract"])
+        .args(["history", "maintain"])
         .output()
         .unwrap()
         .status
@@ -522,6 +523,59 @@ fn a_refusal_the_record_cannot_keep_fails_the_test_and_is_rolled_back() {
     assert!(verdict.is_err());
     // This test of the fence lets its own verdict pass.
     std::fs::write(&record, "").unwrap();
+}
+
+#[test]
+fn development_build_auto_fences_live_home_and_installed_binary_without_env_fence() {
+    let live = Live::new();
+    let installed_bin = live.path().join(".local/bin/instrukt");
+    std::fs::create_dir_all(installed_bin.parent().unwrap()).unwrap();
+    std::fs::write(&installed_bin, b"installed-binary").unwrap();
+    let untouched = Snapshot::over(Vec::new(), vec![live.path()]);
+
+    let mut env = TestEnv::new();
+    env.set_env("HOME", &live.path().display().to_string());
+    env.remove_env(instrukt_core::fsx::FENCE_VARIABLE);
+
+    // Log directory pointing into `$HOME/.instrukt` is stopped by the automatic dev fence.
+    let logs = env.path("logs-to-live");
+    std::os::unix::fs::symlink(live.path().join(".instrukt"), &logs).unwrap();
+    env.set_env("INSTRUKT_LOG_DIR", &logs.display().to_string());
+    let output = env
+        .instrukt(env.home())
+        .args(["config", "init", "--global"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(i32::from(FENCE_EXIT)));
+    insta::assert_snapshot!(first_line(&output.stderr, &env, &live), @"instrukt: write refused at the fence: [TEST]/logs-to-live resolves to [LIVE]/.instrukt, under [LIVE]/.instrukt which development builds keep off limits");
+
+    // Log directory pointing to `$HOME/.local/bin/instrukt` is stopped by the automatic dev fence.
+    let bin_logs = env.path("logs-to-bin");
+    std::os::unix::fs::symlink(&installed_bin, &bin_logs).unwrap();
+    env.set_env("INSTRUKT_LOG_DIR", &bin_logs.display().to_string());
+    let output = env
+        .instrukt(env.home())
+        .args(["config", "init", "--global"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(i32::from(FENCE_EXIT)));
+    insta::assert_snapshot!(first_line(&output.stderr, &env, &live), @"instrukt: write refused at the fence: [TEST]/logs-to-bin resolves to [LIVE]/.local/bin/instrukt, under [LIVE]/.local/bin/instrukt which development builds keep off limits");
+
+    assert!(untouched.changed().is_empty(), "{:?}", untouched.changed());
+}
+
+/// The first line of `stderr`, with the test's directory and the live
+/// stand-in shown as placeholders.
+fn first_line(stderr: &[u8], env: &TestEnv, live: &Live) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .replace(&live.path().display().to_string(), "[LIVE]")
+        .replace(
+            env.path("").to_str().unwrap().trim_end_matches('/'),
+            "[TEST]",
+        )
 }
 
 /// Every file under `roots`, with its content.

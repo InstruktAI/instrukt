@@ -29,12 +29,10 @@ pub enum StampRequest {
     },
     /// `--verdict approve|changes_requested --phase build_review`.
     BuildVerdict { verdict: BuildVerdict },
-    /// `--prd-approved|--task-approved --by human|peer [--session
-    /// <runtime:id>] [--reason <text>]`; a peer approval names its
-    /// session and reason.
+    /// `--prd-approved|--task-approved --by human [--session
+    /// <runtime:id>]`: a human's approval, which states no reason.
     Approval {
         gate: ApprovalGate,
-        by: ApprovedBy,
         session: Option<SessionRef>,
         reasoning: Option<String>,
     },
@@ -158,42 +156,23 @@ pub(crate) fn resolve(
         }),
         StampRequest::Approval {
             gate,
-            by,
             session,
             reasoning,
         } => {
             let target = approval_target(record, *gate)?;
-            let reasoning = reasoning
-                .as_deref()
-                .map(str::trim)
-                .filter(|r| !r.is_empty())
-                .map(str::to_owned);
             let session = session.clone().or_else(|| inputs.session.cloned());
-            if *by == ApprovedBy::Peer {
-                // A peer approval is the peer session's judgment, with its
-                // reasoning, of the evidence it approved.
-                if session.is_none() {
-                    return Err(WorkError::refused(
-                        "a peer approval names the peer session that judged it: run it in that session, or pass `--session <runtime:id>`",
-                    ));
-                }
-                if reasoning.is_none() {
-                    return Err(WorkError::refused(
-                        "a peer approval states the peer's reason with `--reason <text>`",
-                    ));
-                }
-            } else if reasoning.is_some() {
+            if reasoning.as_deref().is_some_and(|r| !r.trim().is_empty()) {
                 return Err(WorkError::refused(
-                    "a human approval states no reason; `--reason` records a peer's judgment",
+                    "an approval is a human's decision and states no reason",
                 ));
             }
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
-                    by: *by,
+                    by: ApprovedBy::Human,
                     target,
                     carried_from: None,
-                    reasoning,
+                    reasoning: None,
                 },
                 branch: None,
                 actor: session.map(Actor::Session),
@@ -216,7 +195,6 @@ pub(crate) fn resolve(
                 gate: earlier_gate,
                 by,
                 target: earlier_target,
-                reasoning,
                 ..
             } = &earlier.fact
             else {
@@ -227,6 +205,13 @@ pub(crate) fn resolve(
             if earlier_gate != gate {
                 return Err(WorkError::refused(format!(
                     "stamp #{from} approves another gate"
+                )));
+            }
+            // Only a human's approval is carried: a peer approval recorded
+            // earlier is history and satisfies no gate.
+            if *by != ApprovedBy::Human {
+                return Err(WorkError::refused(format!(
+                    "stamp #{from} is an earlier peer approval, which satisfies no gate and is not carried; a human approves the current evidence with `--by human`"
                 )));
             }
             // Carry is accepted only under an independent review's approval
@@ -248,10 +233,10 @@ pub(crate) fn resolve(
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
-                    by: *by,
+                    by: ApprovedBy::Human,
                     target,
                     carried_from: Some(earlier_target.clone()),
-                    reasoning: reasoning.clone(),
+                    reasoning: None,
                 },
                 branch: None,
                 // The original approver stays attributed.
@@ -797,6 +782,103 @@ mod tests {
 
     fn refused(result: Result<StampFact, WorkError>) -> bool {
         matches!(result, Err(WorkError::Refused(_)))
+    }
+
+    /// One version of `name` holding `text`, pushed onto `record`.
+    fn artifact(record: &mut TodoRecord, name: &str, text: &str, sequence: u64) -> ContentDigest {
+        let digest = ContentDigest::of(text);
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(name),
+            address: None,
+            versions: vec![Version {
+                digest: digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(6).unwrap(),
+                derived_from: Vec::new(),
+                sequence,
+                grounding: Grounding::default(),
+                remote: None,
+                content: None,
+            }],
+        });
+        digest
+    }
+
+    fn stamp(record: &mut TodoRecord, sequence: u64, fact: StampFact) {
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment: None,
+            fact,
+            at: Timestamp::from_second(7).unwrap(),
+            actor: Actor::Person { name: "dev".into() },
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence,
+            model_provenance: Default::default(),
+        });
+    }
+
+    #[test]
+    fn a_human_approval_is_carried_and_an_earlier_peer_approval_is_not() {
+        // A revised PRD under a standing review approval: everything a carry
+        // needs, so the two carries below differ only in who approved.
+        let mut record = record();
+        let prd = artifact(&mut record, artifact_names::PRD, "The revised PRD.", 2);
+        let findings = artifact(
+            &mut record,
+            artifact_names::PRD_REVIEW_FINDINGS,
+            "No findings.",
+            3,
+        );
+        let earlier = ContentDigest::of("The PRD as first approved.");
+        let approval = |by| StampFact::Approval {
+            gate: ApprovalGate::Prd,
+            by,
+            target: earlier.clone(),
+            carried_from: None,
+            reasoning: None,
+        };
+        stamp(&mut record, 4, approval(ApprovedBy::Human));
+        stamp(&mut record, 5, approval(ApprovedBy::Peer));
+        stamp(
+            &mut record,
+            6,
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: prd.clone(),
+                report: findings,
+            },
+        );
+        let carry = |from| {
+            let request = StampRequest::CarriedApproval {
+                gate: ApprovalGate::Prd,
+                from,
+            };
+            let inputs = StampInputs {
+                cwd: Path::new("."),
+                base_branch: "main",
+                session: None,
+                now: Timestamp::from_second(9).unwrap(),
+                follow_up: None,
+                completion: None,
+                workspace_head: None,
+            };
+            resolve(&request, &record, &inputs).map(|resolved| resolved.fact)
+        };
+
+        assert_eq!(
+            carry(4).ok(),
+            Some(StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: prd,
+                carried_from: Some(earlier.clone()),
+                reasoning: None,
+            })
+        );
+        assert!(refused(carry(5)));
     }
 
     #[test]

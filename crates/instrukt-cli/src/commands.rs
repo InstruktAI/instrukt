@@ -10,7 +10,9 @@ pub mod config;
 pub mod docs;
 pub mod eval;
 pub mod events;
+pub mod fleet;
 pub mod history;
+pub mod is_safe;
 pub mod mcp;
 pub mod repository;
 pub mod review;
@@ -21,6 +23,7 @@ pub mod sync;
 pub mod todo;
 pub mod todo_flow;
 pub mod webhooks;
+pub mod workspace;
 
 use std::process::ExitCode;
 

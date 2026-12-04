@@ -21,13 +21,14 @@ default, the global layer with `--global` and a company home's document with
 
 | Verb | Does |
 | --- | --- |
-| `init` | creates the layer document with the current `schema_version` and defaults when it is absent; `--company <name>` creates that company's home folder and its document (`project/instrukt/spec/feature/configuration/company-homes`); the project layer's `project` is the primary worktree's folder name normalized to a slug, including when invoked in a linked worktree. An empty normalized slug is refused, directing the caller to `instrukt init --slug <slug>`. An existing document is not overwritten; it is migrated when older (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+| `init` | creates the layer document with the current `schema_version` and defaults when it is absent; `--company <name>` creates that company's home folder and its document (`project/instrukt/spec/feature/configuration/company-homes`); the project layer's `project` is the primary worktree's folder name normalized to a slug, including when invoked in a linked worktree. An empty normalized slug is refused, directing the caller to `instrukt init --slug <slug>`. An existing document is not overwritten. An older project layer is migrated (`project/instrukt/spec/feature/configuration/layered-configuration`); an older machine-owned document is refused with the `instrukt install` door and left as found (`project/instrukt/spec/feature/configuration/owned-files`). |
 | `get [<path>]` | answers the value at a dotted path, or the whole document without a path, from the effective configuration (the global layer with `--global`, a company home's document with `--company <name>`), interpolated (`project/instrukt/spec/feature/configuration/interpolation`). A scalar value prints bare. A path that does not exist fails non-zero, naming the missing segment. |
 | `patch --revision <rev>` | applies a merge patch to the addressed layer (below). |
 | `schema [<path>]` | shows what the addressed document can declare, from the types validation reads (Schema, below). |
 | `validate` | reports the addressed layer's findings (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 
-Configuration migration precedes refusal or skip on every verb, not only init.
+Every verb refuses an older machine-owned document with the `instrukt install`
+door, and `validate` reads it converted in memory.
 Owned-file evolution and protected secret commands are
 `project/instrukt/spec/feature/configuration/owned-files`.
 
@@ -74,13 +75,11 @@ overrides of the shipped agent selection
   As for a layer (`project/instrukt/spec/feature/configuration/owned-files`),
   the patch checks the revision against the bytes it finds on disk and, under
   the same lock, persists what the next writing command does to the file
-  first: its shape conversion or recognised-copy removal
-  (`project/instrukt/spec/feature/configuration/agent-selection`), and an
-  older global layer's selection carried into it. That conversion stays when
-  the patch is refused. The resulting effective selection is validated as one
-  document; any finding refuses the patch and writes none of it. A file that
-  differs from an older global layer's selection is refused by the read and
-  the patch alike, until the two are reconciled.
+  first: its recognised-copy removal
+  (`project/instrukt/spec/feature/configuration/agent-selection`). That removal
+  stays when the patch is refused. The resulting effective selection is
+  validated as one document; any finding refuses the patch and writes none of
+  it.
 - **Overrides only:** the write keeps only what differs from the shipped
   defaults. Mappings — the top-level sections, each role and profile entry,
   and each mapping within them — are compared key by key. Any other value is
@@ -140,7 +139,7 @@ without needing their signing values. Every path reads a home's required
 secrets through that same protected file. Secret
 resolution errors name the home and reference, never value. `get`, `get --json`,
 revision reports and patch diagnostics retain or mask secret references;
-expanded signing/Redis credentials never enter their output. Reference text is
+expanded signing credentials and the NATS key's seed never enter their output. Reference text is
 stored unexpanded. No config read or patch installs services. The next received
 request observes a valid source change without receiver restart. Patches address
 `webhooks.<domain>`; that domain selects the declaring home's
@@ -182,12 +181,16 @@ names a company home (`project/instrukt/spec/feature/company/conversations`),
 access is restricted strictly to that company's own `mcp` declarations and
 requires an authenticated administrator speaking in a direct message:
 
-- The active turn's recorded speaker must have `is_admin = true` and
-  `is_direct = true`, as the connector recorded at admission. A non-admin, a
-  channel turn (`is_direct = false`), a session with no active turn, or a
-  `--company` naming another company is refused, naming its door: an
-  administrator asks in a direct message to the company agent, or the local
-  operator runs the command outside any session.
+- The calling session must have a verified active addressed member speaker from
+  the company context's published fail-closed active-speaker lookup
+  (`project/instrukt/spec/domain/company`,
+  `project/instrukt/spec/feature/company/conversations`) with `is_admin = true`
+  and `is_direct = true`, as recorded at admission. A non-admin, a channel turn
+  (`is_direct = false`), any speaker-lookup refusal or error, a confirmed
+  direct-operator turn with no addressed speaker, or a `--company` naming
+  another company is refused, naming its door: an administrator asks in a
+  direct message to the company agent, or the local operator runs the command
+  outside any session.
 - Allowed verbs inside that scope are `schema --company <own> mcp`,
   `get --company <own> mcp`, `get --company <own> --revision`,
   `validate --company <own>`, and `patch --company <own> --revision <rev>`
@@ -200,10 +203,9 @@ requires an authenticated administrator speaking in a direct message:
   secret, member credential, declared client, or identity endpoint is refused
   naming the local operator door — secret-bearing settings are managed only by
   the local operator outside any session, while company admins connect services
-  via host `sign_in.client_ref`, dynamic registration, or `sign_in.mode:
-  issuer`. Any other verb, `--global`, project-layer edit, or key outside
-  `mcp` (such as `connectors`, `members`, `profiles`, `webhooks`, or `issuer`)
-  is refused.
+  via host `sign_in.client_ref` or dynamic registration. Any other verb,
+  `--global`, project-layer edit, or key outside `mcp` (such as `connectors`,
+  `members`, `profiles`, or `webhooks`) is refused.
 - Company-agent sessions never read or write any secrets file through
   `instrukt secrets` or `instrukt config`.
 - The local operator outside any session retains full access to every layer
@@ -241,8 +243,10 @@ But when that normalization yields an empty project identity
 Then initialization is refused and the developer is directed to `instrukt init --slug <slug>`
 But when configuration already exists at the current schema
 Then it is kept as it was
-But when existing configuration has an older schema
+But when an existing project configuration has an older schema
 Then it is migrated to the current schema with every setting preserved
+But when an existing machine configuration has an older schema
+Then initialization is refused naming `instrukt install` and the machine configuration is left as found
 But when existing configuration has a newer schema
 Then initialization is refused and prints the command that installs the current instrukt
 ```

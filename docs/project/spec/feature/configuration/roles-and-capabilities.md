@@ -39,25 +39,13 @@ by resolved grants; an explicitly configured bundle wins.
 The default role of conversation sessions is `company-agent`; a named connector
 may declare a different `role` in its company home's `company.yaml`, which is
 recorded on the session's `connected_conversations` binding and returned by
-caller assignment lookup. An agents file of schema
-version 2 converts to version 3 on the owned migration path
-(`project/instrukt/spec/feature/configuration/owned-files`): its
-`roles.conversation` entry becomes `roles.company-agent` with every field as
-it was, and nothing else changes. A version-2 file that holds both entries is
-refused with its source intact, naming both, until one is removed.
+caller assignment lookup.
 
-The standing project coordinator's role is `sdlc-coordinator`. An agents file
-of schema version 3 converts to version 4 on the same owned migration path: a
-configured `roles.coordinator` entry becomes `roles.sdlc-coordinator` with
-every field as it was, and nothing else changes; a version-2 file takes both
-conversions. The file
-overrides everything it names
-(`project/instrukt/spec/feature/configuration/agent-selection`), and a
-person's stated choices and restrictions are migrated, never discarded
-(`project/instrukt/spec/feature/configuration/owned-files`); the conversion takes no value
-from the shipped defaults. A file that holds both entries is refused with its
-source intact, naming both, until one is removed. A file that names neither
-entry takes the new version and no other change.
+The standing project coordinator's role is `sdlc-coordinator`. The agents
+file overrides everything it names
+(`project/instrukt/spec/feature/configuration/agent-selection`). A file that
+holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
+its source intact, naming both, until one is removed.
 
 Every effective entry has a class and grants; model inputs inherit from
 `default` as agent-selection specifies. The shipped `default` and
@@ -88,8 +76,9 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, and `eval report`. Engine queries remain subject to their own interface. |
 | Events | `events-read`, `attention-raise` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`). Subscription declarations retain their documentation/configuration write boundary. |
 | Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
-| Company conversations | `company-reply` | `company reply`: queue an explicit reply to an admitted conversation of the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound conversation (or, under `session_scope: company`, any admitted conversation on that `(company, connector)`); object checks always require an active company conversation binding and never cross companies or connectors. |
-| Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
+| Company conversations | `company-reply` | `company reply` and `company status`: queue an explicit reply or set the curated working status for an admitted conversation of the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound conversation (or, under `session_scope: company`, any admitted conversation on that `(company, connector)` for `company reply`, and strictly the currently active addressed turn's admitted conversation for `company status`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
+| Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 
 
 Review evidence belongs to the Evidence family: `instrukt review record` and
@@ -153,15 +142,13 @@ among them, is refused it whatever its class, naming the operator's door,
 and nothing is created
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 
-`instrukt docs units` belongs to the Documentation family: it is `docs-read`,
-as the read forms of the renderings are — `docs render --check`,
-`docs render --plugin --check`, `docs plugin --check` and
-`docs plugin --validate`. Its object is the checkout the caller stands in,
-which it reads and never writes; like those read forms, it needs no home,
-publication, configuration layer, database or network, so a fresh clone with
-the binary is enough
-(`project/instrukt/spec/feature/publication/compressed-units`).
-`docs render --plugin`, like `docs render` and `docs plugin`, is `docs-write`.
+`instrukt docs units`, `instrukt docs budget` and `instrukt docs render --check`
+belong to the Documentation family as `docs-read`. Their object is the checkout
+the caller stands in. The budget check is read-only, repository-local and
+untraced; its offline input and output contract is publication's
+(`project/instrukt/spec/feature/publication/compressed-units`). Writing
+`instrukt docs render` is `docs-write`. Skill plumbing follows Publication
+commands below.
 
 Scope is always authored as `own` or `any`. `any` reaches every object the
 action addresses and adds no exemption to that object's invariants. `own`
@@ -187,13 +174,40 @@ every `instrukt backup` command whatever its class, naming the operator's door,
 and nothing runs (`project/instrukt/spec/feature/runner/home-backup`,
 `sdlc/policy/security-awareness`).
 
+`instrukt workspace` belongs to the Workspaces family
+(`project/instrukt/spec/feature/workspace/living-workspaces`):
+`instrukt workspace list` and `instrukt workspace show` are `workspace-read`,
+and `instrukt workspace init`, `instrukt workspace update`,
+`instrukt workspace rm`, and `instrukt workspace restore` are
+`workspace-write`. A project-scoped workspace (`project/<slug>/<name>`)
+addresses that project, so `own` reaches the project bound by the caller's
+recorded assignment and `any` reaches any project's workspaces; a global
+workspace (`global/<name>`) is a machine-wide object reached only by `any`
+(being assigned to a project does not own the machine). The shipped `read`
+bundle carries `workspace-read` at `any`, the shipped `worker` bundle carries
+`workspace-write` at `own`, and `all` carries both at `any`. A session whose
+recorded assignment names a company (a company conversation's among them) is
+refused every `instrukt workspace` command whatever its class, naming the
+operator's door, and nothing runs
+(`project/instrukt/spec/feature/configuration/company-homes`,
+`sdlc/policy/security-awareness`).
+
+`instrukt is-safe` belongs to the Screening family: it is `safety-check`,
+addressing the computer's configured global `llm.screening` endpoint as a
+stateless read-only check that requires no project or repository context. The
+shipped `read` and `all` bundles carry `{action: safety-check, scope: any}`,
+so every shipped role that reads — focused roles and company conversations
+among them — can screen untrusted text before reading it
+(`project/instrukt/spec/domain/screening`).
+
 ### Caller and object resolution
 
-The selected runtime adapter recognizes the native caller. For T3,
-`T3CODE_THREAD_ID` yields the native id and the session reference `t3:<id>`.
-The environment identifies the session, not its role. Role, todo and scope come
-from that session's recorded binding, never an environment role variable, a
-`--role` target argument, the current directory, a display title or git author.
+The selected runtime adapter recognizes the native caller and maps its
+environment to a native session reference `<runtime>:<native-id>`
+(`project/instrukt/spec/feature/runtime/adapter`). The environment identifies
+the session, not its role. Role, todo and scope come from that session's
+recorded binding, never an environment role variable, a `--role` target
+argument, the current directory, a display title or git author.
 
 For work sessions, work's `session_bindings` and attempt evidence supply the
 project, durable todo identity, role, lane, attempt, worktree and branch. Native
@@ -209,8 +223,7 @@ the canonical procedure, exact subscription home, optional subject and own
 thread. Project scope resolves to that recorded project home; platform scope
 resolves to the recorded platform responsibility, not all projects. The
 subject does not imply a todo claim. The own-thread object is the caller's
-recorded native session. Obsolete `session-recover` grants migrate away with
-the removed commands; every other configured grant and restriction is retained. Scheduled and other
+recorded native session. Scheduled and other
 instrukt starts retain their role and placement in their existing assignment
 evidence. No second session registry or login identity is introduced.
 
@@ -226,6 +239,21 @@ Assignment facts remain fixed for that assignment; reading another procedure
 inline changes none. Current role configuration supplies its grants and model
 preferences; configuration edits do not rewrite an assignment's recorded role,
 todo, home or placement.
+
+On a home an earlier release left behind, every command resolves its
+caller's assignment from the older state as found
+(`project/instrukt/spec/feature/work/state-database`) and reads the machine's
+configuration for it converted in memory, migrating nothing, so a known
+assignment stays known. The upgrade boundary (`instrukt install` and
+`instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`) admits or refuses
+its caller by that assignment's grants and the company-session rule, as on a
+current home, before it backs anything up or migrates anything. Role-aware
+help lists what the assignment permits, and the diagnostic reads are admitted
+by its grants and report the older home
+(`project/instrukt/spec/feature/configuration/owned-files`). Any other command
+whose admission or work reads the older state or an older machine document
+refuses with the `instrukt install` door, whatever its grants.
 
 ### Shipped bundles and role entries
 
@@ -305,6 +333,14 @@ conversation sessions; none of the three is an undeclared-procedure finding. Con
 inspection shows the effective class, expanded grants, selection and App
 reference without secrets. Procedure names remain open: an unconfigured
 declared role uses `default` rather than being rejected as an unknown role.
+### Publication commands
+
+Hidden skill plumbing uses the existing repository-local docs-write action in
+every mode. Ordinary company-project discovery and reading retain the existing
+docs-read action and object checks, without an embedded-base read surface.
+Hiding help grants nothing. Neither operation changes role grants, company
+speaker admission, assignment scope or source ownership
+(`project/instrukt/spec/domain/configuration`).
 
 ## Use cases
 
@@ -345,6 +381,21 @@ Given a focused author holding code-commit at own, bound to its assigned worktre
 When it commits there
 Then the hook runs its commit triggers are admitted
 But a hook run it starts outside its assigned worktree is refused before it runs, with its reporting path
+```
+
+### UC-RCAP5: The upgrade boundary admits its caller by the caller's own grants on a home an earlier release left behind
+
+```gherkin
+Given a home whose state and machine configuration an earlier release left behind, with assignments recorded for agents' sessions
+When a focused agent whose role lacks installation-write runs instrukt install
+Then it is refused by its grants, as on a current home, and nothing is backed up or migrated
+And the refusal does not direct it to run instrukt install
+When a focused agent whose role holds installation-write runs instrukt install
+Then it is admitted, as on a current home
+When a focused agent asks for help or runs instrukt config validate
+Then its help lists only what its own role permits, and the validation is admitted by that role's grants, as on a current home
+But when a session whose assignment names a company runs instrukt backup restore
+Then it is refused naming the operator's door, and nothing is restored or migrated
 ```
 
 ## Known caveats

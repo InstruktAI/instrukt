@@ -74,6 +74,11 @@ and the report procedure itself are outside this shipped process set.
   project may have changed evaluated doctrine since, which changes the
   fingerprint of an unchanged commit.
 
+When `docs/general/index.yaml` sets compression scope `off`
+(`project/instrukt/spec/feature/publication/compressed-units`), global agent
+files hold no units and the units digest records each always-on source with
+the mark that it has no active unit, regardless of unit files on disk.
+
 ## Use cases
 
 The sync scenarios in

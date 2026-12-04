@@ -163,7 +163,7 @@ fn run_init_company(args: InitArgs, key: ProjectSlug, ctx: &mut Ctx) -> anyhow::
     }
     // What keeps automatic review from the home is reported, never failed.
     let layer = instrukt_core::config::Layer::Project(report.home.clone());
-    let inspection = ctx.home.for_inspection();
+    let inspection = ctx.home.clone();
     let mut review: Vec<instrukt_core::config::Finding> =
         instrukt_core::config::validate(&inspection, &layer)?
             .into_iter()
@@ -259,7 +259,7 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
     }
     for dir in &claims.reserved {
         lines.push(format!(
-            "  {dir}: refused: a reserved name; no domain may be called `general`, `project` or `third-party`"
+            "  {dir}: refused: a reserved name; no domain may be called `general` or `project`"
         ));
     }
     match &claims.global_files {
@@ -669,8 +669,7 @@ pub(crate) fn reclaim_door(
 fn reclaim(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     use instrukt_runner::reclamation::{OnRequest, Request, on_request};
     let env = crate::wiring::environment(ctx)?;
-    let session = instrukt_core::config::Configuration::load_global(&ctx.home.for_inspection())?
-        .caller(&env)?;
+    let session = instrukt_core::config::Configuration::load_global(&ctx.home)?.caller(&env)?;
     let assignment = crate::authorization::caller(ctx)?.map(|(assignment, _)| assignment);
     let (Some(session), Some(assignment)) = (session, assignment) else {
         anyhow::bail!(

@@ -280,7 +280,13 @@ struct HeldCommit {
 /// Installs a FIFO-held `pre-commit` hook in `repo`, starts
 /// `instrukt repo commit <args>`, and waits until the hook signals entry.
 /// When `lock` is given, the hook creates it before signalling entry and
-/// installs POSIX `INT`/`TERM` traps to remove it before exiting.
+/// removes it before exiting on `SIGINT`/`SIGTERM`.
+///
+/// The hook uses a self-pipe (`signal.set_wakeup_fd` + `select`) rather than
+/// a `/bin/sh` `trap` + `read` because POSIX shells (`dash`, macOS `bash 3.2`)
+/// defer trapped signals to a pending flag without re-checking it before
+/// entering `read(0, ...)`, causing a lost wakeup when a signal arrives
+/// between signalling entry and blocking on `release`.
 fn start_commit_with_a_held_project_hook(
     env: &TestEnv,
     repo: &Repo,
@@ -295,21 +301,50 @@ fn start_commit_with_a_held_project_hook(
         nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
     }
     let hook = repo.path().join(".git/hooks/pre-commit");
-    let lock_setup = match lock {
-        Some(lock) => {
-            let quoted = instrukt_core::process::shell_quote(&lock.display().to_string());
-            format!(
-                "trap 'rm -f {quoted}; exit 130' INT\ntrap 'rm -f {quoted}; exit 143' TERM\n: > {quoted}\n"
-            )
-        }
-        None => String::new(),
-    };
+    let py_str = |path: &Path| serde_json::to_string(&path.display().to_string()).unwrap();
+    let lock_literal = lock.map_or_else(|| "None".to_owned(), py_str);
+    let entered_literal = py_str(&entered);
+    let release_literal = py_str(&release);
     std::fs::write(
         &hook,
         format!(
-            "#!/bin/sh\n{lock_setup}echo entered > {}\nread -r _ < {}\n",
-            instrukt_core::process::shell_quote(&entered.display().to_string()),
-            instrukt_core::process::shell_quote(&release.display().to_string()),
+            "#!/usr/bin/env python3\n\
+             from __future__ import annotations\n\
+             import os\n\
+             import select\n\
+             import signal\n\
+             from types import FrameType\n\
+             from typing import NoReturn\n\
+             LOCK: str | None = {lock_literal}\n\
+             ENTERED = {entered_literal}\n\
+             RELEASE = {release_literal}\n\
+             wake_r, wake_w = os.pipe()\n\
+             os.set_blocking(wake_r, False)\n\
+             os.set_blocking(wake_w, False)\n\
+             signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)\n\
+             def cleanup(signum: int, _frame: FrameType | None = None) -> NoReturn:\n\
+             \x20   if LOCK is not None:\n\
+             \x20       try:\n\
+             \x20           os.unlink(LOCK)\n\
+             \x20       except FileNotFoundError:\n\
+             \x20           pass\n\
+             \x20   os._exit(128 + signum)\n\
+             signal.signal(signal.SIGINT, cleanup)\n\
+             signal.signal(signal.SIGTERM, cleanup)\n\
+             if LOCK is not None:\n\
+             \x20   with open(LOCK, 'wb'):\n\
+             \x20       pass\n\
+             rel_fd = os.open(RELEASE, os.O_RDONLY)\n\
+             ent_fd = os.open(ENTERED, os.O_WRONLY)\n\
+             os.write(ent_fd, b'entered\\n')\n\
+             os.close(ent_fd)\n\
+             while True:\n\
+             \x20   readable, _, _ = select.select([rel_fd, wake_r], [], [])\n\
+             \x20   if wake_r in readable:\n\
+             \x20       cleanup(os.read(wake_r, 1)[0])\n\
+             \x20   if rel_fd in readable:\n\
+             \x20       os.read(rel_fd, 1)\n\
+             \x20       break\n",
         ),
     )
     .unwrap();

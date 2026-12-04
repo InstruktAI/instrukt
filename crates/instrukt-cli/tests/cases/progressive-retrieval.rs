@@ -11,6 +11,7 @@ use crate::fixtures::documented;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
+use sha2::{Digest, Sha256};
 
 /// Command output with the test's temporary directory shown as `[TMP]`.
 fn text(env: &TestEnv, bytes: &[u8]) -> String {
@@ -66,7 +67,7 @@ fn demo_project(env: &TestEnv, files: &[(&str, String)]) -> Repo {
 }
 
 /// What project `demo` documents: three domains (`acme` and `beta` with an
-/// index, `gamma` without), a third-party doc and two local snippets.
+/// index, `gamma` without) and two local snippets.
 fn demo_files() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -154,10 +155,6 @@ fn demo_files() -> Vec<(&'static str, String)> {
         (
             "docs/domain/gamma/concept/loose.md",
             snippet("concept", "Loose", "Not on any map.", "", &[], "Loose.\n"),
-        ),
-        (
-            "docs/third-party/tool/guide.md",
-            "---\ndescription: How the tool works.\n---\n\n# Tool guide\n\nUse it.\n".to_owned(),
         ),
         (
             "docs/project/spec/feature/x.md",
@@ -261,79 +258,6 @@ fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation(
         .run(demo.path(), ["docs", "get", "project/demo/spec/feature/x"])
         .success();
     insta::assert_snapshot!("own-local-read", stdout(&env, &local));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-#[test]
-fn an_agent_adds_third_party_documentation() {
-    let env = TestEnv::new();
-    let demo = published_demo(&env);
-
-    let with_third_party = env
-        .run(demo.path(), ["docs", "index", "--third-party"])
-        .success();
-    insta::assert_snapshot!("third-party-index", stdout(&env, &with_third_party));
-
-    let guide = env
-        .run(demo.path(), ["docs", "get", "third-party/tool/guide"])
-        .success();
-    insta::assert_snapshot!("third-party-read", stdout(&env, &guide));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-#[test]
-fn an_agent_reads_the_general_owners_third_party_documentation_as_global() {
-    let env = TestEnv::new();
-    let platform = project(
-        &env,
-        "platform",
-        &[
-            (
-                "docs/general/principle/care.md",
-                snippet("principle", "Care", "Why care matters.", "", &[], "Care.\n"),
-            ),
-            (
-                "docs/third-party/tool/guide.md",
-                "---\ndescription: How the tool works.\n---\n\n# Tool guide\n\nUse it.\n"
-                    .to_owned(),
-            ),
-        ],
-    );
-    sync(&env, &platform);
-
-    let guide = env
-        .run(platform.path(), ["docs", "get", "third-party/tool/guide"])
-        .success();
-    insta::assert_snapshot!("general-owner-third-party-read", stdout(&env, &guide));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-#[test]
-fn the_general_owner_is_known_by_its_claim_even_without_snippets() {
-    let env = TestEnv::new();
-    // `general` is published with an empty index and no snippet: no
-    // index entry names its owner.
-    let platform = project(
-        &env,
-        "platform",
-        &[
-            ("docs/general/index.yaml", String::new()),
-            (
-                "docs/third-party/tool/guide.md",
-                "---\ndescription: How the tool works.\n---\n\n# Tool guide\n\nUse it.\n"
-                    .to_owned(),
-            ),
-        ],
-    );
-    sync(&env, &platform);
-
-    let guide = env
-        .run(platform.path(), ["docs", "get", "third-party/tool/guide"])
-        .success();
-    insta::assert_snapshot!(
-        "general-owner-without-snippets-third-party-read",
-        stdout(&env, &guide)
-    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
@@ -551,17 +475,6 @@ fn a_closure_is_read_for_exactly_one_snippet() {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
 #[test]
-fn a_closure_of_a_third_party_doc_is_refused() {
-    let env = TestEnv::new();
-    let demo = published_closures(&env);
-    insta::assert_snapshot!(
-        "closure-of-a-third-party-doc",
-        refused_closure(&env, &demo, "third-party/tool/guide")
-    );
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
-#[test]
 fn a_closure_of_any_snippet_leaves_out_and_names_what_cannot_be_read() {
     let env = TestEnv::new();
     let demo = published_closures(&env);
@@ -649,7 +562,7 @@ fn an_agent_finds_the_file_behind_a_snippet_it_read() {
     insta::assert_snapshot!("snippet-source", stdout(&env, &read));
 }
 
-const RUNTIMES: &str = "schema_version: 1\nrunner: {runtime: t3}\n";
+const RUNTIMES: &str = "schema_version: 10\nrunner: {runtime: t3}\n";
 
 /// A machine whose runtime mapping knows one agent CLI.
 fn machine(env: &TestEnv) {
@@ -695,6 +608,69 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
     assert_eq!(
         published, procedure,
         "the published procedure keeps the request"
+    );
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR10
+#[test]
+fn agents_read_compressed_domain_values_in_their_own_sessions() {
+    let mut env = TestEnv::new();
+    machine(&env);
+    let source = snippet(
+        "procedure",
+        "Report",
+        "Reports into the session.",
+        "",
+        &[],
+        "Your session:\n\n<!-- @config: runtime.session_id -->\n\nThen report.\n",
+    );
+    let digest = hex::encode(Sha256::digest(
+        source
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---\n")
+            .unwrap()
+            .1
+            .as_bytes(),
+    ));
+    let compressed = format!(
+        "---\nsource_sha256: {digest}\nmodel: test-model\n---\n- MUST report in this session:\n\n<!-- @config: runtime.session_id -->\n"
+    );
+    let repo = project(
+        &env,
+        "demo",
+        &[
+            ("docs/domain/acme/procedure/report.md", source),
+            (
+                "docs/domain/acme/index.yaml",
+                "description: Acme.\nexpanded: [acme/procedure/report]\n".to_owned(),
+            ),
+            (
+                "docs/_compressed/domain/acme/procedure/report.md",
+                compressed,
+            ),
+        ],
+    );
+    sync(&env, &repo);
+    env.set_env("T3CODE_THREAD_ID", "session-one");
+    let first = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    env.set_env("T3CODE_THREAD_ID", "session-two");
+    let second = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    let direct = env
+        .run(repo.path(), ["docs", "get", "acme/procedure/report"])
+        .success();
+    insta::assert_snapshot!(
+        "compressed_domain_values",
+        format!(
+            "FIRST\n{}\nSECOND\n{}\nDIRECT\n{}",
+            stdout(&env, &first),
+            stdout(&env, &second),
+            stdout(&env, &direct)
+        )
     );
 }
 
@@ -952,4 +928,44 @@ fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_ed
     let removed = env.run(env.home(), args).success();
     assert_eq!(removed.get_output().stdout, expected);
     insta::assert_snapshot!("project-store-with-source", stdout(&env, &removed));
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR13
+#[test]
+fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
+    let env = TestEnv::new();
+    let demo = published_demo(&env);
+    let index_path = env.instrukt_home().join("state/index.yaml");
+    let mut legacy: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&index_path).unwrap()).unwrap();
+    legacy["schema_version"] = 3.into();
+    legacy["third_party"] = serde_yaml_ng::from_str(
+        "- id: third-party/tool/guide\n  description: Tool.\n  path: third-party/tool/guide.md\n  source_project: demo\n",
+    ).unwrap();
+    std::fs::write(&index_path, serde_yaml_ng::to_string(&legacy).unwrap()).unwrap();
+    let generated = env.instrukt_home().join("docs/third-party/tool");
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(generated.join("guide.md"), "# Tool\n").unwrap();
+    sync(&env, &demo);
+
+    let listing = env.run(demo.path(), ["docs", "index"]).success();
+    let reading = env
+        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
+        .success();
+    let former = env
+        .run(demo.path(), ["docs", "get", "third-party/tool/guide"])
+        .failure();
+    let selector = env
+        .run(demo.path(), ["docs", "index", "--third-party"])
+        .failure();
+    insta::assert_snapshot!(
+        "retired-collection",
+        format!(
+            "{}\n{}\n{}\n{}",
+            stdout(&env, &listing),
+            stdout(&env, &reading),
+            stderr(&env, &former),
+            stderr(&env, &selector)
+        )
+    );
 }

@@ -53,6 +53,8 @@ pub struct Admitted {
     thread_retention: Option<jiff::SignedDuration>,
     /// Whether global `backup` findings withheld home backup admission.
     backup_withheld: bool,
+    /// Whether global `llm` findings withheld screening admission.
+    llm_withheld: bool,
 }
 
 /// A company home admitted with its generation.
@@ -165,7 +167,7 @@ impl Admitted {
                 .into());
             }
         };
-        let agents = Arc::new(Agents::from_documents(agents_bytes, raw_global.as_ref())?);
+        let agents = Arc::new(Agents::from_documents(agents_bytes)?);
         let records: Vec<PublishedRecord> = PublishedRecord::load_all(home)?;
         let published = !records.is_empty();
         let mut layers = Vec::new();
@@ -202,6 +204,7 @@ impl Admitted {
         let mut findings = Vec::new();
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
         let mut backup_withheld = false;
+        let mut llm_withheld = false;
         if let Some(value) = &global_layer {
             let found = findings_given(home, &Layer::Global, &global_path, value, given)?;
             match admit_machine_layer(found) {
@@ -210,11 +213,13 @@ impl Admitted {
                     findings: found,
                     thread_retention: withhold_retention,
                     backup: withhold_backup,
+                    llm: withhold_llm,
                 } => {
                     if withhold_retention {
                         thread_retention = None;
                     }
                     backup_withheld = withhold_backup;
+                    llm_withheld = withhold_llm;
                     findings.extend(found);
                 }
                 MachineLayer::Refused(found) => {
@@ -279,6 +284,7 @@ impl Admitted {
                 published,
                 thread_retention,
                 backup_withheld,
+                llm_withheld,
             },
             findings,
             complete,
@@ -289,6 +295,12 @@ impl Admitted {
     /// generation while leaving the rest of the global layer admitted.
     pub fn backup_withheld(&self) -> bool {
         self.backup_withheld
+    }
+
+    /// Whether global `llm` findings withheld screening admission in this
+    /// generation while leaving the rest of the global layer admitted.
+    pub fn llm_withheld(&self) -> bool {
+        self.llm_withheld
     }
 
     /// The computer's retention window as admitted: `None` while it is off,
@@ -387,12 +399,14 @@ impl Admitted {
 enum MachineLayer {
     /// No finding: the layer is admitted whole.
     Admitted,
-    /// Only findings that withhold thread retention and/or home backup: the
-    /// layer is admitted with those capabilities withheld, and these are reported.
+    /// Only findings that withhold thread retention, home backup, and/or LLM
+    /// screening: the layer is admitted with those capabilities withheld, and
+    /// these are reported.
     Withheld {
         findings: Vec<Finding>,
         thread_retention: bool,
         backup: bool,
+        llm: bool,
     },
     /// Any other finding: nothing can run on the layer.
     Refused(Vec<Finding>),
@@ -403,16 +417,19 @@ enum MachineLayer {
 fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
     if found.is_empty() {
         MachineLayer::Admitted
-    } else if found
-        .iter()
-        .all(|f| super::withholds_thread_retention(f) || super::withholds_backup(f))
-    {
+    } else if found.iter().all(|f| {
+        super::withholds_thread_retention(f)
+            || super::withholds_backup(f)
+            || super::withholds_llm(f)
+    }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
         let backup = found.iter().any(super::withholds_backup);
+        let llm = found.iter().any(super::withholds_llm);
         MachineLayer::Withheld {
             findings: found,
             thread_retention,
             backup,
+            llm,
         }
     } else {
         MachineLayer::Refused(found)
@@ -420,11 +437,8 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
 }
 
 /// The company home `name` as admitted, `None` when its folder holds no
-/// document, or its findings. Its document is read where it stands, a
-/// legacy one unconverted, and both present is a finding naming both.
-/// Deciding which file holds the settings reads a legacy document before
-/// it is taken; the settings judged are those of one read of the chosen
-/// file, and they are what is admitted. The secrets file is read once, and
+/// document, or its findings. The settings judged are those of one read of
+/// its `company.yaml`, and they are what is admitted. The secrets file is read once, and
 /// that read is what validation and the admitted connectors resolve from.
 fn admit_company(
     home: &Home,
@@ -433,7 +447,7 @@ fn admit_company(
     given: Given<'_>,
 ) -> Result<Option<AdmittedCompany>, Vec<Finding>> {
     let layer = Layer::Company(name.clone());
-    let document = layer.located(home);
+    let document = layer.path(home);
     let value = read_layer(home, &layer)
         .and_then(|found| {
             found
@@ -806,7 +820,7 @@ mod tests {
     fn retention_capability() -> Finding {
         Finding {
             kind: FindingKind::RuntimeCapabilityMissing,
-            ..finding("runner.archive_finished_after")
+            ..finding("runner.purge_finished_after")
         }
     }
 
@@ -823,6 +837,7 @@ mod tests {
                 findings: vec![retention_capability()],
                 thread_retention: true,
                 backup: false,
+                llm: false,
             }
         );
     }
@@ -836,6 +851,7 @@ mod tests {
                 findings: vec![backup_finding.clone()],
                 thread_retention: false,
                 backup: true,
+                llm: false,
             }
         );
         assert_eq!(
@@ -844,13 +860,38 @@ mod tests {
                 findings: vec![retention_capability(), backup_finding],
                 thread_retention: true,
                 backup: true,
+                llm: false,
             }
         );
     }
 
     #[test]
+    fn a_machine_layer_with_llm_findings_only_withholds_llm_alone() {
+        let llm_finding = finding("llm.screening.url");
+        assert_eq!(
+            admit_machine_layer(vec![llm_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![llm_finding],
+                thread_retention: false,
+                backup: false,
+                llm: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_machine_layer_with_llm_and_other_finding_is_refused() {
+        let llm_finding = finding("llm.screening.url");
+        let other_finding = finding("ticks");
+        assert_eq!(
+            admit_machine_layer(vec![llm_finding.clone(), other_finding.clone()]),
+            MachineLayer::Refused(vec![llm_finding, other_finding])
+        );
+    }
+
+    #[test]
     fn a_machine_layer_with_any_other_finding_beside_it_is_refused() {
-        let shape = finding("runner.archive_finished_after");
+        let shape = finding("runner.purge_finished_after");
         assert_eq!(
             admit_machine_layer(vec![retention_capability(), shape.clone()]),
             MachineLayer::Refused(vec![retention_capability(), shape])
@@ -873,7 +914,7 @@ mod tests {
     /// A generation with nothing in it but whether a project is published.
     fn generation(published: bool) -> Admitted {
         let home = Home::at_user_home(PathBuf::from("/nonexistent"));
-        let agents = Arc::new(Agents::from_documents(None, None).unwrap());
+        let agents = Arc::new(Agents::from_documents(None).unwrap());
         Admitted {
             global: Configuration::from_layers(&home, None, None).unwrap(),
             global_layer: None,
@@ -883,6 +924,7 @@ mod tests {
             published,
             thread_retention: None,
             backup_withheld: false,
+            llm_withheld: false,
         }
     }
 
@@ -936,8 +978,9 @@ mod tests {
     #[test]
     fn the_machine_layer_admitted_is_the_one_validated_though_its_file_changes_meanwhile() {
         use std::io::Write as _;
+        crate::config::_runtime::install_fixture();
         let dir = scratch("read-once");
-        let home = Home::at_user_home(dir.clone()).for_inspection();
+        let home = Home::at_user_home(dir.clone()).opened(crate::home::Opening::Diagnostic);
         let machine = home.global_config();
         std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
         let schema = super::super::GLOBAL_SCHEMA_VERSION;
@@ -978,75 +1021,13 @@ mod tests {
         assert!(candidate.complete);
         assert!(candidate.findings.is_empty());
         assert_eq!(
-            candidate.generation.global().runner_runtime().unwrap(),
-            super::super::Runtime::COMPILED
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_home_made_before_company_yaml_is_admitted_with_its_settings_unconverted() {
-        let dir = scratch("legacy-company");
-        let home = Home::at_user_home(dir.clone());
-        let company = ProjectSlug::parse("acme").unwrap();
-        let company_dir = home.company_dir(&company);
-        std::fs::create_dir_all(&company_dir).unwrap();
-        let legacy = format!(
-            "schema_version: {}\ncompany: acme\nprofiles: [antigravity]\n",
-            super::super::COMPANY_SCHEMA_VERSION
-        );
-        std::fs::write(company_dir.join(super::super::CONFIG_FILE_NAME), &legacy).unwrap();
-        let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete, "{:?}", candidate.findings);
-        let admitted = candidate.generation.company(&company).unwrap();
-        assert_eq!(
-            admitted
-                .config
-                .get(Some("profiles"), &super::super::Env::default())
-                .unwrap(),
-            serde_yaml_ng::from_str::<Value>("[antigravity]").unwrap()
-        );
-        // The company's settings are no layer of a caller in its home.
-        assert!(
-            admitted
-                .home_config
-                .get(Some("profiles"), &super::super::Env::default())
-                .is_err()
-        );
-        assert_eq!(
-            std::fs::read_to_string(company_dir.join(super::super::CONFIG_FILE_NAME)).unwrap(),
-            legacy
-        );
-        assert!(!company_dir.join(super::super::COMPANY_DOCUMENT).exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_home_holding_both_settings_documents_is_a_finding_naming_both() {
-        let dir = scratch("both-company");
-        let home = Home::at_user_home(dir.clone());
-        let company = ProjectSlug::parse("acme").unwrap();
-        let company_dir = home.company_dir(&company);
-        std::fs::create_dir_all(&company_dir).unwrap();
-        let document = format!(
-            "schema_version: {}\ncompany: acme\n",
-            super::super::COMPANY_SCHEMA_VERSION
-        );
-        std::fs::write(company_dir.join(super::super::CONFIG_FILE_NAME), &document).unwrap();
-        std::fs::write(company_dir.join(super::super::COMPANY_DOCUMENT), &document).unwrap();
-        let candidate = Admitted::load(&home).unwrap();
-        assert!(!candidate.complete);
-        assert!(candidate.generation.company(&company).is_none());
-        let finding = candidate
-            .findings
-            .iter()
-            .find(|finding| finding.document == company_dir.join(super::super::COMPANY_DOCUMENT))
-            .unwrap_or_else(|| panic!("{:?}", candidate.findings));
-        insta::assert_snapshot!(
-            "both_settings_documents",
-            finding
-                .message
-                .replace(&company_dir.display().to_string(), "[HOME]")
+            candidate
+                .generation
+                .global()
+                .runner_runtime()
+                .unwrap()
+                .name(),
+            "t3"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1058,7 +1039,7 @@ mod tests {
         let company = ProjectSlug::parse("acme").unwrap();
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
-        let document = company_dir.join(super::super::CONFIG_FILE_NAME);
+        let document = company_dir.join(super::super::COMPANY_DOCUMENT);
         std::fs::write(
             &document,
             format!(

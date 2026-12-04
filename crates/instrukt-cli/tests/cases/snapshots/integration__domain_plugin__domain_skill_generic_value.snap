@@ -1,0 +1,40 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+expression: "repo.read(\"skills/crew/SKILL.md\")"
+---
+---
+name: crew
+description: How the crew hands work on.
+---
+
+# crew
+
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
+
+- `crew/procedure/hand-on`: `SKILL.md`
+
+# Hand on — Procedure
+
+## Goal
+
+Text.
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.
+
+```
+Delegate the supplied brief through the available agent tools, preserving its role, task identity, workspace and permission limits. Retain the child identity.
+```

@@ -28,7 +28,7 @@ pub(crate) fn approvals(
             };
             let target =
                 SessionRef::parse(&claim).map_err(|e| SessionsError::Refused(e.to_string()))?;
-            if adapter.read_state(&target)?.state == SessionState::Gone {
+            if adapter.read_state(&target)?.state() == SessionState::Gone {
                 return finish_approval(&state, &todo, seq, "no-live-claim", None)
                     .map_err(Into::into);
             }
@@ -83,6 +83,8 @@ fn finish_approval(
 /// A synchronous work command attempts attention only after its work transaction closed.
 pub fn deliver_approval_attention(
     home: &instrukt_core::home::Home,
+    env: &instrukt_core::config::Env,
+    runtimes: &crate::runtime::RuntimeRegistry,
     work: Option<&dyn crate::interfaces::SessionBindings>,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
@@ -90,7 +92,7 @@ pub fn deliver_approval_attention(
     let Some(invocation) = RuntimeInvocation::try_acquire(home)? else {
         return Ok(());
     };
-    let adapter = crate::runtime::adapter(runtime);
+    let adapter = runtimes.adapter(runtime.name(), env)?;
     approvals(&invocation, adapter.as_ref(), now)?;
     inputs::pump_all(&invocation, adapter.as_ref(), work, now)?;
     settle_approvals(&RunnerState::new(home))?;

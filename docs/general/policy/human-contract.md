@@ -57,7 +57,7 @@ description: How an agent understands what the human wants, what it decides on i
   is reachable (`general/principle/origin-routing`). Each work lane's own entry
   contract governs how that check is recorded and how unavailable sources are
   handled (`sdlc/policy/todo-creation-discipline` for todos;
-  `general/procedure/scratchpad-workspace` for shared scratchpads).
+  `general/procedure/living-workspace` for living workspaces).
 - After that entry check, later recipients take the recorded behavioral intent
   as given and carry it unchanged — never re-interpreting it, repeating the
   source comparison, or silently rewriting it. Naming the human adds no

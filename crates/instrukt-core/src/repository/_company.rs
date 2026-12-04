@@ -423,10 +423,20 @@ fn compose_root(
     git::run(skeleton, ["init", "--quiet", "--initial-branch", MAIN])?;
     config::write_skeleton(skeleton, key, &intent.name)?;
     publication::refresh_editor_schemas(home.root(), skeleton)?;
-    // The skeleton's knowledge index selects nothing yet.
+    // The company's own knowledge starts as its prepared overview, placed as
+    // ordinary project knowledge and selected in full by the project index
+    // (`project/instrukt/spec/feature/configuration/company-homes`, One
+    // skeleton). No shared base instruction is copied in.
+    let project = config::company_repository(key).map_err(|error| RepositoryError::Skeleton {
+        findings: error.to_string(),
+    })?;
     atomic_write(
-        &skeleton.join("docs/index.yaml"),
-        b"expanded: []\nlisted: []\n",
+        &skeleton.join("docs/project/concept/company.md"),
+        config::company_overview_source().as_bytes(),
+    )?;
+    atomic_write(
+        &skeleton.join("docs/project/index.yaml"),
+        format!("expanded:\n  - project/{project}/concept/company\n").as_bytes(),
     )?;
     let rendering = publication::render_repository(RepositoryView::WorkingTree(skeleton))?;
     if !rendering.findings.is_empty() {
@@ -440,24 +450,12 @@ fn compose_root(
         });
     }
     publication::write_rendering(skeleton, &rendering)?;
-    let plugin = publication::plan_plugin(skeleton)?;
-    if !plugin.findings.is_empty() {
-        return Err(RepositoryError::Skeleton {
-            findings: plugin
-                .findings
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; "),
-        });
-    }
-    publication::write_plugin(skeleton, &plugin)?;
     let sha = super::_commit::root_commit(
         home,
         skeleton,
         ports.env,
         ports.wiring,
-        "feat: start the company's repository\n\nThe company skeleton every company receives: the project layer, the ignore\nfile, the knowledge index, the AGENTS.md rendered from it, and the\ncompany's skill with the catalog that lists it.",
+        "feat: start the company's repository\n\nThe company skeleton every company receives: the project layer, the ignore\nfile, the company's overview as its project knowledge with the index that\nselects it, and the AGENTS.md rendered from them.",
         intent.human_involved,
     )?;
     Ok(sha)
@@ -616,7 +614,7 @@ mod tests {
     #[test]
     fn a_home_whose_repository_holds_no_project_layer_is_not_synced() {
         let root = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(root.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(root.path().to_path_buf());
         let key = ProjectSlug::parse("globex").unwrap();
         // A repository made before generation: a README and nothing else.
         let home_dir = home.company_dir(&key);
