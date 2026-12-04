@@ -112,7 +112,7 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     let validated = env
         .run(repo.path(), ["config", "validate", "--global"])
         .success();
-    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 11; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 12; `instrukt install` converts it");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // The upgrade boundary converts it with every setting kept; the
@@ -184,7 +184,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     std::fs::create_dir_all(&normal).unwrap();
     std::fs::write(
         normal.join("instrukt.yaml"),
-        "schema_version: 11\nticks: off\n",
+        "schema_version: 12\nticks: off\n",
     )
     .unwrap();
     env.instrukt(env.home())

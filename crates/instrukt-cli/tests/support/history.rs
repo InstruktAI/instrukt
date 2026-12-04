@@ -24,7 +24,7 @@ impl T3Store {
         computer(env, "aaaaaaaaaaaaaaaa");
         std::fs::write(
             env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 11\nrunner: {runtime: t3}\n",
+            "schema_version: 12\nrunner: {runtime: t3}\n",
         )
         .unwrap();
         Self::create(env)
