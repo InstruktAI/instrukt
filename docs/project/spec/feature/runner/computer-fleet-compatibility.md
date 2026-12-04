@@ -24,11 +24,12 @@ cluster event boundary.
 
 ### Fleet membership advertisement
 
-Each computer of the computer fleet advertises its running version, release
-channel, wire protocol version, and supported capability set alongside its
-last-seen timestamp on the fleet membership record
-(`project/instrukt/spec/domain/runner`). When no explicit machine channel
-configuration is present, the advertised channel defaults to `stable`.
+Each computer of the computer fleet advertises its running version, its
+configured global release channel
+(`project/instrukt/spec/feature/configuration/layered-configuration`,
+defaulting to `stable` when omitted), wire protocol version, and supported
+capability set alongside its last-seen timestamp on the fleet membership record
+(`project/instrukt/spec/domain/runner`).
 
 Membership decoding is tolerant of forward and backward evolution
 (`sdlc/policy/backward-compatibility-hygiene`):
@@ -159,6 +160,14 @@ When the operator checks whether a capability can be removed, as text or as JSON
 Then the check refuses naming the configuration file, its version and instrukt install, reports no removal verdict or blocking condition, and leaves the home as found
 When the operator lists the fleet members
 Then the listing refuses naming the configuration file, its version and instrukt install, without presenting the cluster endpoint as unusable
+```
+
+### UC-CFC6: Advertise this computer's configured release channel on the fleet membership record
+
+```gherkin
+Given an operator configures this computer's global release channel to edge, or leaves it omitted so it defaults to stable
+When this computer records its fleet membership entry
+Then its advertised membership entry carries that configured channel alongside its running version, wire protocol version, and capabilities
 ```
 
 ## Known caveats

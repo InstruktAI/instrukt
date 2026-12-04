@@ -475,4 +475,47 @@ backup:
             assert!(cfg.allows(crate::config::AutostartPhase::Work, kind));
         }
     }
+
+    #[test]
+    fn golden_v11_global_document_migrates_losslessly_to_v12_with_default_stable_channel() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        let golden_v11 = "\
+schema_version: 11
+ticks: 'on'
+modules:
+  todos: false
+  events: true
+  history: true
+runner:
+  runtime: t3
+  notify: 'off'
+  autostart:
+    enabled: true
+    prep: {enabled: true}
+    work: {enabled: false}
+github:
+  api_url: https://api.github.com
+";
+        crate::fsx::atomic_write(&home.global_config(), golden_v11.as_bytes()).unwrap();
+        let upcycled = upcycle(yaml(golden_v11), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert!(upcycled.get("channel").is_none());
+        assert_eq!(upcycled["modules"]["events"].as_bool(), Some(true));
+        assert_eq!(
+            upcycled["runner"]["autostart"]["work"]["enabled"].as_bool(),
+            Some(false)
+        );
+        let cfg = crate::config::Configuration::load_global(&home).unwrap();
+        assert_eq!(
+            cfg.release_channel().unwrap(),
+            crate::config::ReleaseChannel::Stable
+        );
+        assert!(cfg.module_enabled(crate::config::Module::Events).unwrap());
+    }
 }

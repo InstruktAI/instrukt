@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_core::config::{Configuration, Current, Env, NATS_KEY};
+use instrukt_core::config::{Configuration, Current, Env, NATS_KEY, ReleaseChannel};
 use instrukt_core::home::Home;
 use instrukt_core::machine::{self, MachineId};
 use jiff::Timestamp;
@@ -111,13 +111,22 @@ pub(crate) fn tick_step(
             return;
         }
     };
+    let channel = match config.release_channel() {
+        Ok(channel) => channel,
+        Err(error) => {
+            tracing::warn!(event = "fleet_step_failed", worker = WORKER, %error);
+            failure.record(Some(&error.to_string()));
+            return;
+        }
+    };
+    let advertisement = Advertisement::for_channel(channel);
     let evaluating = Evaluating {
         answers: Arc::clone(answers),
         membership: None,
     };
     let step = || -> Result<(), NatsError> {
         let cluster = fleet.cluster()?;
-        _members::write(&cluster, &computer, now, &Advertisement::default())?;
+        _members::write(&cluster, &computer, now, &advertisement)?;
         let waiting =
             usize::try_from(waiting(&cluster, EVALUATION, &computer)?).unwrap_or(usize::MAX);
         if waiting == 0 {
@@ -152,15 +161,17 @@ pub(crate) struct EvaluationHost {
     responder: Option<Responder>,
     /// The cluster endpoint settings the responder was started on.
     settings: Option<serde_yaml_ng::Value>,
+    /// The release channel the responder was started on.
+    channel: Option<ReleaseChannel>,
 }
 
 impl EvaluationHost {
     /// Starts the responder where a cluster endpoint is configured and
     /// work's answering is wired, independently of `modules.history`; starts
-    /// it again when the cluster settings change or its thread ended. A
-    /// configured endpoint that cannot be used is recorded in the failure
-    /// file and retried on the next wake; with none configured the file is
-    /// removed.
+    /// it again when the cluster settings or release channel change or its
+    /// thread ended. A configured endpoint that cannot be used is recorded in
+    /// the failure file and retried on the next wake; with none configured the
+    /// file is removed.
     pub(crate) fn refresh(
         &mut self,
         home: &Home,
@@ -175,11 +186,19 @@ impl EvaluationHost {
         };
         let admitted = current.get();
         let settings = admitted.global().get(Some(NATS_KEY), env).ok();
+        let channel = admitted.global().release_channel().ok();
         if self.responder.is_some() && self.settings != settings {
             tracing::info!(
                 event = "fleet_responder_restarted",
                 worker = WORKER,
                 cause = "transport settings changed"
+            );
+            self.responder = None;
+        } else if self.responder.is_some() && self.channel != channel {
+            tracing::info!(
+                event = "fleet_responder_restarted",
+                worker = WORKER,
+                cause = "release channel changed"
             );
             self.responder = None;
         }
@@ -205,6 +224,14 @@ impl EvaluationHost {
                 return;
             }
         };
+        let resolved_channel = match admitted.global().release_channel() {
+            Ok(channel) => channel,
+            Err(error) => {
+                tracing::error!(event = "fleet_responder_unstarted", worker = WORKER, %error);
+                failure.record(Some(&error.to_string()));
+                return;
+            }
+        };
         let started = machine::machine_id(home)
             .map_err(super::StartError::from)
             .and_then(|computer| {
@@ -220,7 +247,7 @@ impl EvaluationHost {
                         membership: Some(Membership {
                             computer,
                             clock: Arc::clone(clock),
-                            advertisement: Advertisement::default(),
+                            advertisement: Advertisement::for_channel(resolved_channel),
                             kept: None,
                         }),
                     },
@@ -231,6 +258,7 @@ impl EvaluationHost {
             Ok(responder) => {
                 self.responder = Some(responder);
                 self.settings = settings;
+                self.channel = Some(resolved_channel);
             }
             Err(error) => {
                 tracing::error!(event = "fleet_responder_unstarted", worker = WORKER, %error);

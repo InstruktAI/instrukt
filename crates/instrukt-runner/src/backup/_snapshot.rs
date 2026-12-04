@@ -313,6 +313,7 @@ const EXCLUDED_STATE_FILES: &[&str] = &[
     "runner-hosts.json",
     "backup-state.json",
     "backup-staleness-notified.json",
+    "self-update.json",
 ];
 
 const INCLUDED_STATE_FILES: &[&str] = &["machine-id", "agents-deployment.json"];
@@ -322,6 +323,7 @@ fn is_excluded_state_staging(name: &str) -> bool {
     name.starts_with(".backup-staging-")
         || name.starts_with(".backup-restore-staging-")
         || name.starts_with(".backup-restore-rollback-")
+        || name.starts_with(".self-update-staging-")
 }
 
 fn is_excluded_filename(name: &str) -> bool {
@@ -564,5 +566,34 @@ mod tests {
             check_backup_headroom_with_floor(&home.state_dir(), &plan, u64::MAX - 10),
             Err(BackupError::InsufficientDiskSpace { .. })
         ));
+    }
+
+    #[test]
+    fn collect_excludes_self_update_bookkeeping_staging_and_platform_dir() {
+        let (_dir, home) = make_home();
+        std::fs::write(home.self_update_state_file(), b"{\"schema_version\":1}\n").unwrap();
+        let staging = home.state_dir().join(".self-update-staging-abc");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("instrukt.tar.gz"), b"archive").unwrap();
+        std::fs::create_dir_all(home.platform_dir()).unwrap();
+        std::fs::write(home.platform_dir().join("scratch.txt"), b"scratch").unwrap();
+        std::fs::write(home.state_dir().join("machine-id"), b"0123456789abcdef\n").unwrap();
+
+        let plan = collect(&home).unwrap();
+        let archived: Vec<&Path> = plan
+            .entries
+            .iter()
+            .map(|e| match e {
+                SnapshotEntry::File { archive_path, .. }
+                | SnapshotEntry::Database { archive_path, .. } => archive_path.as_path(),
+            })
+            .collect();
+        assert!(archived.contains(&Path::new("state/machine-id")));
+        assert!(
+            !archived
+                .iter()
+                .any(|p| p.to_string_lossy().contains("self-update"))
+        );
+        assert!(!archived.iter().any(|p| p.starts_with("platform")));
     }
 }

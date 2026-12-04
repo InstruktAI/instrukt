@@ -487,3 +487,72 @@ fn fleet_reads_on_a_home_an_earlier_release_left_behind_direct_to_instrukt_insta
     "#);
     assert_eq!(files(), before);
 }
+
+// spec: project/instrukt/spec/feature/runner/computer-fleet-compatibility UC-CFC6
+#[test]
+fn fleet_membership_advertises_configured_release_channel_and_build_version() -> anyhow::Result<()>
+{
+    use instrukt_core::config::ReleaseChannel;
+
+    let cluster = NatsServer::new();
+    let mut a = computer(&cluster, A)?;
+    a.env.set_env("INSTRUKT_NOW", NOW);
+    a.tick();
+
+    let read_entry = || -> anyhow::Result<Value> {
+        let (code, stdout, stderr) = run(&a.env, &["fleet", "members", "--json"])?;
+        anyhow::ensure!(code == Some(0), "fleet members failed: {stderr}");
+        let parsed: Value = serde_json::from_str(&stdout)?;
+        parsed["members"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|m| m["computer"] == A))
+            .cloned()
+            .context("computer A entry missing from fleet members")
+    };
+
+    // Omitted channel defaults to stable alongside compiled BUILD_VERSION.
+    let initial = read_entry()?;
+    assert_eq!(
+        initial["compatibility"]["channel"].as_str(),
+        Some(ReleaseChannel::Stable.as_str())
+    );
+    assert_eq!(
+        initial["compatibility"]["version"].as_str(),
+        Some("[VERSION]")
+    );
+    assert!(
+        initial["compatibility"]["protocol_version"]
+            .as_u64()
+            .is_some()
+    );
+    assert!(initial["compatibility"]["capabilities"].is_array());
+
+    // Switching global channel to edge updates live membership advertisement.
+    let global_path = a.env.instrukt_home().join("instrukt.yaml");
+    let mut global: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global_path)?)?;
+    global.insert("channel".into(), ReleaseChannel::Edge.as_str().into());
+    std::fs::write(&global_path, serde_yaml_ng::to_string(&global)?)?;
+    a.tick();
+    let edge = read_entry()?;
+    assert_eq!(
+        edge["compatibility"]["channel"].as_str(),
+        Some(ReleaseChannel::Edge.as_str())
+    );
+    assert_eq!(edge["compatibility"]["version"].as_str(), Some("[VERSION]"));
+
+    // Switching back to stable updates live membership advertisement to stable.
+    global.insert("channel".into(), ReleaseChannel::Stable.as_str().into());
+    std::fs::write(&global_path, serde_yaml_ng::to_string(&global)?)?;
+    a.tick();
+    let stable = read_entry()?;
+    assert_eq!(
+        stable["compatibility"]["channel"].as_str(),
+        Some(ReleaseChannel::Stable.as_str())
+    );
+    assert_eq!(
+        stable["compatibility"]["version"].as_str(),
+        Some("[VERSION]")
+    );
+    Ok(())
+}

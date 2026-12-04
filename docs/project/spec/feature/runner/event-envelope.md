@@ -126,6 +126,15 @@ others as related references.
 `runner.candidate_held` is occurrence. Its subject names the integration
 branch, and the candidate commit stays in data.
 
+`instrukt.installation.release_held` is state (`delivery_kind: state`, version
+`1`, `origin: none` matching platform-home subscriptions on the emitting
+computer via local transport). Its subject is `install:<computer>/instrukt`
+(`ReferenceKind::Install`), its related references carry
+`release:InstruktAI/instrukt/<held_tag>` (`ReferenceKind::Release`), and its
+data holds `channel`, `active_release`, `held_release`, `held_tag`,
+`repository`, and optional `release_url`
+(`project/instrukt/spec/feature/runner/self-update`).
+
 `runner.worktree_submitted` is state (`delivery_kind: state`, version `1`,
 project origin `project:<slug>`, `home_owner: unresolved`). Its subject is
 `repository_ref:<project>/refs/heads/<branch>`, so distinct branches carry

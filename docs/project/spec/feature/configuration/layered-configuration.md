@@ -238,6 +238,27 @@ screening admission on that computer: capability-free calls and
 door without disclosing secret or embedded credential material, while every
 other capability the global layer admits runs unchanged.
 
+### Machine release channel configuration
+
+The machine's release channel is allowed in the global layer only; a project
+layer or company home never decides or overrides a machine's release channel
+(`project/instrukt/policy/deployment-authority`,
+`project/instrukt/spec/feature/runner/self-update`).
+
+- Accepted values are `edge` and `stable` (with no third `nightly` channel;
+  nightly is the release cadence of `stable`).
+- When omitted in the global layer, the effective release channel defaults to
+  `stable`.
+- Any other channel value in the global layer, or any release-channel
+  declaration in a project layer or company home, is a validation finding
+  (`sdlc/principle/design-fundamentals`, Fail Fast): `config patch` refuses a
+  write introducing it, and `config validate` reports it without changing
+  anything.
+- The admitted effective channel is exposed to runner self-update
+  (`project/instrukt/spec/feature/runner/self-update`) and fleet membership
+  advertisement
+  (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
+
 ### Layer rules
 
 | Key | Layer | Meaning owned by |
@@ -273,6 +294,7 @@ other capability the global layer admits runs unchanged.
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+| `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
@@ -790,6 +812,15 @@ When the developer upgrades or reads that configuration
 Then it converts forward to explicit preparation and work controls preserving the previously enabled work kinds
 ```
 
+### UC-CL14: Configure the machine's release channel globally
+
+```gherkin
+Given an operator manages a computer's global machine configuration
+When they configure the machine's release channel as edge or stable, or omit it
+Then configuration accepts the declaration and resolves omitted values to stable
+But when they supply an unsupported channel value (such as nightly) or declare a release channel in a project layer or company home
+Then validation reports the offending declaration and configuration writes refuse it
+```
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a

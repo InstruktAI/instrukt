@@ -372,6 +372,20 @@ global `backup` configuration schema or entry validation (configuration), worksp
 or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
 `instrukt status` rendering (publication).
 
+The runner also owns channel-gated self-update, post-install convergence and
+health assessment, breaking-release hold and local platform-event handoff
+(`instrukt.installation.release_held`), checkout-free platform-home standing
+execution (`~/.instrukt/platform/`), local update bookkeeping
+(`state/self-update.json` and `state/self-update.lock`), and the local-only,
+lock-free `SelfUpdateStanding` query consumed by publication's `instrukt status`
+(`project/instrukt/spec/feature/runner/self-update`,
+`project/instrukt/spec/feature/runner/procedure-standing-agent`). It does not
+own global `channel` configuration schema, layer rules, or validation
+(configuration), release pipeline publication or asset format (distribution),
+`instrukt status` rendering (publication), or the standing
+`installation-inspector` procedure's breaking-upgrade choreography (`sdlc`
+maintenance procedures, `general/principle/intelligence-boundaries`).
+
 The runner also owns carrying a company's knowledge proposals to review and
 integration, and what of them reaches the operator, in a company home
 admitted for automatic review. Its review observation's fetch of a company
@@ -1046,23 +1060,25 @@ keeps that computer's entry on the fleet membership record: `instrukt tick`
 on each invocation that is not refused for a running `instrukt run`, and
 `instrukt run` when its evaluation responder starts and at least once a minute
 while it runs. A computer writes only its own entry, recording its last-seen
-time alongside its running version, advertised release channel (`stable` when
-no explicit machine channel is supplied), wire protocol version and code-owned
-supported capability set. A member that stops running stays on the record
-with its last written entry; nothing removes an entry. A consumer reads the
-whole record. Reading it only reads: it creates and changes nothing on the
-cluster endpoint, neither the request stream, the bucket nor a durable
-consumer, and a record whose bucket does not exist yet reads as empty.
-Decoding degrades per member and never fails the read of other members: an
-entry naming no computer identity is counted as unidentified; last-seen time
-decodes as a timestamp or unknown; compatibility metadata decodes
-independently as advertised (preserving peer channel and unfamiliar capability
-identifiers opaquely within safe string bounds and ignoring unfamiliar
-fields), legacy-absent (when the entry carries none of the compatibility
-fields), or unreadable (when the entry is malformed or any compatibility field
-is invalid, incomplete, or out of bounds, never collapsing into
-legacy-absent). A read tells the store being unreachable apart from the store
-refusing the read.
+time alongside its compiled release identity (`BUILD_VERSION`, including
+`<version>+edge.<sha12>` on `edge` builds), its resolved global release channel
+(`Configuration::release_channel`: `edge` or `stable`, defaulting to `stable`,
+refreshed dynamically in `instrukt run` when admitted global configuration
+changes), wire protocol version and code-owned supported capability set. A
+member that stops running stays on the record with its last written entry;
+nothing removes an entry. A consumer reads the whole record. Reading it only
+reads: it creates and changes nothing on the cluster endpoint, neither the
+request stream, the bucket nor a durable consumer, and a record whose bucket
+does not exist yet reads as empty. Decoding degrades per member and never fails
+the read of other members: an entry naming no computer identity is counted as
+unidentified; last-seen time decodes as a timestamp or unknown; compatibility
+metadata decodes independently as advertised (preserving peer channel and
+unfamiliar capability identifiers opaquely within safe string bounds and
+ignoring unfamiliar fields), legacy-absent (when the entry carries none of the
+compatibility fields), or unreadable (when the entry is malformed or any
+compatibility field is invalid, incomplete, or out of bounds, never collapsing
+into legacy-absent). A read tells the store being unreachable apart from the
+store refusing the read.
 
 Live capability-removal readiness is derived on read from the fleet membership
 record under `project/instrukt/spec/feature/runner/computer-fleet-compatibility`,
@@ -1243,6 +1259,224 @@ runner's existing confinement and failure handling without holding the
 workspace mutation lock across collection, streaming or remote I/O. Live-home
 restore adds workspace's mutation lock to its fixed exclusion set before
 destination swaps (`project/instrukt/spec/domain/workspace`).
+
+### Channel-gated self-update
+
+The runner executes channel-gated self-update on periodic wakes (`instrukt tick`
+and `instrukt run`) without requiring inbound webhook ingress, an `events`
+listener, a local `instrukt` git checkout, or a local Rust toolchain
+(`project/instrukt/spec/feature/runner/self-update`,
+`project/instrukt/design/architecture/homes`):
+
+- **Wake-up integration and lock isolation:** Self-update runs outside
+  `state/runner.lock` and `state/writer.lock` (after `instrukt tick` releases
+  `state/runner.lock`, and in a bounded deferred background pass in
+  `instrukt run`, matching worktree reclamation), serialized per home by
+  non-blocking `state/self-update.lock`. Core-only installations with
+  `modules.history: false` and no enabled projects, companies, or global
+  `events` retain `TickMode::NoDemand`; default installations (`modules.history`
+  on) and hosts with `todos`, `events`, or company connectors inherit the
+  existing shared minute wake-up or runner service
+  (`project/instrukt/spec/feature/runner/module-installation`).
+- **Deployment-authority binary guard:** Under
+  `project/instrukt/policy/deployment-authority`, self-update resolves its
+  target executable from `$INSTRUKT_INSTALL_DIR/instrukt` when set, else the
+  canonicalized path of the currently executing binary (refusing symlink or
+  directory targets). When compiled as `BuildIdentity::Development` or running
+  under an isolated development home (`home.is_development()`), self-update is
+  inactive unless targeting an explicitly isolated `INSTRUKT_INSTALL_DIR`
+  strictly outside `$HOME/.local/bin`, `$XDG_BIN_HOME`, and `$HOME/.instrukt`
+  (and never targeting the live `$HOME/.instrukt` home), guaranteeing a
+  development build never overwrites the live installed binary or live home.
+- **Direct GitHub Releases polling and rate-limit discipline:** Using the
+  machine's admitted global `channel` (`Configuration::release_channel`) and
+  `github.api_url` (`project/instrukt/spec/domain/configuration`), the runner
+  polls `InstruktAI/instrukt` directly with unauthenticated conditional HTTPS
+  requests (`If-None-Match` carrying the persisted ETag scoped to
+  `(channel, api_url)`, `Accept: application/vnd.github+json`,
+  `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: instrukt/<BUILD_VERSION>`):
+  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=30`,
+    filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
+    SemVer tags.
+  - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
+    requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the
+    single authoritative manifest of the current `edge` build per
+    `project/instrukt/spec/domain/distribution`). A transient `404` on
+    `SHA256SUMS` during an upstream `edge` refresh is treated as temporary
+    unavailability and retried on the next due poll.
+  - Minimum poll cadence is enforced by `MIN_POLL_CADENCE` in
+    `crates/instrukt-runner/src/self_update/_poll.rs` and persisted as
+    `next_poll_at` in `state/self-update.json` (reset immediately when `channel`
+    or `api_url` changes). Server rate-limit and backoff headers (`Retry-After`,
+    `x-ratelimit-reset` when `x-ratelimit-remaining == 0`, `X-Poll-Interval`)
+    advance `next_poll_at` across short-lived `instrukt tick` invocations, and
+    long-lived `instrukt run` additionally routes polls through the host's
+    `instrukt-outside::Gate` (key `("github-releases", "self-update", channel)`)
+    for once-per-episode outage reporting
+    (`project/instrukt/design/architecture/outside-gate`).
+- **Admission, monotonicity, and idempotency:**
+  - On `edge`: a build `<version>+edge.<sha12>` parsed from `SHA256SUMS` for
+    this computer's supported Rust target triple is admitted only when its
+    SemVer core is `>=` the active binary's SemVer core, its build identity
+    differs from `BUILD_VERSION`, it is absent from the bounded
+    `applied_edge_identities` history, and (when sharing the active SemVer
+    core) its `SHA256SUMS` asset `updated_at` is not older than
+    `last_applied_asset_updated_at`. Matching or older/replayed signals are
+    absorbed idempotently with zero reinstall.
+  - On `stable`: by true SemVer ordering against the active binary's SemVer
+    core, the runner selects the highest strictly newer compatible release
+    within the active compatibility series (patch within `0.x.*` while
+    `major == 0`; same major from `1.0` onward) and, independently, the highest
+    strictly newer breaking release crossing that series (`major == 0` with
+    higher `minor` or `major >= 1`; `major >= 1` with higher `major`). When
+    both exist, the compatible release still applies while the breaking release
+    is held. Older or equal releases (including after an `edge` → `stable`
+    channel switch while active SemVer equals or exceeds the latest `stable`
+    release) produce no reinstall and no downgrade
+    (`sdlc/policy/backward-compatibility-hygiene`).
+- **Native verified atomic binary installation:** Rather than downloading or
+  executing an unverified remote shell script, the runner executes the
+  verification contract of
+  `project/instrukt/spec/feature/distribution/release-installer` directly in
+  Rust: verifies host target support, enforces HTTPS-only asset URLs (permitting
+  loopback `http` only when `github.api_url` targets loopback), downloads
+  `SHA256SUMS` and the target `.tar.gz` archive under their bounded byte limits
+  (`MAX_CHECKSUMS_BYTES` and `MAX_ARCHIVE_BYTES` in
+  `crates/instrukt-runner/src/self_update/`) into a
+  private `0700` staging directory `state/.self-update-staging-XXXXXX`,
+  verifies the exact single `SHA256SUMS` line with `sha2::Sha256`, inspects
+  archive members and types before extraction (rejecting links, traversal, and
+  unexpected entries), unpacks and executes `<staged>/instrukt --version` to
+  confirm runnability and exact identity match, stages a `0755` fsynced temp
+  file in the target binary's directory, and atomically renames it over
+  `<target_dir>/instrukt`. Any failure through this step removes staging, leaves
+  the previously active binary untouched and running, records `last_outcome:
+  "failed"` / `failure_stage: "install"` with redacted `last_error`, and raises
+  a deduplicated non-session anomaly via `runner.notify`.
+- **Service convergence and deterministic local health assessment:**
+  Immediately after atomic binary replacement, the runner persists
+  `pending_convergence` (`target_release`, `installed_at`, `stage: "converge"`)
+  and `assessment: "pending"` in `state/self-update.json` so the newly installed
+  binary performs backup-first home migrations and converges units/services
+  (`project/instrukt/policy/deployment-authority`,
+  `project/instrukt/spec/feature/runner/module-installation`):
+  - **Outside an owned runner service (`instrukt tick` and non-service
+    `instrukt run`):** the runner invokes `<target_binary> install` with the
+    active `INSTRUKT_HOME` and, once convergence succeeds, immediately runs
+    deterministic local post-install health assessment.
+  - **Inside an owned `instrukt run --service`:** the runner never invokes an
+    unconditional `stop(desired)` (`launchctl unload` / `systemctl --user
+    disable --now`) against its own service unit mid-convergence. Instead, it
+    invokes `<target_binary> install --self-update-from-service` (an internal
+    `Opening::Boundary` mode of `instrukt install`), which executes the full
+    backup-first home upgrade (`installation::upgrade` across global config and
+    all module stores) and converges every demanded resource (`nats`, `backup`,
+    `runtime_projects`, `wake-up`, `receiver`, `fleet_permissions`,
+    `boot_prerequisite`) while reconciling `runner_service` without stopping or
+    disabling the active unit:
+    - When the runner service definition is unchanged and no other service
+      manager holds it, `runner_service` marks the unit `Reused` without
+      unloading or stopping it.
+    - When the runner service definition changed on systemd and no other service
+      manager holds it, `runner_service` writes the updated unit file and runs
+      `systemctl --user daemon-reload` and `systemctl --user enable <unit>` (never
+      `disable --now`) so the subsequent restart launches under the reloaded unit.
+    - When the runner service plist definition changed on launchd, or another
+      service manager holds the unit, `runner_service` performs no destructive
+      unload and instead reports an unmet finding naming `instrukt install` so
+      remaining convergence steps finish cleanly.
+    - On successful convergence, the runner advances `pending_convergence.stage`
+      to `"assess"` and signals `instrukt run --service`'s main loop for a
+      graceful self-update exit (stopping in-process workers and releasing
+      `state/runner.lock` while the unit stays loaded and enabled). The service
+      manager (`KeepAlive=true` on launchd, `Restart=always` on systemd)
+      automatically starts `<target_binary> run --service` onto the new binary.
+    - On convergence failure (or unmet findings), the runner records
+      `last_outcome: "failed"`, `failure_stage: "converge"`,
+      `assessment: "unhealthy"`, and redacted `last_error`, clears
+      `pending_convergence`, raises a deduplicated `runner.notify` anomaly,
+      preserves any `backups/pre-migrate-*` and the `instrukt install` repair
+      door without automatic binary or migration rollback, and still performs a
+      graceful exit so the service manager launches `<target_binary> run
+      --service` without entering a convergence loop.
+    - When the restarted `<target_binary> run --service` starts up and observes
+      `pending_convergence` matching `BUILD_VERSION`, it completes only the
+      remaining stage without re-triggering an unconditional self-stop: when
+      `stage == "assess"`, it runs only deterministic local post-install health
+      assessment (never re-invoking `instrukt install`); when
+      `stage == "converge"` (after an unexpected crash before convergence
+      completed), it invokes `<target_binary> install --self-update-from-service`
+      once, runs deterministic local post-install health assessment, and clears
+      `pending_convergence` on either outcome.
+  - **Deterministic local post-install health assessment:** executes
+    `<target_binary> --version` identity match, read-only `<target_binary>
+    install --check` returning zero unmet findings, and current-schema global
+    config load — without requiring an agent runtime or enabled `events` —
+    recording `last_outcome: "ok"`, `assessment: "healthy"`,
+    `assessed_release`, `last_assessed_at`, `last_success_at`, clearing
+    `pending_convergence`, and clearing any superseded `held_release`. A
+    convergence or assessment failure records `last_outcome: "failed"`
+    (`failure_stage: "converge"` or `"assessment"`), `assessment: "unhealthy"`,
+    and redacted `last_error`, clears `pending_convergence`, preserves any
+    `backups/pre-migrate-*` and the `instrukt install` repair door without
+    automatic binary or migration rollback, and raises a deduplicated
+    non-session anomaly via `runner.notify`.
+- **Breaking `stable` release hold and platform-event handoff:** A breaking
+  `stable` release is never auto-installed. The runner records `held_release`
+  (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
+  and appends `instrukt.installation.release_held` to the local event log
+  (`DbEventLog` in `state/instrukt.db`, `EventScope::Local`, once per
+  `(active_release, held_release)` pair) so enabled `events` publishes it to
+  `INSTRUKT_LOCAL` and activates any matching local platform standing
+  procedure. Whenever no local standing procedure will activate to handle the
+  hold — because global `modules.events` is off, because this computer only
+  receives (`global.receives_only(home)` holds), or because no active published
+  `SubscriptionHome::Platform` procedure in `GlobalIndex` matches
+  `instrukt.installation.release_held` (including an absent or unreadable
+  publication index) — the runner raises a deduplicated non-session anomaly via
+  `runner.notify` (once per `(active_release, held_release)` pair) naming the
+  held release tag, `instrukt status`, and the manual upgrade door. The hold
+  clears automatically once `BUILD_VERSION` reaches or exceeds
+  `held_release.version`.
+- **Checkout-free platform execution home:** Platform-home standing procedures
+  (`SubscriptionHome::Platform`, `exact_home == "platform"`) execute in the
+  machine-local directory `<INSTRUKT_HOME>/platform/` (`0700`, symlink-confined
+  under `INSTRUKT_HOME`) with no project slug and no company context, requiring
+  no registered local `instrukt` git checkout
+  (`project/instrukt/spec/feature/runner/procedure-standing-agent`). When
+  global `modules.events` is enabled and this computer activates standing
+  procedures (excluding receive-only ingress computers where
+  `global.receives_only(home)` holds, per
+  `project/instrukt/spec/feature/runner/module-installation`), `instrukt
+  install` checks `Feature::StandingAgents` and demands the platform execution
+  root's runtime project (creating `<INSTRUKT_HOME>/platform/` when absent, or
+  reporting it unmet under `install --check`); receive-only ingress computers
+  demand neither `Feature::StandingAgents` nor a platform runtime project. When
+  global `modules.events` is enabled and no adopted project or company home
+  enables `events`, `instrukt install` records global platform `events` demand
+  so local NATS and the shared minute wake-up converge on checkout-free hosts.
+- **Local update standing query (`runner → publication`):** Runner implements
+  the core-declared `SelfUpdateStanding` trait, reading global `channel`,
+  compiled `BUILD_VERSION`, and `state/self-update.json` lock-free without
+  remote calls or file mutations, returning `UpdateStanding` (`channel`,
+  `active_release`, `standing`, `assessment`, `held_release`, timestamps,
+  `failure_stage`, redacted `last_error`) or structured
+  `UpdateStandingError { path, reason }` when local bookkeeping is unreadable,
+  symlinked, malformed, or from a newer schema. `instrukt events status` also
+  surfaces active held-release or self-update failures with their repair doors.
+
+`state/self-update.json`, `state/self-update.lock`,
+`state/.self-update-staging-*`, and `platform/` are declared under
+`sdlc/policy/state-storage` (and excluded from home backup snapshots, with
+`state/self-update.lock` registered in live-home `instrukt backup restore`'s
+fixed lock set):
+
+| State | Nature and loss cost | Writer and write isolation | Lifecycle |
+| --- | --- | --- | --- |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), bounded single-record atomic `0600` JSON (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
+| `state/self-update.lock` | Transient advisory lock file; re-created on next self-update pass. | Exclusive non-blocking lock held by runner self-update; also acquired non-blocking in live-home `instrukt backup restore`'s fixed lock set. | Per-home, excluded from home backups. |
+| `state/.self-update-staging-*` | Transient private download and archive-verification staging; nothing lost. | Created and removed by runner self-update under `state/self-update.lock`. | Per-home `0700` temp directory, removed unconditionally on attempt exit, excluded from home backups. |
+| `platform/` | Authoritative machine-local execution root for `SubscriptionHome::Platform` standing agents; re-created empty on next activation or `instrukt install`. | Created `0700` symlink-confined under `INSTRUKT_HOME` by `instrukt install` and `standing::checkout`. | Per-home, outside home backups, independent of any local `instrukt` git checkout. |
 
 
 ### Runner background state
@@ -1425,6 +1659,20 @@ longer read, origin is none, and data declares string fields `consumer`,
 the reader reached them. It reports a recorded loss, not a handled event.
 No signal/correlation or runtime-lifecycle producer is added by this declaration.
 
+For `instrukt.installation.release_held`, `delivery_kind` is `state`, `version`
+is `1`, subject is `install:<computer>/instrukt` (`ReferenceKind::Install`),
+origin is `none` (`EventHome::None`, matching `SubscriptionHome::Platform` on
+the emitting computer only via `EventScope::Local` / `INSTRUKT_LOCAL`), related
+references carry `release:InstruktAI/instrukt/<held_tag>`
+(`ReferenceKind::Release`), and `data` declares string fields `channel`,
+`active_release`, `held_release`, `held_tag`, `repository`, and nullable string
+field `release_url`. Its deterministic occurrence identity derives from
+`("instrukt.installation.release_held", computer, active_release, held_release)`
+so repeated polls for the same held release emit once while a newer breaking
+release supersedes an undelivered older hold on the same installation subject.
+It activates the local standing `installation-inspector` procedure where
+published and `events` is enabled; the event authorizes nothing by itself.
+
 ### Domain events consumed
 
 | Event | Producer | Payload | Idempotency key | Reaction |
@@ -1451,6 +1699,12 @@ declared in Canonical fields.
 The `runner.attention.*` events concern a todo in its project origin; a
 condition between todos names the others, and a raise its raising session, as
 related references.
+
+`instrukt.installation.release_held` concerns this computer's installation
+(`install:<computer>/instrukt`) with `origin: none` (`EventScope::Local`,
+matching platform-home standing procedures on this computer alone) and names
+the held release (`release:InstruktAI/instrukt/<held_tag>`) as a related
+reference.
 
 ## Use cases
 
@@ -1508,6 +1762,9 @@ related references.
   — encrypted nightly offsite backup and guarded restore of an instrukt home to provider-neutral S3-compatible object storage.
 - **Computer fleet compatibility** — [project/instrukt/spec/feature/runner/computer-fleet-compatibility](../feature/runner/computer-fleet-compatibility.md)
   — cross-version cluster interoperability across skewed channels: peer compatibility advertisement, tolerant additive wire evolution, live capability-gated retirement, and fail-closed breaking protocol boundaries.
+
+- **Self-update** — [project/instrukt/spec/feature/runner/self-update](../feature/runner/self-update.md)
+  — direct channel-gated release polling, verified atomic binary replacement, service convergence and local post-install health assessment, breaking-release hold with local platform-event handoff, and local update standing query.
 
 ## Governing designs and decisions
 
@@ -1642,6 +1899,15 @@ For home backup of living workspaces, workspace supplies the durable
 (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/domain/workspace`).
 
+For channel-gated self-update, configuration supplies the computer's resolved
+global-only `channel` (`edge` | `stable`, defaulting to `stable`), global
+`github.api_url`, and the shipped `installation-inspector` standing role;
+distribution's GitHub Releases contract supplies the verified two-channel
+release assets and `SHA256SUMS`; and runner supplies publication's
+`instrukt status` with the local-only, lock-free `SelfUpdateStanding` query
+behind a core-declared, CLI-wired interface
+(`project/instrukt/spec/domain/context-map`).
+
 ## Known caveats
 
 - The target delivery contract requires durable acceptance, bounded batch
@@ -1658,9 +1924,10 @@ For home backup of living workspaces, workspace supplies the durable
   instrukt. Moving a todo between computers is not supported: the runner picks
   up only the todos of its own computer's work record, and GitHub carries no
   copy of a todo for another computer to take up.
-- There is no installation inspector or incident-alert subsystem. Module
-  infrastructure checks retain their existing contract; anomaly notification
-  and the log bug hunter cover unattended failures.
+- There is no incident-alert subsystem; module infrastructure checks, anomaly
+  notification, the log bug hunter, and the standing `installation-inspector`
+  role (activated locally on `instrukt.installation.release_held`) cover
+  unattended failures and breaking `stable` release upgrades.
 - Event reactions activate agents under their declared roles. Script-run
   event actions and event-bound maintenance are outside scope. Path-based
   post-commit follow-ups use git hooks, including existing sync hooks.

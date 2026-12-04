@@ -542,6 +542,24 @@ impl Home {
         self.state_dir().join("backup-staleness-notified.json")
     }
 
+    /// `~/.instrukt/state/self-update.json` — local bookkeeping and standing
+    /// for the computer's channel-gated self-update loop.
+    pub fn self_update_state_file(&self) -> PathBuf {
+        self.state_dir().join("self-update.json")
+    }
+
+    /// `~/.instrukt/state/self-update.lock` — serializes self-update runs on
+    /// this computer and guards `state/self-update.json`.
+    pub fn self_update_lock_file(&self) -> PathBuf {
+        self.state_dir().join("self-update.lock")
+    }
+
+    /// `~/.instrukt/platform/` — machine-local execution root for platform-home
+    /// standing procedures (`SubscriptionHome::Platform`).
+    pub fn platform_dir(&self) -> PathBuf {
+        self.root.join("platform")
+    }
+
     /// Durable living work, including its retained removals.
     pub fn workspaces_dir(&self) -> PathBuf {
         self.root.join(WORKSPACES_DIR_NAME)
@@ -608,6 +626,9 @@ mod tests {
             home.backup_state_file(),
             home.backup_lock_file(),
             home.backup_staleness_notified_file(),
+            home.self_update_state_file(),
+            home.self_update_lock_file(),
+            home.platform_dir(),
             home.locks_dir(),
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());

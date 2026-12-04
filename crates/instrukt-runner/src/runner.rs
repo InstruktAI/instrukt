@@ -291,6 +291,7 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default());
     }
+    crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock());
     // The CLI arranges finite retention work in a private process; a tick
     // cannot leave a thread behind when its caller process exits.
     woke?;
@@ -356,6 +357,12 @@ pub fn run(
     // From here on every part of this runner uses the generation in force:
     // nothing in its process reads the configuration files on its own.
     instrukt_core::config::serve(cx.home, &current);
+    crate::self_update::complete_pending_convergence(
+        cx.home,
+        current.get().global(),
+        cx.env,
+        clock(),
+    );
     crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
     // Readiness is kept on a thread of its own: refreshed now and on each
     // wake, never by a start.
@@ -460,6 +467,10 @@ pub fn run(
     // Thread retention: the thread its passes run on, carrying what they
     // reported across wakes.
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
+    // Self-update: periodic GitHub Releases polling and verified binary updates.
+    let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
+    let (self_update_restart_tx, mut self_update_restart_rx) = tokio::sync::mpsc::channel::<()>(1);
+    let mut self_update = DeferredPass::Idle(false);
     tracing::info!(event = "runner_started");
     // A skipped wake stays in status until the next wake that is not skipped;
     // one left by an earlier runner is cleared by this runner's first.
@@ -596,6 +607,35 @@ pub fn run(
                 skipped = true;
             }
         }
+        self_update = match self_update.settled("self_update_pass_panicked") {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                let home = cx.home.clone();
+                let config = admitted.global().clone();
+                let env = cx.env.clone();
+                let gate = Arc::clone(&self_update_gate);
+                let restart_tx = self_update_restart_tx.clone();
+                DeferredPass::start(
+                    "self-update",
+                    "self_update_pass_unstarted",
+                    false,
+                    move |restart| {
+                        if crate::self_update::execute_pass(
+                            &home,
+                            &config,
+                            &env,
+                            woke_at,
+                            Some(gate.as_ref()),
+                            service,
+                        ) {
+                            *restart = true;
+                            let _ = restart_tx.try_send(());
+                        }
+                    },
+                )
+            }
+            Err(running) => running,
+        };
         // Wait for the interval (in real time, or on a file-overridden clock),
         // an activation wake-up, or a supervised worker's end.
         enum WaitEvent {
@@ -604,6 +644,7 @@ pub fn run(
             Supervise,
             RetryRelay,
             ClockCheck,
+            SelfUpdateRestart,
         }
         let deadline = tokio::time::Instant::now() + interval;
         let interval_on_clock =
@@ -627,6 +668,7 @@ pub fn run(
                         }
                     }, if relay.is_some() => WaitEvent::RetryRelay,
                     Some(()) = supervision.recv() => WaitEvent::Supervise,
+                    Some(()) = self_update_restart_rx.recv() => WaitEvent::SelfUpdateRestart,
                     woken = async {
                         match platform.as_mut() {
                             Some(platform) => platform.wakeups.recv().await,
@@ -670,6 +712,7 @@ pub fn run(
                 }
                 WaitEvent::RetryRelay => supervise_relay(&mut relay),
                 WaitEvent::ClockCheck => {}
+                WaitEvent::SelfUpdateRestart => return Ok(()),
             }
         }
     }

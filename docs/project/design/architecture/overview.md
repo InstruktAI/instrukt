@@ -159,6 +159,21 @@ also exposes a reusable SQLite online-backup and consistency-verification
 primitive shared by runner's home backup and single-company export
 (`project/instrukt/spec/feature/company/company-containers`).
 
+Core likewise declares the local-only, lock-free self-update standing query
+interface (`SelfUpdateStanding`) consumed by publication's `instrukt status`
+(parallel to `HomeBackupStanding`), carrying runner's standing answer and
+structured `(path, reason)` unreadable-state errors so publication never reads
+runner's private update bookkeeping file; `instrukt-runner` implements it and
+`instrukt-cli` wires it, preserving one-way `instrukt-runner` → `instrukt-core`.
+Core's build script (`crates/instrukt-core/build.rs`) compiles both release
+build identity (`BUILD: BuildIdentity` from `INSTRUKT_RELEASE_BUILD=1`) and the
+canonical compiled release identity (`BUILD_VERSION` from `CARGO_PKG_VERSION`
+and optional validated 40-hex `INSTRUKT_EDGE_SHA` as `<version>+edge.<sha12>`),
+giving `instrukt --version`, `instrukt status`, runner self-update, and fleet
+membership advertisement one shared source of truth
+(`sdlc/principle/design-fundamentals`, DRY;
+`project/instrukt/spec/domain/distribution`).
+
 Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
 mechanical worktree-and-branch release primitives — porcelain worktree listing
 with canonicalized path matching (checking both the recorded worktree path and
@@ -309,6 +324,18 @@ plus one serialization lock for backup runs:
 | `state/backup.lock` | Lock file; taken exclusively by `instrukt backup run` (and non-blocking by live-home `instrukt backup restore`) | Taken again by the next backup run | Advisory lock file serializing concurrent `instrukt backup run` invocations and writes to `state/backup-state.json`; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
 | `state/backup-staleness-notified.json` | External bookkeeping; single writer `instrukt tick` / `instrukt run` (`runner` context). Holds `schema_version`, `episode_anchor` (`last_success_at`, or `first_attempt_at` when no backup has succeeded yet), and `notified_at` so staleness invokes `runner.notify` once per episode | At most one duplicate staleness notification on the next runner wake if lost while still stale; no data loss or network transfer | Bounded single-record JSON file (`< 1 KiB`), written whole and atomically (`0600`) before invoking `runner.notify` for a stale episode and removed when a newer `last_success_at` is observed. Write-isolation unit: `state/runner.lock` (never shared with `state/backup.lock` or `state/writer.lock`). Scope: per-home; overwritten/removed in place, never grows, excluded from backup archives |
 
+Channel-gated self-update and checkout-free platform standing execution add
+bounded single-writer state files, one serialization lock, and the
+machine-local platform execution root under `INSTRUKT_HOME`, kept outside
+`state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`):
+
+| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
+| --- | --- | --- | --- |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_failure_episode`) and authoritative local operational state for the latest self-update, convergence, and health-assessment pass (`runner` context) | Resets conditional-request ETag and poll cooldown (one unconditional poll on next wake), hides prior standing until the next wake, and may repeat at most one `instrukt.installation.release_held` emission (deduplicated by deterministic occurrence ID) or one failure anomaly notification; no binary, work record, or config is lost | Bounded single-record JSON file (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`), written whole and atomically (`0600`) with leaf-inclusive symlink refusal. Write-isolation unit: `state/self-update.lock` (readers such as `instrukt status` and `instrukt events status` read lock-free via atomic rename). Scope: per-home; overwritten in place, never grows, excluded from backup archives |
+| `state/self-update.lock` | Advisory lock file serializing self-update poll, install, convergence, and assessment passes and writes to `state/self-update.json` (`runner` context) | Taken again by the next self-update pass | Non-blocking exclusive advisory lock; never shared with `state/writer.lock`, `state/runner.lock`, or `state/backup.lock`; registered in live-home `instrukt backup restore`'s fixed lock set. Scope: per-home, excluded from backup archives |
+| `state/.self-update-staging-*` | Transient private staging directory holding downloaded `SHA256SUMS`, `.tar.gz` archive, and unpacked binary during verification (`runner` context) | Nothing; removed unconditionally on attempt exit | Private `0700` temp directory under `state/`, cleaned on drop, excluded from backup archives. Scope: per-home |
+| `platform/` | Authoritative machine-local execution root for platform-home standing agents (`SubscriptionHome::Platform`, `runner` context) | Re-created empty on next platform standing activation or `instrukt install`; runtime project re-converges on install or launch | Plain `0700` directory confined under `INSTRUKT_HOME` (symlink-refused), outside backup archives, independent of any local `instrukt` git checkout (`project/instrukt/spec/feature/runner/procedure-standing-agent`). Scope: per-home |
+
 
 
 Living workspaces and the external git clone cache live outside
@@ -421,7 +448,7 @@ the command-line parser's own text and exit status 2.
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
 | OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
 | Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
-| GitHub Releases | distribution | per `stable` tag, and on the rolling `edge` prerelease that is never the latest release: an archive per target, `SHA256SUMS` and `install.sh`; `edge` is refreshed from a green `main` commit, once GitHub Actions reports both its Linux checks and the macOS suite passed (`project/instrukt/spec/domain/distribution`) |
+| GitHub Releases | distribution, runner | distribution publishes per-`stable`-tag releases and the rolling `edge` prerelease (never latest) with per-target archives, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`); runner self-update polls `{github.api_url}/repos/InstruktAI/instrukt/releases` (`?per_page=30` for `stable`, `/tags/edge` for `edge`) directly with conditional `ETag` requests, minimum poll cadence (`MIN_POLL_CADENCE`), and `instrukt-outside::Gate` cooldowns in `instrukt run`, downloading `SHA256SUMS` and target archives over `https` (or loopback `http` only when `github.api_url` targets loopback) (`project/instrukt/spec/domain/runner`) |
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
 | Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
 
