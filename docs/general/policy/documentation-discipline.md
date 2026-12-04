@@ -96,16 +96,17 @@ restart, then check the logs` is directive. One string reaching a human and an
   Every check is reviewer judgment, never prose scanning. Documentation curation
   and mechanical edits that leave rule semantics unchanged and do not expand
   any ambient set — demoting an `index.yaml` entry from `expanded` to `listed`,
-  removing an `index.yaml` entry, reordering index entries, relocating snippets,
+  removing an `index.yaml` entry or `activation_trigger`, reordering index entries, relocating snippets,
   removing dead or obsolete snippets, wiring `Required reads` on snippets
   outside every `expanded` or `agents` closure, typos, formatting, and link repairs —
   change neither what a snippet establishes nor what it directs;
   `instrukt docs validate` checks structural validity (references, schema, and
   closure overlap) and they owe no independent review
   (`general/policy/commits`). Adding or promoting a snippet into an ambient set
-  (`expanded`, `listed`, `agents`, or the transitive `Required reads` closure
-  of an `expanded` or `agents` snippet) — other than demoting an existing entry from
-  `expanded` to `listed` — remains subject to independent review
+  (`expanded`, `listed`, `agents`, a procedure's `activation_trigger`, or the
+  transitive `Required reads` closure of an `expanded` or `agents` snippet) —
+  other than demoting an existing entry from `expanded` to `listed` — remains
+  subject to independent review
   (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
   and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
