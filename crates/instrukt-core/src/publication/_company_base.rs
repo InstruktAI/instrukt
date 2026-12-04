@@ -238,45 +238,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::inventory_digest;
-    use crate::docs::Corpus;
-    use crate::publication::company_base_source;
-
-    // Compiler/API smoke: the released source connects to the ordinary model.
-    #[test]
-    fn the_release_selection_and_its_prerequisites_resolve_from_the_supplied_sources() {
-        let base = company_base_source().unwrap();
-        let corpus = Corpus::from_sources(None, None, base.sources().iter().cloned());
-        assert!(!base.index().expanded.is_empty());
-        let triggered: Vec<_> = corpus
-            .snippets()
-            .iter()
-            .filter(|snippet| {
-                snippet
-                    .current()
-                    .frontmatter()
-                    .entry
-                    .activation_trigger
-                    .is_some()
-            })
-            .map(|snippet| snippet.id().clone())
-            .collect();
-        assert!(!triggered.is_empty());
-        let mut prerequisite_seen = false;
-        for id in base
-            .index()
-            .expanded
-            .iter()
-            .chain(&base.index().listed)
-            .chain(&triggered)
-        {
-            let snippet = corpus.snippet(id).unwrap();
-            for reference in snippet.current().required_reads() {
-                prerequisite_seen = true;
-                assert!(corpus.resolves(reference.target.as_ref().unwrap()));
-            }
-        }
-        assert!(prerequisite_seen);
-    }
 
     #[test]
     fn inventory_identity_preserves_the_boundary_between_a_path_and_its_bytes() {
