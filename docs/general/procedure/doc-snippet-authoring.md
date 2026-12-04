@@ -128,19 +128,27 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     authority.
 11. **Decide what the position's `index.yaml` carries.** A snippet reaches
     agents through `expanded`, `listed` or `agents` in its position's
-    `index.yaml`, or through another snippet's required reads; one with none of
-    these is found only through `instrukt docs index`. Every `expanded` entry,
-    with its whole closure, and every `listed` line is read by every agent the
-    position reaches — for `docs/general/`, every agent on every adopting
-    computer — and an `agents` entry by every session of that CLI, before any
-    task begins (`general/policy/snippet-value-contract`). Put a snippet in
-    `expanded` only when every one of those
-    agents acts on it in ordinary work; put it in `listed` when they need to
-    know it exists and fetch it when it applies; otherwise leave it out and
-    let the overview or the procedure that needs it require it. Keep a `listed`
-    id out of the closure of `expanded`. An `agents` entry is a correction for
-    one agent CLI's observed default, written as a `policy` snippet. Never
-    edit the generated documentation index; publication writes it.
+    `index.yaml`, through a procedure's `activation_trigger` (rendered
+    automatically in its position without an `index.yaml` entry), or through
+    another snippet's required reads; every other snippet on disk is discovered
+    on demand through `instrukt docs index`.
+    Every `expanded` entry, with its whole closure, and every `listed` line is
+    ambient — read by every agent the position reaches (`docs/general/` on
+    every adopting computer, `docs/domain/<x>/` on every domain entry, and
+    `docs/project/` on every session landing in that repository) — and an
+    `agents` entry by every session of that CLI, before any task begins
+    (`general/policy/snippet-value-contract`). Put a snippet in `expanded` only
+    when every one of those agents acts on it in ordinary work; put it in
+    `listed` only when every one of those agents needs to know it exists before
+    a task names it (such as a project extension-point fill); otherwise leave
+    it out of `index.yaml` so it stays discoverable via `instrukt docs index`,
+    a `## See Also` pointer, or the overview or procedure that requires it.
+    ADRs, feature specs, subsystem designs, reference specs, and procedures
+    that already carry `activation_trigger` belong outside `listed`. Keep a
+    `listed` id out of the closure of `expanded`. An `agents` entry is a
+    correction for one agent CLI's observed default, written as a `policy`
+    snippet. Never edit the generated documentation index; publication writes
+    it.
 
     **Project extension points.** Ask: "Does this procedure have to behave
     differently per project? Then declare an extension point." The general
@@ -153,11 +161,13 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     A procedure declaring a project-focus extension point reports when no
     project fill exists.
 
-    For project baselines, put what every agent needs on every run in
-    `expanded`, including policies and contracts mandatory routines always
-    apply; put what only a specific procedure needs when it runs in `listed`.
-    Everything else in the project index remains the publisher's choice.
-    Project baseline rendering is owned by
+    For project baselines (`docs/project/index.yaml`), put what every agent
+    landing in the repository needs on every run in `expanded`, including
+    policies and contracts mandatory routines always apply; put in `listed`
+    only project extension-point fills and rare ambient pointers that every
+    session needs to know exist before a task names them. Leave every other
+    project snippet out of `index.yaml` so progressive retrieval works through
+    `instrukt docs index`. Project baseline rendering is owned by
     `general/policy/agent-artifact-governance`.
 
 12. **Give a procedure an `activation_trigger` only when an agent must
