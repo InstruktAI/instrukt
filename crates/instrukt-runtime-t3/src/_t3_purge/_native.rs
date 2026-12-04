@@ -513,7 +513,13 @@ pub(super) fn observe(
     if let Some(observation) = observe_deleted(home, env, target, &realization)? {
         return Ok(observation);
     }
-    let family = _t3_readiness::get_thread_family(home, env, target.id.as_str())?;
+    let family = _t3_readiness::get_thread_family(
+        home,
+        env,
+        None,
+        target.id.as_str(),
+        _t3_readiness::TIMEOUT,
+    )?;
     let location = T3Home::discover(home, env);
     let before = _t3_conversations::incarnation(&location.database()).map_err(failed)?;
     let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
