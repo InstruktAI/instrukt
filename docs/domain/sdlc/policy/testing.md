@@ -48,6 +48,12 @@ never blesses a diff its own change produced.
    **A test that binds no scenario and is not a smoke/wiring check (rule 5) must not exist — do not
    write it, and delete it if it is already there. A missing bindable scenario is the reason there
    is no test, never a licence to invent one.**
+
+   **Tests verify code behavior against synthetic fixtures.** Every test — functional, unit, and
+   smoke — drives code against fixtures it constructs or owns. Authored documentation (`docs/`),
+   instruction prose, and repository `index.yaml` selections are verified by
+   `instrukt docs validate` and independent review (`general/policy/documentation-discipline`,
+   `sdlc/policy/no-semantic-validators`).
 2. **The scenario author and the test binder are distinct roles.** A scenario is authored and
    frozen at intake, under authorized intent, per
    `sdlc/procedure/feature-spec-authoring` — agent-authored and agent-audited, with
@@ -270,6 +276,8 @@ never blesses a diff its own change produced.
 - The test-quality review lane rejects a test that couples correctness to a real-clock margin — an
   arbitrary sleep, or a shrunk timeout raced against a real delay; the remedy is condition-based
   synchronization or a controlled clock, never a widened margin.
+- The test-quality review lane rejects any test that reads live repository documentation files or
+  asserts on authored prose or `index.yaml` contents.
 
 ## Exceptions
 
