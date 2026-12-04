@@ -493,7 +493,9 @@ impl Configuration {
         Ok(_features::availability(self.runner_runtime()?, features))
     }
 
-    /// Whether `module` is switched on (history defaults on; other modules default off).
+    /// Whether `module` is switched on (`history` defaults on everywhere; `todos`
+    /// defaults on when a project layer participates and off outside one; other
+    /// modules default off).
     pub fn module_enabled(&self, module: Module) -> Result<bool, ConfigError> {
         Ok(self
             .bool_at(&["modules", module.key()])?
@@ -576,6 +578,15 @@ impl Configuration {
     pub fn workflow_domain(&self) -> Result<DomainName, ConfigError> {
         let raw = self.str_at(&["workflow", "domain"])?.unwrap_or("sdlc");
         DomainName::parse(raw).map_err(|err| invalid("workflow.domain", &err.to_string()))
+    }
+
+    /// Whether the project layer explicitly declares `workflow.domain`.
+    pub fn workflow_domain_configured(&self) -> bool {
+        self.project_value
+            .as_ref()
+            .and_then(|v| v.get("workflow"))
+            .and_then(|w| w.get("domain"))
+            .is_some_and(|d| !d.is_null())
     }
 
     /// `events.watch` (empty by default).
@@ -800,6 +811,14 @@ pub(crate) fn effective_value(
             })?;
         overlay(&mut value, &shipped);
     }
+    if project.is_some()
+        && let Some(modules) = value.get_mut("modules").and_then(Value::as_mapping_mut)
+    {
+        modules.insert(
+            Value::String(Module::Todos.key().to_owned()),
+            Value::Bool(true),
+        );
+    }
     if let Some(global) = global {
         overlay(&mut value, &_schema::permitted(global, LayerKind::Global));
     }
@@ -838,12 +857,13 @@ mod tests {
 
     fn config(global: &str, project: Option<&str>) -> Configuration {
         crate::config::_runtime::install_fixture();
-        let project = project.map(yaml);
-        Configuration::from_value(
-            effective_value(Some(&yaml(global)), project.as_ref()).unwrap(),
-            None,
-            Home::at_user_home("/unused".into()),
+        let project = project.map(|raw| (PathBuf::from("/unused/project"), yaml(raw)));
+        Configuration::from_layers(
+            &Home::at_user_home("/unused".into()),
+            Some(yaml(global)),
+            project,
         )
+        .unwrap()
     }
 
     const GLOBAL: &str = "schema_version: 1\nmodules: {todos: true, blueprint: true}\n\
@@ -943,5 +963,79 @@ mod tests {
                 assert_eq!(resolved, instruction, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn todos_defaults_on_for_adopted_projects_and_respects_layer_overrides() {
+        let bare_global = "schema_version: 10\n";
+        let bare_project = "schema_version: 6\nproject: demo\n";
+
+        let adopted_default = config(bare_global, Some(bare_project));
+        assert!(adopted_default.module_enabled(Module::Todos).unwrap());
+        assert!(!adopted_default.module_enabled(Module::Events).unwrap());
+        assert!(adopted_default.module_enabled(Module::History).unwrap());
+
+        let global_only = config(bare_global, None);
+        assert!(!global_only.module_enabled(Module::Todos).unwrap());
+
+        let global_off = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some(bare_project),
+        );
+        assert!(!global_off.module_enabled(Module::Todos).unwrap());
+
+        let project_on_over_global_off = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: true}\n"),
+        );
+        assert!(
+            project_on_over_global_off
+                .module_enabled(Module::Todos)
+                .unwrap()
+        );
+
+        let project_off_over_default = config(
+            bare_global,
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(
+            !project_off_over_default
+                .module_enabled(Module::Todos)
+                .unwrap()
+        );
+
+        let project_off_over_global_on = config(
+            "schema_version: 10\nmodules: {todos: true}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(
+            !project_off_over_global_on
+                .module_enabled(Module::Todos)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn workflow_domain_configured_reports_explicit_project_declaration() {
+        let bare = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!bare.workflow_domain_configured());
+
+        let global_only = config("schema_version: 10\n", None);
+        assert!(!global_only.workflow_domain_configured());
+
+        let explicit_null = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nworkflow: {domain: ~}\n"),
+        );
+        assert!(!explicit_null.workflow_domain_configured());
+
+        let configured = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
+        );
+        assert!(configured.workflow_domain_configured());
     }
 }

@@ -63,6 +63,29 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
         read(&own, &["config", "get", "--global", "blueprint.engine"]),
         @"machine-engine"
     );
+
+    // Without an explicit global modules.todos, adopted projects default on while
+    // events stays off and global-only / unadopted reads default off; explicit
+    // global or project layers override in precedence order (project > global > default).
+    write_global(&env, "schema_version: 10\n");
+    let unadopted = env.git_repo("unadopted");
+    let opt_in = project(
+        &env,
+        "opt-in",
+        "schema_version: 6\nproject: opt-in\nmodules:\n  todos: true\n",
+    );
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.events"]), @"false");
+    insta::assert_snapshot!(read(&own, &["config", "get", "modules.todos"]), @"false");
+    insta::assert_snapshot!(
+        read(&other, &["config", "get", "--global", "modules.todos"]),
+        @"false"
+    );
+    insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
+
+    write_global(&env, "schema_version: 10\nmodules:\n  todos: false\n");
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"false");
+    insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL2
