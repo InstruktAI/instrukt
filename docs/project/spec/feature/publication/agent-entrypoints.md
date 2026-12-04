@@ -10,12 +10,14 @@ load. A repository carries at most one rendered instruction file, the
 `AGENTS.md` at its root: instrukt renders it at each commit from what the
 commit holds and stages it into it, so every checkout carries it — on a
 computer without instrukt, in a linked worktree, and in a cloud agent's clone.
-A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`; a
-company home's `AGENTS.md` is the selection its `docs/index.yaml` makes from
-the company's own documents. No instruction file below a repository's root is
-rendered. A company's repository also carries the company's plugin, which
-instrukt renders from the same index when asked and which is no instruction
-file: it is installed from the repository as a plugin catalog
+A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`;
+a
+company home's `AGENTS.md` renders only its company-owned ordinary project
+selection under Company home entrypoint, without company-base.
+ No instruction file below a repository's root is
+rendered.
+A company's repository also carries its CI-published skill, which is no
+instruction file: it is installed from the repository's plugin catalog
 (`project/instrukt/spec/feature/publication/company-plugin`).
 The project that owns `docs/general/` also renders a user-scope global file
 for each agent runtime the user has configured, found by asking the selected
@@ -94,16 +96,16 @@ fenced code block is left exactly as written and is never reported as
 unresolved.
 
 Wherever this spec says a global agent file, a root `AGENTS.md` or a company
-home's `AGENTS.md` holds a snippet or a company document in full, that
-rendering holds the source's current compressed unit in its place, and the
-source's prose where its unit is stale or missing
-(`project/instrukt/spec/feature/publication/compressed-units`).
+home's `AGENTS.md` holds a snippet in full, that
+rendering applies publication's compressed-unit scope and per-source
+substitution rules (`project/instrukt/spec/feature/publication/compressed-units`).
 
 ### Committed entrypoints
 
 A repository's rendered `AGENTS.md` is committed, and it stands at the
 repository's root, where the repository holds its entry index:
-`docs/project/index.yaml` in a project, `docs/index.yaml` in a company home.
+`docs/project/index.yaml` in both projects and company homes; the company
+composition follows Company home entrypoint.
 instrukt renders it from the repository's committed content alone: that index
 and the documentation the repository holds. Nothing from the computer enters
 that rendering — not the documentation other repositories publish, not the
@@ -145,8 +147,12 @@ same content with the same instrukt release write the same bytes.
 - **One file, at the root.** No `AGENTS.md` below the repository's root is
   rendered. One there that is instrukt's rendering is removed; any other is
   left as it is. A root `AGENTS.md` that is instrukt's rendering is removed
-  only where the repository holds no entry index. Where the entry index
-  exists and rendering it reports a finding, the root file is left as it
+  in two cases only: where the root `instrukt.yaml` is a project layer that
+  declares no company repository and `docs/project/index.yaml` is absent, and
+  where the repository has no root `instrukt.yaml` and holds no
+  `docs/index.yaml`, whatever else `docs/` holds. A root `instrukt.yaml` that
+  cannot be read leaves it as it is. Where the entry index exists and
+  rendering it reports a finding, the root file is left as it
   is, as a finding leaves every file. Where the entry index is, or lies
   behind, a symbolic link, nothing is read through it: that is a finding
   naming the index, and the root file is left as it is. The pre-commit
@@ -157,9 +163,8 @@ same content with the same instrukt release write the same bytes.
   changes what no rendering holds, no check looks for it as a master, and
   instrukt never writes or removes one. A file of that name is whatever
   file it is where it lies. Below `docs/` it is a Markdown file like any
-  other there: in a project the ordinary snippet rules read it and report
-  what they find, and in a company home an index entry or a required read
-  may name it as a company document. Anywhere else in a repository nothing
+  other there: the ordinary snippet rules read it and report what they
+  find. Anywhere else in a repository nothing
   reads it. What a file kept as a master holds reaches agents through
   instrukt's rendering once it is documentation the entry index selects;
   whether and when that file is deleted is its repository's
@@ -189,16 +194,13 @@ same content with the same instrukt release write the same bytes.
   (`project/instrukt/spec/feature/repository/hook-sections`). A finding
   leaves that file as it is in the commit and is reported in the hook-run
   outcome; the commit proceeds.
-- **`instrukt docs render`** renders every entrypoint of the repository from
-  its working tree and writes them; it stages nothing.
-  `instrukt docs render --check` writes nothing and exits non-zero naming each
-  entrypoint whose file differs from its rendering, each missing one, and
-  each finding. Neither needs a home, a publication or a configuration: a
-  fresh clone and the binary are enough.
-  `instrukt docs render --plugin`, with or without `--check`, does the same
-  for the repository's whole agent material as one operation: in a company's
-  repository, its entrypoints and the company's plugin
-  (`project/instrukt/spec/feature/publication/company-plugin`).
+- **`instrukt docs render`** renders the repository's entrypoints from its
+  working tree and writes them; it stages nothing. `instrukt docs render
+  --check` writes nothing and exits non-zero naming each entrypoint whose file
+  differs from its rendering, each missing one, and each finding. Neither
+  needs a home, a publication or a configuration: a fresh clone and the binary
+  are enough. Skill outputs are separate CI publication material under
+  `project/instrukt/spec/feature/publication/domain-plugin`.
 - **Never by sync or checkout.** A sync writes no entrypoint, and no hook
   renders one after a checkout
   (`project/instrukt/spec/feature/repository/hook-sections`).
@@ -209,185 +211,38 @@ A commit made in GitHub's web editor, by a cloud agent or anywhere the hook
 section is not installed leaves its entrypoints as they were. The
 repository's own CI runs `instrukt docs render --check`, which fails such a
 commit naming each stale entrypoint; the repair is `instrukt docs render` and
-a commit, or a commit through the hook. In a company's repository that
-carries the shared workflows repository's publishing workflow, that workflow
-also writes the repository's `AGENTS.md` on main, with the shared workflows
-repository's own renderer, and commits to main only when what it rendered
-differs from what main holds; that workflow and its renderer belong to the
-shared workflows repository (`project/instrukt/policy/shared-workflows`).
-Where the company's standing integrator renders each candidate
-(`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
-candidate), that workflow is a second writer of the default branch beside the
-integrator (`general/policy/commits`).
-
+a commit, or a commit through the hook. A repository that carries the shared
+workflows repository's publishing workflow receives from it only the
+generated outputs `general/policy/commits` admits for its generated
+documentation CI writer, never an entrypoint; that workflow and its renderer
+belong to the shared workflows repository
+(`project/instrukt/policy/shared-workflows`).
 ### Company home entrypoint
 
-A company home (`project/instrukt/spec/feature/configuration/company-homes`)
-is the checkout of the company's repository, on a computer and in a container
-alike. It holds the company's own knowledge: the company's documents in its
-`docs/` folder and the index `docs/index.yaml` that selects from them. Its
-committed `AGENTS.md` is that selection rendered. As instrukt renders it, it
-holds the generated line, the company passage, each `expanded` document in
-full with its required reads, and one line for each `listed` document. A
-supported runtime that the global agent files' preparation sets to load
-project instruction files (Global agent files, below) loads it from the home
-it starts in, so a session of such a runtime in the home starts with it:
-conversation sessions and event-started work alike, and an agent that checks
-the company's repository out elsewhere. The company-assistance procedure
-reaches the agent through its role
-(`project/instrukt/spec/feature/company/conversations`); it is instrukt's
-doctrine, not company knowledge. instrukt writes no other instruction file in
-the home and leaves any other there as it is.
+Committed company identity selects the company rendering through configuration.
+The entry index is the ordinary project index; company-owned source grammar and
+validation follow `project/instrukt/spec/domain/docs`. The local company
+entrypoint contains the company's own selected project knowledge, without the
+release base, its description or its on-demand documents. Company-base belongs
+only to the CI-delivered company skill under
+`project/instrukt/spec/feature/publication/domain-plugin`.
 
-- **What makes a repository a company home.** The rendering mode comes from
-  what the working tree's root holds, tracked or not:
-  - a root `instrukt.yaml` that is a project layer declaring
-    `company_repository`: company rendering — the company's home, a clone of
-    the company's repository, or its CI
-    (`project/instrukt/spec/feature/configuration/company-homes`, The home);
-  - a root `instrukt.yaml` that declares `company` is a company's settings
-    document not yet converted to `company.yaml`: company rendering — the
-    company's home, where that file is present and ignored;
-  - any other root `instrukt.yaml` is the project layer: project rendering,
-    from the moment `instrukt init` writes it
-    (`project/instrukt/spec/feature/repository/project-initialization`),
-    whatever the repository's `docs/` folder holds;
-  - no root `instrukt.yaml` and a `docs/index.yaml`: company rendering — a
-    clone of a company's repository that commits no project layer, its CI, or
-    a home whose settings are in `company.yaml`.
+The entrypoint uses the authored generic framing and actual ordinary
+company-project source/retrieval locations available to that output. Listed
+and triggered company-owned knowledge stays on demand. Generic reading text
+comes from the release asset.
 
-  The declaration and the index are committed with the company's
-  repository, so a company's home and a clone of its repository render the
-  same bytes, and a project's `docs/index.yaml` never makes it a company's. A
-  root `instrukt.yaml` that cannot be read is a finding naming it,
-  handled as every finding is: the mode is never guessed from a file that
-  cannot be read (`sdlc/principle/design-fundamentals`). A company's settings
-  document tracked by mistake changes no rendering; configuration validation
-  reports the tracked file
-  (`project/instrukt/spec/feature/configuration/company-homes`).
-- **The company index.** `docs/index.yaml` holds `expanded` and `listed` and
-  no other key; each is a list. Each entry names a company document by its
-  path relative to `docs/`, a path ending in `.md`. An index that holds no
-  document (an empty file, or comments only), an explicit `null` and an
-  empty mapping each select nothing: the rendering is then the generated
-  line and the company passage. The framing of a company rendering is no
-  key of the index: the company passage below is fixed, and no index
-  replaces, extends or removes it. This is the one place the company
-  index's shape is stated; its editor schema is generated from the type the
-  index is read with
-  (`project/instrukt/spec/feature/publication/editor-schemas`).
-- **The company passage.** Between the generated line and the first
-  document, every company rendering instrukt writes carries one fixed
-  passage. It says where the knowledge comes from: the company's repository,
-  its `docs/index.yaml` and the Markdown documents under `docs/` that index
-  selects; that a document the rendering names by one line is read at that
-  path when the work calls for it; and that the checkout of that repository
-  at `~/.instrukt/companies/<slug>/`, `<slug>` being the company's key, is the
-  company's home, which serves the company's agents and stays on the
-  repository's default branch. It directs an agent with access to the
-  repository to improve the knowledge by editing the Markdown documents
-  (`*.md`) under `docs/`, subfolders included, and the index that selects
-  them, on a branch, in a separate worktree of the home or in a clone of the
-  repository, and to open a pull request that someone other than its author
-  reviews before it merges to the default branch, through which the change
-  reaches the company's agents: company home knowledge is authored apart from
-  the serving checkout and independently reviewed before it reaches the
-  default branch (`general/policy/documentation-discipline`). It gives
-  `company-<slug>` as the repository's conventional name, which a company's
-  repository need not carry. It says that the change is made in those
-  documents and that index alone, `AGENTS.md` and any skill published from
-  them being generated output that is left as rendered, and what each
-  document carries: a non-empty `description` in its frontmatter and what is
-  true of the company now, in the present tense, what was true before staying
-  in the repository's history (`general/procedure/doc-snippet-authoring`).
-  It says that the company's own documents name any live agents and
-  messaging channels the company operates, what each one handles, and who may
-  reach it, and that a cloud agent reading the knowledge cannot invoke those
-  agents or relay to them and does not push the company's software directly:
-  when a person needs a live company service or software built, it helps them
-  frame the request clearly and follows the company's documented routing and
-  access rules — directing them to address a documented agent only when that
-  agent handles the work and admits them, or otherwise routing them as the
-  company's documents say or noting that no live agent is documented for it.
-  The path and the repository name carry `<slug>` as literal text: the
-  passage takes no company's key, names the home and no repository host,
-  organization, messaging host or agent handle, and is the same for every company, in a home and in a clone
-  of the repository, wherever instrukt renders it. It is owned by this spec;
-  a file the shared workflows repository's publisher writes carries that
-  publisher's own passage (Who renders it, below).
-- **The company's documents.** A company document is a Markdown file in the
-  home's `docs/` folder. A company document names another as a required read
-  by its path relative to the file that reads it. An index entry or a
-  required read naming a file that does not end in `.md` names no company
-  document and is a finding, `docs/index.yaml` itself included. The
-  rendering holds each
-  `expanded` document in full, in the index's order, with its own required
-  reads, each before the document that requires it and each once. After
-  them it holds one line for each `listed` document, in the index's order:
-  the document's path from the repository's root and the `description` of
-  its frontmatter, on one physical line whatever YAML form the description
-  is written in: each run of whitespace in it, line breaks included, reads
-  as one space. A company document has no snippet id, is not a
-  documentation position and is never published.
-- **The company's knowledge stands alone.** The index and the company's
-  documents reference only the company's own documents. An index entry, a
-  required read, or a reference in a document's text, to a snippet or a
-  domain — `general`, `sdlc` or any other — or to a file outside the home's
-  `docs/` folder is a finding naming the index or the document and the
-  reference; so is an entry or a required read whose file does not exist, or
-  that reaches its file through a symbolic link, the file's own or a folder's
-  above it, `docs/` included; so are required reads that form a cycle, named
-  by the documents in it. A reference in the text is an `@` reference in a
-  reference's shape — holding a `/` or ending in `.md` — a Markdown link to a
-  file, or a See Also entry; one naming a company document stays in the
-  text, and a bare `@word` mentions someone and is prose. `@config`, `@exec`
-  and `@include` are findings too, wherever they stand, the required reads
-  included. These hold for every document the index selects, `expanded` or
-  `listed`, and for every document their required reads reach.
-- **What the index may say.** Each of these is a finding naming
-  `docs/index.yaml` and what is wrong: a document that is neither a mapping
-  of keys nor empty, such as a list or a text; a key other than `expanded`
-  and `listed`; a value that is not a list of document paths; an entry
-  that does not end in `.md`; a `listed` document without a non-empty
-  `description`; a `listed` document whose frontmatter is not a YAML
-  mapping, naming why; a
-  `listed` document the `expanded` documents already bring in, naming the
-  expanded document whose required reads carry it.
-  `instrukt config validate --company <name>` and `instrukt docs render` in
-  the home report every finding of the index and of the documents, and a
-  home with a finding is not rendered.
-- **Who renders it.** instrukt renders it in three places: the `pre-commit`
-  section where it is installed in the home; `instrukt docs render` run in the
-  home or in a clone of the repository; and `instrukt docs render --plugin`,
-  which renders it with the company's plugin as one operation and which the
-  company's integrator runs on each candidate
-  (`project/instrukt/spec/feature/workflow/integration-gate`, A company home's
-  candidate). The block order above and the
-  same bytes in a home and in a clone hold for instrukt's rendering, and
-  `instrukt docs render --check` compares the working file with that
-  rendering. A company repository that carries the shared workflows
-  repository's publishing workflow has an `AGENTS.md` committed on main by it
-  as well, rendered by that publisher with its own renderer; what that file
-  holds, and what that publisher reads, is that repository's contract
-  (`project/instrukt/policy/shared-workflows`). It
-  opens with that publisher's own first line and holds its blocks in that
-  publisher's own order, so it is not instrukt's rendering: the generated
-  line, the block order, the company passage and the removal of a rendering
-  whose index is gone are stated in this spec of the file instrukt writes,
-  and none of them of that file. The runner starts sessions in the home as it
-  stands and renders nothing there.
-- **Without `docs/index.yaml`**, the home has no rendering, and a rendering
-  of instrukt's left there is removed. An `AGENTS.md` there that opens with
-  any other line, the publisher's included, stays as it is: the hook section
-  and `instrukt docs render` leave it in place, and `instrukt docs render
-  --check` does not name it.
+The committed-entrypoint configured-value restriction above applies.
+An unready or invalid ordinary company source preserves the existing root
+entrypoint; it is not absence authorizing deletion. Publication's
+entrypoint operation is used by hooks, local rendering and integration;
+none of those callers renders skills or the catalog. The runner starts from
+the committed entrypoint without rendering it.
 
-The compressed units a company's repository keeps
-(`project/instrukt/spec/feature/publication/compressed-units`) are no company
-documents: no index entry, required read or reference names one, the
-company's knowledge rules do not read one as a document, and their presence
-is no finding.
-
+Unit decisions belong to
+`project/instrukt/spec/feature/publication/compressed-units`; source composition
+and final-output framing belong to
+`project/instrukt/spec/domain/publication`.
 ### Global agent files
 
 Rendered from what is published on the computer, and written only by the sync
@@ -436,8 +291,9 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   configured and which home each reports, and writes a file for each of
   those runtimes with an established native loader; every other enabled
   instance receives an explicit non-delivery outcome. For T3 the adapter
-  reports its enabled
-  provider instances (`project/instrukt/spec/feature/runner/session-continuity`).
+  reports its enabled provider instances
+  (`project/instrukt/spec/feature/runtime/adapter`,
+  `project/instrukt/spec/feature/runtime/t3`).
 - **Each instance's own home.** A destination is taken only from what the
   runtime reports. A runtime's file is written in the home an enabled
   instance reports. An enabled instance that reports no home receives its
@@ -461,7 +317,8 @@ frontmatter of Cursor's rule file does, the generated line follows it.
 - **Links where an instance reads through another folder.** Besides the home
   that receives the file, the runtime reports, per instance, each folder in
   which a link to that file must exist for the instance to read it
-  (`project/instrukt/spec/feature/runner/session-continuity`). Publication
+  (`project/instrukt/spec/feature/runtime/adapter`,
+  `project/instrukt/spec/feature/runtime/t3`). Publication
   ensures there the link the runtime itself makes: the file's name, pointing
   at the file in the home. A file there under that name, or a link pointing
   elsewhere, is replaced by that link; no link is ever removed, and nothing
@@ -553,13 +410,18 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   or other agent setting into an agent runtime's home. Agents reach declared
   MCP servers through `instrukt mcp`
   (`project/instrukt/spec/feature/runner/mcp-access`), which writes none
-  either. The skill instrukt renders is the one in a company's plugin, into
-  the company's repository and on request, which no sync renders
-  (`project/instrukt/spec/feature/publication/company-plugin`).
+  either. Skills reach a repository through its CI publication alone, which
+  no sync performs
+  (`project/instrukt/spec/feature/publication/domain-plugin`).
 
 A compressed unit that keeps a reference left for an agent program never
 enters a global file: the file holds that source's prose in the unit's place,
 and the sync reports the finding naming the unit
+(`project/instrukt/spec/feature/publication/compressed-units`).
+
+Where a runtime vendor documents an instruction-file size cap, that cap is a
+constant of the publication implementation beside the runtime's destination
+and is checked by the runtime entrypoint budget check
 (`project/instrukt/spec/feature/publication/compressed-units`).
 
 #### The uncompressed copy
@@ -647,14 +509,13 @@ And the domain's snippets are still found by listing that domain
 ### UC-AE8: An operator gives every agent working for a company the company's own knowledge
 
 ```gherkin
-Given an operator keeps a company's knowledge as documents in its home, which is the company's repository, with an index that selects some in full and lists others
+Given an operator keeps a company's knowledge as ordinary project snippets in its home, which is the company's repository, with an index that selects some in full and lists others
 When the operator commits through instrukt's hook
-Then the commit carries one instruction file holding the fixed company passage, each selected document in full, and one line naming each listed document with its description
+Then the commit carries one instruction file holding the selected company-owned project knowledge, and one line naming each listed company document with its description
 And an agent started in the home once the home holds that commit, and an agent that checks the repository out elsewhere, each start with it
-But when the operator's change selects doctrine outside the company's own documents
+But when the operator's change selects doctrine outside the company-owned project entrypoint selection
 Then the rendering reports the index and the entry, and the committed instruction file is not changed
 ```
-
 ### UC-AE9: A developer's CI catches instructions a commit left stale
 
 ```gherkin
@@ -709,26 +570,8 @@ And no agent runtime loads it
 - The rendering depends on the instrukt release that renders it. A CI check
   running another release than the developer's hook may report a difference
   the developer's commit did not cause; CI pins the release it installs.
-- In a company repository that carries the shared workflows repository's
-  publisher, instrukt and that publisher each write its `AGENTS.md` whole,
-  and no contract makes the two renderings the same bytes. The publisher
-  commits its rendering to main; the hook section stages instrukt's into the
-  commit being made; `instrukt docs render` writes instrukt's to the working
-  file, and `instrukt docs render --check` compares the working file with
-  it. In a checkout whose working file is the one the publisher committed,
-  the check names `AGENTS.md` as differing wherever the two renderings
-  differ, although no document changed. After `instrukt docs render` writes
-  the file there, the check reports no difference for `AGENTS.md` while the
-  commit still holds the publisher's file; it exits zero only where it also
-  names no other entrypoint and no finding. Where the company's integrator
-  renders each candidate, the publisher's commits are a second writer's
-  beside it (`general/policy/commits`).
-- What the shared workflows repository's publisher reads is that
-  repository's contract. A release of it that renders a company's knowledge
-  from an `AGENTS.master.md` renders nothing from a repository that holds
-  `docs/index.yaml` and no master; a company's repository moves to a
-  publisher release that reads the index in the change that removes its
-  master.
+- A company repository publishes its skill only through the released shared
+  workflow; entrypoint rendering publishes no skill.
 - Between a commit made without the hook and the commit that repairs it,
   every checkout carries the stale rendering, and a company home started from
   it reads the previous knowledge.
@@ -754,22 +597,16 @@ And no agent runtime loads it
 - How a runtime combines the rendering with other instruction files in a
   home, and whether it reads it again during a session or when it resumes
   one, is that runtime's.
-- A company home's knowledge is the documents its `docs/index.yaml` selects
-  and the documents their required reads reach. Documentation positions
-  inside the home are not rendered or published.
-- The company index's editor schema is generated with the others and written
-  wherever they are, a company repository's `.instrukt/schemas/` among them,
-  but a company's `docs/index.yaml` carries no modeline
-  (`project/instrukt/spec/feature/publication/editor-schemas`): an editor
-  there is pointed at that schema by hand.
+- Company local discovery and prose reading use the ordinary company-project
+  publication and existing source paths. Installed skill files are a separate
+  CI output. Company sources use ordinary project editor schemas.
 - No entrypoint is rendered from an `AGENTS.master.md`. A project whose
   purpose is still in a master commits a root `AGENTS.md` without it at its
   next commit through the hook, until the purpose is a snippet its index
   selects.
-- A `listed` company document is named, not held: an agent reads it from the
-  checkout it works in. Where a runtime reads a company's knowledge from a
-  copy of `AGENTS.md` alone, without the repository, a listed document is out
-  of its reach.
+- Listed company-project material stays on demand through the ordinary
+  published reader or its available checkout path. The local entrypoint
+  promises no access to the CI skill's embedded base or packaged files.
 - A start in a company home renders nothing and takes no docs lock, so it
   never waits on a sync that is publishing; it reads the `AGENTS.md` the
   home holds.
@@ -777,6 +614,8 @@ And no agent runtime loads it
 ## See Also
 
 - [project/instrukt/spec/domain/publication](../../domain/publication.md) — the publication context.
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runtime/t3](../runtime/t3.md)
 - [project/instrukt/spec/feature/publication/project-publication](project-publication.md) — the sync the global files are part of.
 - [project/instrukt/spec/feature/repository/hook-sections](../repository/hook-sections.md) — the `pre-commit` section that stages the renderings.
 - [project/instrukt/spec/domain/docs](../../domain/docs.md) — the `index.yaml` model these renderings follow.

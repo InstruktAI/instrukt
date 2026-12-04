@@ -855,6 +855,8 @@
           "enum": [
             "docs-read",
             "docs-write",
+            "workspace-read",
+            "workspace-write",
             "todo-read",
             "todo-write",
             "bug-report",
@@ -885,7 +887,8 @@
             "conversation-link",
             "mcp-access",
             "company-reply",
-            "attention-raise"
+            "attention-raise",
+            "safety-check"
           ]
         },
         "scope": {

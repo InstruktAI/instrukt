@@ -37,22 +37,32 @@ Guide the human's request from the observed state:
   existing docs and conventions into `docs/project/` and `docs/project/index.yaml`.
   The first commit to main starts publication; leave that commit pending until
   the human directs it.
-- **Enable a module:** for todos, establish from status that the project's code
-  is on GitHub. Establish the chosen runtime's required adapter capabilities;
-  report absent prerequisites and keep the module off until they are met.
-  Ask only for module values the computer cannot supply. Write the owning layer
-  with revision-checked `instrukt config patch`, validate, then run
-  `instrukt install`, `instrukt install --check` and relevant `ticks status`
-  or `events status` for runner modules.
+- **Configure or switch a module:** adopted project repositories inherit
+  `modules.todos: true` by default while `modules.events` stays opt-in. For
+  todos, establish from status whether the project's code is on GitHub; for a
+  non-GitHub or core-only repository without an integrator, opt out explicitly
+  with `modules.todos: false` via `instrukt config patch`. Establish the chosen
+  runtime's required adapter capabilities; report absent prerequisites and keep
+  the module off until they are met. When `modules.todos` is active (by default
+  or explicitly enabled) and `instrukt docs validate` flags unknown pending
+  slugs from a legacy TeleClaude workspace (`pending-slug-unknown`), assess
+  each legacy slug against its real remaining need before migrating it into an
+  `instrukt` todo or removing stale pending doc references — never blindly
+  carry dead legacy slugs. Ask only for module values the computer cannot
+  supply. Write the owning layer with revision-checked `instrukt config patch`,
+  validate, then run `instrukt install`, `instrukt install --check` and
+  relevant `ticks status` or `events status` for runner modules.
 - **Reconfigure:** read current settings and revision, patch the owning layer,
   and validate. For model profiles, role orders/classes/capabilities and GitHub
   Apps, read the configuration skill of this release at
   `https://raw.githubusercontent.com/InstruktAI/instrukt/v<version>/skills/instrukt-configure/SKILL.md`.
-  It discovers existing ACP instances and guides provider login. Keep provider
-  creation with T3 and provider keys with their harness. Reuse configured GitHub
-  Apps or guide creation/installation of the distinct project, author and
-  reviewer identities. Store instrukt secrets through `instrukt secrets
-  set/generate` in the protected machine-local secrets file.
+  It discovers existing ACP instances and guides provider login. Keep agent
+  runtimes' provider creation with T3 and their model-provider keys with their
+  harness. Reuse configured GitHub Apps or guide creation/installation of the
+  distinct project, author and reviewer identities. Store instrukt-owned secrets
+  (including webhook signing, GitHub App keys, and `llm.*` endpoint API
+  keys) through `instrukt secrets set/generate` in the protected machine-local
+  secrets file.
 - **Other requests:** use `instrukt -h` and `instrukt docs` to find the owning
   command or contract. This cockpit covers platform setup on the computer
   (binary, adopted repositories, runtime, models, GitHub Apps, modules); to

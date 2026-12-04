@@ -103,11 +103,11 @@ fn a_patch_from_the_current_revision_changes_only_what_it_names() {
     let third = revision(&env, repo.path());
     env.instrukt(repo.path())
         .args(["config", "patch", "--revision", &third])
-        .write_stdin("approvals:\n  prd: peer\n")
+        .write_stdin("github:\n  approvers: [maintainer]\n")
         .assert()
         .success();
-    let approvals: Value = serde_yaml_ng::from_str("{prd: peer}").unwrap();
-    assert_eq!(layer(&repo)["approvals"], approvals);
+    let approvers: Value = serde_yaml_ng::from_str("[maintainer]").unwrap();
+    assert_eq!(layer(&repo)["github"]["approvers"], approvers);
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -142,7 +142,10 @@ fn of_two_patches_from_one_revision_exactly_one_lands() {
                             "--revision",
                             read,
                             "--yaml",
-                            &format!("approvals:\n  {}: peer\n", ["prd", "task"][i]),
+                            [
+                                "github:\n  approvers: [maintainer]\n",
+                                "github:\n  repository: acme/demo\n",
+                            ][i],
                         ])
                         .output()
                         .expect("instrukt runs")
@@ -154,8 +157,8 @@ fn of_two_patches_from_one_revision_exactly_one_lands() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert_eq!(outcomes.iter().filter(|ok| **ok).count(), 1, "{outcomes:?}");
-    let approvals = layer(&repo)["approvals"].as_mapping().map(|m| m.len());
-    assert_eq!(approvals, Some(1), "only the winning patch is stored");
+    let github = layer(&repo)["github"].as_mapping().map(|m| m.len());
+    assert_eq!(github, Some(1), "only the winning patch is stored");
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -182,7 +185,7 @@ fn a_patch_leaving_the_configuration_invalid_is_refused_naming_what_is_wrong() {
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn a_machine_without_configuration_is_initialized_without_a_project_identity() {
+fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_respected() {
     let env = TestEnv::new();
     let outside = env.path("");
     let before = env
@@ -213,13 +216,16 @@ fn a_machine_without_configuration_is_initialized_without_a_project_identity() {
     );
     env.run(&outside, ["config", "validate", "--global"])
         .success();
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn a_project_without_configuration_is_named_after_its_folder() {
-    let env = TestEnv::new();
+    // A project is named after its folder.
     let repo = env.git_repo("My Project_v2");
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/my-project-v2.git",
+    ]);
+    repo.git(["config", "branch.main.remote", "origin"]);
     let before = env
         .run(
             repo.path(),
@@ -234,24 +240,38 @@ fn a_project_without_configuration_is_named_after_its_folder() {
         )
         .failure();
     insta::assert_snapshot!("project-patch-before-init", stderr(&env, &before));
-
     env.run(repo.path(), ["config", "init"]).success();
     assert_eq!(
         repo.read("instrukt.yaml"),
         format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: my-project-v2\n")
     );
     env.run(repo.path(), ["config", "validate"]).success();
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn a_linked_worktree_is_named_after_the_primary_worktree() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("primary-checkout");
-    repo.write("README.md", "x\n");
-    repo.commit("feat: start");
+    // Existing configuration at the current schema is kept as it was.
+    let current = format!(
+        "# my notes\nschema_version: {PROJECT_SCHEMA_VERSION}\nproject: chosen\nboard: acme/7\n"
+    );
+    repo.write("instrukt.yaml", &current);
+    env.run(repo.path(), ["config", "init"]).success();
+    assert_eq!(repo.read("instrukt.yaml"), current);
+
+    // Configuration of a newer schema is refused and left alone.
+    let newer = format!(
+        "schema_version: {}\nproject: newer\n",
+        PROJECT_SCHEMA_VERSION + 1
+    );
+    let newer_repo = env.git_repo("newer");
+    newer_repo.write("instrukt.yaml", &newer);
+    let refused = env.run(newer_repo.path(), ["config", "init"]).failure();
+    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
+    assert_eq!(newer_repo.read("instrukt.yaml"), newer);
+
+    // A linked worktree is named after the primary worktree.
+    let primary = env.git_repo("primary-checkout");
+    primary.write("README.md", "x\n");
+    primary.commit("feat: start");
     let linked = env.path("linked-elsewhere");
-    repo.git([
+    primary.git([
         "worktree",
         "add",
         "--quiet",
@@ -264,44 +284,12 @@ fn a_linked_worktree_is_named_after_the_primary_worktree() {
         std::fs::read_to_string(linked.join("instrukt.yaml")).unwrap(),
         format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: primary-checkout\n")
     );
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn an_empty_project_identity_is_refused() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("___");
-    let refused = env.run(repo.path(), ["config", "init"]).failure();
+    // A folder that normalizes to no identity is refused.
+    let unnamed = env.git_repo("___");
+    let refused = env.run(unnamed.path(), ["config", "init"]).failure();
     insta::assert_snapshot!("empty-slug", stderr(&env, &refused));
-    assert!(!repo.path().join("instrukt.yaml").exists());
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn existing_configuration_at_the_current_schema_is_kept() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("demo");
-    let layer = format!(
-        "# my notes\nschema_version: {PROJECT_SCHEMA_VERSION}\nproject: chosen\nboard: acme/7\n"
-    );
-    repo.write("instrukt.yaml", &layer);
-    env.run(repo.path(), ["config", "init"]).success();
-    assert_eq!(repo.read("instrukt.yaml"), layer);
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn existing_configuration_of_a_newer_schema_is_refused() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("newer");
-    let layer = format!(
-        "schema_version: {}\nproject: newer\n",
-        PROJECT_SCHEMA_VERSION + 1
-    );
-    repo.write("instrukt.yaml", &layer);
-    let refused = env.run(repo.path(), ["config", "init"]).failure();
-    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
-    assert_eq!(repo.read("instrukt.yaml"), layer);
+    assert!(!unnamed.path().join("instrukt.yaml").exists());
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -359,7 +347,7 @@ fn switching_on_event_responses_asks_for_the_event_transport_first() {
             "--revision",
             global.trim(),
             "--yaml",
-            "redis: {cluster: {url: 'redis://127.0.0.1:6379'}}",
+            "nats: {}",
         ],
     )
     .success();
@@ -387,7 +375,7 @@ fn switching_on_event_responses_asks_for_the_event_transport_first() {
     global_patch("modules: {events: true}").success();
     let machine = env.instrukt_home().join("instrukt.yaml");
     let before = std::fs::read_to_string(&machine).unwrap();
-    let refused = global_patch("redis: null").failure();
+    let refused = global_patch("nats: null").failure();
     insta::assert_snapshot!("transport-removed-under-events", stderr(&env, &refused));
     assert_eq!(std::fs::read_to_string(&machine).unwrap(), before);
 }
@@ -552,7 +540,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
     let yaml = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
     let handler = crate::fixtures::handler::Handler::activate(None, |_| {});
     let mut full = yaml(SHIPPED_AGENTS);
-    full["schema_version"] = Value::from(3_u64);
+    full["schema_version"] = Value::from(4_u64);
     let (other_role, reversed_order) = full["roles"]
         .as_mapping()
         .unwrap()

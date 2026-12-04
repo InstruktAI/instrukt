@@ -1,13 +1,13 @@
 //! Retain addressed messages, record sender decisions, and capture accompanying context.
 use instrukt_connector::{Accompanying, ConversationDisplay, Incoming, RefusalReason, Sender};
-use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector, ReplyMode, SessionScope};
+use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
 
-use super::_envelopes::framed;
+use super::_envelopes::{FramedInput, framed};
 use super::_store::{COMPANY_SCOPE_CONVERSATION, Stage, company_key, key, micros};
 use super::{ConversationError, LOG_TARGET, envelopes};
 
@@ -20,21 +20,19 @@ pub enum Intake {
     Repeated,
 }
 
-/// Retain one incoming addressed message with the connector's declared `role`,
-/// `session_scope`, and `reply_mode`. Nothing here waits on the network and
-/// nothing here decides who is answered.
+/// Retain one incoming addressed message with the connector's declared `role`
+/// and `session_scope`. Nothing here waits on the network and nothing here
+/// decides who is answered.
 pub fn retain_with_policy(
     home: &Home,
     company: &ProjectSlug,
     incoming: &Incoming,
     role: &RoleName,
     session_scope: SessionScope,
-    reply_mode: ReplyMode,
     now: Timestamp,
 ) -> Result<Intake, ConversationError> {
     let state = RunnerState::new(home);
-    let inserted =
-        state.write(|tx| retain_in(tx, company, incoming, role, session_scope, reply_mode, now))?;
+    let inserted = state.write(|tx| retain_in(tx, company, incoming, role, session_scope, now))?;
     if inserted == 0 {
         return Ok(Intake::Repeated);
     }
@@ -48,7 +46,6 @@ pub(super) fn retain_in(
     incoming: &Incoming,
     role: &RoleName,
     session_scope: SessionScope,
-    reply_mode: ReplyMode,
     now: Timestamp,
 ) -> Result<usize, StateError> {
     let path = state::db_path(tx);
@@ -83,15 +80,14 @@ pub(super) fn retain_in(
             if !owned_by_conversation {
                 let semantic = company_key(company, &incoming.connector);
                 tx.execute(
-                    "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope,reply_mode) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT DO NOTHING",
+                    "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
                     params![
                         company.as_str(),
                         incoming.connector,
                         COMPANY_SCOPE_CONVERSATION,
                         semantic,
                         role.as_str(),
-                        SessionScope::Company.as_str(),
-                        reply_mode.as_str()
+                        SessionScope::Company.as_str()
                     ],
                 )
                 .map_err(state::sql(&path))?;
@@ -115,15 +111,14 @@ pub(super) fn retain_in(
             if !owned_by_company {
                 let semantic = key(company, &incoming.connector, &incoming.conversation);
                 tx.execute(
-                    "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope,reply_mode) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT DO NOTHING",
+                    "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
                     params![
                         company.as_str(),
                         incoming.connector,
                         incoming.conversation,
                         semantic,
                         role.as_str(),
-                        SessionScope::Conversation.as_str(),
-                        reply_mode.as_str()
+                        SessionScope::Conversation.as_str()
                     ],
                 )
                 .map_err(state::sql(&path))?;
@@ -157,9 +152,8 @@ pub(super) fn retain_in(
 pub struct Unread {
     pub conversation: String,
     pub message: String,
-    /// The sender's connector identity; `None` for a message stored before
-    /// senders were kept, which was admitted when it was stored.
-    pub sender: Option<String>,
+    /// The sender's connector identity.
+    pub sender: String,
     /// Whether the sender was admitted.
     pub admitted: bool,
     /// The message's text as written.
@@ -338,36 +332,38 @@ pub fn captured(
     let row = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT sender_name,written_at,sender_is_admin,is_direct FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                "SELECT sender_name,sender_email,written_at,sender_is_admin,is_direct FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
                 params![company.as_str(), connector, unread.conversation, unread.message],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i32>(2)? != 0,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
                         r.get::<_, i32>(3)? != 0,
+                        r.get::<_, i32>(4)? != 0,
                     ))
                 },
             )
             .map_err(state::sql(path))
         })?
         .ok_or_else(|| ConversationError::Refused("the received message is gone".into()))?;
-    let (name, written_at, is_admin, is_direct) = row;
+    let (name, sender_email, written_at, is_admin, is_direct) = row;
     let name = name
         .ok_or_else(|| ConversationError::Refused("the message's sender is not admitted".into()))?;
     let written_at: Timestamp = written_at
         .parse()
         .map_err(|e: jiff::Error| ConversationError::Refused(e.to_string()))?;
-    let (token, content) = framed(
+    let (token, content) = framed(&FramedInput {
         connector,
-        &unread.conversation,
-        &name,
+        conversation: &unread.conversation,
+        sender: &name,
+        sender_email: sender_email.as_deref(),
         is_admin,
         is_direct,
         written_at,
         text,
-        &Accompanying::default(),
-    )?;
+        accompanying: &Accompanying::default(),
+    })?;
     let context = serde_json::to_string(&accompanying)?;
     let first_content=state.read(|conn,path|conn.query_row("SELECT content FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 ORDER BY admission_position LIMIT 1",params![company.as_str(),connector,unread.conversation],|row|row.get::<_,Option<String>>(0)).map_err(state::sql(path)))?.flatten();
     let first_text = first_content.as_deref().and_then(|content| {

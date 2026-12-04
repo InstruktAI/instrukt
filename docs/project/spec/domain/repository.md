@@ -118,7 +118,8 @@ there and has publication sync the home.
   last run outcome and refused syncs; which hooks instrukt uses
   and what each hook run starts; composition of attributed commits: author,
   trailers, refusal of caller-written trailers, canonical-branch commit refusal
-  (staging stays with git), and the review-routing choice the commit command
+  when `modules.todos` is enabled in an adopted project (staging stays with
+  git), and the review-routing choice the commit command
   takes from the author and hands, when it is a no-review choice, to work as
   the commit's exemption.
 - **Does not own** — what a sync publishes and the ownership it records
@@ -188,6 +189,12 @@ for is the recording's (`project/instrukt/spec/domain/company`).
 it reclaims the regenerable output of a todo's worktree and belongs to runner
 (`project/instrukt/spec/domain/runner`).
 
+`instrukt repo submit` likewise shares the `repo` namespace and is not this
+context's: it records a submitted ad-hoc linked worktree for integration and
+post-merge reclamation and emits `runner.worktree_submitted`, belonging to
+runner (`project/instrukt/spec/domain/runner`,
+`project/instrukt/spec/feature/runner/worktree-submission`).
+
 ## Canonical fields
 
 ### Aggregates
@@ -233,10 +240,10 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
     publication keeps at the top of the files it describes.
   - Adoption publishes and claims nothing; its claims report only reads.
   - Running it again on an adopted repository changes nothing.
-  - In a company repository
-    (`project/instrukt/spec/domain/configuration`), adoption writes no
-    `docs/project/`, no project index and no schema copy: the repository's
-    documentation is the company's knowledge.
+- Company sources use the ordinary project model. New-home
+    generation receives the prepared company overview from configuration's
+    read-only company-home source contract. Existing adoption seeds no starter
+    over company facts and performs no semantic source conversion.
 - **Identifier:** the repository.
 - **Lifecycle:** created by `instrukt init`; completed by a later run when a
   part is missing.
@@ -326,9 +333,27 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
 
 Independent review binds the complete worktree head before integration. Work
 records preparation and build review evidence; repository owns no per-commit
-notes ref or direct-main review exemption. Only the integrator advances main
-through the verified candidate gate.
+notes ref or direct-main review exemption. In an adopted project where
+`modules.todos` is enabled, only the integrator advances main through the
+verified candidate gate; when `modules.todos` is `false` (or outside an adopted
+project), no integrator restriction blocks canonical-branch commits.
 
+### Company generation consumer
+
+Creation writes the ordinary company project skeleton supplied by the company
+source contract and invokes publication's entrypoint-only operation on the
+company-owned project selection. Shared company-base instructions enter only
+CI skill delivery, not the new home's root entrypoint or local unit inventory.
+No copy of that base is seeded. Creation renders no skill or catalog. Root
+commit composition, creation intent, generation lock, identity and resumption
+retain this context's
+adoption contract.
+
+Existing adoption preserves authored sources and converts no company prose
+into taxonomy. An unready target's
+source findings preserve prior instructions and publication. Preparing those
+sources is its repository's reviewed operational change
+(`project/instrukt/spec/feature/configuration/company-homes`).
 ### Domain events emitted
 
 None. Hook runs start other contexts' commands directly.

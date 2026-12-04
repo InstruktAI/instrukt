@@ -34,6 +34,36 @@ fn with_automatic_pickup_eligible_work_is_dispatched_to_an_agent() {
         "dispatched-record",
         work::redact(&project.todo(["show", "tidy-imports"]))
     );
+
+    // Once the developer chooses deliberate pickup, eligible work awaits
+    // their start.
+    project.repo.write(
+        "instrukt.yaml",
+        &project
+            .repo
+            .read("instrukt.yaml")
+            .replace("autostart: {enabled: true}", "autostart: {enabled: false}"),
+    );
+    project.todo([
+        "create",
+        "sort-tests",
+        "Sort the tests of every module.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    let sent = project.rt.sent_count("s1");
+
+    project.tick();
+
+    // Neither started nor delivered into the running session.
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent,
+        "{:?}",
+        project.rt.calls()
+    );
 }
 
 fn create_change(project: &Tracked) {
@@ -103,28 +133,6 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn with_deliberate_pickup_eligible_work_awaits_the_developers_start() {
-    let project = Tracked::new(false);
-    project.todo([
-        "create",
-        "tidy-imports",
-        "Sort the imports of every module.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-
-    project.tick();
-
-    assert!(
-        project.rt.thread_calls().is_empty(),
-        "{:?}",
-        project.rt.calls()
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
 #[test]
 fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both() {
@@ -135,7 +143,7 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\n",
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
@@ -190,7 +198,7 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     // something to serve.
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
+        "schema_version: 11\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
     )
     .unwrap();
     crate::fixtures::conversing::company_home(
@@ -403,27 +411,6 @@ fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() 
     insta::assert_snapshot!(
         "chain-entry-override",
         serde_json::to_string_pretty(&serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()["profiles"]["codex"]).unwrap()
-    );
-}
-
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
-#[test]
-fn configured_unknown_option_values_are_reported_as_validation_findings() {
-    let p = Tracked::new(false);
-    selection_config(
-        &p,
-        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: high, serviceTier: imaginary}]\n",
-    );
-    let result = p
-        .env
-        .run(p.repo.path(), ["config", "validate", "--global"])
-        .failure();
-    insta::assert_snapshot!(
-        "unknown-option-finding",
-        String::from_utf8_lossy(&result.get_output().stdout).replace(
-            p.env.path("").to_str().unwrap().trim_end_matches('/'),
-            "[TMP]"
-        )
     );
 }
 
@@ -1047,4 +1034,366 @@ fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
         || p.rt.started_count() == 2,
     );
     assert_eq!(fake.provider("s2"), claude);
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD4
+#[test]
+fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
+    let mut p = Tracked::with_global_modules(false, "history: false, todos: true");
+    let home = instrukt_core::home::Home::at_user_home(p.env.home().into());
+    let clock = p.env.path("wake-loop-clock");
+    let mut now: jiff::Timestamp = "2030-02-01T00:00:00Z".parse().unwrap();
+    let set_clock = |at: jiff::Timestamp| {
+        let next = clock.with_extension("next");
+        std::fs::write(&next, at.to_string()).unwrap();
+        std::fs::rename(&next, &clock).unwrap();
+    };
+    set_clock(now);
+    p.env
+        .set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
+
+    let events_status = |env: &TestEnv| -> serde_json::Value {
+        let out = env
+            .run(env.home(), ["events", "status", "--json"])
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let ticks_status = |env: &TestEnv| -> serde_json::Value {
+        let out = env.run(env.home(), ["ticks", "status", "--json"]).success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+
+    // Deterministically block RuntimeInvocation::acquire before starting the
+    // runner by placing a directory at state/runtime-dispatch.lock so the
+    // startup wake takes the skipped-wake path without entering wake() or
+    // waiting 120s, giving a race-free barrier before holding writer.lock.
+    let dispatch_lock = home.state_dir().join("runtime-dispatch.lock");
+    std::fs::create_dir_all(&dispatch_lock).unwrap();
+
+    let runner = crate::fixtures::conversing::Running::spawn(
+        p.env
+            .instrukt_process(p.env.home())
+            .arg("run")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+
+    // Wait for the startup wake to finish its skipped-wake transition and
+    // enter the sleep loop (no wake() body ran, so no background writer.lock
+    // work is in flight).
+    crate::common::wait_until(
+        "initial admission and startup skipped wake",
+        std::time::Duration::from_secs(20),
+        || {
+            let status = events_status(&p.env);
+            status["admission"]["runner"]["outcome"] == "replaced"
+                && status["admission"]["runner"]["at"] == now.to_string()
+                && status["skipped_wake"]["at"] == now.to_string()
+        },
+    );
+
+    // Hold state/writer.lock across admission kept, skipped wake, admission
+    // replaced, and skipped-wake clear transitions.
+    let writer_lock = instrukt_core::fsx::LockGuard::acquire(
+        &home.writer_lock_file(),
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+
+    let project_layer = p.repo.path().join("instrukt.yaml");
+    let valid_layer = std::fs::read_to_string(&project_layer).unwrap();
+
+    // 1. Invalid published project layer -> admission outcome "kept" + skipped_wake updated.
+    std::fs::write(&project_layer, "schema_version: [\n").unwrap();
+    now += jiff::SignedDuration::from_mins(5);
+    let kept_at = now;
+    set_clock(kept_at);
+    let mut kept_status = serde_json::Value::Null;
+    crate::common::wait_until(
+        "kept admission and skipped wake while writer.lock is held",
+        std::time::Duration::from_secs(20),
+        || {
+            let status = events_status(&p.env);
+            let matched = status["admission"]["runner"]["outcome"] == "kept"
+                && status["admission"]["runner"]["at"] == kept_at.to_string()
+                && status["skipped_wake"]["at"] == kept_at.to_string()
+                && status["skipped_wake"]["cause"]
+                    .as_str()
+                    .is_some_and(|cause| !cause.is_empty());
+            if matched {
+                kept_status = status;
+            }
+            matched
+        },
+    );
+
+    // 2. Restore valid published project layer -> admission outcome "replaced" while still locked.
+    std::fs::write(&project_layer, &valid_layer).unwrap();
+    now += jiff::SignedDuration::from_mins(5);
+    let replaced_at = now;
+    set_clock(replaced_at);
+    let mut replaced_status = serde_json::Value::Null;
+    crate::common::wait_until(
+        "replaced admission while writer.lock is held",
+        std::time::Duration::from_secs(20),
+        || {
+            let status = events_status(&p.env);
+            let matched = status["admission"]["runner"]["outcome"] == "replaced"
+                && status["admission"]["runner"]["at"] == replaced_at.to_string()
+                && status["skipped_wake"]["at"] == replaced_at.to_string();
+            if matched {
+                replaced_status = status;
+            }
+            matched
+        },
+    );
+
+    // 3. Unblock dispatch lock -> skipped_wake clears to null while writer.lock is still held.
+    std::fs::remove_dir(&dispatch_lock).unwrap();
+    now += jiff::SignedDuration::from_mins(5);
+    let cleared_at = now;
+    set_clock(cleared_at);
+    let mut cleared_status = serde_json::Value::Null;
+    crate::common::wait_until(
+        "skipped_wake cleared while writer.lock is held",
+        std::time::Duration::from_secs(20),
+        || {
+            let status = events_status(&p.env);
+            let matched = status["admission"]["runner"]["outcome"] == "replaced"
+                && status["admission"]["runner"]["at"] == cleared_at.to_string()
+                && status["skipped_wake"].is_null();
+            if matched {
+                cleared_status = status;
+            }
+            matched
+        },
+    );
+
+    // Release writer.lock so the unblocked wake finishes, stop the runner, and
+    // verify read-only inspection creates no files or locks in state/.
+    drop(writer_lock);
+    crate::common::wait_until(
+        "unblocked wake finishes recording wakeup after writer.lock release",
+        std::time::Duration::from_secs(20),
+        || ticks_status(&p.env)["last_wakeup"] == cleared_at.to_string(),
+    );
+    drop(runner);
+
+    let list_state_entries = || -> Vec<String> {
+        let mut entries: Vec<String> = std::fs::read_dir(home.state_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        entries
+    };
+    let before_entries = list_state_entries();
+    let inspected_status = events_status(&p.env);
+    let after_entries = list_state_entries();
+    assert_eq!(
+        after_entries, before_entries,
+        "read-only events status inspection must create no files or locks"
+    );
+    assert_eq!(
+        inspected_status["admission"]["runner"],
+        cleared_status["admission"]["runner"]
+    );
+    assert_eq!(inspected_status["skipped_wake"], serde_json::Value::Null);
+
+    let redact_state = |mut value: serde_json::Value| -> serde_json::Value {
+        if let Some(cause) = value["skipped_wake"]["cause"].as_str() {
+            let redacted = cause
+                .replace(&home.state_dir().display().to_string(), "[STATE]")
+                .replace(&home.root().display().to_string(), "[HOME]");
+            value["skipped_wake"]["cause"] = serde_json::Value::String(redacted);
+        }
+        serde_json::json!({
+            "admission_runner": value["admission"]["runner"],
+            "skipped_wake": value["skipped_wake"],
+        })
+    };
+    insta::assert_json_snapshot!(
+        "wake-loop-transitions-while-writer-lock-held",
+        serde_json::json!({
+            "kept_and_skipped": redact_state(kept_status),
+            "replaced_while_skipped": redact_state(replaced_status),
+            "cleared_on_unblocked_wake": redact_state(cleared_status),
+        })
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD5
+#[test]
+fn prep_only_autostart_holds_at_build_entry_and_resumes_on_release() {
+    let mut project = Tracked::new(true);
+    project.repo.write(
+        "instrukt.yaml",
+        &project.repo.read("instrukt.yaml").replace(
+            "autostart: {enabled: true}",
+            "autostart: {enabled: true, prep: {enabled: true}, work: {enabled: false}}",
+        ),
+    );
+    project.todo([
+        "create",
+        "gated-change",
+        "Prepare automatically and pause before build.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+
+    project.todo_in_session(
+        "s1",
+        [
+            "artifacts",
+            "write",
+            "gated-change",
+            "implementation-plan",
+            "Step 1: implement the change.",
+        ],
+    );
+    project.todo_in_session(
+        "s1",
+        [
+            "artifacts",
+            "write",
+            "gated-change",
+            "plan-review-findings",
+            "Approved.",
+        ],
+    );
+    project.todo_in_session(
+        "s1",
+        [
+            "stamp",
+            "gated-change",
+            "--verdict",
+            "approve",
+            "--phase",
+            "plan_review",
+        ],
+    );
+
+    let held = project.todo(["show", "gated-change"]);
+
+    let sent_before_hold_tick = project.rt.sent_count("s1");
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        1,
+        "runner must not start a new session while automatic hold stands: {:?}",
+        project.rt.calls()
+    );
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent_before_hold_tick,
+        "runner must not wake the retained orchestrator while automatic hold stands: {:?}",
+        project.rt.calls()
+    );
+    let labels_while_held: Vec<String> = project.github.issue("acme/demo", 1).unwrap()["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        labels_while_held.iter().any(|l| l == "on-hold"),
+        "automatic build-entry hold must reflect on-hold on GitHub: {labels_while_held:?}"
+    );
+
+    project.todo(["update", "gated-change", "--release"]);
+    let released = project.todo(["show", "gated-change"]);
+
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        1,
+        "releasing the hold should wake the retained orchestrator rather than starting a second thread: {:?}",
+        project.rt.calls()
+    );
+    assert_eq!(
+        project.rt.sent_count("s1"),
+        sent_before_hold_tick + 1,
+        "releasing the hold must let the runner pick up the prepared todo into build: {:?}",
+        project.rt.calls()
+    );
+    let resumed = project.todo(["show", "gated-change"]);
+    insta::assert_snapshot!(
+        "work-gate-held-and-released",
+        work::redact(&format!("{held}---\n{released}---\n{resumed}"))
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD6
+#[test]
+fn master_autostart_disabled_stops_both_prep_and_work_pickup() {
+    let project = Tracked::new(false);
+    project.repo.write(
+        "instrukt.yaml",
+        &project.repo.read("instrukt.yaml").replace(
+            "autostart: {enabled: false}",
+            "autostart: {enabled: false, prep: {enabled: true}, work: {enabled: true}}",
+        ),
+    );
+    project.todo([
+        "create",
+        "prep-item",
+        "Eligible for preparation if master were enabled.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.todo([
+        "create",
+        "work-item",
+        "Eligible for build if master were enabled.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "work-item",
+        "implementation-plan",
+        "Prepared plan.",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "work-item",
+        "plan-review-findings",
+        "Approved.",
+    ]);
+    project.todo([
+        "stamp",
+        "work-item",
+        "--verdict",
+        "approve",
+        "--phase",
+        "plan_review",
+    ]);
+
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        0,
+        "master autostart.enabled=false must stop both prep and work pickup: {:?}",
+        project.rt.calls()
+    );
+    assert!(
+        !project
+            .rt
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("thread ")),
+        "expected no thread start or send calls: {:?}",
+        project.rt.calls()
+    );
+    let listing = project.todo(["list"]);
+    insta::assert_snapshot!("master-autostart-disabled-list", listing);
 }

@@ -1,0 +1,24 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "value[\"failures\"]"
+---
+[
+  {
+    "company": "earlier",
+    "computer": "aaaaaaaaaaaaaaaa",
+    "operation": "hosted_search",
+    "detail": "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it"
+  },
+  {
+    "company": "large",
+    "computer": "aaaaaaaaaaaaaaaa",
+    "operation": "hosted_search",
+    "detail": "history inspection exceeds its memory, concurrency or time budget; inspect the owner's history logs"
+  },
+  {
+    "company": "unpruned",
+    "computer": "aaaaaaaaaaaaaaaa",
+    "operation": "hosted_search",
+    "detail": "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+  }
+]

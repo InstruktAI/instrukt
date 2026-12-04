@@ -4,9 +4,17 @@
 //! overview, "External surfaces"). This module runs it in a given directory
 //! and returns its output; what a context asks of git stays in that context.
 
+mod _worktrees;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+pub use _worktrees::{
+    MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept, WorktreeMoveError,
+    canonical_path, delete_local_branch_cas, delete_origin_branch_safe, move_aside_and_remove,
+    parse_worktrees, path_exists, ref_tip, staging_path, worktree_kept, worktrees,
+};
 
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -251,6 +259,24 @@ pub fn worktree_root(dir: &Path) -> Result<Option<PathBuf>, GitError> {
     Ok(Some(PathBuf::from(text.trim_end_matches('\n'))))
 }
 
+/// Whether `path` is a worktree `git worktree list --porcelain` lists in
+/// `checkout` on `branch`.
+pub fn registered_worktree(checkout: &Path, path: &Path, branch: &str) -> Result<bool, GitError> {
+    let listing = run(checkout, ["worktree", "list", "--porcelain"])?;
+    Ok(listed_worktree(&listing, path, branch))
+}
+
+fn listed_worktree(listing: &str, path: &Path, branch: &str) -> bool {
+    listing.split("\n\n").any(|entry| {
+        entry
+            .lines()
+            .any(|line| line == format!("worktree {}", path.display()))
+            && entry
+                .lines()
+                .any(|line| line == format!("branch refs/heads/{branch}"))
+    })
+}
+
 /// Removes from `command` the variables through which git locates a
 /// repository, for a process started from inside a git hook that must find
 /// its repository from its own working directory.
@@ -374,4 +400,34 @@ where
         }
     })?;
     Ok((args_text, output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::listed_worktree;
+    use std::path::Path;
+
+    #[test]
+    fn listed_worktree_matches_both_path_and_branch() {
+        let porcelain = "\
+worktree /repo
+HEAD 1111111111111111111111111111111111111111
+branch refs/heads/main
+
+worktree /repo-wt
+HEAD 2222222222222222222222222222222222222222
+branch refs/heads/slug/work
+";
+        assert!(listed_worktree(
+            porcelain,
+            Path::new("/repo-wt"),
+            "slug/work"
+        ));
+        assert!(!listed_worktree(porcelain, Path::new("/repo-wt"), "main"));
+        assert!(!listed_worktree(
+            porcelain,
+            Path::new("/other"),
+            "slug/work"
+        ));
+    }
 }

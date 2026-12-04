@@ -55,20 +55,25 @@ as it changes. Adding a connector starts it, changing its settings or tokens
 renews its connection, and withdrawing it ends that connection. The
 connector checks its provider permissions before taking member questions.
 
+
 **Parts that depend on a service outside instrukt.** The conversation relay (on
-T3's conversation source), the connectors (on the provider), the event readers (on
-Redis) and history's extraction (on T3's database) and query responder (on cluster
-Redis) each retry inside themselves until their service returns, and report their
+the selected runtime adapter), the connectors (on the provider), the event readers (on
+the messaging endpoints) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on the cluster
+NATS endpoint) each retry inside themselves until their service returns, and report their
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
 is skipped and the next wake tries again; `instrukt events status` shows the last
-skipped wake with its time and cause until a wake that is not skipped. Lock waits are measured on the clock that
-measures the limits of started programs
+skipped wake with its time and cause until a wake that is not skipped. The run
+loop records its last configuration admission outcome and last skipped wake
+outside the state database (`project/instrukt/spec/domain/runner`, Runner
+background state), so wake-loop updates never wait on `state/writer.lock`. Lock
+waits are measured on the clock that measures the limits of started programs
 (`project/instrukt/spec/feature/configuration/layered-configuration`). The
 runner ends only when it cannot start: no home, the runner lock held by another
 runner, a state database it cannot open or one newer than it knows
 (`project/instrukt/design/architecture/outside-gate`: transient outside outages
 are retried while code defects are fixed in code).
+
 
 | Capability | Runner responsibility |
 | --- | --- |
@@ -113,7 +118,7 @@ reflection → writer. Local readers take neither lock.
 
 What each enabled module, declared source and declared connector installs is
 owned by `project/instrukt/spec/feature/runner/module-installation`. Core
-installs none, and local finalize-ready recording needs no Redis.
+installs none, and local finalize-ready recording needs no messaging endpoint.
 
 The configuration agent changes desired settings through revision-checked config
 commands, invokes `instrukt install`, and verifies `instrukt install --check`
@@ -138,16 +143,32 @@ runner admission predicate or todo hold.
 
 ### Todo pickup
 
-`runner.autostart` controls todos only. It is a boolean or a map
-`{<kind>: bool}`, set globally and overridable in a project. These settings
-do not enable or disable standing-agent event activation.
+`runner.autostart` controls todos only, using the explicit `{enabled, prep, work}`
+mapping owned by `project/instrukt/spec/feature/configuration/layered-configuration`,
+set globally and overridable in a project. These settings do not enable or disable
+standing-agent event activation (`modules.events`) or automatic pull-request
+review (`review.automatic`).
+
+`runner.autostart.enabled: false` stops all automatic todo pickup across both
+`prep` and `work`. When `runner.autostart.enabled: true`, `runner.autostart.prep`
+governs automatic pickup into preparation (subject to holds, prerequisites and
+approvals), and `runner.autostart.work` governs entry into build/implementation
+and scheduled task execution — both on fresh runner pickup and inside a
+continuing `todo-orchestrator` transitioning from preparation to build. When
+preparation completes (or build entry is attempted) while `runner.autostart.work`
+is disabled for the todo's kind, `instrukt` places an automatic build-entry hold
+on the prepared todo and releases its execution claim so work stops cleanly.
+Holds and `runner.autostart` remain orthogonal: an explicit hold stops a todo in
+any phase, and releasing a hold (including an automatic build-entry hold, via
+CLI `--release` or removing the GitHub `on-hold` label) lets the next eligible
+phase proceed on pickup while `runner.autostart.enabled` is true.
 
 In automatic mode the runner dispatches eligible work: for a todo's lane it
 starts the procedure that declares the flavor's `orchestrator` role (`todo-orchestrator`,
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
 In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
-on configured human approval or a standing `--finalize-ready` handoff are
+on human approval or a standing `--finalize-ready` handoff are
 suppressed from re-dispatch until approval arrives or a kickback/new build resets
 the handoff. The workflow supplies eligibility and assignment facts; the runner
 does not replace workflow facts with a second state machine. A project executes
@@ -157,33 +178,29 @@ Time determines whether an authorized task is due; due status does not replace
 the todo pickup policy. Task timing belongs to
 `project/instrukt/spec/feature/runner/task-timing`.
 
-### Agent selection and intent checks
+### Agent selection
 
 Dispatch resolves the procedure's role through `agents.yaml`, with per-task
 overrides first, under `project/instrukt/spec/feature/configuration/agent-selection`.
 Walk each ready profile's tier chain before moving to the next profile. Report
 skipped profiles/models and reasons; skip unavailable/degraded marks until
-expiry. instrukt's own starts use the last known local T3 provider snapshot, kept
-current in the background (`project/instrukt/spec/feature/runner/session-continuity`),
+expiry. instrukt's own starts use the selected runtime's local readiness snapshot, kept
+current in the background (`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`),
 to check installation, enablement, login, reported models and quota windows; a
 failed or slow refresh never refuses a start, and the runtime's own refusal at
 the start is the signal. Runner
 starts and native assignment facts carry the resolved profile, kind, provider instance, model, effort and options.
-A runner start hands them to T3's native launch with its effort translated to
+A runner start hands them to the selected runtime's native launch with its effort translated to
 the provider's native option, exactly as native delegation does; a start whose
 options the selected model does not accept is refused before creation with the
-reason (`project/instrukt/spec/feature/runner/session-continuity`). An
+reason (`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`). An
 agent-driven `t3 thread start` passes `--provider` and `--model`; effort/options
 have no flag there and remain explicit start evidence.
 A rejection proven before creation permits the next chain entry; ambiguous
 starts and failed sends preserve the original request for recovery. Exhaustion before a new runtime invocation retires that freshly reserved unbound attempt, retaining its no-start evidence; an uncertain existing request is never retired by absence. Exhaustion
 releases the runner's own claim and reports an anomaly, setting no hold.
-
-The responsible orchestrator delegates the intent checker natively on the
-computer where the originating conversation is readable, using the configured
-native instruction. Work records the attempt and native child id through
-`todo attempt` and `todo bind`. The runtime delivers its result to its parent;
-the work record carries the checked record and stamp, not the conversation.
 
 ### Dispatch evidence
 
@@ -194,8 +211,7 @@ instrukt event/approval delivery use that same selection.
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
 worktree. A repository todo starts with `t3 thread start <project> - --worktree
 origin/main --branch <slug>/work --title <key>` (continuing from
-`origin/<slug>/work` on another computer, or from a legacy `<slug>/prepare`
-branch during upgrade). Creation refuses an existing local `<slug>/work` branch.
+`origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
 Recorded native placement is verified before binding. `kind: task` creates no
 git worktree.
 
@@ -214,7 +230,7 @@ children, compose their ending notices or turn stamps/verdicts into dispatch eve
 
 ### Deliberate pickup and switched-off modules
 
-With `runner.autostart` false, a session picks up work deliberately with
+With `runner.autostart.enabled` false, a session picks up work deliberately with
 `instrukt todo work <slug>`, which records the claim as automatic dispatch does.
 Deliberate work entry ensures the `<slug>/work` branch and uses configured
 `runtime.start_thread` to place its orchestrator in the todo's one managed
@@ -228,18 +244,21 @@ the runner dispatches that todo no further, and a reservation it already made
 resolves to that retained conversation.
 
 A command of a switched-off module refuses and names the door: `todo` names
-`modules.todos`; `sessions` and `tick` refuse only
-when both `modules.todos` and `modules.events` are off, and then name both;
-with either on, they serve that module's work. Conversation demand, a
-company home's declared connector
+`modules.todos`; `sessions` refuses only when both `modules.todos` and
+`modules.events` are off, and then names both; with either on, it serves that
+module's work. Conversation demand, a company home's declared connector
 (`project/instrukt/spec/feature/company/conversations`), admits `sessions` as
 well, to list the sessions conversations start and resolve their starts, and
-its refusal then names that declaration too; it does not admit `tick`. `run`
-serves those two modules, history and conversations: it refuses only when
-todos, events and history are off and there is no conversation demand, and
-then names the three switches and the connector declaration. `install` and `ticks status` always
-work; `eval report` needs no switch and reports only the records it can access:
-this computer's and those of the computers that answer it
+its refusal then names that declaration too; it does not admit `tick`. `tick`
+also serves history maintenance and configured retention: it refuses only when
+todos, events and history are off and `runner.purge_finished_after` is not
+configured, and then names the three switches and that setting. `run` serves
+those modules, configured retention and conversations: it refuses only when
+todos, events and history are off, retention is not configured and there is no
+conversation demand, and then names the three switches, the retention setting
+and the connector declaration. `install` and `ticks status` always work;
+`eval report` needs no switch and reports only the records it can access: this
+computer's and those of the computers that answer it
 (`project/instrukt/spec/feature/work/eval-report`).
 
 ## Use cases
@@ -278,6 +297,36 @@ Then the todo is picked up
 And the developer sees in status that the project's event responses are not admitted, with the setting they need
 ```
 
+
+### UC-RD4: A developer sees runner admission and skipped-wake updates while local work writes are in progress
+
+```gherkin
+Given a developer has a running runner on their computer while a local work write is in progress
+When the runner evaluates configuration on a wake, skips a wake while dispatch is busy, and completes the next unblocked wake
+Then the runner's configuration admission outcome and skipped-wake status update without waiting for the local work write to finish
+And the developer inspecting runner status sees the updated admission outcome, the skipped wake while it stands, and no skipped wake after the unblocked wake, with inspection making no local changes
+```
+
+### UC-RD5: Automatically hold prepared work at build entry when work autostart is disabled and resume on release
+
+```gherkin
+Given a developer enables automatic pickup for preparation while disabling automatic build pickup for a work kind
+When the runner picks up a new todo of that kind and preparation completes
+Then the todo is prepared and automatically placed on hold with its execution claim released
+And the runner does not start build while that hold stands
+When the hold is released
+Then the runner picks up the prepared todo into build
+```
+
+### UC-RD6: Stop all automatic todo pickup with the master autostart switch
+
+```gherkin
+Given a developer disables the master automatic pickup switch while phase and kind switches remain enabled
+When the runner considers eligible preparation and build todos
+Then no todo is picked up automatically in either preparation or build
+```
+
+
 ## Known caveats
 
 - Re-creating a deleted orchestrator while its todo worktree remains requires
@@ -291,6 +340,8 @@ And the developer sees in status that the project's event responses are not admi
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
+- [project/instrukt/spec/feature/runtime/t3](../runtime/t3.md)
 - [project/instrukt/spec/feature/runner/session-continuity](session-continuity.md)
 - [project/instrukt/spec/feature/runner/task-timing](task-timing.md)
 - [project/instrukt/spec/feature/workflow/delivery-cycle](../workflow/delivery-cycle.md)

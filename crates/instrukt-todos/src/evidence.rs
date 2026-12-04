@@ -405,7 +405,8 @@ pub enum ApprovalGate {
     Task,
 }
 
-/// Whether a human or a peer approved (`--by human|peer`).
+/// Who approved: a human (`--by human`). `Peer` is read from approvals
+/// recorded before approvals became a human's alone; it satisfies no gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovedBy {
@@ -493,7 +494,7 @@ pub enum StampFact {
         target: CommitSha,
         report: ContentDigest,
     },
-    /// `--prd-approved` / `--task-approved --by human|peer`. A carried
+    /// `--prd-approved` / `--task-approved --by human`. A carried
     /// approval retains its earlier source in the envelope and names the
     /// target it was carried from.
     Approval {
@@ -501,7 +502,7 @@ pub enum StampFact {
         by: ApprovedBy,
         target: ContentDigest,
         carried_from: Option<ContentDigest>,
-        /// A peer approval's reasoning.
+        /// An earlier peer approval's reasoning.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
     },
@@ -596,6 +597,140 @@ pub enum StampFact {
         target: Option<ContentDigest>,
         reason: String,
     },
+    /// Internal stamp recorded atomically when `instrukt` places an automatic
+    /// build-entry hold because `runner.autostart.work` is disabled for the
+    /// todo's kind (`stamps`, "Automatic build-entry gate stamps").
+    WorkGateHeld {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<ContentDigest>,
+    },
+    /// Internal stamp recorded atomically when `--release` or authorized GitHub
+    /// `on-hold` removal clears a hold while an unmatched `WorkGateHeld` stamp
+    /// stands (`stamps`, "Automatic build-entry gate stamps").
+    WorkGateReleased {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<ContentDigest>,
+    },
+}
+
+/// Latest stamp sequence invalidating `plan_review` (and any standing build
+/// or work-gate release): either a `Kickback` whose `invalidated_reviews`
+/// includes `PlanReview`, or a substantive `DriftReviewed` on `prd`,
+/// `architecture`, or `implementation-plan`.
+pub fn latest_plan_invalidation_seq(stamps: &[StampRecord]) -> Option<u64> {
+    stamps
+        .iter()
+        .filter(|stamp| match &stamp.fact {
+            StampFact::Kickback {
+                invalidated_reviews,
+                ..
+            } => invalidated_reviews.contains(&PreparationReview::PlanReview),
+            StampFact::DriftReviewed {
+                artifact,
+                class: DriftClass::Substantive,
+                ..
+            } => matches!(
+                artifact.as_str(),
+                artifact_names::PRD
+                    | artifact_names::ARCHITECTURE
+                    | artifact_names::IMPLEMENTATION_PLAN
+            ),
+            _ => false,
+        })
+        .map(|stamp| stamp.sequence)
+        .max()
+}
+
+/// Whether recorded evidence places the todo in an active build phase:
+/// its latest build stamp strictly follows the latest preparation artifact
+/// version, preparation review verdict, and plan invalidation (`Kickback`
+/// or substantive `DriftReviewed`).
+pub fn in_active_build(stamps: &[StampRecord], artifacts: &[ArtifactHistory]) -> bool {
+    let Some(latest_build) = stamps
+        .iter()
+        .filter(|stamp| {
+            matches!(
+                stamp.fact,
+                StampFact::BuildStarted { .. }
+                    | StampFact::BuildComplete { .. }
+                    | StampFact::BuildVerdict { .. }
+                    | StampFact::DeferralsProcessed { .. }
+                    | StampFact::VerificationDisposition { .. }
+                    | StampFact::FinalizeReady { .. }
+            )
+        })
+        .map(|stamp| stamp.sequence)
+        .max()
+    else {
+        return false;
+    };
+    let latest_prep_artifact = artifacts
+        .iter()
+        .filter(|artifact| {
+            matches!(
+                artifact.name.as_str(),
+                artifact_names::INPUT
+                    | artifact_names::PRD
+                    | artifact_names::DIAGNOSIS
+                    | artifact_names::ARCHITECTURE
+                    | artifact_names::IMPLEMENTATION_PLAN
+            )
+        })
+        .filter_map(|artifact| artifact.versions.last().map(|v| v.sequence))
+        .max()
+        .unwrap_or(0);
+    let latest_prep_stamp = stamps
+        .iter()
+        .filter(|stamp| {
+            matches!(
+                stamp.fact,
+                StampFact::PreparationVerdict { .. } | StampFact::PreparationHeadReviewed { .. }
+            )
+        })
+        .map(|stamp| stamp.sequence)
+        .max()
+        .unwrap_or(0);
+    let latest_invalidation = latest_plan_invalidation_seq(stamps).unwrap_or(0);
+    latest_build > latest_prep_artifact
+        && latest_build > latest_prep_stamp
+        && latest_build > latest_invalidation
+}
+
+/// Whether an automatic build-entry hold has been explicitly released for
+/// the current preparation evidence (no subsequent `WorkGateHeld`, strictly
+/// after any plan invalidation, and bound to the current `implementation-plan`
+/// digest or plan-less fast-track `input` version).
+pub fn work_gate_released(stamps: &[StampRecord], artifacts: &[ArtifactHistory]) -> bool {
+    let latest_gate = stamps.iter().rev().find(|stamp| {
+        matches!(
+            stamp.fact,
+            StampFact::WorkGateHeld { .. } | StampFact::WorkGateReleased { .. }
+        )
+    });
+    let Some(stamp) = latest_gate else {
+        return false;
+    };
+    let StampFact::WorkGateReleased { plan } = &stamp.fact else {
+        return false;
+    };
+    if latest_plan_invalidation_seq(stamps).is_some_and(|inv| stamp.sequence <= inv) {
+        return false;
+    }
+    let current_version = |name: &str| {
+        artifacts
+            .iter()
+            .find(|a| a.name.as_str() == name)
+            .and_then(|a| a.versions.last())
+    };
+    match plan {
+        Some(digest) => current_version(artifact_names::IMPLEMENTATION_PLAN)
+            .is_some_and(|version| version.digest == *digest && stamp.sequence > version.sequence),
+        None => {
+            current_version(artifact_names::IMPLEMENTATION_PLAN).is_none()
+                && current_version(artifact_names::INPUT)
+                    .is_some_and(|version| stamp.sequence > version.sequence)
+        }
+    }
 }
 
 /// The held execution claim.
@@ -682,5 +817,137 @@ mod tests {
             assert_eq!(disposition.admits_handoff(), admits, "{name}");
         }
         assert!(serde_json::from_value::<VerificationDisposition>("skipped".into()).is_err());
+    }
+
+    fn test_stamp(fact: StampFact, sequence: u64) -> StampRecord {
+        StampRecord {
+            source_comment: None,
+            fact,
+            at: Timestamp::from_second(1_800_000_000 + sequence as i64).unwrap(),
+            actor: Actor::Person { name: "dev".into() },
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence,
+            model_provenance: ModelProvenance::OutsideSession,
+        }
+    }
+
+    fn test_artifact(name: &str, content: &str, sequence: u64) -> ArtifactHistory {
+        ArtifactHistory {
+            name: ArtifactName::new(name),
+            versions: vec![ArtifactVersion {
+                digest: ContentDigest::of(content),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(1_800_000_000 + sequence as i64).unwrap(),
+                derived_from: Vec::new(),
+                sequence,
+                grounding: Grounding::default(),
+            }],
+        }
+    }
+
+    #[test]
+    fn in_active_build_is_true_after_build_started_without_later_invalidation() {
+        let artifacts = vec![
+            test_artifact(artifact_names::INPUT, "intent", 1),
+            test_artifact(artifact_names::IMPLEMENTATION_PLAN, "plan v1", 2),
+        ];
+        let stamps = vec![test_stamp(
+            StampFact::BuildStarted {
+                base: CommitSha::parse(&"a".repeat(40)).unwrap(),
+                plan: ContentDigest::of("plan v1"),
+            },
+            3,
+        )];
+        assert!(in_active_build(&stamps, &artifacts));
+    }
+
+    #[test]
+    fn kickback_immediately_exits_active_build_before_new_plan_lands() {
+        let artifacts = vec![
+            test_artifact(artifact_names::INPUT, "intent", 1),
+            test_artifact(artifact_names::IMPLEMENTATION_PLAN, "plan v1", 2),
+        ];
+        let stamps = vec![
+            test_stamp(
+                StampFact::BuildStarted {
+                    base: CommitSha::parse(&"a".repeat(40)).unwrap(),
+                    plan: ContentDigest::of("plan v1"),
+                },
+                3,
+            ),
+            test_stamp(
+                StampFact::Kickback {
+                    reason: "replan".into(),
+                    input: ContentDigest::of("intent"),
+                    invalidated_plan: Some(ContentDigest::of("plan v1")),
+                    invalidated_reviews: plan_review_only(),
+                },
+                4,
+            ),
+        ];
+        assert_eq!(latest_plan_invalidation_seq(&stamps), Some(4));
+        assert!(!in_active_build(&stamps, &artifacts));
+    }
+
+    #[test]
+    fn work_gate_released_matches_planned_digest_and_invalidates_on_substantive_drift() {
+        let plan_digest = ContentDigest::of("plan v1");
+        let artifacts = vec![
+            test_artifact(artifact_names::INPUT, "intent", 1),
+            test_artifact(artifact_names::IMPLEMENTATION_PLAN, "plan v1", 2),
+        ];
+        let mut stamps = vec![
+            test_stamp(
+                StampFact::WorkGateHeld {
+                    plan: Some(plan_digest.clone()),
+                },
+                3,
+            ),
+            test_stamp(
+                StampFact::WorkGateReleased {
+                    plan: Some(plan_digest.clone()),
+                },
+                4,
+            ),
+        ];
+        assert!(work_gate_released(&stamps, &artifacts));
+
+        stamps.push(test_stamp(
+            StampFact::DriftReviewed {
+                artifact: ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
+                class: DriftClass::Substantive,
+                reason: "upstream shifted".into(),
+                examined: plan_digest,
+                grounding: Grounding::default(),
+            },
+            5,
+        ));
+        assert_eq!(latest_plan_invalidation_seq(&stamps), Some(5));
+        assert!(!work_gate_released(&stamps, &artifacts));
+    }
+
+    #[test]
+    fn work_gate_released_supports_fast_track_without_implementation_plan() {
+        let artifacts = vec![test_artifact(artifact_names::INPUT, "quick fix", 1)];
+        let stamps = vec![
+            test_stamp(StampFact::WorkGateHeld { plan: None }, 2),
+            test_stamp(StampFact::WorkGateReleased { plan: None }, 3),
+        ];
+        assert!(work_gate_released(&stamps, &artifacts));
+    }
+
+    #[test]
+    fn work_gate_stamps_round_trip_through_json() {
+        let held = StampFact::WorkGateHeld {
+            plan: Some(ContentDigest::of("plan")),
+        };
+        let released = StampFact::WorkGateReleased { plan: None };
+        for fact in [held, released] {
+            let wire = serde_json::to_value(&fact).unwrap();
+            assert_eq!(serde_json::from_value::<StampFact>(wire).unwrap(), fact);
+        }
     }
 }

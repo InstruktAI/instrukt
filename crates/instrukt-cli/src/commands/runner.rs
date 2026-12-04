@@ -52,11 +52,31 @@ pub fn run_run(args: RunArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 }
 
 #[derive(Debug, clap::Args)]
-pub struct TickArgs {}
+pub struct TickArgs {
+    #[arg(long, hide = true)]
+    retention_maintenance: bool,
+}
 
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
-pub fn run_tick(_args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    if args.retention_maintenance {
+        let candidate = instrukt_core::config::Admitted::load(&ctx.home)?;
+        let env = wiring::environment(ctx)?;
+        let wiring = wiring::runner_wiring(ctx)?;
+        if let Some(pass) = instrukt_runner::thread_retention::Pass::prepare(
+            &ctx.home,
+            &env,
+            &candidate.generation,
+            &wiring,
+        ) {
+            pass.run(
+                ctx.clock.now(),
+                &mut instrukt_runner::thread_retention::Reported::resume(&ctx.home),
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     require_runner_modules(ctx, "tick")?;
     let env = crate::wiring::environment(ctx)?;
     let tz = TimeZone::system();
@@ -71,7 +91,22 @@ pub fn run_tick(_args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     };
     let clock = ctx.clock.clone();
     match runner::tick(&cx, &move || clock.now())? {
-        TickOutcome::Done => {}
+        // `instrukt run` maintains its owners in process while it holds the
+        // runner lock; only a wake-up it did not skip arranges them here.
+        TickOutcome::Done => {
+            super::history::arrange(ctx)?;
+            if instrukt_core::config::Admitted::load(&ctx.home)?
+                .generation
+                .thread_retention()
+                .is_some()
+            {
+                start_maintenance(
+                    ctx,
+                    &["tick", "--retention-maintenance"],
+                    "thread-retention",
+                )?;
+            }
+        }
         TickOutcome::Busy => ctx
             .out
             .line("the runner is busy; this wake-up was skipped")?,
@@ -177,7 +212,8 @@ pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCod
     let env = crate::wiring::environment(ctx)?;
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
     let home = ctx.home.clone();
-    let sessions = Sessions::new(&home, &config, &env);
+    let runtimes = crate::runtimes::registry();
+    let sessions = Sessions::new(&home, &config, &env, &runtimes);
     match args.command {
         SessionsCommand::List(args) => {
             let since = if args.all {
@@ -220,7 +256,7 @@ pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCod
     after_help = "Scheduler locations: SYSTEMD_UNIT_PATH selects the native systemd search path (the running manager must include the first explicit absolute directory). INSTRUKT_LAUNCH_AGENTS_DIR selects an absolute plist directory, default ~/Library/LaunchAgents; alternate directories are loaded explicitly and are not login-scanned automatically. INSTRUKT_CRONTAB_FILE selects an absolute file-only table, never account registration; unset uses the executing user's native crontab."
 )]
 pub struct InstallArgs {
-    /// Compare desired and actual infrastructure without changing packages, services or data.
+    /// Compare desired and actual infrastructure, and report pending upgrades, without changing packages, services or data; nonzero while anything is unmet or pending.
     #[arg(long)]
     check: bool,
     /// Limit convergence to an enabled module's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
@@ -236,12 +272,26 @@ pub struct InstallArgs {
 pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let module = args.module.as_deref().and_then(Module::from_key);
     let conversations = args.module.as_deref() == Some("conversations");
-    let report = with_installation(ctx, args.check, module, |request| {
+    // The upgrade boundary, admitted before anything was written: it backs
+    // up and migrates first, then enters writing on a current home, and
+    // convergence restarts a registered runner service onto it.
+    let upgraded = if args.check {
+        instrukt_runner::installation::Upgraded::default()
+    } else {
+        let upgraded = with_installation(ctx, false, module, |request| {
+            instrukt_runner::installation::upgrade(request)
+        })?;
+        ctx.turn_writing()?;
+        upgraded
+    };
+    let mut report = with_installation(ctx, args.check, module, |request| {
         instrukt_runner::installation::converge(&instrukt_runner::installation::Request {
             conversations,
+            migrated: upgraded.migrated,
             ..request.clone()
         })
     })?;
+    report.notices.splice(0..0, upgraded.notices);
     let healthy = report.healthy();
     if args.json {
         ctx.out.json(&report)?;
@@ -308,10 +358,12 @@ where
         }
         Err(error) => return Err(error),
     };
+    let runtimes = crate::runtimes::registry();
     action(&instrukt_runner::installation::Request {
         home: &ctx.home,
         cwd: &ctx.cwd,
         env: &env,
+        runtimes: &runtimes,
         scheduler: Scheduler::detect(Some(&path_env)),
         wake: WakeUp {
             home: &ctx.home,
@@ -325,16 +377,25 @@ where
         github: ctx.github.as_ref(),
         now: ctx.clock.now(),
         company: Some(company.as_ref()),
+        module_stores: crate::wiring::module_stores(&ctx.home)?,
+        migrated: false,
     })
     .map_err(Into::into)
 }
 
-/// `sessions`, `run` and `tick` refuse only when both `modules.todos` and
-/// `modules.events` are off: in the caller's effective configuration and
-/// in every published project's.
+/// `sessions` refuses only when both `modules.todos` and `modules.events` are
+/// off, in the caller's effective configuration and in every published
+/// project's; `run` and `tick` also serve history and configured retention
+/// (`project/instrukt/spec/feature/runner/work-dispatch`).
 fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
-    if command == "run" && instrukt_runner::history::enabled(&ctx.home)? {
+    if matches!(command, "run" | "tick")
+        && (instrukt_runner::history::enabled(&ctx.home)?
+            || instrukt_core::config::Admitted::load(&ctx.home)?
+                .generation
+                .thread_retention()
+                .is_some())
+    {
         return Ok(());
     }
     // Conversations are `run`'s alone: a company home's declared connector
@@ -358,7 +419,7 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     }
     if command == "run" {
         bail!(
-            "`instrukt run` serves the todos, events and history modules and conversations, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, or declare a connector in a company home"
+            "`instrukt run` serves the todos, events and history modules, configured retention and conversations, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, configure `runner.purge_finished_after`, or declare a connector in a company home"
         );
     }
     if command == "sessions" {
@@ -367,7 +428,7 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
         );
     }
     bail!(
-        "`instrukt {command}` serves the todos and events modules, and both are off; switch on `modules.todos` or `modules.events`"
+        "`instrukt {command}` serves the todos, events and history modules and configured retention, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, or configure `runner.purge_finished_after`"
     )
 }
 
@@ -376,4 +437,36 @@ fn executable() -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe().context("cannot locate the instrukt binary")?;
     std::fs::canonicalize(&exe)
         .with_context(|| format!("cannot resolve the instrukt binary {}", exe.display()))
+}
+
+/// Finite owner work follows the established hook-worker process pattern;
+/// the foreground caller and unrelated commands wait on no maintenance lock.
+pub(super) fn start_maintenance(
+    ctx: &Ctx,
+    arguments: &[&str],
+    owner: &'static str,
+) -> anyhow::Result<()> {
+    use std::{
+        os::unix::process::CommandExt as _,
+        process::{Command, Stdio},
+    };
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(&executable);
+    instrukt_core::git::strip_repository_env(&mut command)
+        .args(arguments)
+        .env("INSTRUKT_HOME", ctx.home.root())
+        .current_dir(&ctx.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn()?;
+    std::thread::Builder::new()
+        .name(format!("{owner}-maintenance-reaper"))
+        .spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(event="maintenance_process_failed",owner,%status),
+            Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
+        })?;
+    Ok(())
 }

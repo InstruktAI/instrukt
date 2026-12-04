@@ -13,7 +13,7 @@
 //! agent order releases the runner's claim through work's command contract
 //! and is an anomaly.
 
-use instrukt_core::config::{Configuration, Env};
+use instrukt_core::config::{AutostartConfig, AutostartPhase, Configuration, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::index::{GlobalIndex, IndexEntry, RoleProcedure};
@@ -43,6 +43,7 @@ pub const TASK_RUNNER_ROLE: &str = "task-runner";
 pub struct DispatchContext<'a> {
     pub home: &'a Home,
     pub env: &'a Env,
+    pub runtimes: &'a crate::runtime::RuntimeRegistry,
     pub now: Timestamp,
     pub tz: &'a TimeZone,
     pub previous_wake: Option<Timestamp>,
@@ -68,19 +69,19 @@ pub enum Dispatched {
     },
 }
 
-/// The kinds `runner.autostart` picks up automatically in `config`.
-pub fn autostart_kinds(config: &Configuration) -> Vec<TodoKind> {
-    TodoKind::ALL
-        .into_iter()
-        .filter(|kind| {
-            config
-                .runner_autostart(kind.as_str())
-                .unwrap_or_else(|err| {
-                    tracing::warn!(event = "autostart_unreadable", error = %err);
-                    false
-                })
-        })
-        .collect()
+/// Whether `runner.autostart` admits automatic pickup for a candidate in
+/// `phase` of `kind`. Master `enabled: false` halts all automatic pickup (even
+/// when `work_gate_released` is true); otherwise either the phase/kind switch
+/// permits pickup or an explicit build-entry hold release admits `Work`.
+pub(crate) fn autostart_admits(
+    autostart: &AutostartConfig,
+    phase: AutostartPhase,
+    kind: TodoKind,
+    work_gate_released: bool,
+) -> bool {
+    autostart.enabled
+        && (autostart.allows(phase, kind.as_str())
+            || (phase == AutostartPhase::Work && work_gate_released))
 }
 
 /// Dispatches `project`'s eligible todos.
@@ -155,8 +156,14 @@ fn pickup(
         hold_failed_firing(cx, work, project, candidate);
     }
     notify_task_failures(cx, config, project);
-    let kinds = autostart_kinds(config);
-    if kinds.is_empty() {
+    let autostart = match config.runner_autostart() {
+        Ok(autostart) => autostart,
+        Err(err) => {
+            tracing::warn!(event = "autostart_unreadable", error = %err);
+            return Vec::new();
+        }
+    };
+    if !autostart.enabled {
         return Vec::new();
     }
     let index = match GlobalIndex::load_readable(cx.home) {
@@ -166,24 +173,42 @@ fn pickup(
             return Vec::new();
         }
     };
+    let env = PickupEnv {
+        config,
+        autostart: &autostart,
+        work,
+        workflow,
+        index: &index,
+        project,
+    };
     offered
         .iter()
-        .filter(|candidate| kinds.contains(&candidate.kind))
-        .filter_map(|candidate| {
-            dispatch_one(cx, config, work, workflow, &index, project, candidate)
-        })
+        .filter_map(|candidate| dispatch_one(cx, &env, candidate))
         .collect()
+}
+
+struct PickupEnv<'a> {
+    config: &'a Configuration,
+    autostart: &'a AutostartConfig,
+    work: &'a WorkPorts,
+    workflow: &'a dyn WorkflowAssignments,
+    index: &'a GlobalIndex,
+    project: &'a ProjectRef,
 }
 
 fn dispatch_one(
     cx: &DispatchContext<'_>,
-    config: &Configuration,
-    work: &WorkPorts,
-    workflow: &dyn WorkflowAssignments,
-    index: &GlobalIndex,
-    project: &ProjectRef,
+    env: &PickupEnv<'_>,
     candidate: &PickupCandidate,
 ) -> Option<Dispatched> {
+    let PickupEnv {
+        config,
+        autostart,
+        work,
+        workflow,
+        index,
+        project,
+    } = *env;
     let todo = &candidate.todo;
     let assignment = match workflow.assignment(project, todo) {
         Ok(Some(assignment)) => assignment,
@@ -193,6 +218,21 @@ fn dispatch_one(
             return None;
         }
     };
+    if !autostart_admits(
+        autostart,
+        assignment.autostart_phase,
+        candidate.kind,
+        assignment.work_gate_released,
+    ) {
+        tracing::debug!(
+            event = "todo_autostart_gated",
+            project = %project.slug,
+            todo = %todo,
+            phase = assignment.autostart_phase.as_str(),
+            kind = candidate.kind.as_str(),
+        );
+        return None;
+    }
     let (role, occurrence) = match assignment.lane {
         Lane::TaskRun => {
             let timing = candidate.timing.as_ref()?;
@@ -263,7 +303,7 @@ fn dispatch_one(
             return None;
         }
     };
-    let sessions = Sessions::new(cx.home, config, cx.env);
+    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
     let runtime = match sessions.runner_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -356,7 +396,7 @@ fn dispatch_one(
             return None;
         }
         Err(err) => {
-            if crate::keyed::report_start_finding(cx.state, runtime, &err) {
+            if crate::keyed::report_start_finding(cx.state, runtime.name(), &err) {
                 tracing::warn!(event="dispatch_pending",project=%project.slug,todo=%todo,error=%err);
             }
             return Some(Dispatched::StartUncertain { todo: todo.clone() });
@@ -630,7 +670,7 @@ fn notify_task_failures(cx: &DispatchContext<'_>, config: &Configuration, projec
             return;
         }
     };
-    let sessions = Sessions::new(cx.home, config, cx.env);
+    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
     for failure in &mut failures {
         if failure.notified || failure.project != project.slug {
             continue;
@@ -677,5 +717,115 @@ mod tests {
         let role = RoleName::parse(TASK_RUNNER_ROLE).unwrap();
         assert_eq!(declared_in(&index, "sdlc", &role), Some(&index.snippets[1]));
         assert_eq!(declared_in(&index, "absent", &role), None);
+    }
+
+    #[test]
+    fn master_disabled_blocks_pickup_even_when_work_gate_was_released() {
+        let cfg = AutostartConfig {
+            enabled: false,
+            ..AutostartConfig::default()
+        };
+        assert!(!autostart_admits(
+            &cfg,
+            AutostartPhase::Work,
+            TodoKind::Change,
+            true
+        ));
+        assert!(!autostart_admits(
+            &cfg,
+            AutostartPhase::Prep,
+            TodoKind::Change,
+            false
+        ));
+    }
+
+    #[test]
+    fn prep_only_admits_prep_and_blocks_unreleased_work() {
+        let cfg = AutostartConfig {
+            enabled: true,
+            work: instrukt_core::config::AutostartPhaseConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..AutostartConfig::default()
+        };
+        assert!(autostart_admits(
+            &cfg,
+            AutostartPhase::Prep,
+            TodoKind::Change,
+            false
+        ));
+        assert!(!autostart_admits(
+            &cfg,
+            AutostartPhase::Work,
+            TodoKind::Change,
+            false
+        ));
+    }
+
+    #[test]
+    fn work_gate_released_admits_work_while_master_is_enabled() {
+        let cfg = AutostartConfig {
+            enabled: true,
+            work: instrukt_core::config::AutostartPhaseConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..AutostartConfig::default()
+        };
+        assert!(autostart_admits(
+            &cfg,
+            AutostartPhase::Work,
+            TodoKind::Change,
+            true
+        ));
+    }
+
+    #[test]
+    fn work_only_blocks_prep_and_admits_prepared_work() {
+        let cfg = AutostartConfig {
+            enabled: true,
+            prep: instrukt_core::config::AutostartPhaseConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..AutostartConfig::default()
+        };
+        assert!(!autostart_admits(
+            &cfg,
+            AutostartPhase::Prep,
+            TodoKind::Feature,
+            false
+        ));
+        assert!(autostart_admits(
+            &cfg,
+            AutostartPhase::Work,
+            TodoKind::Feature,
+            false
+        ));
+    }
+
+    #[test]
+    fn task_run_respects_work_task_toggle() {
+        let cfg = AutostartConfig {
+            enabled: true,
+            work: instrukt_core::config::AutostartPhaseConfig {
+                task: false,
+                ..Default::default()
+            },
+            ..AutostartConfig::default()
+        };
+        assert!(!autostart_admits(
+            &cfg,
+            AutostartPhase::Work,
+            TodoKind::Task,
+            false
+        ));
+        assert!(autostart_admits(
+            &cfg,
+            AutostartPhase::Prep,
+            TodoKind::Task,
+            false
+        ));
     }
 }

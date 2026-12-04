@@ -1,0 +1,47 @@
+runtime:
+  prepare_workspace: >-
+    Prepare or reuse an isolated workspace using the available development tools.
+    Preserve existing work and confirm the repository, branch and head.
+  open_pull_request: >-
+    Open or reuse a pull request with the available repository tools and confirm
+    its repository, source branch, exact head and target against the supplied candidate.
+  dispatch: >-
+    Delegate the supplied brief through the available agent tools, preserving its
+    role, task identity, workspace and permission limits. Retain the child identity.
+  message_child: >-
+    Send the supplied follow-up to the identified child through the available agent tools.
+  message_peer: >-
+    Send the supplied text to the addressed peer through the available communication
+    tools, preserving source attribution.
+  read_thread: >-
+    Read the identified conversation through the available conversation tools.
+    Report the extent read and any unavailable evidence.
+  inspect_thread: >-
+    Inspect the identified conversation or delegated task through the available
+    agent tools. Distinguish completion, failure, input waits and unavailable observations.
+  schedule_check: >-
+    Use an available scheduler to set, update or clear the supplied reply check.
+    If no scheduler is available, report that prerequisite.
+  look_around: >-
+    Discover conversations in the supplied scope through the available conversation tools.
+  steer: >-
+    Deliver the supplied direction through the target's supported input boundary.
+    Report when the target can only queue it for a later turn.
+  start_thread: >-
+    Start a separately addressed conversation through the available agent tools,
+    with the supplied brief, placement and permission limits.
+  cancel_child: >-
+    Stop the identified delegated task through the available agent tools,
+    retaining its work and evidence. Distinguish cancellation from completion.
+  finish_thread: >-
+    Settle the addressed conversation through the available conversation tools,
+    retaining its context and unfinished obligations so it can be resumed.
+  discover_environments: >-
+    Discover connected environments, projects and capabilities through the available
+    environment tools. Report missing mappings or access.
+  connect_environment: >-
+    Request the available connection flow for the named environment.
+    Report unresolved access prerequisites.
+  dispatch_remote: >-
+    Assign the supplied brief to the explicitly addressed connected environment
+    through its available task tools. Preserve permission limits and retain the result.

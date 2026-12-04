@@ -187,6 +187,7 @@ pub(crate) fn flush(
     base: &str,
     board: Option<&BoardRef>,
     needs_you: bool,
+    preserve_remote_on_hold: bool,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending {
         let Some(issue) = ensure_issue(gh, item)? else {
@@ -198,15 +199,7 @@ pub(crate) fn flush(
         upload_artifacts(gh, item, issue)?;
         let mut fields = _envelope::issue(&item.record);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
-        if let Some(labels) = snapshot["labels"].as_array() {
-            fields.labels.extend(
-                labels
-                    .iter()
-                    .filter_map(|l| l["name"].as_str())
-                    .filter(|l| !output_label(l))
-                    .map(str::to_owned),
-            );
-        }
+        fields.labels = merge_issue_labels(fields.labels, &snapshot, preserve_remote_on_hold);
         let path = format!("/issues/{}", issue.number);
         let body = fields.update_json();
         send(
@@ -243,6 +236,29 @@ fn board_key(board: &BoardRef) -> String {
     format!("{}/{}", board.owner, board.number)
 }
 
+/// The values instrukt writes to a todo's card, as kept in
+/// `board_status`: its `Record status`, and whether `Needs you` is set.
+/// Compared for equality only.
+fn card(record: &TodoRecord, needs_you: bool) -> String {
+    let status = _envelope::record_status(record).as_str();
+    if needs_you {
+        format!("{status}, needs you")
+    } else {
+        status.to_owned()
+    }
+}
+
+/// Whether `item`'s card on `board` is owed a write: it is not on that
+/// board yet, its last board update failed, or what the record gives differs
+/// from what was last written (`github-record`, the board is a display).
+pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> bool {
+    let reflection = &item.reflection;
+    reflection.board_item.is_none()
+        || reflection.board_failure.is_some()
+        || reflection.board.as_deref() != Some(board_key(board).as_str())
+        || reflection.board_status.as_deref() != Some(card(&item.record, needs_you).as_str())
+}
+
 /// Puts the issue on the board with the record's status. A failure is kept
 /// for the next attempt and never blocks the issue or the record; only a
 /// GitHub that stopped answering ends the command's reflection.
@@ -269,7 +285,7 @@ fn reflect_board(
         Ok(board_item) => {
             item.reflection.board_item = Some(board_item);
             item.reflection.board = Some(board_key(board));
-            item.reflection.board_status = Some(status.to_owned());
+            item.reflection.board_status = Some(card(&item.record, needs_you));
             item.reflection.board_failure = None;
             Ok(())
         }
@@ -925,6 +941,35 @@ pub(super) fn encode(text: &str) -> String {
     out
 }
 
+/// Combines locally derived output labels with collaborator-owned labels from
+/// `snapshot`. When `preserve_remote_on_hold` is true (inbound `on-hold` events
+/// remained unverified or unread on this tick), preserves remote `on-hold`
+/// presence from `snapshot` instead of overwriting it from local hold state.
+fn merge_issue_labels(
+    mut labels: Vec<String>,
+    snapshot: &Value,
+    preserve_remote_on_hold: bool,
+) -> Vec<String> {
+    let remote_names: Vec<&str> = snapshot["labels"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|l| l["name"].as_str()).collect())
+        .unwrap_or_default();
+    if preserve_remote_on_hold {
+        let remote_has_on_hold = remote_names.contains(&"on-hold");
+        labels.retain(|l| l != "on-hold");
+        if remote_has_on_hold {
+            labels.push("on-hold".to_owned());
+        }
+    }
+    labels.extend(
+        remote_names
+            .into_iter()
+            .filter(|l| !output_label(l))
+            .map(str::to_owned),
+    );
+    labels
+}
+
 pub(crate) fn output_label(label: &str) -> bool {
     matches!(
         label,
@@ -1014,5 +1059,30 @@ mod tests {
         assert!(walk_ends(&[205, 204, 203], true, 204));
         assert!(!walk_ends(&[205, 204, 203], true, 120));
         assert!(!walk_ends(&[205], true, 0));
+    }
+
+    #[test]
+    fn merge_issue_labels_preserves_remote_on_hold_when_deferred_even_while_pending() {
+        let local_unheld = vec![
+            "instrukt".to_owned(),
+            "kind:change".to_owned(),
+            "status:active".to_owned(),
+        ];
+        let remote_snapshot = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:change"},
+                {"name": "status:active"},
+                {"name": "on-hold"},
+                {"name": "team-owned"}
+            ]
+        });
+        let preserved = super::merge_issue_labels(local_unheld.clone(), &remote_snapshot, true);
+        assert!(preserved.contains(&"on-hold".to_owned()));
+        assert!(preserved.contains(&"team-owned".to_owned()));
+
+        let overwritten = super::merge_issue_labels(local_unheld, &remote_snapshot, false);
+        assert!(!overwritten.contains(&"on-hold".to_owned()));
+        assert!(overwritten.contains(&"team-owned".to_owned()));
     }
 }

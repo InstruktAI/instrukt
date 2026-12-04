@@ -36,16 +36,25 @@ infrastructure readiness.
 
 Keep the developer's existing choices unless their requested outcome changes
 them. Ask only for unresolved facts or intent instrukt cannot supply. Settle
-participating computers, each project's placement, intended module enablement (blueprint, todos, events and history),
-the one ingress computer, the one computer that reacts to external facts, and
-the operator-supplied cluster endpoint. Preserve an
+participating computers, each project's placement, intended module enablement
+(blueprint, default-on todos for adopted project repositories, opt-in events,
+and default-on history), the one ingress computer, the one computer that reacts
+to external facts, and the operator-supplied cluster endpoint. Preserve an
 existing runtime choice; an unset `runner.runtime` stays unset until the
 developer chooses one for runtime-dependent work.
 
-Offer history with its default-on setting like the other modules. Explain that
-local history needs no Redis and merged search independently demands cluster
-Redis, even when events are off. For an explicitly core-only setup, record
-`modules.history: false`; existing history remains stored when disabled.
+Offer history and todos like the other modules, explaining both default-on
+settings: history defaults on globally (local history needs no NATS, while
+history demands the local NATS server whose cluster endpoint merged search uses
+even when events are off), and todos defaults on for adopted project
+repositories (requiring GitHub and making `main` integrator-only; `events`
+stays opt-in). For an explicitly core-only setup, record `modules.history:
+false` and, per project (or globally), `modules.todos: false`; existing history
+remains stored when disabled. When `modules.todos` is active on an adopted
+repository and `instrukt docs validate` flags unknown pending slugs from a
+legacy TeleClaude workspace (`pending-slug-unknown`), assess each legacy slug
+against its real remaining need before migrating it into an `instrukt` todo or
+removing stale pending doc references — never blindly carry dead legacy slugs.
 
 Prepare one brief for the participating agents containing the agreed facts and
 each computer's intended result. Read each computer's machine ID, and its own
@@ -58,9 +67,11 @@ and project paths from local project metadata; never invent an ID.
   that reacts to external facts, or left out everywhere so the ingress reacts.
   instrukt does not detect computers that disagree, so compare what each
   computer's `instrukt events status` reads.
-- `redis.cluster.url` reaches the same logical database and stream namespace on
-  every events or merged-history participant. Equivalent URLs and machine-local credential
-  references may differ; verify their common destination and required access.
+- `instrukt install` writes each participant's `nats` entry. Every events,
+  merged-history, fleet or sign-in participant's `nats.cluster.url` names the
+  same cluster NATS server; a computer that names none carries cluster
+  messages on its own server only. Equivalent URLs may differ; verify their
+  common destination.
 - Record project identities and computer-local checkouts as placement facts.
   Ensure the ingress holds each source-declaring adopted project and company
   home's settings, with their signing values, for verification; it needs no
@@ -77,12 +88,12 @@ and project paths from local project metadata; never invent an ID.
   before the change left to read or settle, and the computer that reacted so
   far has settled what it accepted. Stopping intake keeps new entries from
   arriving; it does not satisfy that alone.
-- Align `ingress.port` with the ingress edge. Keep local Redis endpoints,
+- Align `ingress.port` with the ingress edge. Keep the local NATS server,
   runtime, credentials, ticks and project overrides specific to each computer.
-  Record signing and Redis material through `instrukt secrets set` or
-  `instrukt secrets generate` on the computer that uses it. References resolve
-  only from that machine's owner-only `~/.instrukt/secrets.env`, including on
-  ticks; keep secret values out of patches, briefs and reports.
+  Record signing and `llm.*` API key material through `instrukt secrets
+  set` or `instrukt secrets generate` on the computer that uses it. References
+  resolve only from that machine's owner-only `~/.instrukt/secrets.env`,
+  including on ticks; keep secret values out of patches, briefs and reports.
 
 Configuration management outside instrukt distributes these agreements. Each
 machine's global layer remains its own; project placement uses existing homes
@@ -149,9 +160,20 @@ choices, then read back the effective mapping with
 `instrukt config get --agents --json`.
 
 For a supported harness that is not ready, guide the developer through its login
-or key setup in T3 and wait for observed readiness. T3 owns provider instances
-and model-provider credentials. Report an unavailable discovery or readiness
-surface, or unfinished setup, as an unmet prerequisite for that computer.
+or key setup in T3 and wait for observed readiness. T3 owns agent runtimes'
+provider instances and model-provider credentials. Report an unavailable
+discovery or readiness surface, or unfinished setup, as an unmet prerequisite
+for that computer.
+
+For untrusted-text screening (`llm.screening` in the global layer of
+`~/.instrukt/instrukt.yaml`), record `url` (`https://...` or loopback
+`http://...` with no embedded credentials, query, or fragment), `model`,
+optional `${NAME}` `api_key` stored in `~/.instrukt/secrets.env` via `instrukt
+secrets set <NAME>` (omitted for local servers such as LM Studio that need no
+key), and optional `timeout` (see `instrukt config schema --global
+llm.screening` for its bounds and default). Tell the operator to bring a plain
+model with no built-in search or browsing; instrukt performs no runtime check
+on which model is configured.
 
 ## Converge and verify locally
 
@@ -196,6 +218,6 @@ masked endpoints and credential references. Existing consumer positions and
 durable work are retained by the installation contract.
 
 Compare participating reports for agreement on the ingress, the reacting
-computer, the logical Redis store and project placement. Mark a computer complete only with its own verification;
+computer, the cluster NATS server and project placement. Mark a computer complete only with its own verification;
 name inaccessible computers and operator prerequisites as incomplete. Report
 configuration-management distribution work separately from instrukt changes.

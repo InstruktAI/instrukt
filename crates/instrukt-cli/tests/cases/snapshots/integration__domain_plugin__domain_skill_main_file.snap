@@ -1,0 +1,43 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+expression: "repo.read(\"skills/shop/SKILL.md\")"
+---
+---
+name: shop
+description: How the shop takes and fulfils orders.
+---
+
+# shop
+
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
+
+- `shop/policy/orders`: `SKILL.md`
+- `shop/concept/stock`: `references/concept/stock.md`
+- `shop/concept/warehouse`: `references/concept/warehouse.md`
+- `shop/procedure/fulfil`: `references/procedure/fulfil.md`
+- `shop/procedure/refund`: `references/procedure/refund.md`
+
+# Orders — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+- references/procedure/fulfil.md: The Fulfil procedure.
+- references/procedure/refund.md: The Refund procedure. — when: A customer asks for their money back.

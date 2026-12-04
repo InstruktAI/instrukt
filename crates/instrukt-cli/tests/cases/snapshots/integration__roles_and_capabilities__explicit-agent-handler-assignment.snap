@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 578
+assertion_line: 614
 expression: h.help()
 ---
 Context engineering for coding agents
@@ -13,10 +13,11 @@ Commands:
   agents     Configured profiles and expiring profile/model availability
   mcp        Reach the MCP servers declared for this caller: list them, list one's tools, call a
              tool
-  company    Queue explicit replies to company conversations
+  company    Queue explicit replies and active-turn progress updates for company conversations
   secrets    Store or generate protected machine-local secrets
   config     Read, edit, initialize and validate `instrukt.yaml`
   docs       Validate, list and read documentation snippets
+  workspace  Create, discover and continue scoped living workspaces
   sync       Publish the current project's committed docs into the home
   init       Adopt instrukt in the current git repository
   hooks      Install, remove, inspect and run instrukt's git hook sections
@@ -32,10 +33,12 @@ Commands:
   run        Run the runner until stopped
   tick       One runner wake-up, as the OS scheduler invokes it
   ticks      Scheduled tick status
+  fleet      Read the live fleet membership record and capability-removal readiness
   sessions   Inspect active and settled native runtime threads
   install    Converge/check machine backup timer and module infrastructure across adopted projects;
              repair with the same command
   backup     Encrypted offsite backup, generation listing and guarded restore of this instrukt home
+  is-safe    Check whether untrusted text is safe (free of prompt injection) before reading it
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -46,6 +49,7 @@ Role: builder · class: agent. Scope comes from assignment
 instrukt:standing:reactions%2Fprocedure%2Frespond@project%3Afork. Object claims, phase and writer
 constraints apply.
 Usual capabilities: role: builder; class: agent; grants: docs-read:any, docs-write:own,
-todo-read:any, todo-write:own, bug-report:own, artifact-read:any, artifact-write:own, stamp:own,
-agents-read:any, config-read:any, repository-read:any, code-commit:own, code-check:any,
-eval-read:any, events-read:any, installation-read:any
+workspace-read:any, workspace-write:own, todo-read:any, todo-write:own, bug-report:own,
+artifact-read:any, artifact-write:own, stamp:own, agents-read:any, config-read:any,
+repository-read:any, code-commit:own, code-check:any, eval-read:any, events-read:any,
+installation-read:any, safety-check:any

@@ -12,14 +12,15 @@ use base64::Engine as _;
 use instrukt_core::config::{
     Configuration, LayerKind, McpClient, McpServer, SecretSource, SignInClient, resolve_secret_from,
 };
+use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_core::machine;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use super::_discover::{self, DiscoveredAuth};
 use super::_http;
@@ -75,14 +76,10 @@ struct StoredDeclaredRow {
 
 /// 32 lowercase hex characters from 128 cryptographically random bits.
 pub(crate) fn random_hex_128() -> Result<String, McpError> {
-    let mut bytes = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| McpError::Server {
-            server: "random".into(),
-            cause: "secure random source unavailable".into(),
-        })?;
-    Ok(hex::encode(bytes))
+    machine::random_hex(16).map_err(|_| McpError::Server {
+        server: "random".into(),
+        cause: "secure random source unavailable".into(),
+    })
 }
 
 /// Base64url (unpadded) encoding of 256 cryptographically random bits.
@@ -95,10 +92,6 @@ pub(crate) fn random_base64url_256() -> Result<String, McpError> {
             cause: "secure random source unavailable".into(),
         })?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
-}
-
-pub(crate) fn sha256_hex(input: &str) -> String {
-    hex::encode(Sha256::digest(input.as_bytes()))
 }
 
 pub(crate) fn return_address_for(ingress_url: Option<&str>, return_id: &str) -> String {
@@ -182,7 +175,7 @@ pub fn list_host_clients(
     read_only: bool,
     now: Timestamp,
 ) -> Result<Vec<HostClientView>, McpError> {
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let declared = global.mcp_clients()?;
     let ingress_url = global.ingress_url()?;
@@ -233,7 +226,7 @@ pub fn list_company_clients(
     read_only: bool,
     now: Timestamp,
 ) -> Result<Vec<HostClientView>, McpError> {
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let ingress_url = global.ingress_url()?;
     let company_cfg = Configuration::load_company(&inspection, company)?;
@@ -301,10 +294,12 @@ pub(crate) fn ensure_host_client_registration(
     let secret_digest = client
         .secret
         .as_deref()
-        .map(|r| resolve_secret_from(home, &SecretSource::Machine, r).map(|v| sha256_hex(&v)))
+        .map(|r| {
+            resolve_secret_from(home, &SecretSource::Machine, r).map(|v| sha256_hex(v.as_bytes()))
+        })
         .transpose()?;
 
-    if let Some(read) = StateRead::open(&home.for_inspection())?
+    if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
         && let Some(row) = query_host_row(read.conn(), read.path(), name.as_str())?
     {
         let desired_addr = return_address_for(ingress_url, &row.return_id);
@@ -384,10 +379,10 @@ pub(crate) fn ensure_company_client_registration(
     let secret_digest = client
         .secret
         .as_deref()
-        .map(|r| resolve_secret_from(home, &source, r).map(|v| sha256_hex(&v)))
+        .map(|r| resolve_secret_from(home, &source, r).map(|v| sha256_hex(v.as_bytes())))
         .transpose()?;
 
-    if let Some(read) = StateRead::open(&home.for_inspection())?
+    if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
         && let Some(row) =
             query_company_row(read.conn(), read.path(), company.as_str(), server.as_str())?
         && row.client_id == client_id
@@ -598,6 +593,44 @@ pub(crate) fn ensure_dynamic_registration(
     .map_err(McpError::State)
 }
 
+/// Read-only lookup for an active (unretired) dynamic client registration
+/// matching `(company, server, return_id, issuer)`. Never performs DCR and
+/// never requires `ingress.url`, used by `SignInMode::ExistingOnly` token refresh.
+pub(crate) fn find_active_dynamic_registration(
+    home: &Home,
+    company: &ProjectSlug,
+    server: &ProjectSlug,
+    return_id: &str,
+    issuer: &str,
+) -> Result<Option<Registration>, McpError> {
+    let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))? else {
+        return Ok(None);
+    };
+    let row = read
+        .conn()
+        .query_row(
+            "SELECT return_id, issuer, client_id, client_secret, return_address
+             FROM mcp_registrations
+             WHERE company = ?1 AND server = ?2 AND return_id = ?3
+               AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
+               AND issuer = ?4
+             LIMIT 1",
+            params![company.as_str(), server.as_str(), return_id, issuer],
+            |r| {
+                Ok(Registration {
+                    return_id: r.get(0)?,
+                    issuer: r.get(1)?,
+                    client_id: r.get(2)?,
+                    client_secret: r.get(3)?,
+                    return_address: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(StateDbError::sqlite(read.path()))?;
+    Ok(row)
+}
+
 fn retire_registration(
     tx: &Transaction<'_>,
     path: &Path,
@@ -634,7 +667,7 @@ pub fn server_registration_hint(
     let Some(sign_in) = server.sign_in.as_ref() else {
         return Ok(None);
     };
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let ingress_url = global.ingress_url()?;
     let Some(db) = StateRead::open(&inspection)? else {

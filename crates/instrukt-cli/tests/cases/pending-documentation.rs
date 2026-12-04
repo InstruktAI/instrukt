@@ -97,6 +97,13 @@ fn published_demo(env: &TestEnv) -> Repo {
         env,
         "demo",
         &[
+            (
+                "instrukt.yaml",
+                format!(
+                    "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+                    instrukt_core::config::PROJECT_SCHEMA_VERSION
+                ),
+            ),
             ("docs/domain/acme/spec/live.md", live),
             ("docs/domain/acme/policy/reworked.md", reworked),
             ("docs/domain/acme/policy/reworked.build-it.md", next),
@@ -123,7 +130,7 @@ fn recorded_build_it(env: &TestEnv, demo: &Repo) -> (t3::FakeT3, common::github:
     let mut global = std::fs::read_to_string(&file).unwrap();
     global.push_str("runner: {runtime: t3}\n");
     std::fs::write(file, global).unwrap();
-    demo.write("instrukt.yaml","schema_version: 1\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo}\nworkflow: {domain: acme}\n");
+    demo.write("instrukt.yaml","schema_version: 6\nproject: demo\nmodules: {todos: true}\ngithub: {repository: acme/demo}\nworkflow: {domain: acme}\n");
     env.instrukt(demo.path())
         .env("GITHUB_TOKEN", "test-token")
         .args([

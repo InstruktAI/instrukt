@@ -27,11 +27,37 @@ pub use _fence::{
 };
 
 /// Fences the locations the startup environment names in
-/// [`FENCE_VARIABLE`] for the rest of this process. Called once, first, by
-/// the binary; a record it names that cannot be opened stops the binary
-/// before it does anything.
+/// [`FENCE_VARIABLE`], together with the automatic development-build fence on
+/// `$HOME/.instrukt` and `$HOME/.local/bin/instrukt` for non-release builds,
+/// for the rest of this process. Called once, first, by the binary; a record
+/// it names that cannot be opened stops the binary before it does anything.
 pub fn fence(env: &crate::config::Env) -> Result<(), FenceRecordUnavailable> {
-    _fence::install(&env.write_fence())
+    let dev_roots = dev_build_fence_roots(crate::BUILD, env);
+    _fence::install_with_dev_roots(&env.write_fence(), &dev_roots)
+}
+
+fn dev_build_fence_roots(build: crate::BuildIdentity, env: &crate::config::Env) -> Vec<PathBuf> {
+    if build == crate::BuildIdentity::Release {
+        return Vec::new();
+    }
+    let Some(home) = env.get("HOME").filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    vec![
+        home.join(crate::home::HOME_DIR_NAME),
+        home.join(".local").join("bin").join("instrukt"),
+    ]
+}
+
+/// Whether `candidate` itself or what it resolves to (following symbolic links,
+/// resolving existing ancestors, and accounting for case-folding volumes) lies
+/// at or under `root`.
+pub(crate) fn path_under(candidate: &Path, root: &Path) -> bool {
+    _fence::path_under(candidate, root)
 }
 
 /// Whether this process refused a write at its fence: the binary then ends
@@ -59,7 +85,7 @@ pub fn fence_active() -> bool {
 /// [`std::fs::write`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::write(path, contents)
 }
 
@@ -113,14 +139,14 @@ pub fn set_permissions(
     path: impl AsRef<Path>,
     permissions: std::fs::Permissions,
 ) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::set_permissions(path, permissions)
 }
 
 /// [`File::create`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     File::create(path)
 }
 
@@ -128,7 +154,7 @@ pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
 /// no admission: [`File::open`] reads.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn open(options: &OpenOptions, path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     options.open(path)
 }
 
@@ -287,7 +313,7 @@ fn admit_database(path: &Path, flags: rusqlite::OpenFlags) -> rusqlite::Result<(
         touched.extend([sidecar("-wal"), sidecar("-shm")]);
     }
     for file in touched {
-        _fence::admit(&file).map_err(|error| {
+        _fence::admit_in_place(&file).map_err(|error| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
                 Some(error.to_string()),
@@ -430,7 +456,7 @@ pub fn atomic_write_with_permissions(
 /// An exclusive advisory lock on a lock file, held until dropped.
 #[derive(Debug)]
 pub struct LockGuard {
-    // Held only for its lock; the OS releases it when the file closes.
+    // Held only for its lock, which dropping the guard releases ([`release`]).
     _file: File,
     path: PathBuf,
 }
@@ -485,12 +511,18 @@ impl LockGuard {
     }
 }
 
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        release(&self._file, &self.path);
+    }
+}
+
 /// A shared advisory lock on a lock file, held until dropped. Any number
 /// of shared guards coexist; none coexists with a [`LockGuard`] on the same
 /// file.
 #[derive(Debug)]
 pub struct SharedLockGuard {
-    // Held only for its lock; the OS releases it when the file closes.
+    // Held only for its lock, which dropping the guard releases ([`release`]).
     _file: File,
     path: PathBuf,
 }
@@ -523,6 +555,24 @@ impl SharedLockGuard {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for SharedLockGuard {
+    fn drop(&mut self) {
+        release(&self._file, &self.path);
+    }
+}
+
+/// Releases the lock `file` holds, at once. The lock belongs to the open
+/// file description, which a child another thread is starting shares
+/// through its copy of the descriptor until it execs; closing only this
+/// descriptor would leave the lock held for that child's lifetime, while
+/// unlocking releases it for every copy. A failed unlock leaves the lock to
+/// go when the last copy closes.
+fn release(file: &File, path: &Path) {
+    if let Err(error) = file.unlock() {
+        tracing::warn!(event = "lock_release_failed", path = %path.display(), error = %error);
     }
 }
 
@@ -596,9 +646,50 @@ mod tests {
             "{refused:?}"
         );
         drop(held);
-        // A child forked by another thread may hold a copy of the lock's
-        // descriptor until it execs, so freeing is observed with a bound.
-        assert!(LockGuard::acquire(&lock, Duration::from_secs(5)).is_ok());
+        assert!(LockGuard::try_acquire(&lock).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_at_once_while_other_threads_start_programs() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("locks/key.lock");
+        let stop = Arc::new(AtomicBool::new(false));
+        // Each route std takes to start a program: `posix_spawn` for a
+        // program named by path, `fork` and `exec` once `PATH` is changed.
+        let starters: Vec<_> = [false, true]
+            .into_iter()
+            .map(|forks| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut command = if forks {
+                            let mut command = std::process::Command::new("true");
+                            command.env("PATH", "/usr/bin:/bin");
+                            command
+                        } else {
+                            std::process::Command::new("/usr/bin/true")
+                        };
+                        command.status().unwrap();
+                    }
+                })
+            })
+            .collect();
+        let refused = (0..300)
+            .filter(|_| {
+                let held = LockGuard::acquire(&lock, Duration::from_secs(5)).unwrap();
+                std::thread::sleep(Duration::from_micros(300));
+                drop(held);
+                LockGuard::try_acquire(&lock).unwrap().is_none()
+            })
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        for starter in starters {
+            starter.join().unwrap();
+        }
+        assert_eq!(refused, 0, "a released lock was still held");
     }
 
     #[test]

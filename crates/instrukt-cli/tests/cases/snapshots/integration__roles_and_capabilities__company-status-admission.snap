@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "format!(\"{}\\n{}\", status_admitted_err.trim(), status_denied_err.trim())"
+---
+instrukt: conversation: this session is not bound to an active company conversation
+instrukt: role `builder` (focused) cannot perform company-reply on company status with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact

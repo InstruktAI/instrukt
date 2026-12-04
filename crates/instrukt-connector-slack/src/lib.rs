@@ -13,7 +13,8 @@ use std::time::Duration;
 use instrukt_connector::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError,
     Declaration, Declared, DirectMessageError, DirectMessageReceipt, Earlier, Field, Inbox,
-    Incoming, Kind, Place, RefusalReason, Rule, SecretResolver, Sender, Status,
+    Incoming, Kind, Place, ReachableTargets, RefusalReason, ResolvedTarget, Rule, SecretResolver,
+    Sender, Status, TargetError, TargetSpec,
 };
 use instrukt_outside::{Gate, Wait};
 use jiff::Timestamp;
@@ -341,14 +342,21 @@ fn admission(record: &Value, me: &Me) -> Option<Sender> {
         || flag("is_primary_owner") == Some(true);
     own.then(|| Sender {
         name: name(record).unwrap_or_else(|| id.to_owned()),
-        email: record
-            .get("profile")
-            .and_then(|p| p.get("email"))
-            .and_then(Value::as_str)
-            .filter(|email| !email.is_empty())
-            .map(str::to_owned),
+        email: email(record),
         is_admin,
     })
+}
+
+/// A person's canonical email address in Slack's record, trimmed and
+/// lowercased; `None` when absent or empty.
+fn email(record: &Value) -> Option<String> {
+    record
+        .get("profile")
+        .and_then(|p| p.get("email"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_lowercase)
 }
 
 /// A person's name in Slack's record: their display name, or their real
@@ -368,36 +376,55 @@ fn name(record: &Value) -> Option<String> {
     .map(str::to_owned)
 }
 
-/// The people's names one intake pass needs, each asked of Slack once. A
-/// name Slack cannot give is the Slack id.
+/// Cached Slack display name and canonical email for one workspace user id.
+#[derive(Debug, Clone)]
+struct UserProfile {
+    name: String,
+    email: Option<String>,
+}
+
+/// The people's names and emails one intake pass needs, each asked of Slack
+/// once. A name Slack cannot give is the Slack id.
 struct Names<'a> {
     api: &'a SlackApi,
-    known: &'a Mutex<HashMap<String, String>>,
+    known: &'a Mutex<HashMap<String, UserProfile>>,
 }
 impl Names<'_> {
-    async fn of(&mut self, user: &str) -> String {
-        if let Some(name) = self
+    async fn of(&mut self, user: &str) -> UserProfile {
+        if let Some(profile) = self
             .known
             .lock()
             .ok()
             .and_then(|known| known.get(user).cloned())
         {
-            return name;
+            return profile;
         }
-        let found = self
-            .api
-            .user(user)
-            .await
-            .ok()
-            .and_then(|record| name(&record))
-            .unwrap_or_else(|| user.to_owned());
-        self.remember(user, &found);
+        let found = match self.api.user(user).await {
+            Ok(record) => UserProfile {
+                name: name(&record).unwrap_or_else(|| user.to_owned()),
+                email: email(&record),
+            },
+            Err(_) => UserProfile {
+                name: user.to_owned(),
+                email: None,
+            },
+        };
+        self.remember(user, &found.name, found.email.as_deref());
         found
     }
 
-    fn remember(&self, user: &str, name: &str) {
+    fn remember(&self, user: &str, name: &str, email: Option<&str>) {
         if let Ok(mut known) = self.known.lock() {
-            known.insert(user.to_owned(), name.to_owned());
+            known.insert(
+                user.to_owned(),
+                UserProfile {
+                    name: name.to_owned(),
+                    email: email
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(str::to_lowercase),
+                },
+            );
         }
     }
 }
@@ -545,8 +572,8 @@ struct Slack {
     api: SlackApi,
     context_messages: u64,
     identities: IdentityCache,
-    /// The people's names asked of Slack while this connector is open.
-    names: Arc<Mutex<HashMap<String, String>>>,
+    /// The people's names and emails asked of Slack while this connector is open.
+    names: Arc<Mutex<HashMap<String, UserProfile>>>,
 }
 
 impl Slack {
@@ -583,8 +610,8 @@ impl Slack {
 }
 
 fn cached_names<T>(
-    names: &Mutex<HashMap<String, String>>,
-    render: impl FnOnce(&mut dyn FnMut(&str) -> String) -> T,
+    names: &Mutex<HashMap<String, UserProfile>>,
+    render: impl FnOnce(&mut dyn FnMut(&str) -> UserProfile) -> T,
 ) -> T {
     let known = names.try_lock().ok();
     render(&mut |user| {
@@ -592,7 +619,10 @@ fn cached_names<T>(
             .as_ref()
             .and_then(|names| names.get(user))
             .cloned()
-            .unwrap_or_else(|| user.to_owned())
+            .unwrap_or_else(|| UserProfile {
+                name: user.to_owned(),
+                email: None,
+            })
     })
 }
 
@@ -643,6 +673,7 @@ mod _api;
 mod _manifest;
 mod _outside;
 mod _socket_mode;
+mod _targets;
 mod read_back;
 
 #[async_trait::async_trait]
@@ -691,7 +722,8 @@ impl Connector for Slack {
         match self.api.user(sender).await {
             Ok(record) => match admission(&record, &me) {
                 Some(admitted) => {
-                    self.names().remember(sender, &admitted.name);
+                    self.names()
+                        .remember(sender, &admitted.name, admitted.email.as_deref());
                     Admission::Admitted(admitted)
                 }
                 None => Admission::NotOwn,
@@ -761,7 +793,7 @@ impl Connector for Slack {
                 if thread.is_none() {
                     match info["user"].as_str() {
                         Some(user) => {
-                            let resolved = names.of(user).await;
+                            let resolved = names.of(user).await.name;
                             (resolved != user).then_some(
                                 instrukt_connector::ConversationDisplay::Direct(resolved),
                             )
@@ -852,6 +884,14 @@ impl Connector for Slack {
             .status(&place.0, &place.1, text)
             .await
             .map_err(slack_failed)
+    }
+
+    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
+        _targets::list_targets(self).await
+    }
+
+    async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+        _targets::resolve_target(self, spec).await
     }
 }
 
@@ -1002,30 +1042,36 @@ fn render_context(
     earlier: &[Value],
     limit: usize,
     me: Option<&Me>,
-    lookup: &mut dyn FnMut(&str) -> String,
+    lookup: &mut dyn FnMut(&str) -> UserProfile,
 ) -> Captured {
-    let text = written_mentions(text, &mut *lookup);
+    let text = written_mentions(text, |user| lookup(user).name);
     let messages = earlier
         .iter()
         .map(|m| {
+            let own = me.is_some_and(|me| own_message(m, me));
             let user = m.get("user").and_then(Value::as_str).unwrap_or_default();
-            let speaker = if user.is_empty() {
-                m.get("username")
-                    .or_else(|| m.get("bot_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned()
+            let (speaker, email) = if user.is_empty() {
+                (
+                    m.get("username")
+                        .or_else(|| m.get("bot_id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    None,
+                )
             } else {
-                lookup(user)
+                let profile = lookup(user);
+                (profile.name, (!own).then_some(profile.email).flatten())
             };
             Earlier {
                 id: m.get("ts").and_then(Value::as_str).map(str::to_owned),
                 speaker,
-                own: me.is_some_and(|me| own_message(m, me)),
+                email,
+                own,
                 at: m.get("ts").and_then(Value::as_str).and_then(ts_time),
                 text: written_mentions(
                     m.get("text").and_then(Value::as_str).unwrap_or_default(),
-                    &mut *lookup,
+                    |u| lookup(u).name,
                 ),
             }
         })

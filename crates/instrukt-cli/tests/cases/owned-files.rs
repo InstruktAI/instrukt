@@ -10,68 +10,37 @@ use std::os::unix::fs::PermissionsExt;
 #[test]
 fn protected_secrets_are_shared_by_commands_and_noninteractive_reads() {
     let mut computer = transport_support::Computer::new();
-    let redis = common::redis::RedisServer::new(&computer.env);
-    let mut admin = redis.connection();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("instrukt")
-        .arg("on")
-        .arg(">machine-password")
-        .arg("~*")
-        .arg("&*")
-        .arg("+@all")
-        .query::<()>(&mut admin)
-        .unwrap();
-    computer.config(&redis, None);
+    let server = common::nats::NatsServer::new();
+    computer.config(&server, None);
     let home = Home::at_user_home(computer.env.home().into());
-    let mut config: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(home.global_config()).unwrap()).unwrap();
-    config["redis"]["cluster"]["username"] = "${REDIS_USER}".into();
-    config["redis"]["cluster"]["password"] = "${REDIS_PASSWORD}".into();
-    std::fs::write(
-        home.global_config(),
-        serde_yaml_ng::to_string(&config).unwrap(),
-    )
-    .unwrap();
-    for (name, value) in [
-        ("REDIS_USER", "instrukt"),
-        ("REDIS_PASSWORD", "machine-password"),
-    ] {
-        computer
-            .env
-            .instrukt(computer.env.home())
-            .args(["secrets", "set", name])
-            .write_stdin(value)
-            .assert()
-            .success()
-            .stdout("");
-    }
+    // The machine's key, stored through the secrets command.
     computer
         .env
-        .set_env("REDIS_PASSWORD", "environment-must-not-win");
+        .instrukt(computer.env.home())
+        .args(["secrets", "set", "INSTRUKT_NATS_SEED"])
+        .write_stdin(nkeys::KeyPair::new_user().seed().unwrap())
+        .assert()
+        .success()
+        .stdout("");
+    computer
+        .env
+        .set_env("INSTRUKT_NATS_SEED", "environment-must-not-win");
     computer
         .project
-        .write(".env", "REDIS_PASSWORD=project-must-not-win\n");
+        .write(".env", "INSTRUKT_NATS_SEED=project-must-not-win\n");
     computer.tick();
     computer.change();
     computer.tick();
-    assert_eq!(
-        redis::cmd("XLEN")
-            .arg(instrukt_runner::transport::EVENT_STREAM)
-            .query::<u64>(&mut admin)
-            .unwrap(),
-        1
-    );
-    computer.env.remove_env("REDIS_PASSWORD");
+    let published = || {
+        server
+            .messages(instrukt_runner::transport::EventScope::Local.stream())
+            .len()
+    };
+    assert_eq!(published(), 1);
+    computer.env.remove_env("INSTRUKT_NATS_SEED");
     computer.change();
     computer.tick();
-    assert_eq!(
-        redis::cmd("XLEN")
-            .arg(instrukt_runner::transport::EVENT_STREAM)
-            .query::<u64>(&mut admin)
-            .unwrap(),
-        2
-    );
+    assert_eq!(published(), 2);
     assert_eq!(
         std::fs::metadata(home.secrets_file())
             .unwrap()
@@ -96,148 +65,74 @@ fn machine() -> TestEnv {
     env
 }
 
-fn schema_version(text: &str) -> Option<u64> {
-    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text).unwrap()["schema_version"].as_u64()
-}
-
 // spec: project/instrukt/spec/feature/configuration/owned-files UC-OF2
 #[test]
-fn an_upgrade_migrates_the_machine_layer_and_the_next_commit_carries_the_project_layer() {
+fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     let env = machine();
     let repo = env.git_repo("migrating");
-    let project = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json\nschema_version: 2\nproject: migrating\nactions: {test: make test}\n# who approves\napprovals: {prd: peer}\n";
+    let project = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json\nschema_version: 7\nproject: migrating\n# who approves\napprovals: {prd: peer}\n";
     repo.write("instrukt.yaml", project)
-        .write("docs/project/index.yaml", "expanded: []\n")
-        .write("notes.md", "notes\n")
+        .write("docs/project/index.yaml", "expanded: [project/migrating/policy/kept]\n")
+        .write(
+            "docs/project/policy/kept.md",
+            "---\ndescription: A policy kept across the upgrade.\n---\n# Kept — Policy\n\n## Rules\n\n- Keep it.\n\n## Rationale\n\nIt holds.\n\n## Scope\n\nHere.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n",
+        )
         .write(".gitignore", "/.instrukt/\n");
     repo.commit("adopt");
     env.run(repo.path(), ["sync"]).success();
     let global = env.instrukt_home().join("instrukt.yaml");
-    let old_global = "schema_version: 1\nticks: off\n";
-    std::fs::write(&global, old_global).unwrap();
-    let machine_current = Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION);
-    let project_current = Some(instrukt_core::config::PROJECT_SCHEMA_VERSION);
+    let older = "schema_version: 8\nticks: off\nmodules: {history: false, todos: false}\n";
+    std::fs::write(&global, older).unwrap();
+    let shown = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stderr).replace(global.to_str().unwrap(), "[GLOBAL]")
+    };
 
-    // Sync on an unchanged main: the machine layer is written current, the
-    // committed project layer stays as committed.
-    env.run(repo.path(), ["sync"]).success();
-    let machine = std::fs::read_to_string(&global).unwrap();
-    assert_eq!(schema_version(&machine), machine_current);
-    let kept: serde_yaml_ng::Value = serde_yaml_ng::from_str(&machine).unwrap();
-    insta::assert_snapshot!(kept["ticks"].as_str().unwrap(), @"off");
-    assert_eq!(repo.read("instrukt.yaml"), project);
+    // Sync and a scheduled tick are refused, the machine layer left as found.
+    let sync = env.run(repo.path(), ["sync"]).failure();
+    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    let tick = env.run(repo.path(), ["tick"]).failure();
+    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
-    // An ordinary read inspects the converted project layer, writes nothing
-    // and reports the pending migration.
+    // Reading the configuration or the documentation is refused too.
     let read = env
-        .run(repo.path(), ["config", "get", "approvals.prd"])
-        .success();
-    insta::assert_snapshot!(String::from_utf8_lossy(&read.get_output().stdout), @"peer");
-    let notice = String::from_utf8_lossy(&read.get_output().stderr)
-        .replace(&repo.path().display().to_string(), "[REPO]");
-    insta::assert_snapshot!(notice, @"instrukt: [REPO]/instrukt.yaml: schema_version 2 inspected as 6; file migrates on the next writing command");
-    assert_eq!(repo.read("instrukt.yaml"), project);
-
-    // A tick persists the machine migration before its refusal.
-    std::fs::write(&global, old_global).unwrap();
-    env.run(repo.path(), ["tick"]).failure();
-    assert_eq!(
-        schema_version(&std::fs::read_to_string(&global).unwrap()),
-        machine_current
-    );
-    assert_eq!(repo.read("instrukt.yaml"), project);
-
-    // A conversion that fails keeps its source.
-    let current_global = std::fs::read_to_string(&global).unwrap();
-    let unconvertible = "schema_version: 1\nagents: {order: [missing], tier: strong}\n";
-    std::fs::write(&global, unconvertible).unwrap();
-    env.run(repo.path(), ["config", "get", "ticks", "--global"])
+        .run(repo.path(), ["config", "get", "ticks", "--global"])
         .failure();
+    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    let docs = env
+        .run(
+            repo.path(),
+            ["docs", "get", "project/migrating/policy/kept"],
+        )
+        .failure();
+    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
+
+    // Validation reads it converted in memory and says what converts it.
+    let validated = env
+        .run(repo.path(), ["config", "validate", "--global"])
+        .success();
+    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 11; `instrukt install` converts it");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
+
+    // The upgrade boundary converts it with every setting kept; the
+    // committed project layer stays as committed.
+    env.upgrade().success();
+    let converted: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    assert_eq!(
+        converted["schema_version"].as_u64(),
+        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
+    );
+    insta::assert_snapshot!(converted["ticks"].as_str().unwrap(), @"off");
+    assert_eq!(repo.read("instrukt.yaml"), project);
+
+    // A machine layer this build cannot convert is left as found, with why.
+    let unconvertible = "schema_version: 7\nticks: off\n";
+    std::fs::write(&global, unconvertible).unwrap();
+    let refused = env.upgrade().failure();
+    insta::assert_snapshot!(shown(refused.get_output()), @"instrukt: the machine configuration [GLOBAL] cannot be read: its schema_version 7 is older than this instrukt can bring forward (8); run `instrukt config validate --global` to see what to fix");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), unconvertible);
-    std::fs::write(&global, current_global).unwrap();
-
-    // The developer's next commit, here a partial one, carries the project
-    // layer at the current schema with its comments, and leaves checkout and
-    // index clean.
-    env.run(repo.path(), ["hooks", "install"]).success();
-    repo.write("notes.md", "a note\n");
-    repo.git(["commit", "--quiet", "-m", "note", "--", "notes.md"]);
-    env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-    insta::assert_snapshot!(repo.git(["show", "HEAD:instrukt.yaml"]), @r"
-    # yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json
-    schema_version: 6
-    project: migrating
-    # who approves
-    approvals: {prd: peer}
-    ");
-    assert_eq!(repo.git(["status", "--porcelain"]), "");
-    insta::assert_snapshot!(pre_commit_status(&env, &repo), @r"
-    pre-commit: current
-      last run: staged in committed form: instrukt.yaml, AGENTS.md
-    ");
-
-    // A commit that bypasses the hook keeps the older layer.
-    repo.write("instrukt.yaml", project);
-    repo.git(["commit", "--quiet", "--no-verify", "-am", "bypass"]);
-    env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-
-    // An edit of the layer the developer staged stays staged through a
-    // partial commit that converts the committed layer, and their next
-    // commit carries it at the current schema.
-    let staged = project.replace(
-        "project: migrating\n",
-        "project: migrating\n# staged by the developer\n",
-    );
-    repo.write("instrukt.yaml", &staged);
-    repo.git(["add", "instrukt.yaml"]);
-    repo.write("notes.md", "another note\n");
-    repo.git(["commit", "--quiet", "-m", "another note", "--", "notes.md"]);
-    env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-    assert_eq!(
-        schema_version(&repo.git(["show", "HEAD:instrukt.yaml"])),
-        project_current
-    );
-    assert_eq!(repo.git(["show", ":instrukt.yaml"]), staged.trim_end());
-    assert_eq!(repo.read("instrukt.yaml"), staged);
-    repo.git(["commit", "--quiet", "-m", "staged layer"]);
-    env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-    insta::assert_snapshot!(repo.git(["show", "HEAD:instrukt.yaml"]), @r"
-    # yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json
-    schema_version: 6
-    project: migrating
-    # staged by the developer
-    # who approves
-    approvals: {prd: peer}
-    ");
-    assert_eq!(repo.git(["status", "--porcelain"]), "");
-
-    // A project layer the hook cannot convert is committed as written, and
-    // the hook's status reports why.
-    let unconvertible = "project: migrating\n";
-    repo.write("instrukt.yaml", unconvertible);
-    repo.git(["commit", "--quiet", "-am", "unversioned"]);
-    env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-    assert_eq!(
-        repo.git(["show", "HEAD:instrukt.yaml"]),
-        unconvertible.trim_end()
-    );
-    insta::assert_snapshot!(pre_commit_status(&env, &repo), @r"
-    pre-commit: current
-      last run: staging failed: [REPO]/instrukt.yaml: schema_version is missing or not a positive integer
-    ");
-}
-
-/// The pre-commit section's lines of `instrukt hooks status`, with the
-/// repository shown as `[REPO]`.
-fn pre_commit_status(env: &TestEnv, repo: &common::Repo) -> String {
-    let status = env.run(repo.path(), ["hooks", "status"]).success();
-    String::from_utf8_lossy(&status.get_output().stdout)
-        .replace(&repo.path().display().to_string(), "[REPO]")
-        .lines()
-        .skip_while(|line| !line.starts_with("pre-commit:"))
-        .take_while(|line| line.starts_with("pre-commit:") || line.starts_with("  "))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 // spec: project/instrukt/spec/feature/configuration/owned-files UC-OF3
@@ -246,7 +141,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     use assert_cmd::assert::OutputAssertExt;
     let mut env = TestEnv::new();
     let repo = env.git_repo("development");
-    repo.write("instrukt.yaml","schema_version: 2\nproject: development\n")
+    repo.write("instrukt.yaml","schema_version: 6\nproject: development\n")
         .write("docs/general/index.yaml","expanded: []\n")
         .write("docs/general/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
         .write("scripts/dev-instrukt",include_str!("../../../../scripts/dev-instrukt"))
@@ -289,7 +184,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     std::fs::create_dir_all(&normal).unwrap();
     std::fs::write(
         normal.join("instrukt.yaml"),
-        "schema_version: 2\nticks: off\n",
+        "schema_version: 11\nticks: off\n",
     )
     .unwrap();
     env.instrukt(env.home())
@@ -405,57 +300,4 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
             .contains("GENERATED")
     );
     assert!(!private_b.join("secrets.env").exists());
-}
-
-fn history_migration_setup(global: &str, project: &str) -> (TestEnv, common::Repo) {
-    let env = TestEnv::new();
-    let repo = env.git_repo("history-migration");
-    std::fs::create_dir_all(env.instrukt_home()).unwrap();
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"), global).unwrap();
-    repo.write("instrukt.yaml", project);
-    (env, repo)
-}
-fn effective_history(env: &TestEnv, repo: &common::Repo) -> serde_json::Value {
-    let result = env
-        .run(repo.path(), ["config", "get", "modules.history", "--json"])
-        .success();
-    serde_json::from_slice(&result.get_output().stdout).unwrap()
-}
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
-#[test]
-fn history_migration_preserves_inherited_global_false_without_a_project_override() {
-    let (env, repo) = history_migration_setup(
-        "schema_version: 3\nmodules: {history: false}\n",
-        "schema_version: 3\nproject: history-migration\n",
-    );
-    assert_eq!(effective_history(&env, &repo), false);
-    env.run(repo.path(), ["config", "init"]).success();
-    assert_eq!(effective_history(&env, &repo), false);
-    let migrated: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&repo.read("instrukt.yaml")).unwrap();
-    assert_eq!(
-        migrated["schema_version"].as_u64(),
-        Some(instrukt_core::config::PROJECT_SCHEMA_VERSION)
-    );
-    assert!(migrated.get("modules").is_none());
-}
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
-#[test]
-fn history_migration_preserves_an_explicit_project_override() {
-    let (env, repo) = history_migration_setup(
-        "schema_version: 3\nmodules: {history: false}\n",
-        "schema_version: 3\nproject: history-migration\nmodules: {history: true}\n",
-    );
-    env.run(repo.path(), ["config", "init"]).success();
-    assert_eq!(effective_history(&env, &repo), true);
-}
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
-#[test]
-fn history_migration_keeps_the_default_when_neither_layer_sets_a_value() {
-    let (env, repo) = history_migration_setup(
-        "schema_version: 3\n",
-        "schema_version: 3\nproject: history-migration\n",
-    );
-    env.run(repo.path(), ["config", "init"]).success();
-    assert_eq!(effective_history(&env, &repo), true);
 }

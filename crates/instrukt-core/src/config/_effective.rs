@@ -9,11 +9,11 @@ use serde_yaml_ng::Value;
 use super::_error::ConfigError;
 use super::_features::{self, Feature, Unavailable};
 use super::_interpolate::{Interpolator, Mode};
-use super::_layer::{Layer, read_usable};
+use super::_layer::{Layer, read_project_usable, read_usable};
 use super::_merge::overlay;
 use super::_module::Module;
 use super::_regenerable::{REGENERABLE_KEY, RegenerablePath};
-use super::_runtime::{Env, Runtime};
+use super::_runtime::{Env, RuntimeDeclaration, resolve_runtime, runtime_declarations};
 use super::_schema::{self, DEFAULT_GITHUB_API_URL, LayerKind};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
@@ -46,20 +46,6 @@ impl Tier {
     }
 }
 
-/// A gate whose approver the project configures (`approvals.<gate>`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalGate {
-    Prd,
-    Task,
-}
-
-/// Who approves a gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approver {
-    Human,
-    Peer,
-}
-
 /// A ref the runner watches (`events.watch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedRef {
@@ -76,6 +62,52 @@ pub enum Notify {
     Command(String),
     /// Unset: the selected runtime's own notification capability.
     RuntimeDefault,
+}
+
+/// A defaults-only project view with no machine, home or write capability.
+#[derive(Debug, Clone)]
+pub struct OfflineDefaults {
+    value: Value,
+}
+
+impl OfflineDefaults {
+    /// Shipped defaults with an optional project layer, inspected in memory.
+    pub fn from_project_bytes(bytes: Option<&[u8]>) -> Result<Self, ConfigError> {
+        let project = bytes
+            .map(super::_layer::inspect_project_bytes)
+            .transpose()?;
+        Ok(Self {
+            value: effective_value(None, project.as_ref())?,
+        })
+    }
+
+    /// The same redacted, interpolated lookup as live configuration.
+    pub fn get(&self, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
+        lookup(&self.value, path, env)
+    }
+}
+
+/// Redaction and interpolation for every configuration read capability.
+fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
+    let mut value = value.clone();
+    super::_nats::redact(&mut value);
+    super::_webhooks::redact(&mut value);
+    super::_backup::redact(&mut value);
+    super::_llm::redact(&mut value);
+    if let Some(apps) = value
+        .get_mut("github")
+        .and_then(|g| g.get_mut("apps"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for app in apps.values_mut() {
+            if let Some(key) = app.get_mut("private_key")
+                && !key.as_str().is_some_and(super::is_secret_reference)
+            {
+                *key = Value::String("<protected-file reference>".into());
+            }
+        }
+    }
+    Interpolator::new(&value, Mode::Expand(env)).get(path)
 }
 
 /// The configuration a caller reads: the global layer with the project
@@ -104,12 +136,11 @@ impl Configuration {
     /// admitted machine layer.
     pub fn load(home: &Home, repo_root: Option<&Path>) -> Result<Self, ConfigError> {
         if let Some(admitted) = super::_admitted::served(home) {
-            converted_in_place(home, &Layer::Global);
             if let Some(config) = admitted.layer(repo_root) {
                 return Ok(config.clone());
             }
             let project = match repo_root {
-                Some(root) => read_usable(home, &Layer::Project(root.to_path_buf()))?,
+                Some(root) => read_project_usable(home, root, admitted.global_layer())?,
                 None => None,
             };
             let project = project
@@ -120,7 +151,7 @@ impl Configuration {
         }
         let global = read_usable(home, &Layer::Global)?;
         let project = match repo_root {
-            Some(root) => read_usable(home, &Layer::Project(root.to_path_buf()))?,
+            Some(root) => read_project_usable(home, root, global.as_ref())?,
             None => None,
         };
         let project = project
@@ -167,7 +198,6 @@ impl Configuration {
     pub fn load_company(home: &Home, name: &ProjectSlug) -> Result<Self, ConfigError> {
         let layer = Layer::Company(name.clone());
         if let Some(admitted) = super::_admitted::served(home) {
-            converted_in_place(home, &layer);
             if let Some(company) = admitted.company(name) {
                 return Ok(company.config.clone());
             }
@@ -252,29 +282,7 @@ impl Configuration {
     /// credentials are masked before expansion; typed accessors resolve them
     /// for I/O. `runtime.session_id` uses the selected adapter.
     pub fn get(&self, path: Option<&str>, env: &Env) -> Result<Value, ConfigError> {
-        let mut value = self.value.clone();
-        super::_redis::redact(&mut value, "");
-        super::_webhooks::redact(&mut value);
-        super::_backup::redact(&mut value);
-        if let Some(apps) = value
-            .get_mut("github")
-            .and_then(|g| g.get_mut("apps"))
-            .and_then(Value::as_mapping_mut)
-        {
-            for app in apps.values_mut() {
-                if let Some(key) = app.get_mut("private_key")
-                    && !key.as_str().is_some_and(super::is_secret_reference)
-                {
-                    *key = Value::String("<protected-file reference>".into());
-                }
-            }
-        }
-        Interpolator::new(&value, Mode::Expand(env)).get(path)
-    }
-
-    /// Read machine-owned Redis settings, resolving credential references for I/O.
-    pub fn redis(&self, _env: &Env) -> Result<super::RedisSettings, ConfigError> {
-        super::_redis::settings(self, true)
+        lookup(&self.value, path, env)
     }
 
     /// Read machine-owned home backup settings, resolving credential references
@@ -283,44 +291,10 @@ impl Configuration {
         super::_backup::from_effective(&self.home, &self.value)
     }
 
-    /// Read only the cluster endpoint for modules with no local Redis demand.
-    pub fn cluster_redis(&self) -> Result<super::RedisEndpoint, ConfigError> {
-        Ok(super::_redis::settings(self, false)?.cluster)
-    }
-
-    /// The configured cluster address without resolving unrelated authentication references.
-    pub fn cluster_redis_url(&self) -> Result<Option<String>, ConfigError> {
-        self.redis_raw()
-            .and_then(|r| r.get("cluster"))
-            .and_then(|r| r.get("url"))
-            .and_then(Value::as_str)
-            .map(|url| self.secret_template(url))
-            .transpose()
-    }
-
-    /// The local Redis endpoint's address, with no credential resolved.
-    pub fn local_redis_url(&self) -> Result<Option<String>, ConfigError> {
-        self.redis_raw()
-            .and_then(|r| r.get("local"))
-            .and_then(|r| r.get("url"))
-            .and_then(Value::as_str)
-            .map(|url| self.secret_template(url))
-            .transpose()
-    }
-
-    /// Whether this project explicitly refers to a local Redis endpoint, independently
-    /// of inherited defaults or module enablement. Installation retains such demand.
-    pub fn project_local_redis(&self) -> Result<Option<String>, ConfigError> {
-        let Some(value) = &self.project_value else {
-            return Ok(None);
-        };
-        value
-            .get("redis")
-            .and_then(|r| r.get("local"))
-            .and_then(|r| r.get("url"))
-            .and_then(Value::as_str)
-            .map(|text| self.secret_template(text))
-            .transpose()
+    /// Read machine-owned capability-free screening LLM endpoint settings,
+    /// resolving any optional `${NAME}` API key from `<selected INSTRUKT_HOME>/secrets.env`.
+    pub fn llm_screening(&self) -> Result<Option<super::LlmEndpointConfig>, ConfigError> {
+        super::_llm::from_effective(&self.home, &self.value)
     }
 
     fn recorded_path(home: &Home, project: &ProjectSlug) -> PathBuf {
@@ -371,9 +345,13 @@ impl Configuration {
                 ),
             });
         };
-        let value =
-            super::_layer::inspected(&Layer::Project(checkout.into()), &path, document.value)?;
         let global = read_usable(home, &Layer::Global)?;
+        let value = super::_layer::inspected_over(
+            &Layer::Project(checkout.into()),
+            &path,
+            document.value,
+            global.as_ref(),
+        )?;
         let mut config = Self::from_value(
             effective_value(global.as_ref(), Some(&value))?,
             Some(checkout.into()),
@@ -427,11 +405,6 @@ impl Configuration {
         super::_mcp::clients(self.value.get("mcp_clients"))
     }
 
-    /// A company home's built-in OIDC issuer configuration (`issuer:`), if declared.
-    pub fn company_issuer(&self) -> Result<Option<super::CompanyIssuerConfig>, ConfigError> {
-        super::_mcp::company_issuer(self.value.get("issuer"))
-    }
-
     /// The configured `ingress.url`, trimmed without a trailing slash.
     pub fn ingress_url(&self) -> Result<Option<String>, ConfigError> {
         let Some(url) = self.str_at(&["ingress", "url"])? else {
@@ -478,8 +451,8 @@ impl Configuration {
         super::_webhooks::reacting(Some(ingress))
     }
 
-    pub(super) fn redis_raw(&self) -> Option<&Value> {
-        self.value.get("redis")
+    pub(super) fn nats_raw(&self) -> Option<&Value> {
+        self.value.get(super::NATS_KEY)
     }
 
     /// The value at dotted `path` as a string, interpolated in `env`; a
@@ -501,14 +474,10 @@ impl Configuration {
         Interpolator::new(&self.value, Mode::Expand(env)).expand_text(template, None)
     }
 
-    /// The runtime `runner.runtime` names; the one compiled runtime when it
+    /// The runtime `runner.runtime` names; the sole compiled runtime when it
     /// is unset. Installed tools and caller context never select one.
-    pub fn runner_runtime(&self) -> Result<Runtime, ConfigError> {
-        match self.str_at(&["runner", "runtime"])? {
-            Some(name) => Runtime::named(name)
-                .ok_or_else(|| invalid("runner.runtime", "unknown compiled runtime adapter")),
-            None => Ok(Runtime::COMPILED),
-        }
+    pub fn runner_runtime(&self) -> Result<&'static RuntimeDeclaration, ConfigError> {
+        resolve_runtime(self.str_at(&["runner", "runtime"])?)
     }
 
     pub fn caller(&self, env: &Env) -> Result<Option<crate::ids::SessionRef>, ConfigError> {
@@ -528,7 +497,9 @@ impl Configuration {
         Ok(_features::availability(self.runner_runtime()?, features))
     }
 
-    /// Whether `module` is switched on (history defaults on; other modules default off).
+    /// Whether `module` is switched on (`history` defaults on everywhere; `todos`
+    /// defaults on when a project layer participates and off outside one; other
+    /// modules default off).
     pub fn module_enabled(&self, module: Module) -> Result<bool, ConfigError> {
         Ok(self
             .bool_at(&["modules", module.key()])?
@@ -554,10 +525,6 @@ impl Configuration {
             Some(agents) => Ok((**agents).clone()),
             None => super::Agents::load(&self.home),
         }
-    }
-
-    pub(super) fn secret_template(&self, template: &str) -> Result<String, ConfigError> {
-        Interpolator::new(&self.value, Mode::Secrets(&self.home)).expand_text(template, None)
     }
 
     pub(super) fn secret(&self, reference: &str) -> Result<String, ConfigError> {
@@ -617,20 +584,13 @@ impl Configuration {
         DomainName::parse(raw).map_err(|err| invalid("workflow.domain", &err.to_string()))
     }
 
-    /// `approvals.<gate>` (default human).
-    pub fn approver(&self, gate: ApprovalGate) -> Result<Approver, ConfigError> {
-        let key = match gate {
-            ApprovalGate::Prd => "prd",
-            ApprovalGate::Task => "task",
-        };
-        match self.str_at(&["approvals", key])? {
-            None | Some("human") => Ok(Approver::Human),
-            Some("peer") => Ok(Approver::Peer),
-            Some(_) => Err(invalid(
-                &format!("approvals.{key}"),
-                "is not `human` or `peer`",
-            )),
-        }
+    /// Whether the project layer explicitly declares `workflow.domain`.
+    pub fn workflow_domain_configured(&self) -> bool {
+        self.project_value
+            .as_ref()
+            .and_then(|v| v.get("workflow"))
+            .and_then(|w| w.get("domain"))
+            .is_some_and(|d| !d.is_null())
     }
 
     /// `events.watch` (empty by default).
@@ -701,19 +661,10 @@ impl Configuration {
             .collect()
     }
 
-    /// `runner.autostart` for todos of `kind` (default off; a map omitting
-    /// the kind is off).
-    pub fn runner_autostart(&self, kind: &str) -> Result<bool, ConfigError> {
-        match self.at(&["runner", "autostart"]) {
-            None => Ok(false),
-            Some(Value::Bool(on)) => Ok(*on),
-            Some(Value::Mapping(map)) => match map.get(kind) {
-                None => Ok(false),
-                Some(Value::Bool(on)) => Ok(*on),
-                Some(_) => Err(invalid("runner.autostart", "maps a kind to a non-boolean")),
-            },
-            Some(_) => Err(invalid("runner.autostart", "is not a boolean or a mapping")),
-        }
+    /// Effective `runner.autostart` configuration: master kill-switch plus
+    /// separate `prep` and `work` phase controls.
+    pub fn runner_autostart(&self) -> Result<super::AutostartConfig, ConfigError> {
+        super::_autostart::from_effective(self.at(&["runner", "autostart"]))
     }
 
     /// `runner.notify`.
@@ -837,30 +788,32 @@ fn invalid(key: &str, message: &str) -> ConfigError {
 
 /// Defaults, then the global layer, then the project layer — each layer
 /// contributing only the keys it may hold.
-/// A writing command keeps converting an older document of `layer` in
-/// place, as reading it always did, while it uses the admitted values: the
-/// conversion changes how the document is written, not what it says.
-fn converted_in_place(home: &Home, layer: &Layer) {
-    if !home.is_inspection()
-        && let Err(error) = read_usable(home, layer)
-    {
-        tracing::debug!(event = "served_layer_unconverted", %error);
-    }
-}
-
 pub(crate) fn effective_value(
     global: Option<&Value>,
     project: Option<&Value>,
 ) -> Result<Value, ConfigError> {
     let mut value = _schema::defaults(LayerKind::Global);
-    let shipped: Value =
-        serde_yaml_ng::from_str(include_str!("shipped/t3.yaml")).map_err(|source| {
-            ConfigError::Parse {
-                path: "shipped/t3.yaml".into(),
-                source,
-            }
-        })?;
-    overlay(&mut value, &shipped);
+    for declaration in runtime_declarations() {
+        if declaration.shipped_yaml.trim().is_empty() {
+            continue;
+        }
+        let shipped: Value =
+            serde_yaml_ng::from_str(declaration.shipped_yaml).map_err(|source| {
+                ConfigError::Parse {
+                    path: format!("shipped/{}.yaml", declaration.name).into(),
+                    source,
+                }
+            })?;
+        overlay(&mut value, &shipped);
+    }
+    if project.is_some()
+        && let Some(modules) = value.get_mut("modules").and_then(Value::as_mapping_mut)
+    {
+        modules.insert(
+            Value::String(Module::Todos.key().to_owned()),
+            Value::Bool(true),
+        );
+    }
     if let Some(global) = global {
         overlay(&mut value, &_schema::permitted(global, LayerKind::Global));
     }
@@ -875,21 +828,41 @@ pub(crate) fn effective_value(
 mod tests {
     use super::*;
 
+    #[test]
+    fn offline_project_reads_refuse_an_unknown_schema() {
+        assert!(matches!(
+            OfflineDefaults::from_project_bytes(Some(b"project: demo\n")),
+            Err(ConfigError::UnknownSchema { .. })
+        ));
+    }
+
+    #[test]
+    fn offline_project_reads_refuse_machine_owned_settings() {
+        assert!(matches!(
+            OfflineDefaults::from_project_bytes(Some(
+                b"schema_version: 6\nproject: demo\nagents: {order: [claude]}\n"
+            )),
+            Err(ConfigError::Invalid(_))
+        ));
+    }
+
     fn yaml(text: &str) -> Value {
         serde_yaml_ng::from_str(text).unwrap()
     }
 
     fn config(global: &str, project: Option<&str>) -> Configuration {
-        let project = project.map(yaml);
-        Configuration::from_value(
-            effective_value(Some(&yaml(global)), project.as_ref()).unwrap(),
-            None,
-            Home::at_user_home("/unused".into()),
+        crate::config::_runtime::install_fixture();
+        let project = project.map(|raw| (PathBuf::from("/unused/project"), yaml(raw)));
+        Configuration::from_layers(
+            &Home::at_user_home("/unused".into()),
+            Some(yaml(global)),
+            project,
         )
+        .unwrap()
     }
 
     const GLOBAL: &str = "schema_version: 1\nmodules: {todos: true, blueprint: true}\n\
-        runner: {autostart: true, runtime: t3, notify: 'notify-me'}\n\
+        runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
         agents: {order: [claude], tier: strong, claude: {git_author: 'C <c@x>'}}\n";
@@ -897,13 +870,15 @@ mod tests {
     #[test]
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
         let project = "schema_version: 1\nproject: demo\nmodules: {todos: false}\n\
-            runner: {autostart: {build: true}, runtime: a}\nruntimes: []\nticks: 'off'\n\
-            approvals: {task: peer}\nagents: {order: [other]}\n";
+            runner: {autostart: {work: {bug: false}}, runtime: a}\nruntimes: []\nticks: 'off'\n\
+            agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
         assert!(cfg.module_enabled(Module::Blueprint).unwrap());
-        assert!(cfg.runner_autostart("build").unwrap());
-        assert!(!cfg.runner_autostart("bug").unwrap());
+        let autostart = cfg.runner_autostart().unwrap();
+        assert!(autostart.allows(super::super::AutostartPhase::Work, "change"));
+        assert!(!autostart.allows(super::super::AutostartPhase::Work, "bug"));
+        assert!(autostart.allows(super::super::AutostartPhase::Prep, "bug"));
         let global = config(GLOBAL, None);
         assert_eq!(
             cfg.runner_runtime().unwrap(),
@@ -913,7 +888,6 @@ mod tests {
             cfg.ticks_enabled().unwrap(),
             global.ticks_enabled().unwrap()
         );
-        assert_eq!(cfg.approver(ApprovalGate::Task).unwrap(), Approver::Peer);
     }
 
     #[test]
@@ -963,7 +937,7 @@ mod tests {
             cfg.get(Some("board"), &Env::default()),
             Err(ConfigError::MissingKey { .. })
         ));
-        assert_eq!(cfg.runner_runtime().unwrap(), Runtime::COMPILED);
+        assert_eq!(cfg.runner_runtime().unwrap().name(), "t3");
     }
 
     #[test]
@@ -986,5 +960,91 @@ mod tests {
                 assert_eq!(resolved, instruction, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn todos_defaults_on_for_an_adopted_project_while_events_stays_off() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(cfg.module_enabled(Module::Todos).unwrap());
+        assert!(!cfg.module_enabled(Module::Events).unwrap());
+        assert!(cfg.module_enabled(Module::History).unwrap());
+    }
+
+    #[test]
+    fn todos_defaults_off_without_a_project_layer() {
+        let cfg = config("schema_version: 10\n", None);
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_global_todos_false_overrides_the_adopted_project_default() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_true_overrides_global_todos_false() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: false}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: true}\n"),
+        );
+        assert!(cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_false_opts_out_of_the_adopted_project_default() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn explicit_project_todos_false_overrides_global_todos_true() {
+        let cfg = config(
+            "schema_version: 10\nmodules: {todos: true}\n",
+            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+        );
+        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_when_the_project_omits_it() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\n"),
+        );
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_without_a_project_layer() {
+        let cfg = config("schema_version: 10\n", None);
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_false_when_project_declares_null() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nworkflow: {domain: ~}\n"),
+        );
+        assert!(!cfg.workflow_domain_configured());
+    }
+
+    #[test]
+    fn workflow_domain_configured_is_true_when_project_declares_a_domain() {
+        let cfg = config(
+            "schema_version: 10\n",
+            Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
+        );
+        assert!(cfg.workflow_domain_configured());
     }
 }

@@ -19,7 +19,7 @@ pub use _catalog::{
     LifecycleState, StateDeclaration, StateStanding,
 };
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
-pub use _producer::{DeadLettered, ProducerEvent};
+pub use _producer::{DeadLettered, EventLost, ProducerEvent};
 pub use _reference::{EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind};
 pub use instrukt_core::event_type::{TypePattern, TypePatternError};
 
@@ -93,6 +93,9 @@ acquisition_events! {
     ProposalApproved, "runner.proposal_approved", "An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch.", State, PullRequest {
         project: ProjectSlug, pull_request: u64, head_branch: String, base_branch: String, head: CommitSha, base: CommitSha
     };
+    WorktreeSubmitted, "runner.worktree_submitted", "A clean, non-canonical ad-hoc linked worktree head was submitted for integration.", State, RepositoryRef {
+        project: ProjectSlug, branch: String, head: CommitSha, worktree: String, session: Option<SessionRef>, submission_id: String
+    };
     AttentionExecutionStalled, "runner.attention.execution_stalled", "The session holding a todo's execution claim stopped, failed or is gone and its recovery did not move the work, or no session could be started from the model order available.", Occurrence, Todo {
         project: ProjectSlug, todo: TodoSlug, session: Option<SessionRef>, workflow_state: String, cause: StalledCause, model_order: Vec<String>
     };
@@ -127,6 +130,7 @@ impl Event {
             | Self::ReviewNeeded { project, .. }
             | Self::CandidateHeld { project, .. }
             | Self::ProposalApproved { project, .. }
+            | Self::WorktreeSubmitted { project, .. }
             | Self::AttentionExecutionStalled { project, .. }
             | Self::AttentionInputWaiting { project, .. }
             | Self::AttentionHoldPlaced { project, .. }
@@ -177,6 +181,7 @@ impl Event {
                 return review_request_id(self.project(), head, *request);
             }
             Self::ProposalApproved { head, .. } => key.push(head.as_str()),
+            Self::WorktreeSubmitted { submission_id, .. } => key.push(submission_id.as_str()),
             Self::AttentionExecutionStalled {
                 todo,
                 session,

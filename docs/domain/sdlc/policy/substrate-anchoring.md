@@ -17,9 +17,17 @@ description: Before new construction, identify the existing module whose contrac
   concrete mismatch and why adapting, adopting or replacing resolves it.
 - **Adopt established off-the-shelf libraries for external protocols and
   infrastructure.** For an external protocol, API client, auth/OAuth flow, or
-  retry/backoff mechanism, adopt a maintained off-the-shelf SDK or library
+  retry/backoff mechanism — and for general-purpose machinery an established
+  library already provides, such as parsing, encoding, scheduling, schema
+  generation, migrations and storage formats — adopt a maintained
+  off-the-shelf SDK or library
   unless a grounded ADR (`general/policy/adr-discipline`) proves a concrete gap
-  that adopting or bridging the library cannot satisfy. For an externally
+  that adopting or bridging the library cannot satisfy. A dependency already in
+  the lockfile is adopted before anything is built beside it. Serving the
+  provider side of a protocol — an identity provider, authorization server or
+  object store — is new infrastructure that the approved intent names
+  explicitly; a criterion that a client of such a service satisfies never
+  warrants building the service. For an externally
   defined data or markup grammar or format, use a conforming implementation
   unless the change declares an explicit project-owned subset and refuses all
   inputs outside it (or carries a grounded ADR for a full-grammar divergence).

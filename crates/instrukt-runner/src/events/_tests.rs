@@ -905,3 +905,36 @@ fn a_repeated_failure_is_one_occurrence_per_role_attempt_whatever_its_reason() {
     assert_ne!(first, failing("builder", 3, "crash").occurrence_id());
     assert_ne!(first, failing("reviewer", 2, "crash").occurrence_id());
 }
+
+#[test]
+fn worktree_submitted_uses_submission_id_for_occurrence_and_populates_subject_and_session() {
+    let head = CommitSha::parse(&"c".repeat(40)).unwrap();
+    let submitted = |submission_id: &str, session: Option<SessionRef>| Event::WorktreeSubmitted {
+        project: demo(),
+        branch: "fix/ad-hoc".into(),
+        head: head.clone(),
+        worktree: "/tmp/wt/fix-ad-hoc".into(),
+        session,
+        submission_id: submission_id.into(),
+    };
+    let first = submitted("sub-1", Some(session("author-1")));
+    let same = submitted("sub-1", Some(session("author-1")));
+    let second = submitted("sub-2", None);
+
+    assert_eq!(first.occurrence_id(), same.occurrence_id());
+    assert_ne!(first.occurrence_id(), second.occurrence_id());
+
+    let first_env = first.envelope(&context()).unwrap();
+    assert_eq!(first_env.event_type, "runner.worktree_submitted");
+    assert_eq!(
+        first_env.subject,
+        EventRef::new(ReferenceKind::RepositoryRef, "demo/refs/heads/fix/ad-hoc").unwrap()
+    );
+    assert_eq!(
+        first_env.related,
+        vec![EventRef::new(ReferenceKind::Session, "t3:author-1").unwrap()]
+    );
+
+    let second_env = second.envelope(&context()).unwrap();
+    assert!(second_env.related.is_empty());
+}

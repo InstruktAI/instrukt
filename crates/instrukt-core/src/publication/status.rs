@@ -2,8 +2,8 @@
 use super::{PublishedRecord, position_owners};
 use crate::{
     config::{
-        self, Configuration, Env, Feature, Layer, LayerInspection, Module, Runtime, Unavailable,
-        WorkflowCapability,
+        self, Configuration, Env, Feature, Layer, LayerInspection, Module, RuntimeDeclaration,
+        Unavailable, WorkflowCapability,
     },
     git,
     home::Home,
@@ -58,7 +58,7 @@ fn layer(home: &Home, layer: &Layer, errors: &mut Vec<Value>) -> Option<LayerIns
 }
 /// Inspect local state and supplied adapter facts without publishing, locking or writing.
 pub fn inspect(request: &Request<'_>) -> Report {
-    let home = request.home.for_inspection();
+    let home = request.home.opened(crate::home::Opening::Diagnostic);
     let mut machine_errors = Vec::new();
     let global = layer(&home, &Layer::Global, &mut machine_errors);
     let findings = if global.as_ref().is_some_and(|v| v.present) {
@@ -83,7 +83,12 @@ pub fn inspect(request: &Request<'_>) -> Report {
     let mut machine = json!({"configured":configured,"path":home.global_config(),"schema_version":global.as_ref().and_then(|v|v.schema_version),"migration":global.as_ref().and_then(|v|v.migration.clone()),"findings":findings,"selection_migration":selection_migration,"errors":machine_errors});
     if let Err(failure) = crate::state_db::StateRead::open(&home) {
         machine["state_database"] = error(&home.state_db_file(), &failure);
-        if !matches!(failure, crate::state_db::StateDbError::Newer { .. }) {
+        if !matches!(
+            failure,
+            crate::state_db::StateDbError::Newer { .. }
+                | crate::state_db::StateDbError::Older { .. }
+                | crate::state_db::StateDbError::Behind { .. }
+        ) {
             machine_errors.push(error(&home.state_db_file(), failure));
             machine["errors"] = json!(machine_errors);
         }
@@ -293,7 +298,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
     }
 }
 fn runtime_section(
-    runtime: Option<Runtime>,
+    runtime: Option<&'static RuntimeDeclaration>,
     caller: Option<SessionRef>,
     errors: &[Value],
 ) -> Value {
@@ -304,7 +309,7 @@ fn runtime_section(
     });
     json!({"selected":runtime.map(|r|r.name()),"caller":caller,"capabilities":capabilities,"errors":errors})
 }
-fn features(runtime: Option<Runtime>, unreadable: bool) -> Value {
+fn features(runtime: Option<&'static RuntimeDeclaration>, unreadable: bool) -> Value {
     let mut result = serde_json::Map::new();
     for (key, feature) in [
         ("standing_agents", Feature::StandingAgents),
@@ -396,6 +401,7 @@ mod tests {
     }
 
     fn run_inspect(standing: Result<BackupStanding, BackupStandingError>) -> Report {
+        crate::config::install_runtime_fixture();
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let env = Env::default();

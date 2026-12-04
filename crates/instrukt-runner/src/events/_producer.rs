@@ -116,6 +116,12 @@ impl Event {
                 pull_request,
                 ..
             } => review_subject(project, Some(*pull_request))?,
+            Self::WorktreeSubmitted {
+                project, branch, ..
+            } => EventRef::new(
+                ReferenceKind::RepositoryRef,
+                &format!("{project}/refs/heads/{branch}"),
+            )?,
         };
         let Value::Object(mut data) = serde_json::to_value(self)? else {
             return Err(EnvelopeError::Declaration(
@@ -135,6 +141,15 @@ impl Event {
                     .related
                     .push(EventRef::new(ReferenceKind::Todo, todo.as_str())?);
             }
+        }
+        if let Self::WorktreeSubmitted {
+            session: Some(session),
+            ..
+        } = self
+        {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
         }
         producer.id = Some(self.occurrence_id());
         producer.emit(context, || self.occurrence_id())
@@ -157,27 +172,42 @@ fn review_subject(
     }
 }
 
-// The data fields and their declaration are generated from the same typed
-// producer, including the intentionally string-valued attempt count.
-macro_rules! dead_letter {
-    ($($field:ident),+ $(,)?) => {
+// Each event-platform fact's data fields and its declaration are generated
+// from the same typed producer: every field is a string, the attempt count
+// intentionally included.
+macro_rules! platform_fact {
+    ($(#[$doc:meta])* $name:ident, $event:literal, $description:literal, [$($related:ident),*], $($field:ident),+ $(,)?) => {
+        $(#[$doc])*
         #[derive(Debug, Clone, Serialize, Deserialize)]
-        pub struct DeadLettered { $(pub $field: String),+ }
+        pub struct $name { $(pub $field: String),+ }
 
-        impl DeadLettered {
+        impl $name {
             pub fn declaration() -> EventDeclaration {
                 EventDeclaration {
-                    name: "instrukt.system.event.dead_lettered".into(), delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence, version: 1,
-                    description: "A persistently failing stream entry was parked in a dead letter destination.".into(),
+                    name: $event.into(), delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence, version: 1,
+                    description: $description.into(),
                     subject_kind: Some(ReferenceKind::StreamEntry), home_kinds: Vec::new(),
                     data_fields: vec![$(DataField::of::<String>(stringify!($field))),+],
-                    related_kinds: vec![ReferenceKind::Session], state: None,
+                    related_kinds: vec![$(ReferenceKind::$related),*], state: None,
                 }
             }
         }
     };
 }
-dead_letter! { attempt_count, consumer, consumer_id, dlq_destination, failing_stage, original_entry_id, original_stream }
+platform_fact! {
+    DeadLettered, "instrukt.system.event.dead_lettered",
+    "A persistently failing stream entry was parked in a dead letter destination.",
+    [Session],
+    attempt_count, consumer, consumer_id, dlq_destination, failing_stage, original_entry_id, original_stream
+}
+platform_fact! {
+    /// A stream range a reader could no longer read: the stream discarded
+    /// those messages before the reader reached them.
+    EventLost, "instrukt.system.event.lost",
+    "A reader could no longer read stream messages discarded before it reached them.",
+    [],
+    consumer, stream, first_lost, last_lost
+}
 
 impl DeadLettered {
     pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
@@ -197,6 +227,38 @@ impl DeadLettered {
             &self.consumer_id,
             &self.original_stream,
             &self.original_entry_id,
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
+impl EventLost {
+    /// The fact for the range `source`'s stream lost, recorded once per
+    /// reader and first lost message.
+    pub fn envelope(
+        &self,
+        source: &str,
+        context: &EmissionContext,
+    ) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "lost-event facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::StreamEntry,
+            &format!(
+                "{source}/{}/{}-{}",
+                self.stream, self.first_lost, self.last_lost
+            ),
+        )?;
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        producer.id = Some(occurrence_id(&[
+            &producer.declaration.name,
+            source,
+            &self.stream,
+            &self.consumer,
+            &self.first_lost,
         ]));
         producer.emit(context, String::new)
     }

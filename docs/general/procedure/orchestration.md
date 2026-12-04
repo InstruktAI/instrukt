@@ -17,11 +17,13 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
 
 ### Dispatch Rules
 
-- **Classify the review's scope for selection, never inside the brief.** Code,
-  mixed code and docs, directive documentation and other substantive reviews
-  select for full depth; documentation that changes what a snippet establishes
-  and directs no agent differently selects for the lighter scope under
-  `general/policy/documentation-discipline`. Select through the reviewer's role
+- **Classify the change for reviewer selection, never inside the brief.** Code,
+  mixed code and docs, directive documentation and other substantive changes
+  select the stronger reviewer; documentation that changes what a snippet
+  establishes and directs no agent differently selects the lighter one
+  (`general/policy/documentation-discipline`). The classification chooses who
+  reviews; the reviewer sizes its own review from the diff
+  (`sdlc/procedure/lifecycle/review`). Select through the reviewer's role
   mapping in `~/.instrukt/agents.yaml` (with any per-task agent/tier override
   taking precedence first); shipped `strong` and `standard` choices are
   configurable heuristics, not procedure-level model or tier defaults. Pass

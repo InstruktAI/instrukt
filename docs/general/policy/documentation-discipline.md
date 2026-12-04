@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Doc-driven development: contract first, deltas reflected, current vs pending explicit; directive text anywhere is contract (owning snippet + independent review).'
+description: 'Doc-driven dev: contract first, deltas reflected, current vs pending explicit; directives anywhere are contract (owner + review).'
 visibility: public
 ---
 
@@ -81,32 +81,34 @@ restart, then check the logs` is directive. One string reaching a human and an
 - **Governed documentation is never self-reviewed.** A doc-only commit that
   changes what a snippet establishes or directs gets an independent review via
   `sdlc/procedure/lifecycle/work/review-commits` on its worktree head before
-  integration. The two review depths are:
-  - **A change to what agents are directed to do** — directive text, the
-    process layer (`sdlc/policy/process-change-authority`) included — is
-    reviewed at full depth. Its intent is carried in the commit body under
-    `general/policy/commits`, never in the reviewer's assignment brief.
-  - **Any other change to what a snippet establishes** is reviewed at the
-    lighter depth for the security lane's repository-privacy check and the
-    doc-hygiene lane.
+  integration. A change to what agents are directed to do — directive text, the
+  process layer (`sdlc/policy/process-change-authority`) included — carries its
+  intent in the commit body under `general/policy/commits`, never in the
+  reviewer's assignment brief.
 
-  The author's classification selects the reviewer outside the brief
-  (`general/procedure/orchestration`); the reviewer independently determines
-  its depth from the diff and never takes classification from the assignment
+  The author's classification — a change to what agents are directed to do, or
+  any other change to what a snippet establishes — selects the reviewer outside
+  the brief (`general/procedure/orchestration`). The reviewer never takes that
+  classification from the assignment: it judges from the diff what a wrong
+  version of the change would cost and sizes its review to that
   (`sdlc/procedure/lifecycle/work/review-commits`).
 
   Every check is reviewer judgment, never prose scanning. Documentation curation
-  and mechanical edits that leave rule semantics unchanged and add nothing to an
-  always-on set — demoting an `index.yaml` entry from `expanded` to `listed`,
-  reordering index entries, relocating snippets, removing dead or obsolete
-  snippets, wiring `Required reads` on non-expanded snippets, typos, formatting,
-  and link repairs — change neither what a snippet establishes nor what it
-  directs; `instrukt docs validate` checks structural validity (references,
-  schema, and closure overlap) and they owe no independent review
-  (`general/policy/commits`). Promoting a snippet into an always-on set
-  (`expanded`, `agents`, or a `Required read` on an `expanded` snippet) remains
-  subject to independent review (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (the documents anywhere under `docs/` in a company
-  repository and the `docs/index.yaml` that selects them) is governed
+  and mechanical edits that leave rule semantics unchanged and do not expand
+  any ambient set — demoting an `index.yaml` entry from `expanded` to `listed`,
+  removing an `index.yaml` entry or `activation_trigger`, reordering index entries, relocating snippets,
+  removing dead or obsolete snippets, wiring `Required reads` on snippets
+  outside every `expanded` or `agents` closure, typos, formatting, and link repairs —
+  change neither what a snippet establishes nor what it directs;
+  `instrukt docs validate` checks structural validity (references, schema, and
+  closure overlap) and they owe no independent review
+  (`general/policy/commits`). Adding or promoting a snippet into an ambient set
+  (`expanded`, `listed`, `agents`, a procedure's `activation_trigger`, or the
+  transitive `Required reads` closure of an `expanded` or `agents` snippet) —
+  other than demoting an existing entry from `expanded` to `listed` — remains
+  subject to independent review
+  (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
+  and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
   skills, so its content follows `general/policy/snippet-value-contract` and
   `general/policy/agent-facing-text`, and its changes are authored in a
@@ -116,14 +118,14 @@ restart, then check the logs` is directive. One string reaching a human and an
   outside the snippet system and company knowledge, such as a README, is not
   governed content; directive text is, wherever it lives.
 
-- **Cross-project doc work preserves the authoring session.** The session holding
-  the design context writes the complete content to caller-owned temporary files
-  and relays only their absolute paths and target repository paths to a session
-  rooted in the owning project. That agent applies them exactly — no rewriting,
-  summarizing, or improving — then runs its project's validation, sync, commit,
-  and review routing. If it cannot apply them exactly, it reports the blocker and
-  leaves the content unchanged. The caller removes the files once success or
-  cancellation is confirmed.
+- **Cross-project doc work preserves the authoring session.** When a session
+  holding the design context authors a documentation change for another project
+  and hands its mechanical write to a session rooted in the owning project, it
+  passes the authored content verbatim (or writes it directly into a one-off
+  worktree of the owning repository). The receiving session applies the
+  authored content without rewriting, summarizing, or improving it, then runs
+  the owning project's validation, commit, and review routing — or reports a
+  blocker leaving the content unchanged.
 
 ## Rationale
 
@@ -158,14 +160,15 @@ directed in the producing conversation —
 gives both delegated and event-triggered reviewers the same durable, untrusted
 basis without letting author prose or author classification enter the
 reviewer's mandate. A change that only refines what a snippet establishes steers
-no one, so its error costs less and a lighter review catches it. Company home
+no one, so its error costs less. The reviewer weighs that cost from the diff; a
+depth fixed by the class of text spends the same review on a one-line
+clarification as on a new process. Company home
 documents reach every company agent and skill session on merge, so unreviewed
 direct commits publish stale history and unverified instructions straight to
 every reader.
 
 Moving a mechanical write to another project must not move authorship with it:
-the files carry the already-authored document, and the receiving session owns
-only application and its project's gates.
+the receiving session owns only verbatim application and its project's gates.
 
 ## Scope
 

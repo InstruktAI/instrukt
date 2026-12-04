@@ -11,10 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::_units::{self, UnitFinding};
-use super::PublicationError;
+use super::{CompressionScope, HomeUnitResolver, PublicationError};
 use crate::docs::{
-    self, Corpus, GENERAL, INDEX_FILE, Lens, Position, PositionIndex, RefTarget, SourceFile, View,
-    published_origin,
+    self, Corpus, Lens, Position, PositionIndex, RefTarget, SourceFile, View, published_origin,
 };
 use crate::home::Home;
 use crate::ids::{CommitSha, DomainName, ProjectSlug, SnippetId};
@@ -272,33 +271,30 @@ pub(super) fn compute(
         .collect();
     let mut degraded = Vec::new();
     let mut bodies: Vec<(SnippetId, Vec<u8>)> = Vec::new();
+    let resolver = HomeUnitResolver::new(home, index);
+    let enabled = match Position::General.domain() {
+        Some(general) => resolver
+            .index(&general)?
+            .is_some_and(|index| index.compression() != CompressionScope::Off),
+        None => false,
+    };
     for id in &always_on {
-        let (Some(domain), Some((_, rel))) = (id.domain(), id.as_str().split_once('/')) else {
-            continue;
-        };
-        // A unit is current by the source digest the source's owner recorded
-        // in the index when it published it, never by digesting the prose
-        // again.
-        let recorded = index
-            .snippets
-            .iter()
-            .find(|entry| &entry.id == id)
-            .and_then(|entry| entry.content_sha256.as_deref());
-        let read = _units::read_home(home, &domain, &format!("{rel}.md"));
-        let held = match read {
-            Some(Err(finding)) => {
-                tracing::warn!(
-                    event = "eval_fingerprint_unit_degraded",
-                    unit = %finding.path,
-                    finding = finding.kind.code(),
-                );
-                degraded.push(finding);
-                NO_UNIT.to_vec()
+        let held = if enabled {
+            match resolver.decision(id)? {
+                _units::Decision::Unit(unit) => unit.body.into_bytes(),
+                _units::Decision::Prose(_units::Fallback::Findings(findings)) => {
+                    for finding in findings {
+                        tracing::warn!(event = "eval_fingerprint_unit_degraded", unit = %finding.path, finding = finding.kind.code());
+                        degraded.push(finding);
+                    }
+                    NO_UNIT.to_vec()
+                }
+                _units::Decision::Prose(_units::Fallback::Missing | _units::Fallback::Stale(_)) => {
+                    NO_UNIT.to_vec()
+                }
             }
-            Some(Ok(unit)) if Some(unit.source_sha256.as_str()) == recorded => {
-                unit.body.into_bytes()
-            }
-            Some(Ok(_)) | None => NO_UNIT.to_vec(),
+        } else {
+            NO_UNIT.to_vec()
         };
         bodies.push((id.clone(), held));
     }
@@ -327,22 +323,14 @@ pub(super) fn compute(
 /// bare-domain read as that domain's published `expanded` set; delivered
 /// only.
 fn always_on(home: &Home, corpus: &Corpus) -> Result<BTreeSet<SnippetId>, PublicationError> {
-    let index =
-        |position: &Position, dir: PathBuf| -> Result<Option<PositionIndex>, PublicationError> {
-            let path = dir.join(INDEX_FILE);
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(source) => return Err(PublicationError::Io { path, source }),
-            };
-            PositionIndex::parse(position, &text)
-                .map(Some)
-                .map_err(|source| PublicationError::Parse { path, source })
-        };
+    let index = |position: &Position| -> Result<Option<PositionIndex>, PublicationError> {
+        match position.domain() {
+            Some(domain) => super::home_position_index(home, &domain),
+            None => Ok(None),
+        }
+    };
     let mut seen = BTreeSet::new();
-    let Some(PositionIndex::General(general)) =
-        index(&Position::General, home.docs_dir().join(GENERAL))?
-    else {
+    let Some(PositionIndex::General(general)) = index(&Position::General)? else {
         return Ok(seen);
     };
     let mut pending: Vec<SnippetId> = general
@@ -369,9 +357,7 @@ fn always_on(home: &Home, corpus: &Corpus) -> Result<BTreeSet<SnippetId>, Public
             match read.target {
                 Some(RefTarget::Snippet(nested)) => pending.push(nested),
                 Some(RefTarget::Domain(domain)) if domains.insert(domain.clone()) => {
-                    if let Some(index) =
-                        index(&Position::of_domain(&domain), home.domain_dir(&domain))?
-                    {
+                    if let Some(index) = index(&Position::of_domain(&domain))? {
                         pending.extend(index.expanded().iter().cloned());
                     }
                 }
@@ -413,6 +399,7 @@ fn digest(label: &[u8], snippets: &[(&SnippetId, &[u8])]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docs::{GENERAL, INDEX_FILE};
 
     fn id(s: &str) -> SnippetId {
         SnippetId::parse(s).unwrap()
@@ -500,6 +487,7 @@ commit: 0123456789abcdef0123456789abcdef01234567
         care: Option<String>,
         unit: Option<String>,
         unit_linked: bool,
+        off: bool,
         project: Option<String>,
         /// The source digest the index records for `care`; its prose's
         /// digest, as its owner's sync records it, when `None`.
@@ -523,7 +511,11 @@ commit: 0123456789abcdef0123456789abcdef01234567
         if let Some(care) = &published.care {
             std::fs::write(
                 general.join(INDEX_FILE),
-                "expanded:\n  - general/policy/care\n",
+                if published.off {
+                    "compression: off\nexpanded: [general/policy/care]\n"
+                } else {
+                    "expanded:\n  - general/policy/care\n"
+                },
             )
             .unwrap();
             std::fs::write(general.join("policy/care.md"), care).unwrap();
@@ -571,6 +563,22 @@ commit: 0123456789abcdef0123456789abcdef01234567
             unit: Some(unit(CARE, true, body)),
             ..Published::default()
         }
+    }
+
+    #[test]
+    fn disabling_general_keeps_the_prose_denominator_and_ignores_leftover_units() {
+        let active = with_unit("- MUST care\n");
+        let mut disabled = active.clone();
+        disabled.off = true;
+        let mut absent = disabled.clone();
+        absent.unit = None;
+        let (active, _) = computed(&active);
+        let (disabled, findings) = computed(&disabled);
+        let (absent, _) = computed(&absent);
+        assert!(findings.is_empty());
+        assert_eq!(active.prose, disabled.prose);
+        assert_ne!(active.units, disabled.units);
+        assert_eq!(disabled.units, absent.units);
     }
 
     #[test]

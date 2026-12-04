@@ -187,7 +187,9 @@ fn parse_remote_url(url: &str, host: &str) -> Option<String> {
     owner_repo(path.trim_end_matches('/').trim_end_matches(".git"))
 }
 
-fn owner_repo(text: &str) -> Option<String> {
+/// `text` as a GitHub `<owner>/<repo>`, each part of the characters GitHub
+/// admits and neither `.` nor `..`; `None` for anything else.
+pub(crate) fn owner_repo(text: &str) -> Option<String> {
     let (owner, repo) = text.split_once('/')?;
     let valid = |part: &str| {
         !part.is_empty()

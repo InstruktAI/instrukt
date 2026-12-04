@@ -156,46 +156,6 @@ fn adrs_carry_no_pending_material() {
 }
 
 #[test]
-fn third_party_docs_author_only_a_description() {
-    let c = corpus(&[(
-        "docs/third-party/tool/usage.md",
-        "---\ndescription: d\nid: x\nrole: r\ndelivered_by: [a]\n---\n# Tool\n",
-    )]);
-    let found = run(&c, &CoreWiring::default(), &[]);
-    assert_eq!(codes(&found), [FindingCode::ThirdPartyFieldNotAllowed; 3]);
-}
-
-fn source_findings(entry: &str) -> Vec<FindingCode> {
-    let doc = format!("---\ndescription: d\n---\n# Tool\n\n## Sources\n\n- {entry}\n");
-    codes(&run(
-        &corpus(&[("docs/third-party/tool/usage.md", &doc)]),
-        &CoreWiring::default(),
-        &[],
-    ))
-}
-
-#[test]
-fn a_source_written_as_an_autolink_is_a_web_link() {
-    assert!(source_findings("<https://tool.example/docs>").is_empty());
-}
-
-#[test]
-fn an_autolink_to_something_other_than_the_web_is_refused() {
-    assert_eq!(
-        source_findings("<mailto:someone@tool.example>"),
-        [FindingCode::SourceInvalid]
-    );
-}
-
-#[test]
-fn a_source_that_is_not_a_link_is_refused() {
-    assert_eq!(
-        source_findings("somewhere on the web"),
-        [FindingCode::SourceInvalid]
-    );
-}
-
-#[test]
 fn a_manifest_naming_a_bundle_cannot_also_name_what_it_carries() {
     let concept = "---\ndescription: d\n---\n# C — Concept\n\n## What\n\n## Why\n";
     let c = corpus(&[
@@ -391,12 +351,12 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
     std::fs::create_dir_all(home.path().join(".instrukt")).unwrap();
     std::fs::write(
         home.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 1\nmodules:\n  todos: false\n",
+        "schema_version: 11\nmodules:\n  todos: false\n",
     )
     .unwrap();
     std::fs::write(
         repo.path().join(CONFIG_FILE_NAME),
-        format!("schema_version: 1\nproject: demo\nrequires: [todos]\n{project_modules}"),
+        format!("schema_version: 6\nproject: demo\nrequires: [todos]\n{project_modules}"),
     )
     .unwrap();
     let home = Home::at_user_home(home.path().to_path_buf());
@@ -416,4 +376,206 @@ fn requires_naming_a_module_that_is_off_is_a_configuration_finding() {
     assert_eq!(codes(&found), [FindingCode::RequiresModuleOff]);
     assert_eq!(found[0].path, Path::new(CONFIG_FILE_NAME));
     assert!(requires_run("modules:\n  todos: true\n").is_empty());
+}
+
+struct FailingRoles;
+
+impl FlavorRoles for FailingRoles {
+    fn declared(&self, _: &Path) -> Result<FlavorMembership, InterfaceError> {
+        Err(InterfaceError {
+            module: "todos",
+            message: "workflow role lookup should not run".into(),
+        })
+    }
+}
+
+fn validate_project_docs(
+    project_yaml_extra: &str,
+    files: &[(&str, &str)],
+    publish_sdlc: bool,
+    wiring: &CoreWiring,
+) -> Result<Validation, DocsError> {
+    let home_dir = tempfile::tempdir().unwrap();
+    let repo_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home_dir.path().join(".instrukt")).unwrap();
+    std::fs::write(
+        home_dir.path().join(".instrukt/instrukt.yaml"),
+        "schema_version: 11\n",
+    )
+    .unwrap();
+    if publish_sdlc {
+        std::fs::create_dir_all(home_dir.path().join(".instrukt/docs/sdlc")).unwrap();
+    }
+    std::fs::write(
+        repo_dir.path().join(CONFIG_FILE_NAME),
+        format!("schema_version: 7\nproject: demo\n{project_yaml_extra}"),
+    )
+    .unwrap();
+    for (rel, content) in files {
+        let path = repo_dir.path().join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, content).unwrap();
+    }
+    let home = Home::at_user_home(home_dir.path().to_path_buf());
+    validate(&ValidationRequest {
+        repo_root: repo_dir.path(),
+        home: &home,
+        paths: &[],
+        wiring,
+    })
+}
+
+#[test]
+fn default_on_todos_skips_workflow_domain_check_for_bare_project() {
+    let wiring = CoreWiring {
+        todo_existence: Some(Arc::new(Todos(vec!["known"]))),
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let bare = validate_project_docs("", &[], false, &wiring).unwrap();
+    assert!(bare.findings.is_empty());
+}
+
+#[test]
+fn default_on_todos_skips_workflow_domain_check_for_subscribed_project_procedure() {
+    let wiring = CoreWiring {
+        todo_existence: Some(Arc::new(Todos(vec!["known"]))),
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let subscribed = validate_project_docs(
+        "",
+        &[(
+            "docs/project/procedure/on-event.md",
+            &procedure(
+                "role: listener\nsubscriptions: ['repo.pushed']\nsubscription_home: project\n",
+            ),
+        )],
+        false,
+        &wiring,
+    )
+    .unwrap();
+    assert!(subscribed.findings.is_empty(), "{:?}", subscribed.findings);
+}
+
+#[test]
+fn default_on_todos_keeps_pending_slug_validation_while_skipping_workflow_domain_check() {
+    let wiring = CoreWiring {
+        todo_existence: Some(Arc::new(Todos(vec!["known"]))),
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let pending = validate_project_docs(
+        "",
+        &[(
+            "docs/project/concept/idea.md",
+            "---\ndescription: d\ndelivered_by: [missing]\n---\n# Idea — Concept\n\n## What\n\n## Why\n",
+        )],
+        false,
+        &wiring,
+    )
+    .unwrap();
+    assert_eq!(codes(&pending.findings), [FindingCode::PendingSlugUnknown]);
+}
+
+#[test]
+fn explicit_workflow_domain_requires_publication_without_project_procedures() {
+    let failing = CoreWiring {
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    assert!(matches!(
+        validate_project_docs("workflow:\n  domain: sdlc\n", &[], false, &failing),
+        Err(DocsError::DomainUnpublished { .. })
+    ));
+}
+
+#[test]
+fn live_nonsubscribed_project_procedure_with_role_requires_workflow_domain_publication() {
+    let failing = CoreWiring {
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let body = procedure("role: builder\nactivation_trigger: t\n");
+    assert!(matches!(
+        validate_project_docs(
+            "",
+            &[("docs/project/procedure/build.md", body.as_str())],
+            false,
+            &failing,
+        ),
+        Err(DocsError::DomainUnpublished { .. })
+    ));
+}
+
+#[test]
+fn live_nonsubscribed_project_procedure_with_role_validates_against_declared_workflow_roles() {
+    let declared = CoreWiring {
+        flavor_roles: Some(Arc::new(Roles {
+            roles: vec!["reviewer"],
+        })),
+        ..CoreWiring::default()
+    };
+    let body = procedure("role: builder\nactivation_trigger: t\n");
+    let checked = validate_project_docs(
+        "",
+        &[("docs/project/procedure/build.md", body.as_str())],
+        true,
+        &declared,
+    )
+    .unwrap();
+    assert_eq!(codes(&checked.findings), [FindingCode::RoleUndeclared]);
+}
+
+#[test]
+fn pending_companion_adding_role_to_project_procedure_requires_workflow_domain_publication() {
+    let failing = CoreWiring {
+        flavor_roles: Some(Arc::new(FailingRoles)),
+        ..CoreWiring::default()
+    };
+    let live = procedure("");
+    let companion = procedure("role: builder\nactivation_trigger: t\n");
+    assert!(matches!(
+        validate_project_docs(
+            "",
+            &[
+                ("docs/project/procedure/work.md", live.as_str()),
+                (
+                    "docs/project/procedure/work.add-role.md",
+                    companion.as_str()
+                ),
+            ],
+            false,
+            &failing,
+        ),
+        Err(DocsError::DomainUnpublished { .. })
+    ));
+}
+
+#[test]
+fn pending_companion_adding_role_to_project_procedure_validates_against_declared_workflow_roles() {
+    let declared = CoreWiring {
+        flavor_roles: Some(Arc::new(Roles {
+            roles: vec!["reviewer"],
+        })),
+        ..CoreWiring::default()
+    };
+    let live = procedure("");
+    let companion = procedure("role: builder\nactivation_trigger: t\n");
+    let checked = validate_project_docs(
+        "",
+        &[
+            ("docs/project/procedure/work.md", live.as_str()),
+            (
+                "docs/project/procedure/work.add-role.md",
+                companion.as_str(),
+            ),
+        ],
+        true,
+        &declared,
+    )
+    .unwrap();
+    assert_eq!(codes(&checked.findings), [FindingCode::RoleUndeclared]);
 }

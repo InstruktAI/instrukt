@@ -125,7 +125,7 @@ impl Tracked {
             "instrukt.yaml",
             &format!(
                 "schema_version: {schema}\nproject: demo\nboard: acme/1\nmodules: {{{project_modules}}}\n\
-                 runner: {{autostart: {autostart}}}\nworkflow: {{domain: acme}}\n\
+                 runner: {{autostart: {{enabled: {autostart}}}}}\nworkflow: {{domain: acme}}\n\
                  github: {{repository: {REPOSITORY}}}\n",
                 schema = instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),

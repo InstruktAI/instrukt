@@ -1,8 +1,8 @@
 //! Agents reach declared MCP servers through `instrukt mcp`: the real
 //! binary, MCP server stand-ins on loopback addresses that name the principal
 //! each login belongs to, a fake T3 host, and either the Slack stand-in with
-//! the long-lived runner for a person's conversation or cluster Redis with a
-//! tick for a company's unattended work.
+//! the long-lived runner for a person's conversation or the cluster NATS
+//! endpoint with a tick for a company's unattended work.
 #![allow(clippy::unwrap_used, reason = "isolated CLI setup")]
 use std::path::Path;
 
@@ -15,9 +15,9 @@ use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks::Receiver;
 use common::TestEnv;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
-use instrukt_runner::transport::EVENT_STREAM;
+use instrukt_runner::transport::EventScope;
 
 /// Steven's own login for the company's ERP.
 const STEVEN_LOGIN: &str = "steven-erp-login-7f3a";
@@ -59,11 +59,11 @@ fn stderr(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8(assert.get_output().stderr.clone()).unwrap()
 }
 
-/// Companies whose work events start: cluster Redis, the fake T3 host and
-/// one published procedure answering every company home.
+/// Companies whose work events start: a NATS server carrying events, the
+/// fake T3 host and one published procedure answering every company home.
 struct Unattended {
     computer: Computer,
-    redis: RedisServer,
+    nats: common::nats::NatsServer,
     runtime: FakeT3,
 }
 
@@ -71,8 +71,8 @@ impl Unattended {
     fn new(companies: &[&str]) -> Self {
         let computer = Computer::new();
         let runtime = FakeT3::create(&computer.env);
-        let redis = RedisServer::new(&computer.env);
-        computer.config(&redis, None);
+        let nats = common::nats::NatsServer::new();
+        computer.config(&nats, None);
         computer.project.write(
             "docs/domain/reactions/procedure/company.md",
             &documented::snippet(
@@ -109,7 +109,7 @@ impl Unattended {
         std::fs::write(&global, settings).unwrap();
         Self {
             computer,
-            redis,
+            nats,
             runtime,
         }
     }
@@ -135,13 +135,11 @@ impl Unattended {
             "time": "2026-11-05T00:00:00Z",
             "data": {},
         });
-        redis::cmd("XADD")
-            .arg(EVENT_STREAM)
-            .arg("*")
-            .arg("event")
-            .arg(event.to_string())
-            .query::<String>(&mut self.redis.connection())
-            .unwrap();
+        self.nats.publish(
+            EventScope::Local.subject(),
+            event["id"].as_str().unwrap(),
+            event.to_string().as_bytes(),
+        );
         self.computer.tick();
         let target: String = self
             .computer
@@ -300,6 +298,7 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
             connector: "slack",
             conversation: "C1",
             member: "Steven",
+            email: Some("steven@example.com"),
             is_admin: false,
             is_direct: false,
             at: None,
@@ -312,21 +311,10 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
     // When the runtime cannot say which turn is in progress, the call is
     // refused too: no login is read, the company's included, and no server is
     // contacted.
-    let store = c.env.home().join(".t3/userdata/statev2.sqlite");
-    let aside = store.with_extension("aside");
-    std::fs::rename(&store, &aside).unwrap();
-    // The test's home is named as such, so the cause reads the same each run.
-    let homes = [
-        c.env.home().canonicalize().unwrap(),
-        c.env.home().to_path_buf(),
-    ];
-    let refused = homes
-        .iter()
-        .fold(stderr(&whoami(&c).failure()), |text, home| {
-            text.replace(home.to_str().unwrap(), "[home]")
-        });
+    c.runtime.flag("show-failure", true);
+    let refused = stderr(&whoami(&c).failure());
     insta::assert_snapshot!("unreadable-turn-refused", refused);
-    std::fs::rename(&aside, &store).unwrap();
+    c.runtime.flag("show-failure", false);
     assert_eq!(erp.received().len(), reached);
 }
 
@@ -567,13 +555,9 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
     const HOST_CLIENT_SECRET: &str = "host-google-secret-never-disclose-9941";
 
     let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
-    );
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
+    let mut c = Company::on(env, ", events: true", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1139,8 +1123,8 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 #[test]
 fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
-    let receiver = Receiver::start_with_url(&computer, &redis);
+    let cluster = NatsServer::new();
+    let receiver = Receiver::start_with_url(&computer, &cluster);
 
     let full_server = FakeOAuthMcp::start(OAuthMcpOptions {
         name: "full-ema".into(),
@@ -1238,7 +1222,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     assert_eq!(cache_control.as_deref(), Some("no-store"));
     assert_eq!(referrer_policy.as_deref(), Some("no-referrer"));
 
-    // `instrukt mcp check-ingress --json` verifies local ingress.url + cluster Redis end-to-end
+    // `instrukt mcp check-ingress --json` verifies local ingress.url + the cluster endpoint end-to-end
     // and claims/deletes the probe entry immediately.
     let checked = stdout(
         &computer
@@ -1249,16 +1233,18 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     let check_json: serde_json::Value = serde_json::from_str(&checked).unwrap();
     assert_eq!(check_json["ok"], true);
     assert_eq!(check_json["ingress_url"], receiver.url());
-    assert_eq!(check_json["redis_reachable"], true);
+    assert_eq!(check_json["cluster_reachable"], true);
     assert_eq!(check_json["callback_verified"], true);
 
-    let remaining_keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:mcp:sign-in:return:*")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert!(
-        remaining_keys.is_empty(),
-        "check-ingress must immediately claim and delete its probe return from Redis"
+    let remaining = common::nats::client(&cluster.url)
+        .stream_info("INSTRUKT_SIGN_IN")
+        .unwrap()
+        .unwrap()
+        .state
+        .messages;
+    assert_eq!(
+        remaining, 0,
+        "check-ingress must immediately claim and delete its probe return from the cluster endpoint"
     );
 
     // Once the receiver stops, check-ingress fails visibly.
@@ -1346,7 +1332,7 @@ fn company_admin_in_dm_can_manage_mcp_config_while_non_admin_channel_and_other_k
     cfg(&admin_dm_session, &["validate", "--company", COMPANY]).success();
     mcp_in(&c.env, &home, &admin_dm_session, &["clients", "--json"]).success();
 
-    // Even in an admin DM, non-mcp keys, other companies, --global, init, secrets, and issuer init are refused.
+    // Even in an admin DM, non-mcp keys, other companies, --global, init, and secrets are refused.
     let rev2 = stdout(
         &cfg(
             &admin_dm_session,
@@ -1599,15 +1585,6 @@ fn company_admin_in_dm_can_manage_mcp_config_while_non_admin_channel_and_other_k
         .failure();
     assert!(stderr(&secrets_refused).contains("outside any session"));
 
-    let issuer_init_refused = mcp_in(
-        &c.env,
-        &home,
-        &admin_dm_session,
-        &["issuer", "init", "--company", COMPANY],
-    )
-    .failure();
-    assert!(stderr(&issuer_init_refused).contains("outside any session"));
-
     // 2. Admin in shared channel (Steven in C1): envelope carries admin=true · direct=false,
     //    and config verbs are refused naming the direct-message requirement.
     let before = c.sessions();
@@ -1643,253 +1620,6 @@ fn company_admin_in_dm_can_manage_mcp_config_while_non_admin_channel_and_other_k
     assert!(stderr(&non_admin_refused).contains("workspace administrator"));
 }
 
-// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA15
-#[test]
-fn zero_click_employee_sign_in_through_built_in_company_oidc_issuer() {
-    let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
-    );
-    let machine = machine_id(&c.env);
-    let receiver = Receiver::start_for_env(&c.env, &machine, true);
-
-    // Local operator initializes the company's built-in lightweight OIDC issuer.
-    let init_out = stdout(
-        &c.env
-            .run(
-                &c.env.path(""),
-                ["mcp", "issuer", "init", "--company", COMPANY, "--json"],
-            )
-            .success(),
-    );
-    let init_json: serde_json::Value = serde_json::from_str(&init_out).unwrap();
-    let issuer_id = init_json["issuer_id"].as_str().unwrap().to_owned();
-    let issuer_url = init_json["issuer_url"].as_str().unwrap().to_owned();
-    let jwks_url = init_json["jwks_url"].as_str().unwrap().to_owned();
-    assert_eq!(
-        issuer_url,
-        format!("{}/hooks/inbound/issuers/{issuer_id}", receiver.url())
-    );
-    assert_eq!(jwks_url, format!("{issuer_url}/jwks.json"));
-    assert_eq!(init_json["enabled"], true);
-
-    // Private signing key lives strictly in the company home's secrets.env, never in DB or Redis.
-    let company_secrets = std::fs::read_to_string(
-        c.env
-            .instrukt_home()
-            .join("companies")
-            .join(COMPANY)
-            .join("secrets.env"),
-    )
-    .unwrap();
-    assert!(company_secrets.contains("ISSUER_SIGNING_KEY="));
-    assert!(company_secrets.contains("BEGIN PRIVATE KEY"));
-
-    let db = instrukt_core::state_db::StateRead::open(&instrukt_core::home::Home::at_user_home(
-        c.env.home().into(),
-    ))
-    .unwrap()
-    .unwrap();
-    let db_jwks: String = db
-        .conn()
-        .query_row(
-            "SELECT public_jwks_json FROM company_issuers WHERE company = ?1",
-            [COMPANY],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!db_jwks.contains("PRIVATE KEY"));
-    assert!(!db_jwks.contains("\"d\""));
-
-    // Ingress receiver serves public discovery + JWKS read-only from cluster Redis with no private key.
-    let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
-        follow_redirects: false,
-        ..Default::default()
-    })
-    .unwrap();
-    let disc_url = format!("{issuer_url}/.well-known/openid-configuration");
-    let jwks_fetch_url = jwks_url.clone();
-    let ((disc_status, disc_body), (jwks_status, jwks_body)) =
-        instrukt_outside::runtime::block_on(async move {
-            let disc_resp = client.get(&disc_url).send().await.unwrap();
-            let disc_status = disc_resp.status().as_u16();
-            let disc_body = disc_resp.text().await.unwrap();
-            let jwks_resp = client.get(&jwks_fetch_url).send().await.unwrap();
-            let jwks_status = jwks_resp.status().as_u16();
-            let jwks_body = jwks_resp.text().await.unwrap();
-            ((disc_status, disc_body), (jwks_status, jwks_body))
-        })
-        .unwrap();
-    assert_eq!(disc_status, 200);
-    let disc_json: serde_json::Value = serde_json::from_str(&disc_body).unwrap();
-    assert_eq!(disc_json["issuer"], issuer_url);
-    assert_eq!(disc_json["jwks_uri"], jwks_url);
-
-    assert_eq!(jwks_status, 200);
-    assert!(!jwks_body.contains("PRIVATE KEY"));
-    let jwks_json: serde_json::Value = serde_json::from_str(&jwks_body).unwrap();
-    let initial_kid = jwks_json["keys"][0]["kid"].as_str().unwrap().to_owned();
-    assert_eq!(jwks_json["keys"][0]["kty"], "EC");
-    assert_eq!(jwks_json["keys"][0]["crv"], "P-256");
-    assert_eq!(jwks_json["keys"][0]["alg"], "ES256");
-    assert!(jwks_json["keys"][0].get("d").is_none());
-
-    // `instrukt mcp issuer show --company acme --json` matches.
-    let show_out = stdout(
-        &c.env
-            .run(
-                &c.env.path(""),
-                ["mcp", "issuer", "show", "--company", COMPANY, "--json"],
-            )
-            .success(),
-    );
-    let show_json: serde_json::Value = serde_json::from_str(&show_out).unwrap();
-    assert_eq!(show_json["issuer_url"], issuer_url);
-    assert_eq!(show_json["jwks_url"], jwks_url);
-
-    // Declare an EMA-capable MCP server with `speaker_login: sign-in` and `sign_in.mode: issuer`.
-    let ema_server = FakeOAuthMcp::start(OAuthMcpOptions {
-        name: "ema-erp".into(),
-        registration_supported: false,
-        pkce_s256_supported: true,
-        iss_parameter_supported: true,
-        openid_provider: false,
-        ema_jwt_bearer_supported: true,
-        expected_client: None,
-    });
-    patch_company(
-        &c.env,
-        COMPANY,
-        &format!(
-            "mcp:\n  ema_erp:\n    url: '{}'\n    description: EMA-capable ERP\n    speaker_login: sign-in\n    sign_in:\n      mode: issuer\n      scopes: ['erp:read']\n",
-            ema_server.mcp_url
-        ),
-    );
-    c.env
-        .run(
-            &c.env.path(""),
-            ["config", "validate", "--company", COMPANY],
-        )
-        .success();
-
-    let home = c.env.instrukt_home().join("companies").join(COMPANY);
-    c.runtime.flag("lifecycle", true);
-    c.run();
-    c.slack
-        .mention("C1", "USTEVEN", "<@UAGENT> Read ERP via EMA", None);
-    let session = c.session();
-    wait_for_binding(&c.env, &session);
-
-    // First call: zero interactive browser sign-in! Instrukt signs ES256 ID-JAG assertion,
-    // exchanges via jwt-bearer, Fake AS verifies signature via ingress JWKS, tool call succeeds.
-    let first_call = stdout(
-        &mcp_in(
-            &c.env,
-            &home,
-            &session,
-            &["call", "ema_erp", "whoami", "--json", "{}"],
-        )
-        .success(),
-    );
-    assert!(first_call.contains("ema-erp verified steven@example.com"));
-    let observed_1 = ema_server.observed_jwt_bearers();
-    assert_eq!(observed_1.len(), 1);
-    assert_eq!(observed_1[0].iss, issuer_url);
-    assert_eq!(observed_1[0].email, "steven@example.com");
-    assert_eq!(observed_1[0].resource, ema_server.mcp_url);
-
-    // Second call: reuses cached Bearer token in mcp_logins without another jwt-bearer exchange.
-    let second_call = stdout(
-        &mcp_in(
-            &c.env,
-            &home,
-            &session,
-            &["call", "ema_erp", "whoami", "--json", "{}"],
-        )
-        .success(),
-    );
-    assert!(second_call.contains("ema-erp verified steven@example.com"));
-    assert_eq!(ema_server.observed_jwt_bearers().len(), 1);
-
-    // I4 check (derived Redis rebuild without key rotation): flush issuer keys from Redis,
-    // verify ingress returns 404, run `instrukt mcp issuer publish --company acme --json`,
-    // confirm identical issuer_id + kid are restored, then expire tokens and renew ID-JAG cleanly.
-    let issuer_keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:mcp:issuer:*")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert!(!issuer_keys.is_empty());
-    for key in &issuer_keys {
-        let _: usize = redis::cmd("DEL")
-            .arg(key)
-            .query(&mut redis.connection())
-            .unwrap();
-    }
-    let http_get = |url: String| {
-        let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
-            follow_redirects: false,
-            ..Default::default()
-        })
-        .unwrap();
-        instrukt_outside::runtime::block_on(async move {
-            let resp = client.get(&url).send().await.unwrap();
-            let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap();
-            (status, body)
-        })
-        .unwrap()
-    };
-    let (missing_status, _) = http_get(format!("{issuer_url}/.well-known/openid-configuration"));
-    assert_eq!(missing_status, 404);
-
-    let pub_out = stdout(
-        &c.env
-            .run(
-                &c.env.path(""),
-                ["mcp", "issuer", "publish", "--company", COMPANY, "--json"],
-            )
-            .success(),
-    );
-    let pub_json: serde_json::Value = serde_json::from_str(&pub_out).unwrap();
-    assert_eq!(pub_json[0]["issuer_id"], issuer_id);
-    assert_eq!(pub_json[0]["issuer_url"], issuer_url);
-
-    let (rebuilt_status, rebuilt_body) = http_get(jwks_url.clone());
-    assert_eq!(rebuilt_status, 200);
-    let rebuilt_jwks: serde_json::Value = serde_json::from_str(&rebuilt_body).unwrap();
-    assert_eq!(
-        rebuilt_jwks["keys"][0]["kid"], initial_kid,
-        "republishing derived issuer documents must NOT rotate the signing key"
-    );
-
-    // Expire token on the MCP server (triggers HTTP 401): instrukt automatically signs a fresh
-    // ID-JAG assertion (new jti), exchanges for a new Bearer token, and completes the tool call.
-    ema_server.expire_all_tokens();
-    let third_call = stdout(
-        &mcp_in(
-            &c.env,
-            &home,
-            &session,
-            &["call", "ema_erp", "whoami", "--json", "{}"],
-        )
-        .success(),
-    );
-    assert!(third_call.contains("ema-erp verified steven@example.com"));
-    let observed_2 = ema_server.observed_jwt_bearers();
-    assert_eq!(observed_2.len(), 2);
-    assert_ne!(
-        observed_2[0].jti, observed_2[1].jti,
-        "renewed ID-JAG assertion must carry a fresh jti"
-    );
-
-    c.kill_runner();
-    drop(receiver);
-}
-
 // spec: project/instrukt/spec/feature/runner/mcp-access UC-MA8
 #[test]
 fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_invalid_grant_or_mismatch()
@@ -1898,13 +1628,9 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     const DECL_SECRET: &str = "acme-decl-client-secret-3344";
 
     let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
-    );
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
+    let mut c = Company::on(env, ", events: true", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -2159,13 +1885,9 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     const CLIENT_SECRET: &str = "acme-norefresh-secret-7788";
 
     let env = TestEnv::new();
-    let redis = RedisServer::new(&env);
-    let mut c = Company::on(
-        env,
-        ", events: true",
-        &format!("redis:\n  cluster:\n    url: '{}'\n", redis.url),
-        "",
-    );
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
+    let mut c = Company::on(env, ", events: true", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -2300,4 +2022,440 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
 
     c.kill_runner();
     drop(receiver);
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA16
+#[test]
+fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() {
+    const CLIENT_ID: &str = "acme-obo-client-1122";
+    const CLIENT_SECRET: &str = "acme-obo-secret-9988";
+
+    let erp = FakeMcp::start(
+        "erp",
+        &[
+            (STEVEN_LOGIN, "steven@example.com"),
+            (ANNA_LOGIN, "anna@example.com"),
+            (COMPANY_LOGIN, "acme-company"),
+        ],
+    );
+    let open = FakeMcp::start("open", &[]);
+    let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "drive".into(),
+        registration_supported: false,
+        pkce_s256_supported: true,
+        iss_parameter_supported: true,
+        openid_provider: true,
+        ema_jwt_bearer_supported: false,
+        expected_client: Some((CLIENT_ID.into(), CLIENT_SECRET.into())),
+    });
+
+    let mut c = Company::on(TestEnv::new(), ", history: false", "", "");
+    c.slack.change("USTEVEN", |p| p.is_admin = true);
+    c.slack.change("UANNA", |p| p.is_admin = false);
+
+    secret(&c.env, COMPANY, "STEVEN_ERP", STEVEN_LOGIN);
+    secret(&c.env, COMPANY, "ANNA_ERP", ANNA_LOGIN);
+    secret(&c.env, COMPANY, "ACME_ERP", COMPANY_LOGIN);
+    secret(&c.env, COMPANY, "DRIVE_ID", CLIENT_ID);
+    secret(&c.env, COMPANY, "DRIVE_SECRET", CLIENT_SECRET);
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "members:\n  steven: {{name: Steven, email: steven@example.com, credentials: {{erp: '${{STEVEN_ERP}}'}}}}\n  anna: {{name: Anna, email: anna@example.com, credentials: {{erp: '${{ANNA_ERP}}'}}}}\n  bram: {{name: Bram, email: bram@example.com}}\nmcp:\n  erp:\n    url: '{}'\n    description: Company ERP\n    credential: erp\n    login: '${{ACME_ERP}}'\n  open_docs:\n    url: '{}'\n    description: Open docs\n  drive:\n    url: '{}'\n    description: Company Drive\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{DRIVE_ID}}'\n        secret: '${{DRIVE_SECRET}}'\n      scopes: [openid, email]\n",
+            erp.url, open.url, oauth.mcp_url
+        ),
+    );
+    // Initialize `drive` declared client registration without setting ingress.url or NATS.
+    c.env
+        .run(
+            &c.env.path(""),
+            ["mcp", "clients", "--company", COMPANY, "--json"],
+        )
+        .success();
+
+    let (anna_access, anna_refresh) = oauth.issue_session_tokens("anna@example.com");
+    let (steven_access, steven_refresh) = oauth.issue_session_tokens("steven@example.com");
+    {
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            c.env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
+        let return_id: String = db
+            .query_row(
+                "SELECT return_id FROM mcp_registrations WHERE company=?1 AND server='drive' AND retired_at IS NULL",
+                [COMPANY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // Simulate the pinned issuer and absolute return_address persisted when the
+        // target member originally completed interactive sign-in (ingress.url and NATS
+        // remain unconfigured in this test to prove ExistingOnly refresh needs neither).
+        db.execute(
+            "UPDATE mcp_registrations SET issuer = ?1, return_address = ?2 WHERE return_id = ?3",
+            instrukt_core::state_db::rusqlite::params![
+                oauth.base_url,
+                format!("https://ingress.example/hooks/inbound/sign-in/{return_id}"),
+                return_id,
+            ],
+        )
+        .unwrap();
+        let future = "2099-01-01T00:00:00Z";
+        let now_str = "2026-12-03T00:00:00Z";
+        for (person, acc, refr) in [
+            ("anna@example.com", &anna_access, &anna_refresh),
+            ("steven@example.com", &steven_access, &steven_refresh),
+        ] {
+            db.execute(
+                "INSERT INTO mcp_logins (company, person, server, return_id, resource, subject, access_token, refresh_token, expires_at, scopes, checked, signed_in_at, renewed_at, renewing_until)
+                 VALUES (?1, ?2, 'drive', ?3, ?4, ?5, ?6, ?7, ?8, 'openid email', 1, ?9, NULL, NULL)",
+                instrukt_core::state_db::rusqlite::params![
+                    COMPANY,
+                    person,
+                    return_id,
+                    oauth.mcp_url,
+                    format!("sub:{person}"),
+                    acc,
+                    refr,
+                    future,
+                    now_str,
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    let company_dir = c.env.instrukt_home().join("companies").join(COMPANY);
+    c.runtime.flag("lifecycle", true);
+    c.run();
+
+    // Start an admin turn in a channel (verifies OBO works in channels, not only DMs).
+    c.slack.mention(
+        "C1",
+        "USTEVEN",
+        "<@UAGENT> Check ERP and Drive for Anna.",
+        None,
+    );
+    let channel_session = c.session();
+    wait_for_binding(&c.env, &channel_session);
+
+    // 1. `speaker_login: stored` server: OBO uses Anna's credential (case-insensitive), never Steven's or company's.
+    let list_out = mcp_in(
+        &c.env,
+        &company_dir,
+        &channel_session,
+        &["list-tools", "--obo", "Anna@Example.COM", "erp", "--json"],
+    )
+    .success();
+    insta::assert_snapshot!("obo-stored-list-tools", stdout(&list_out));
+    let call_out = mcp_in(
+        &c.env,
+        &company_dir,
+        &channel_session,
+        &[
+            "call",
+            "--obo",
+            "Anna@Example.COM",
+            "erp",
+            "whoami",
+            "--json",
+            "{}",
+        ],
+    )
+    .success();
+    // Snapshot proves Anna's credential served the call AND scrubbing replaced `ANNA_LOGIN` with `${ANNA_ERP}`.
+    insta::assert_snapshot!("obo-stored-call", stdout(&call_out));
+    assert!(
+        erp.received()
+            .iter()
+            .all(|req| req.authorization.as_deref() == Some(ANNA_LOGIN)),
+        "OBO stored call must carry only Anna's credential"
+    );
+
+    // Missing target stored credential refuses naming target and server without calling FakeMcp.
+    let erp_before = erp.received().len();
+    let missing_stored = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "bram@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+    insta::assert_snapshot!("obo-stored-missing", missing_stored);
+    assert_eq!(
+        erp.received().len(),
+        erp_before,
+        "missing target stored login must not contact server"
+    );
+
+    // 2. `speaker_login: sign-in` server: OBO uses Anna's cached token, then refreshes after 401
+    //    with ZERO NATS and ZERO ingress.url; unsigned-in Bram refuses immediately with zero discovery/DCR/DM.
+    let drive_out = stdout(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "drive",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .success(),
+    );
+    insta::assert_snapshot!("obo-signin-call", drive_out);
+    assert_eq!(
+        oauth.discovery_calls(),
+        0,
+        "fresh cached OBO login needs no discovery"
+    );
+
+    // Expire Anna's cached access token -> 401 -> SignInMode::ExistingOnly refreshes via refresh_token!
+    oauth.expire_all_tokens();
+    let refreshed_out = stdout(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "drive",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .success(),
+    );
+    insta::assert_snapshot!("obo-signin-refreshed-call", refreshed_out);
+    assert_eq!(
+        oauth.refresh_exchanges(),
+        1,
+        "expired OBO sign-in token should renew once via refresh_token without NATS"
+    );
+
+    // Unsigned-in target (Bram) refuses immediately with zero discovery/DCR/DM/fallback even though Steven is signed in.
+    let disc_before = oauth.discovery_calls();
+    let dcr_before = oauth.dcr_calls();
+    let posts_before = c.slack.posts().len();
+    let missing_signin = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "bram@example.com",
+                "drive",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+    insta::assert_snapshot!("obo-signin-missing", missing_signin);
+    assert_eq!(
+        oauth.discovery_calls(),
+        disc_before,
+        "unsigned-in OBO target must short-circuit before discovery"
+    );
+    assert_eq!(oauth.dcr_calls(), dcr_before);
+    assert_eq!(
+        c.slack.posts().len(),
+        posts_before,
+        "unsigned-in OBO target must not send any sign-in DM"
+    );
+
+    // 3. Open server: authorized admin OBO in DM also succeeds and dual-audits.
+    let before_dm = c.sessions();
+    c.slack
+        .direct("D_ADMIN", "USTEVEN", "Check open docs for Anna.");
+    let dm_session = c.wait_for_new_session(&before_dm);
+    wait_for_binding(&c.env, &dm_session);
+    let open_out = stdout(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &dm_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "open_docs",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .success(),
+    );
+    insta::assert_snapshot!("obo-open-call", open_out);
+
+    // 4. Fail-closed refusals BEFORE server contact:
+    //    (a) non-admin speaker, (b) direct operator typed turn (speaker == None),
+    //    (c) unbound company session, (d) outside-session local operator.
+    let erp_before_refusals = erp.received().len();
+    let open_before_refusals = open.received().len();
+
+    // (a) Non-admin speaker (Anna) in DM
+    let before_non_admin = c.sessions();
+    c.slack.direct("D_ANNA", "UANNA", "Run ERP as Steven.");
+    let anna_session = c.wait_for_new_session(&before_non_admin);
+    wait_for_binding(&c.env, &anna_session);
+    let non_admin_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &anna_session,
+            &[
+                "call",
+                "--obo",
+                "steven@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+
+    // (b) Direct operator typed turn (no addressed member speaker) on the admin session
+    c.runtime
+        .person_sends(&c.env, &dm_session, "Direct operator typed turn.");
+    c.runtime.set_status(&dm_session, "idle");
+    c.runtime.set_status(&dm_session, "running");
+    c.runtime.project(&c.env, &dm_session);
+    let typed_turn_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &dm_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+
+    // (c) Unbound company session
+    let unbound_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            "unbound-thread",
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+
+    // (d) Outside-session local operator
+    let outside_session_err = stderr(
+        &c.env
+            .instrukt(&company_dir)
+            .args([
+                "mcp",
+                "--company",
+                COMPANY,
+                "list-tools",
+                "--obo",
+                "anna@example.com",
+                "open_docs",
+            ])
+            .assert()
+            .failure(),
+    );
+
+    insta::assert_snapshot!(
+        "obo-unauthorized-refusals",
+        format!(
+            "[non-admin]\n{}\n[typed-turn]\n{}\n[unbound-session]\n{}\n[outside-session]\n{}",
+            non_admin_err.trim(),
+            typed_turn_err.trim(),
+            unbound_err.trim(),
+            outside_session_err.trim(),
+        )
+    );
+
+    assert_eq!(
+        erp.received().len(),
+        erp_before_refusals,
+        "unauthorized OBO calls must not contact erp"
+    );
+    assert_eq!(
+        open.received().len(),
+        open_before_refusals,
+        "unauthorized OBO calls must not contact open_docs"
+    );
+
+    // 5. Production INFO/WARN dual-attribution audit trail in `mcp.log` with zero credential values.
+    let audit_log = std::fs::read_to_string(c.env.log_dir().join("mcp.log"))
+        .expect("mcp.log written at default INFO level");
+    let normalized_audit = normalize_mcp_log(
+        &audit_log,
+        &[
+            (c.runtime.native_id(&dm_session), "[DM_SESSION]"),
+            (c.runtime.native_id(&channel_session), "[CHANNEL_SESSION]"),
+            (c.runtime.native_id(&anna_session), "[ANNA_SESSION]"),
+        ],
+    );
+    insta::assert_snapshot!("obo-audit-log", normalized_audit);
+
+    c.kill_runner();
+}
+
+fn normalize_mcp_log(raw: &str, replacements: &[(String, &str)]) -> String {
+    raw.lines()
+        .filter(|line| !line.contains("event=state_db_migrated"))
+        .map(|line| {
+            let body = line.split_once(' ').map_or(line, |(_, rest)| rest);
+            let mut normalized = String::with_capacity(body.len());
+            let mut rest = body;
+            while let Some(idx) = rest.find("duration_ms=") {
+                normalized.push_str(&rest[..idx + "duration_ms=".len()]);
+                let after = &rest[idx + "duration_ms=".len()..];
+                let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+                normalized.push_str("[MS]");
+                rest = &after[digits..];
+            }
+            normalized.push_str(rest);
+            for (needle, placeholder) in replacements {
+                normalized = normalized.replace(needle.as_str(), placeholder);
+            }
+            format!("[TIME] {normalized}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

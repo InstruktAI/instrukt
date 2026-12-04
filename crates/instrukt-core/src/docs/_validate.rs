@@ -55,20 +55,43 @@ pub struct Validation {
     pub notices: Vec<Notice>,
 }
 
+impl Validation {
+    /// Merge an explicit source target's findings under this validation's scope.
+    pub fn include_findings(
+        &mut self,
+        request: &ValidationRequest<'_>,
+        mut findings: Vec<Finding>,
+    ) -> Result<(), DocsError> {
+        let scope = scope_of(request.repo_root, request.paths)?;
+        findings.append(&mut self.findings);
+        self.findings = scoped_in_order(findings, &scope);
+        Ok(())
+    }
+}
+
+/// The findings of `findings` within `scope` (all of them when it is empty) —
+/// one whose file, or any file it involves, lies there — in path, code and
+/// value order, each once.
+fn scoped_in_order(mut findings: Vec<Finding>, scope: &[PathBuf]) -> Vec<Finding> {
+    if !scope.is_empty() {
+        findings.retain(|finding| {
+            std::iter::once(&finding.path)
+                .chain(&finding.involves)
+                .any(|path| scope.iter().any(|s| path.starts_with(s)))
+        });
+    }
+    findings.sort_by(|a, b| (&a.path, a.code, &a.value).cmp(&(&b.path, b.code, &b.value)));
+    findings.dedup();
+    findings
+}
+
 /// Validates the documentation of `request.repo_root`'s working tree and
 /// returns every finding and notice. Changes nothing.
 pub fn validate(request: &ValidationRequest<'_>) -> Result<Validation, DocsError> {
     let started = Instant::now();
     let scope = scope_of(request.repo_root, request.paths)?;
     let config = Configuration::load(request.home, Some(request.repo_root))?;
-    // A company's documents are its knowledge, not snippets: in its
-    // repository nothing under `docs/` is read or judged here.
-    let (mut findings, mut notices) =
-        if crate::publication::is_company_repository(request.repo_root)? {
-            (Vec::new(), Vec::new())
-        } else {
-            documentation(request, &config)?
-        };
+    let (mut findings, mut notices) = documentation(request, &config)?;
     for module in config.requires()? {
         if !config.module_enabled(module)? {
             findings.push(Finding::new(
@@ -79,17 +102,11 @@ pub fn validate(request: &ValidationRequest<'_>) -> Result<Validation, DocsError
         }
     }
     if !scope.is_empty() {
-        findings.retain(|finding| {
-            std::iter::once(&finding.path)
-                .chain(&finding.involves)
-                .any(|path| scope.iter().any(|s| path.starts_with(s)))
-        });
         notices.retain(|notice| scope.iter().any(|s| notice.path.starts_with(s)));
     }
     notices.sort();
     notices.dedup();
-    findings.sort_by(|a, b| (&a.path, a.code, &a.value).cmp(&(&b.path, b.code, &b.value)));
-    findings.dedup();
+    let findings = scoped_in_order(findings, &scope);
     let mut by_code: BTreeMap<&str, usize> = BTreeMap::new();
     for finding in &findings {
         *by_code.entry(finding.code.as_str()).or_default() += 1;
@@ -120,27 +137,36 @@ fn documentation(
 ) -> Result<(Vec<Finding>, Vec<Notice>), DocsError> {
     let corpus = Corpus::load(request.repo_root, request.home)?;
     let schemas = Schemas::load(request.repo_root)?;
-    // The flavor-role lookup is wired exactly when the configuration being
-    // validated switches `todos` on: the working tree's for `docs
-    // validate`, the committed one's at publication.
-    if request.wiring.flavor_roles.is_some() {
-        // The workflow comes from the domain `workflow.domain` names: the
-        // repository's own authored one, or one published on the computer.
-        let domain = config.workflow_domain()?;
-        let authored = request
-            .repo_root
-            .join(Position::of_domain(&domain).dir())
-            .is_dir();
-        if !authored && !request.home.domain_dir(&domain).is_dir() {
-            return Err(DocsError::DomainUnpublished {
-                domain,
-                required_by: "`workflow.domain`".to_owned(),
-            });
+    let mut wiring = request.wiring.clone();
+    // The flavor-role lookup is wired when the configuration being validated
+    // switches `todos` on: the working tree's for `docs validate`, the
+    // committed one's at publication. Only check workflow-domain publication
+    // and query workflow roles when `workflow.domain` is explicitly declared
+    // or a non-subscribed `project/` procedure declares a `role`.
+    if wiring.flavor_roles.is_some() {
+        let needs_workflow_roles = config.workflow_domain_configured()
+            || has_workflow_dispatched_project_procedure(&corpus)?;
+        if needs_workflow_roles {
+            // The workflow comes from the domain `workflow.domain` names: the
+            // repository's own authored one, or one published on the computer.
+            let domain = config.workflow_domain()?;
+            let authored = request
+                .repo_root
+                .join(Position::of_domain(&domain).dir())
+                .is_dir();
+            if !authored && !request.home.domain_dir(&domain).is_dir() {
+                return Err(DocsError::DomainUnpublished {
+                    domain,
+                    required_by: "`workflow.domain`".to_owned(),
+                });
+            }
+        } else {
+            wiring.flavor_roles = None;
         }
     }
     let env = CheckEnv {
         repo_root: request.repo_root,
-        wiring: request.wiring,
+        wiring: &wiring,
         schemas: &schemas,
     };
     let (mut findings, mut notices) = check_all(&corpus, &env)?;
@@ -255,9 +281,6 @@ pub(super) fn check_all(
             }
         }
     }
-    for doc in corpus.third_party() {
-        check_third_party(doc.version(), doc.sources(), &mut out);
-    }
     out.extend(env.schemas.findings());
     let mut reads = RequiredReads::new(corpus, env.repo_root);
     for snippet in corpus.snippets() {
@@ -314,36 +337,22 @@ fn check_version(
     out: &mut Vec<Finding>,
 ) {
     let path = version.path();
-    if version.frontmatter_valid() {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        for (code, value) in _frontmatter::check(
-            &version.frontmatter().raw,
-            version.frontmatter_text(),
-            Some(class.taxonomy),
-            &stem,
-        ) {
-            push(out, path, code, value);
-        }
-        if class.scope == Scope::Project
-            && !version.frontmatter().entry.subscriptions.is_empty()
-            && version
-                .frontmatter()
-                .entry
-                .subscription_home
-                .is_some_and(|home| home != crate::subscription::SubscriptionHome::Project)
-        {
-            push(
-                out,
-                path,
-                FindingCode::SubscriptionReachInvalid,
-                Some("subscription_home: project required at project position".into()),
-            );
-        }
-    } else {
-        push(out, path, FindingCode::FrontmatterInvalid, None);
+    check_document(env.schemas, class.taxonomy, version, out);
+    if version.frontmatter_valid()
+        && class.scope == Scope::Project
+        && !version.frontmatter().entry.subscriptions.is_empty()
+        && version
+            .frontmatter()
+            .entry
+            .subscription_home
+            .is_some_and(|home| home != crate::subscription::SubscriptionHome::Project)
+    {
+        push(
+            out,
+            path,
+            FindingCode::SubscriptionReachInvalid,
+            Some("subscription_home: project required at project position".into()),
+        );
     }
     if class.taxonomy == Taxonomy::Adr {
         if version.frontmatter().raw.contains_key("delivered_by") {
@@ -363,11 +372,6 @@ fn check_version(
             );
         }
     }
-    let effective = match _schema::folder_of(path) {
-        Some((position, folder)) => env.schemas.effective(&position, class.taxonomy, &folder),
-        None => Schemas::default().effective(&Position::Project, class.taxonomy, ""),
-    };
-    check_structure(class.taxonomy, &effective, version, out);
     check_references(corpus, env, class, version, out);
     for problem in &version.markers().problems {
         let (code, value) = match problem {
@@ -379,6 +383,36 @@ fn check_version(
         };
         push(out, path, code, Some(value.clone()));
     }
+}
+
+/// One document's frontmatter findings (`FrontmatterInvalid` alone when it is
+/// no mapping) and section findings: validation and admission share them.
+pub(super) fn check_document(
+    schemas: &Schemas,
+    taxonomy: Taxonomy,
+    version: &Version,
+    out: &mut Vec<Finding>,
+) {
+    let path = version.path();
+    if version.frontmatter_valid() {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let fm = version.frontmatter();
+        for (code, value) in
+            _frontmatter::check(&fm.raw, version.frontmatter_text(), Some(taxonomy), &stem)
+        {
+            push(out, path, code, value);
+        }
+    } else {
+        push(out, path, FindingCode::FrontmatterInvalid, None);
+    }
+    let effective = match _schema::folder_of(path) {
+        Some((position, folder)) => schemas.effective(&position, taxonomy, &folder),
+        None => Schemas::default().effective(&Position::Project, taxonomy, ""),
+    };
+    check_structure(taxonomy, &effective, version, out);
 }
 
 fn check_structure(
@@ -740,77 +774,6 @@ fn unpublished_domain(corpus: &Corpus, target: &RefTarget) -> Option<DomainName>
             .home()
             .is_some_and(|home| home.domain_dir(&domain).is_dir());
     (!published).then_some(domain)
-}
-
-/// A documentation-service identifier: `/<org>/<project>`.
-fn is_doc_service_id(source: &str) -> bool {
-    let Some(rest) = source.strip_prefix('/') else {
-        return false;
-    };
-    let Some((org, project)) = rest.split_once('/') else {
-        return false;
-    };
-    !org.is_empty()
-        && !project.is_empty()
-        && org
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        && project
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-}
-
-/// The target of a Markdown link `[text](target)` making up the whole entry.
-fn link_target(source: &str) -> Option<&str> {
-    let rest = source.strip_prefix('[')?;
-    let (text, rest) = rest.split_once("](")?;
-    let target = rest.strip_suffix(')')?;
-    let valid = !text.is_empty()
-        && !text.contains(']')
-        && !target.is_empty()
-        && !target.contains(|c: char| c == ')' || c.is_whitespace());
-    valid.then_some(target)
-}
-
-/// The target of an autolink `<target>` making up the whole entry.
-fn autolink_target(source: &str) -> Option<&str> {
-    let target = source.strip_prefix('<')?.strip_suffix('>')?;
-    let valid =
-        !target.is_empty() && !target.contains(|c: char| c == '<' || c == '>' || c.is_whitespace());
-    valid.then_some(target)
-}
-
-fn check_third_party(version: &Version, sources: Vec<String>, out: &mut Vec<Finding>) {
-    let path = version.path();
-    if !version.frontmatter_valid() {
-        push(out, path, FindingCode::FrontmatterInvalid, None);
-    } else {
-        if version.frontmatter().description.is_none() {
-            push(out, path, FindingCode::DescriptionMissing, None);
-        }
-        for key in version.frontmatter().raw.keys() {
-            if key.as_str() != Some("description") {
-                let name = key
-                    .as_str()
-                    .map_or_else(|| super::_index_check::shown_value(key), str::to_owned);
-                push(
-                    out,
-                    path,
-                    FindingCode::ThirdPartyFieldNotAllowed,
-                    Some(name),
-                );
-            }
-        }
-    }
-    for source in sources {
-        let url = link_target(&source)
-            .or_else(|| autolink_target(&source))
-            .unwrap_or(&source);
-        let web = url.starts_with("https://") || url.starts_with("http://");
-        if !web && !is_doc_service_id(&source) {
-            push(out, path, FindingCode::SourceInvalid, Some(source.clone()));
-        }
-    }
 }
 
 /// The taxonomy an identity spells.
@@ -1329,6 +1292,15 @@ fn procedure_states(corpus: &Corpus) -> Result<Vec<ProcedureState>, DocsError> {
     }
     states.extend(home_procedure_states(corpus)?);
     Ok(states)
+}
+
+fn has_workflow_dispatched_project_procedure(corpus: &Corpus) -> Result<bool, DocsError> {
+    Ok(procedure_states(corpus)?.iter().any(|s| {
+        !s.subscribed
+            && s.id.as_str().starts_with("project/")
+            && s.repo_path.is_some()
+            && s.role.is_some()
+    }))
 }
 
 /// Procedures the home publishes for domains this repository does not

@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: format_posts(&c.slack.posts())
+---
+D_ANNA: Please create an ERPNext account for Steven.
+C_OPS: Heads up on Q4 close.
+C_GEN: Raw channel ID outreach.

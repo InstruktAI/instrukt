@@ -1,5 +1,5 @@
 ---
-description: 'Capture human-expressed knowledge into doc snippets conversationally; author only after every active participant agrees and the human releases it.'
+description: 'Capture human knowledge into doc snippets conversationally; author only after every active participant agrees and human releases it.'
 role: knowledge-author
 parameters:
   - name: topic
@@ -11,7 +11,7 @@ parameters:
 ## Required reads
 
 - [general/procedure/doc-snippet-authoring](doc-snippet-authoring.md)
-- [general/procedure/scratchpad-workspace](scratchpad-workspace.md)
+- [general/procedure/living-workspace](living-workspace.md)
 - [general/policy/command-contract-read](../policy/command-contract-read.md)
 
 ## Goal
@@ -30,7 +30,7 @@ express.
 1. If a topic was given as the argument, start there; otherwise ask the human
    what area to document.
 2. Extract and organize the knowledge conversationally. Keep forming content
-   in an indexed scratchpad workspace, never a session-private directory; do
+   in an indexed living workspace, never a session-private directory; do
    not edit Git-tracked documentation while the knowledge is still forming.
 3. Show the proposed snippet set and continue the conversation until every
    active participant agrees it is complete.
@@ -41,7 +41,7 @@ express.
 
 ## Outputs
 
-- An uncommitted snippet batch and the scratchpad workspace that formed it.
+- An uncommitted snippet batch and the living workspace that formed it.
 
 ## Recovery
 
