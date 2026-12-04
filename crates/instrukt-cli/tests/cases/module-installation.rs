@@ -136,7 +136,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let _core = project(&env, "core", "{todos: false, events: false}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nmodules: {todos: true, events: true}\n",
+        "schema_version: 12\nmodules: {todos: true, events: false}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();

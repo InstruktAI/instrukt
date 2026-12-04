@@ -1,9 +1,11 @@
 //! Resolve durably accepted procedure responsibilities and hand over retained events.
+mod _platform;
 use crate::inputs::{self, Entry, InputKind, InputOutcome, Intent};
 use crate::keyed::{self, RuntimeInvocation};
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
+pub(crate) use _platform::{check_platform_dir, ensure_platform_dir};
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
@@ -113,8 +115,9 @@ fn key(procedure: &str, home: &str, subject: Option<&str>) -> String {
     }
 }
 /// The folder an exact home executes in on this computer: a project's
-/// registered checkout, the platform's registered instrukt checkout, or a
-/// company's home. An absent home fails visibly; nothing substitutes.
+/// registered checkout, the machine-local platform execution root
+/// (`<INSTRUKT_HOME>/platform/`), or a company's home. An absent home fails
+/// visibly; nothing substitutes.
 fn checkout(state: &RunnerState, home: &str) -> Result<(PathBuf, Option<String>), SessionsError> {
     if let Some(company) = home.strip_prefix("company:") {
         let name =
@@ -136,11 +139,13 @@ fn checkout(state: &RunnerState, home: &str) -> Result<(PathBuf, Option<String>)
         })?;
         return Ok((state.home().company_dir(&name), None));
     }
-    let project = if let Some(project) = home.strip_prefix("project:") {
-        project
-    } else if home == "platform" {
-        "instrukt"
-    } else {
+    if home == "platform" {
+        return Ok((
+            ensure_platform_dir(state.home()).map_err(SessionsError::Refused)?,
+            None,
+        ));
+    }
+    let Some(project) = home.strip_prefix("project:") else {
         return Err(SessionsError::Refused(format!(
             "execution home `{home}` is unsupported"
         )));
