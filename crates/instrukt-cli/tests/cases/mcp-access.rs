@@ -2023,3 +2023,436 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     c.kill_runner();
     drop(receiver);
 }
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA16
+#[test]
+fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() {
+    const CLIENT_ID: &str = "acme-obo-client-1122";
+    const CLIENT_SECRET: &str = "acme-obo-secret-9988";
+
+    let erp = FakeMcp::start(
+        "erp",
+        &[
+            (STEVEN_LOGIN, "steven@example.com"),
+            (ANNA_LOGIN, "anna@example.com"),
+            (COMPANY_LOGIN, "acme-company"),
+        ],
+    );
+    let open = FakeMcp::start("open", &[]);
+    let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "drive".into(),
+        registration_supported: false,
+        pkce_s256_supported: true,
+        iss_parameter_supported: true,
+        openid_provider: true,
+        ema_jwt_bearer_supported: false,
+        expected_client: Some((CLIENT_ID.into(), CLIENT_SECRET.into())),
+    });
+
+    let mut c = Company::on(TestEnv::new(), ", history: false", "", "");
+    c.slack.change("USTEVEN", |p| p.is_admin = true);
+    c.slack.change("UANNA", |p| p.is_admin = false);
+
+    secret(&c.env, COMPANY, "STEVEN_ERP", STEVEN_LOGIN);
+    secret(&c.env, COMPANY, "ANNA_ERP", ANNA_LOGIN);
+    secret(&c.env, COMPANY, "ACME_ERP", COMPANY_LOGIN);
+    secret(&c.env, COMPANY, "DRIVE_ID", CLIENT_ID);
+    secret(&c.env, COMPANY, "DRIVE_SECRET", CLIENT_SECRET);
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "members:\n  steven: {{name: Steven, email: steven@example.com, credentials: {{erp: '${{STEVEN_ERP}}'}}}}\n  anna: {{name: Anna, email: anna@example.com, credentials: {{erp: '${{ANNA_ERP}}'}}}}\n  bram: {{name: Bram, email: bram@example.com}}\nmcp:\n  erp:\n    url: '{}'\n    description: Company ERP\n    credential: erp\n    login: '${{ACME_ERP}}'\n  open_docs:\n    url: '{}'\n    description: Open docs\n  drive:\n    url: '{}'\n    description: Company Drive\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{DRIVE_ID}}'\n        secret: '${{DRIVE_SECRET}}'\n      scopes: [openid, email]\n",
+            erp.url, open.url, oauth.mcp_url
+        ),
+    );
+    // Initialize `drive` declared client registration without setting ingress.url or NATS.
+    c.env
+        .run(
+            &c.env.path(""),
+            ["mcp", "clients", "--company", COMPANY, "--json"],
+        )
+        .success();
+
+    let (anna_access, anna_refresh) = oauth.issue_session_tokens("anna@example.com");
+    let (steven_access, steven_refresh) = oauth.issue_session_tokens("steven@example.com");
+    {
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            c.env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
+        let return_id: String = db
+            .query_row(
+                "SELECT return_id FROM mcp_registrations WHERE company=?1 AND server='drive' AND retired_at IS NULL",
+                [COMPANY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // Simulate the pinned issuer and absolute return_address persisted when the
+        // target member originally completed interactive sign-in (ingress.url and NATS
+        // remain unconfigured in this test to prove ExistingOnly refresh needs neither).
+        db.execute(
+            "UPDATE mcp_registrations SET issuer = ?1, return_address = ?2 WHERE return_id = ?3",
+            instrukt_core::state_db::rusqlite::params![
+                oauth.base_url,
+                format!("https://ingress.example/hooks/inbound/sign-in/{return_id}"),
+                return_id,
+            ],
+        )
+        .unwrap();
+        let future = "2099-01-01T00:00:00Z";
+        let now_str = "2026-12-03T00:00:00Z";
+        for (person, acc, refr) in [
+            ("anna@example.com", &anna_access, &anna_refresh),
+            ("steven@example.com", &steven_access, &steven_refresh),
+        ] {
+            db.execute(
+                "INSERT INTO mcp_logins (company, person, server, return_id, resource, subject, access_token, refresh_token, expires_at, scopes, checked, signed_in_at, renewed_at, renewing_until)
+                 VALUES (?1, ?2, 'drive', ?3, ?4, ?5, ?6, ?7, ?8, 'openid email', 1, ?9, NULL, NULL)",
+                instrukt_core::state_db::rusqlite::params![
+                    COMPANY,
+                    person,
+                    return_id,
+                    oauth.mcp_url,
+                    format!("sub:{person}"),
+                    acc,
+                    refr,
+                    future,
+                    now_str,
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    let company_dir = c.env.instrukt_home().join("companies").join(COMPANY);
+    c.runtime.flag("lifecycle", true);
+    c.run();
+
+    // Start an admin turn in a channel (verifies OBO works in channels, not only DMs).
+    c.slack.mention(
+        "C1",
+        "USTEVEN",
+        "<@UAGENT> Check ERP and Drive for Anna.",
+        None,
+    );
+    let channel_session = c.session();
+    wait_for_binding(&c.env, &channel_session);
+
+    // 1. `speaker_login: stored` server: OBO uses Anna's credential (case-insensitive), never Steven's or company's.
+    let list_out = mcp_in(
+        &c.env,
+        &company_dir,
+        &channel_session,
+        &["list-tools", "--obo", "Anna@Example.COM", "erp", "--json"],
+    )
+    .success();
+    assert!(!stdout(&list_out).is_empty());
+    let call_out = mcp_in(
+        &c.env,
+        &company_dir,
+        &channel_session,
+        &[
+            "call",
+            "--obo",
+            "Anna@Example.COM",
+            "erp",
+            "whoami",
+            "--json",
+            "{}",
+        ],
+    )
+    .success();
+    let call_stdout = stdout(&call_out);
+    let call_body: serde_json::Value = serde_json::from_str(&call_stdout).unwrap();
+    let answer_text = call_body["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        answer_text.contains("erp answered anna@example.com"),
+        "{call_stdout}"
+    );
+    assert!(
+        !call_stdout.contains(ANNA_LOGIN),
+        "scrub must remove Anna's raw credential from output: {call_stdout}"
+    );
+    assert!(
+        erp.received()
+            .iter()
+            .all(|req| req.authorization.as_deref() == Some(ANNA_LOGIN)),
+        "OBO stored call must carry only Anna's credential"
+    );
+
+    // Missing target stored credential refuses naming target and server without calling FakeMcp.
+    let erp_before = erp.received().len();
+    let missing_stored = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "bram@example.com",
+                "erp",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+    assert!(
+        missing_stored.contains("bram@example.com"),
+        "{missing_stored}"
+    );
+    assert!(missing_stored.contains("erp"), "{missing_stored}");
+    assert_eq!(
+        erp.received().len(),
+        erp_before,
+        "missing target stored login must not contact server"
+    );
+
+    // 2. `speaker_login: sign-in` server: OBO uses Anna's cached token, then refreshes after 401
+    //    with ZERO NATS and ZERO ingress.url; unsigned-in Bram refuses immediately with zero discovery/DCR/DM.
+    let drive_out = stdout(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "drive",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .success(),
+    );
+    assert!(
+        drive_out.contains("drive verified anna@example.com"),
+        "{drive_out}"
+    );
+    assert_eq!(
+        oauth.discovery_calls(),
+        0,
+        "fresh cached OBO login needs no discovery"
+    );
+
+    // Expire Anna's cached access token -> 401 -> SignInMode::ExistingOnly refreshes via refresh_token!
+    oauth.expire_all_tokens();
+    let refreshed_out = stdout(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "drive",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .success(),
+    );
+    assert!(
+        refreshed_out.contains("drive verified anna@example.com"),
+        "{refreshed_out}"
+    );
+    assert_eq!(
+        oauth.refresh_exchanges(),
+        1,
+        "expired OBO sign-in token should renew once via refresh_token without NATS"
+    );
+
+    // Unsigned-in target (Bram) refuses immediately with zero discovery/DCR/DM/fallback even though Steven is signed in.
+    let disc_before = oauth.discovery_calls();
+    let dcr_before = oauth.dcr_calls();
+    let posts_before = c.slack.posts().len();
+    let missing_signin = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &channel_session,
+            &[
+                "call",
+                "--obo",
+                "bram@example.com",
+                "drive",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure(),
+    );
+    assert!(
+        missing_signin.contains("bram@example.com"),
+        "{missing_signin}"
+    );
+    assert!(missing_signin.contains("drive"), "{missing_signin}");
+    assert_eq!(
+        oauth.discovery_calls(),
+        disc_before,
+        "unsigned-in OBO target must short-circuit before discovery"
+    );
+    assert_eq!(oauth.dcr_calls(), dcr_before);
+    assert_eq!(
+        c.slack.posts().len(),
+        posts_before,
+        "unsigned-in OBO target must not send any sign-in DM"
+    );
+
+    // 3. Open server: authorized admin OBO in DM also succeeds and dual-audits.
+    let before_dm = c.sessions();
+    c.slack
+        .direct("D_ADMIN", "USTEVEN", "Check open docs for Anna.");
+    let dm_session = c.wait_for_new_session(&before_dm);
+    wait_for_binding(&c.env, &dm_session);
+    let open_out = stdout(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &dm_session,
+            &[
+                "call",
+                "--obo",
+                "anna@example.com",
+                "open_docs",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .success(),
+    );
+    assert!(!open_out.is_empty());
+
+    // 4. Fail-closed refusals BEFORE server contact:
+    //    (a) non-admin speaker, (b) direct operator typed turn (speaker == None),
+    //    (c) unbound company session, (d) outside-session local operator.
+    let erp_before_refusals = erp.received().len();
+    let open_before_refusals = open.received().len();
+
+    // (a) Non-admin speaker (Anna) in DM
+    let before_non_admin = c.sessions();
+    c.slack.direct("D_ANNA", "UANNA", "Run ERP as Steven.");
+    let anna_session = c.wait_for_new_session(&before_non_admin);
+    wait_for_binding(&c.env, &anna_session);
+    mcp_in(
+        &c.env,
+        &company_dir,
+        &anna_session,
+        &[
+            "call",
+            "--obo",
+            "steven@example.com",
+            "erp",
+            "whoami",
+            "--json",
+            "{}",
+        ],
+    )
+    .failure();
+
+    // (b) Direct operator typed turn (no addressed member speaker) on the admin session
+    c.runtime
+        .person_sends(&c.env, &dm_session, "Direct operator typed turn.");
+    c.runtime.set_status(&dm_session, "idle");
+    c.runtime.set_status(&dm_session, "running");
+    c.runtime.project(&c.env, &dm_session);
+    mcp_in(
+        &c.env,
+        &company_dir,
+        &dm_session,
+        &[
+            "call",
+            "--obo",
+            "anna@example.com",
+            "erp",
+            "whoami",
+            "--json",
+            "{}",
+        ],
+    )
+    .failure();
+
+    // (c) Unbound company session
+    mcp_in(
+        &c.env,
+        &company_dir,
+        "unbound-thread",
+        &[
+            "call",
+            "--obo",
+            "anna@example.com",
+            "erp",
+            "whoami",
+            "--json",
+            "{}",
+        ],
+    )
+    .failure();
+
+    // (d) Outside-session local operator
+    c.env
+        .instrukt(&company_dir)
+        .args([
+            "mcp",
+            "--company",
+            COMPANY,
+            "list-tools",
+            "--obo",
+            "anna@example.com",
+            "open_docs",
+        ])
+        .assert()
+        .failure();
+
+    assert_eq!(
+        erp.received().len(),
+        erp_before_refusals,
+        "unauthorized OBO calls must not contact erp"
+    );
+    assert_eq!(
+        open.received().len(),
+        open_before_refusals,
+        "unauthorized OBO calls must not contact open_docs"
+    );
+
+    // 5. Production INFO/WARN dual-attribution audit trail in `mcp.log` with zero credential values.
+    let audit_log = std::fs::read_to_string(c.env.log_dir().join("mcp.log"))
+        .expect("mcp.log written at default INFO level");
+    assert!(
+        audit_log.contains("mcp_operation_completed")
+            && audit_log.contains("steven@example.com")
+            && audit_log.contains("anna@example.com")
+            && audit_log.contains("open_docs"),
+        "expected INFO mcp_operation_completed dual-audit records in mcp.log:\n{audit_log}"
+    );
+    assert!(
+        audit_log.contains("mcp_obo_refused") && audit_log.contains("bram@example.com"),
+        "expected WARN mcp_obo_refused records in mcp.log:\n{audit_log}"
+    );
+    for secret_val in [
+        STEVEN_LOGIN,
+        ANNA_LOGIN,
+        COMPANY_LOGIN,
+        CLIENT_SECRET,
+        anna_access.as_str(),
+        anna_refresh.as_str(),
+        steven_access.as_str(),
+        steven_refresh.as_str(),
+    ] {
+        assert!(
+            !audit_log.contains(secret_val),
+            "credential value leaked into mcp.log"
+        );
+    }
+
+    c.kill_runner();
+}
