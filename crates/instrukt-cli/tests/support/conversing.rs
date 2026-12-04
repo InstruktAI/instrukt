@@ -537,6 +537,42 @@ impl Company {
             .success();
     }
 
+    /// Lists reachable company targets via `instrukt company targets`.
+    pub fn targets_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "targets"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
+    /// Sends a direct outreach message via `instrukt company message`.
+    pub fn message_cmd(
+        &self,
+        session: Option<&str>,
+        to: &str,
+        text: &str,
+        json: bool,
+    ) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "message", "--to", to, "--text", text]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
     /// Sets the active turn's curated member-visible status line via
     /// `instrukt company status` while acting as `session`.
     pub fn set_status_line(&self, session: &str, conversation: Option<&str>, text: &str) {

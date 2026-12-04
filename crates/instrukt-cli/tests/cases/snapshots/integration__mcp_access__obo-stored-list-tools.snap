@@ -1,0 +1,22 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: stdout(&list_out)
+---
+[
+  {
+    "name": "whoami",
+    "description": "Say whose login reached the server",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "fail",
+    "description": "Report a failure",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  }
+]

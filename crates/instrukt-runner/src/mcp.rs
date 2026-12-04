@@ -11,6 +11,7 @@ mod _discover;
 mod _http;
 mod _logins;
 mod _oauth;
+mod _obo;
 mod _registrations;
 mod _sign_in_store;
 mod _tokens;
@@ -28,6 +29,7 @@ pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSI
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover};
 pub use _logins::StoredLogins;
 pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
+pub use _obo::{OboContext, SignInMode, authorize_obo};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
@@ -80,6 +82,18 @@ pub enum McpError {
     Server { server: String, cause: String },
     #[error("MCP server `{server}` rejected the login (HTTP 401): {cause}")]
     Unauthorized { server: String, cause: String },
+    #[error("the on-behalf-of call is refused: {cause}")]
+    OboUnauthorized { cause: String },
+    #[error("the on-behalf-of call is refused: `{raw}` is not a valid canonical email address")]
+    OboInvalidEmail { raw: String },
+    #[error(
+        "the on-behalf-of call is refused: target member {target} has no usable login for MCP server `{server}` in company {company}; they must sign in or have a login configured first"
+    )]
+    OboMissingLogin {
+        target: String,
+        server: String,
+        company: String,
+    },
 }
 
 /// Where a server a caller sees is declared.
@@ -355,18 +369,78 @@ impl View {
         rejected_authorization: Option<&str>,
         now: Timestamp,
     ) -> Result<(Scrub, Option<String>), McpError> {
-        if let (Origin::Company(company), SpeakerLogin::SignIn, Some(speaker)) =
-            (&visible.origin, visible.server.speaker_login, &self.speaker)
-        {
+        self.resolve_call_login_for(
+            home,
+            visible,
+            self.speaker.as_ref(),
+            SignInMode::Interactive,
+            rejected_authorization,
+            now,
+        )
+    }
+
+    /// Resolve a call's login and scrub list for an explicit `target_speaker`
+    /// and [`SignInMode`]. Under [`SignInMode::ExistingOnly`] (admin `--obo`),
+    /// never falls back to administrator or company credentials and never
+    /// starts interactive sign-in.
+    pub fn resolve_call_login_for(
+        &self,
+        home: &Home,
+        visible: &Visible,
+        target_speaker: Option<&Speaker>,
+        mode: SignInMode,
+        rejected_authorization: Option<&str>,
+        now: Timestamp,
+    ) -> Result<(Scrub, Option<String>), McpError> {
+        if visible.server.is_open() {
+            return Ok((Scrub::default(), None));
+        }
+        if let (Origin::Company(company), SpeakerLogin::SignIn, Some(speaker)) = (
+            &visible.origin,
+            visible.server.speaker_login,
+            target_speaker,
+        ) {
             let (header, scrub_items) = _oauth::resolve_sign_in_login(
                 home,
                 company,
                 &visible.server,
                 speaker,
+                mode,
                 rejected_authorization.map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
                 now,
             )?;
             return Ok((Scrub::new(scrub_items), Some(header.value)));
+        }
+        if let (Origin::Company(company), SpeakerLogin::Stored, Some(credential), Some(speaker)) = (
+            &visible.origin,
+            visible.server.speaker_login,
+            &visible.server.credential,
+            target_speaker,
+        ) {
+            let login = StoredLogins::new(home)
+                .login(Need::Speaker {
+                    company,
+                    speaker,
+                    credential,
+                })
+                .map_err(|err| match err {
+                    McpError::MissingSpeakerLogin { .. } if mode == SignInMode::ExistingOnly => {
+                        McpError::OboMissingLogin {
+                            target: speaker
+                                .email
+                                .clone()
+                                .unwrap_or_else(|| speaker.name.clone()),
+                            server: visible.server.name.to_string(),
+                            company: company.to_string(),
+                        }
+                    }
+                    other => other,
+                })?;
+            let value = login.value.clone();
+            return Ok((Scrub::new([login]), Some(value)));
+        }
+        if mode == SignInMode::ExistingOnly {
+            return Ok((Scrub::default(), None));
         }
         let login = self.login(visible, &StoredLogins::new(home))?;
         let value = login.as_ref().map(|login| login.value.clone());
