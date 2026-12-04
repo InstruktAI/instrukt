@@ -50,29 +50,18 @@ fn latest_event(home: &Path) -> anyhow::Result<(String, serde_json::Value)> {
     Ok((id, serde_json::from_str(&raw)?))
 }
 
-fn assert_refused(
-    env: &crate::common::TestEnv,
-    dir: &Path,
-    session: Option<&str>,
-    expected: Option<&str>,
-) {
-    let mut cmd = env.instrukt(dir);
-    match session {
-        Some(id) => {
-            cmd.env("T3CODE_THREAD_ID", id);
-        }
-        None => {
-            cmd.env_remove("T3CODE_THREAD_ID");
-        }
-    }
-    let out = cmd.args(["repo", "submit"]).assert().failure();
-    if let Some(needle) = expected {
-        let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_lowercase();
-        assert!(
-            stderr.contains(needle),
-            "expected stderr containing `{needle}`, got: {stderr}"
-        );
-    }
+fn refused_stderr(env: &crate::common::TestEnv, dir: &Path) -> String {
+    let out = env
+        .instrukt(dir)
+        .env_remove("T3CODE_THREAD_ID")
+        .args(["repo", "submit"])
+        .assert()
+        .failure();
+    let canonical = canonical_path(dir).to_string_lossy().into_owned();
+    let raw = dir.to_string_lossy();
+    String::from_utf8_lossy(&out.get_output().stderr)
+        .replace(&canonical, "[WORKTREE]")
+        .replace(raw.as_ref(), "[WORKTREE]")
 }
 
 // spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS1
@@ -130,7 +119,7 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     let first_stdout = String::from_utf8_lossy(&first.get_output().stdout)
         .replace(&head1, "[HEAD]")
         .replace(&sub1, "[SUB]");
-    assert_eq!(first_stdout, "submitted demo fix/ad-hoc [HEAD] ([SUB])\n");
+    insta::assert_snapshot!(first_stdout, @"submitted demo fix/ad-hoc [HEAD] ([SUB])");
 
     let (ev1_id, ev1) = latest_event(&env.instrukt_home())?;
     assert_eq!(ev1["type"], "runner.worktree_submitted");
@@ -175,13 +164,19 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
     let counts_before = db_counts(&env.instrukt_home())?;
 
     // 3a. Primary checkout.
-    assert_refused(env, crew.root(), None, Some("primary checkout"));
+    insta::assert_snapshot!(
+        refused_stderr(env, crew.root()),
+        @"instrukt: [WORKTREE] is the repository's primary checkout; ad-hoc work belongs in a linked worktree (`general/policy/commits`)"
+    );
 
     // 3b. Todo's recorded worktree.
     crew.project.create("tracked", "change", "Tracked work.");
     let worker = crew.worker("tracked", "builder", Some("crew/procedure/build"));
     let todo_wt = Path::new(worker["worktree"].as_str().context("todo worktree")?);
-    assert_refused(env, todo_wt, None, Some("todo"));
+    insta::assert_snapshot!(
+        refused_stderr(env, todo_wt),
+        @"instrukt: [WORKTREE] is a recorded todo worktree of `demo`; hand off todo work through the todo lifecycle (`general/principle/trust-and-guardrails`), not `instrukt repo submit`"
+    );
 
     // 3c. Canonical default branch in a linked worktree.
     let main_wt = env.path("main-linked-wt");
@@ -195,7 +190,10 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         main_wt.to_str().context("utf8 main wt")?,
         "main",
     ]);
-    assert_refused(env, &main_wt, None, Some("canonical"));
+    insta::assert_snapshot!(
+        refused_stderr(env, &main_wt),
+        @"instrukt: branch `main` is the repository's canonical default branch; submit work from a non-canonical branch (`general/policy/commits`)"
+    );
     crew.project.repo.git([
         "worktree",
         "remove",
@@ -214,11 +212,17 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         detached_wt.to_str().context("utf8 detached wt")?,
         "HEAD",
     ]);
-    assert_refused(env, &detached_wt, None, Some("detached"));
+    insta::assert_snapshot!(
+        refused_stderr(env, &detached_wt),
+        @"instrukt: [WORKTREE] is on a detached HEAD; attach a non-canonical branch before running `instrukt repo submit` (`general/policy/commits`)"
+    );
 
     // 3e. Dirty working tree (representative uncommitted change).
     std::fs::write(wt.join("untracked.tmp"), "dirty\n")?;
-    assert_refused(env, &wt, None, Some("uncommitted"));
+    insta::assert_snapshot!(
+        refused_stderr(env, &wt),
+        @"instrukt: [WORKTREE] has uncommitted changes; commit or clear staged, unstaged, and untracked changes before running `instrukt repo submit`"
+    );
     std::fs::remove_file(wt.join("untracked.tmp"))?;
 
     // 3f. Unregistered git repository.
@@ -234,7 +238,10 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
         unreg_wt.to_str().context("utf8 unreg wt")?,
         "main",
     ]);
-    assert_refused(env, &unreg_wt, None, Some("registered"));
+    insta::assert_snapshot!(
+        refused_stderr(env, &unreg_wt),
+        @"instrukt: [WORKTREE] does not belong to a registered project on this computer; adopt and publish the project with `instrukt init` and `instrukt sync` first"
+    );
 
     // 3g. Company home checkout.
     let company_home = env.instrukt_home().join("companies/acme");
@@ -263,7 +270,10 @@ fn ad_hoc_worktree_submission_records_emits_supersedes_and_refuses_invalid_state
             "main",
         ],
     );
-    assert_refused(env, &company_wt, None, Some("company"));
+    insta::assert_snapshot!(
+        refused_stderr(env, &company_wt),
+        @"instrukt: company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit` (`project/instrukt/spec/domain/company`)"
+    );
 
     // Confirm zero rows were added by any refusal above.
     assert_eq!(db_counts(&env.instrukt_home())?, counts_before);

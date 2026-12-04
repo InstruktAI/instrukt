@@ -369,9 +369,9 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     )
     .unwrap();
     let refused_v47 = project.todo(["list"]).failure();
-    assert!(
-        String::from_utf8_lossy(&refused_v47.get_output().stderr)
-            .contains("schema version 47, older than the 48 this instrukt requires; migrate it with `instrukt install`")
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_v47.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 47, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
     );
     env.upgrade().success();
     assert_eq!(
