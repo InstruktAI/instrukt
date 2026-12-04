@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: "format!(\"[non-admin]\\n{}\\n[typed-turn]\\n{}\\n[unbound-session]\\n{}\\n[outside-session]\\n{}\",\nnon_admin_err.trim(), typed_turn_err.trim(), unbound_err.trim(),\noutside_session_err.trim(),)"
+---
+[non-admin]
+instrukt: the on-behalf-of call is refused: speaker Anna <anna@example.com> is not a workspace administrator
+[typed-turn]
+instrukt: the on-behalf-of call is refused: `--obo` requires an addressed company member speaker turn
+[unbound-session]
+instrukt: the call is refused: this session works in company acme's home and no binding records it as that company's session yet; retry once the runner has recorded it
+[outside-session]
+instrukt: the on-behalf-of call is refused: `--obo` requires an active company conversation session

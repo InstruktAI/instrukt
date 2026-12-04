@@ -94,10 +94,16 @@ impl Accepted {
             .collect()
     }
 
-    fn key(c: &Conversation, conversation: &str, turn: &str, piece: i64) -> AcceptedPiece {
+    fn key(
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        turn: &str,
+        piece: i64,
+    ) -> AcceptedPiece {
         (
-            c.company.to_string(),
-            c.connector.clone(),
+            company.to_string(),
+            connector.to_owned(),
             conversation.to_owned(),
             turn.to_owned(),
             piece,
@@ -105,7 +111,8 @@ impl Accepted {
     }
     fn at(
         &self,
-        c: &Conversation,
+        company: &ProjectSlug,
+        connector: &str,
         conversation: &str,
         turn: &str,
         piece: i64,
@@ -113,12 +120,13 @@ impl Accepted {
         self.receipts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&Self::key(c, conversation, turn, piece))
+            .get(&Self::key(company, connector, conversation, turn, piece))
             .cloned()
     }
     fn keep(
         &self,
-        c: &Conversation,
+        company: &ProjectSlug,
+        connector: &str,
         conversation: &str,
         turn: &str,
         piece: i64,
@@ -127,13 +135,23 @@ impl Accepted {
         self.receipts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(Self::key(c, conversation, turn, piece), receipt);
+            .insert(
+                Self::key(company, connector, conversation, turn, piece),
+                receipt,
+            );
     }
-    fn release(&self, c: &Conversation, conversation: &str, turn: &str, piece: i64) {
+    fn release(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        turn: &str,
+        piece: i64,
+    ) {
         self.receipts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&Self::key(c, conversation, turn, piece));
+            .remove(&Self::key(company, connector, conversation, turn, piece));
     }
 }
 
@@ -199,23 +217,51 @@ fn post(
             }
         })?
         .unwrap_or_default();
+    post_pieces(
+        admitted,
+        state,
+        connectors,
+        accepted,
+        &c.company,
+        &c.connector,
+        &pending,
+    )
+}
+
+/// Shared per-piece posting loop for bound conversation answers and unbound
+/// direct outreach rows.
+fn post_pieces(
+    admitted: &Admitted,
+    state: &RunnerState,
+    connectors: &dyn Connectors,
+    accepted: &Accepted,
+    company: &ProjectSlug,
+    connector_name: &str,
+    pending: &[Pending],
+) -> Result<(), ConversationError> {
     if pending.is_empty() {
         return Ok(());
     }
-    let connector = connectors.open(admitted, &c.company, &c.connector);
+    let connector = connectors.open(admitted, company, connector_name);
     let mut failed_conversations: BTreeSet<String> = BTreeSet::new();
     let mut first_error: Option<ConversationError> = None;
-    for piece in &pending {
+    for piece in pending {
         if failed_conversations.contains(&piece.conversation) {
             continue;
         }
-        let receipt = match accepted.at(c, &piece.conversation, &piece.turn, piece.piece) {
+        let receipt = match accepted.at(
+            company,
+            connector_name,
+            &piece.conversation,
+            &piece.turn,
+            piece.piece,
+        ) {
             Some(receipt) => receipt,
             None => {
                 let connector = match &connector {
                     Ok(connector) => connector.as_ref(),
                     Err(error) => {
-                        piece_failed(state, c, piece, &error.cause)?;
+                        piece_failed(state, company, connector_name, piece, &error.cause)?;
                         return Err(error.clone().into());
                     }
                 };
@@ -223,8 +269,8 @@ fn post(
                     tx.execute(
                         "UPDATE conversation_answers SET attempted_at=?6 WHERE company=?1 AND connector=?2 AND conversation=?3 AND turn=?4 AND piece=?5 AND posted_at IS NULL",
                         params![
-                            c.company.as_str(),
-                            c.connector,
+                            company.as_str(),
+                            connector_name,
                             piece.conversation,
                             piece.turn,
                             piece.piece,
@@ -246,7 +292,7 @@ fn post(
                 let mut receipt = match answer_result {
                     Ok(receipt) => receipt,
                     Err(error) => {
-                        piece_failed(state, c, piece, &error.cause)?;
+                        piece_failed(state, company, connector_name, piece, &error.cause)?;
                         failed_conversations.insert(piece.conversation.clone());
                         first_error.get_or_insert_with(|| {
                             ConversationError::Refused(format!(
@@ -259,7 +305,8 @@ fn post(
                 };
                 receipt.posted_at.get_or_insert_with(|| connectors.now());
                 accepted.keep(
-                    c,
+                    company,
+                    connector_name,
                     &piece.conversation,
                     &piece.turn,
                     piece.piece,
@@ -268,11 +315,112 @@ fn post(
                 receipt
             }
         };
-        posted(state, c, piece, &receipt, connectors.now())?;
-        accepted.release(c, &piece.conversation, &piece.turn, piece.piece);
+        posted(
+            state,
+            company,
+            connector_name,
+            piece,
+            &receipt,
+            connectors.now(),
+        )?;
+        accepted.release(
+            company,
+            connector_name,
+            &piece.conversation,
+            &piece.turn,
+            piece.piece,
+        );
     }
     if let Some(error) = first_error {
         return Err(error);
+    }
+    Ok(())
+}
+
+/// Post unposted `conversation_answers` rows (such as direct outreach under
+/// `session_scope: conversation`) that have neither a `session_scope = 'conversation'`
+/// binding for `(company, connector, conversation)` nor a `session_scope = 'company'`
+/// binding for `(company, connector)`. Disjoint from [`post`].
+fn post_unbound_answers(
+    admitted: &Admitted,
+    state: &RunnerState,
+    connectors: &dyn Connectors,
+    accepted: &Accepted,
+) -> Result<(), ConversationError> {
+    let rows = state
+        .read(|conn, path| {
+            let mut query = conn
+                .prepare(
+                    "SELECT a.company,a.connector,a.conversation,a.turn,a.piece,a.text,a.source_message
+                     FROM conversation_answers a
+                     WHERE a.posted_at IS NULL
+                       AND NOT EXISTS (
+                           SELECT 1 FROM connected_conversations cc
+                           WHERE cc.company=a.company AND cc.connector=a.connector
+                             AND cc.conversation=a.conversation AND cc.session_scope='conversation'
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM connected_conversations cc
+                           WHERE cc.company=a.company AND cc.connector=a.connector
+                             AND cc.session_scope='company'
+                       )
+                     ORDER BY a.rowid",
+                )
+                .map_err(state::sql(path))?;
+            query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        Pending {
+                            conversation: row.get(2)?,
+                            turn: row.get(3)?,
+                            piece: row.get(4)?,
+                            text: row.get(5)?,
+                            source_message: row.get(6)?,
+                        },
+                    ))
+                })
+                .map_err(state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(state::sql(path))
+        })?
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut grouped: std::collections::BTreeMap<(String, String), Vec<Pending>> =
+        std::collections::BTreeMap::new();
+    for (company, connector, pending) in rows {
+        grouped
+            .entry((company, connector))
+            .or_default()
+            .push(pending);
+    }
+    for ((company_raw, connector_name), pending) in grouped {
+        let Ok(company) = ProjectSlug::parse(&company_raw) else {
+            continue;
+        };
+        if !connectors.ready(admitted, &company, &connector_name) {
+            continue;
+        }
+        if let Err(error) = post_pieces(
+            admitted,
+            state,
+            connectors,
+            accepted,
+            &company,
+            &connector_name,
+            &pending,
+        ) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                event = "conversation_unbound_answer_unposted",
+                company = %company,
+                connector = %connector_name,
+                %error,
+            );
+        }
     }
     Ok(())
 }
@@ -316,14 +464,21 @@ fn close_completed_interval(
 /// Record provider acceptance; the final piece and its no-work interval settle atomically.
 fn posted(
     state: &RunnerState,
-    c: &Conversation,
+    company: &ProjectSlug,
+    connector: &str,
     piece: &Pending,
     receipt: &instrukt_connector::AnswerReceipt,
     now: Timestamp,
 ) -> Result<(), ConversationError> {
     record_receipt(
         state,
-        &Accepted::key(c, &piece.conversation, &piece.turn, piece.piece),
+        &Accepted::key(
+            company,
+            connector,
+            &piece.conversation,
+            &piece.turn,
+            piece.piece,
+        ),
         piece.source_message.as_deref(),
         receipt,
         now,
@@ -397,14 +552,15 @@ pub(super) fn settle_failed_messages(
 /// Keep `cause` as the last failure of `piece`.
 fn piece_failed(
     state: &RunnerState,
-    c: &Conversation,
+    company: &ProjectSlug,
+    connector: &str,
     piece: &Pending,
     cause: &str,
 ) -> Result<(), ConversationError> {
     state.write::<_, StateError>(|tx| {
         tx.execute(
             "UPDATE conversation_answers SET failure=?6 WHERE company=?1 AND connector=?2 AND conversation=?3 AND turn=?4 AND piece=?5",
-            params![c.company.as_str(), c.connector, piece.conversation, piece.turn, piece.piece, cause],
+            params![company.as_str(), connector, piece.conversation, piece.turn, piece.piece, cause],
         )
         .map_err(state::sql(&state::db_path(tx)))?;
         Ok(())
@@ -961,6 +1117,7 @@ pub(super) fn relay(
             }
         }
     }
+    post_unbound_answers(admitted, &state, connectors, receipts)?;
     if let Some(error) = outbox_error {
         return Err(error);
     }

@@ -13,6 +13,8 @@ pub struct Earlier {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub speaker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     pub own: bool,
     pub at: Option<Timestamp>,
     pub text: String,
@@ -265,4 +267,194 @@ pub enum Status {
     /// The newest message the agent has written in the running turn, as
     /// written: shown as it is.
     Update(String),
+}
+
+/// One channel a connector can reach for direct outreach.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReachableChannel {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub address: String,
+    pub is_private: bool,
+}
+
+/// One full workspace member a connector can reach by direct outreach.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReachableMember {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    pub is_admin: bool,
+}
+
+/// Reachable channels and full workspace members for one connector.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReachableTargets {
+    pub channels: Vec<ReachableChannel>,
+    pub members: Vec<ReachableMember>,
+}
+
+/// A parsed CLI target address for direct company outreach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetSpec {
+    Email(String),
+    Channel(String),
+    Conversation(String),
+}
+
+impl TargetSpec {
+    /// Parse a target address (`email`, `#channel`, or raw conversation id).
+    pub fn parse(raw: &str) -> Result<Self, TargetError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(TargetError::NotFound(
+                "target address cannot be empty".into(),
+            ));
+        }
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let name = rest.trim();
+            if name.is_empty() {
+                return Err(TargetError::NotFound(format!(
+                    "invalid channel target '{trimmed}': missing channel name"
+                )));
+            }
+            return Ok(Self::Channel(name.to_owned()));
+        }
+        if !trimmed.chars().any(char::is_whitespace)
+            && !trimmed.contains(':')
+            && !trimmed.contains('/')
+            && let Some((local, domain)) = trimmed.split_once('@')
+            && !local.is_empty()
+            && !domain.is_empty()
+            && !domain.contains('@')
+        {
+            return Ok(Self::Email(trimmed.to_lowercase()));
+        }
+        Ok(Self::Conversation(trimmed.to_owned()))
+    }
+}
+
+/// A provider-resolved outreach destination ready for [`crate::Connector::answer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedTarget {
+    pub conversation: String,
+    pub display: String,
+    pub is_direct: bool,
+}
+
+/// Why a direct-outreach target could not be resolved.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TargetError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Ambiguous(String),
+    #[error(transparent)]
+    Provider(#[from] ConnectorError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_spec_parses_email_channel_and_conversation_addresses() {
+        assert_eq!(
+            TargetSpec::parse("  Alice.Smith@Example.COM "),
+            Ok(TargetSpec::Email("alice.smith@example.com".into()))
+        );
+        assert_eq!(
+            TargetSpec::parse("#general"),
+            Ok(TargetSpec::Channel("general".into()))
+        );
+        assert_eq!(
+            TargetSpec::parse("#Sales Team/General"),
+            Ok(TargetSpec::Channel("Sales Team/General".into()))
+        );
+        assert_eq!(
+            TargetSpec::parse("C0123/1700.1"),
+            Ok(TargetSpec::Conversation("C0123/1700.1".into()))
+        );
+        assert_eq!(
+            TargetSpec::parse("19:abc@thread.v2"),
+            Ok(TargetSpec::Conversation("19:abc@thread.v2".into()))
+        );
+        assert!(matches!(
+            TargetSpec::parse("   "),
+            Err(TargetError::NotFound(_))
+        ));
+        assert!(matches!(
+            TargetSpec::parse("#"),
+            Err(TargetError::NotFound(_))
+        ));
+        assert!(matches!(
+            TargetSpec::parse("#   "),
+            Err(TargetError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn earlier_deserializes_with_default_email_when_omitted() {
+        use serde::Deserialize;
+        use serde::de::value::{Error as DeError, MapDeserializer};
+
+        // Simulates a stored context_json entry written before `Earlier.email` existed.
+        #[derive(Clone)]
+        enum FieldVal {
+            Str(&'static str),
+            Bool(bool),
+            Null,
+        }
+        impl<'de> serde::de::IntoDeserializer<'de, DeError> for FieldVal {
+            type Deserializer = Self;
+            fn into_deserializer(self) -> Self::Deserializer {
+                self
+            }
+        }
+        impl<'de> serde::Deserializer<'de> for FieldVal {
+            type Error = DeError;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self {
+                    Self::Str(s) => visitor.visit_str(s),
+                    Self::Bool(b) => visitor.visit_bool(b),
+                    Self::Null => visitor.visit_unit(),
+                }
+            }
+            fn deserialize_option<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self {
+                    Self::Null => visitor.visit_none(),
+                    other => visitor.visit_some(other),
+                }
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes
+                byte_buf unit unit_struct newtype_struct seq tuple tuple_struct
+                map struct enum identifier ignored_any
+            }
+        }
+
+        let legacy_fields = vec![
+            ("speaker", FieldVal::Str("Alice")),
+            ("own", FieldVal::Bool(false)),
+            ("at", FieldVal::Null),
+            ("text", FieldVal::Str("hi")),
+        ];
+        let parsed = Earlier::deserialize(MapDeserializer::<_, DeError>::new(
+            legacy_fields.into_iter(),
+        ))
+        .expect("legacy Earlier without email");
+        assert_eq!(parsed.speaker, "Alice");
+        assert_eq!(parsed.email, None);
+        assert!(!parsed.own);
+        assert_eq!(parsed.text, "hi");
+    }
 }
