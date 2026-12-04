@@ -219,6 +219,13 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
 
     // A project is named after its folder.
     let repo = env.git_repo("My Project_v2");
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/my-project-v2.git",
+    ]);
+    repo.git(["config", "branch.main.remote", "origin"]);
     let before = env
         .run(
             repo.path(),

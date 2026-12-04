@@ -83,7 +83,7 @@ Apply these configured action values to the identified assignment and session.
 
 ### Ad hoc work and workspace placement
 
-- **Where repository work is authored is `general/policy/commits`.** A todo's orchestrator and the workers it dispatches work in the todo's worktree, created when the orchestrator starts; ad hoc work, pending documentation written ahead for a todo included, uses a short-lived one-off worktree whose exact head is reviewed where owed and submitted to the integrator via `instrukt repo submit`, with mechanical runner reclamation removing the submitted worktree and its branches once merged (`general/policy/shared-machine-resources`). No agent other than the integrator commits on main.
+- **Where repository work is authored is `general/policy/commits`.** When `modules.todos` is `true` in an adopted project, a todo's orchestrator and the workers it dispatches work in the todo's worktree, created when the orchestrator starts; ad hoc work, pending documentation written ahead for a todo included, uses a short-lived one-off worktree whose exact head is reviewed where owed and submitted to the integrator via `instrukt repo submit`, with mechanical runner reclamation removing the submitted worktree and its branches once merged (`general/policy/shared-machine-resources`), and no agent other than the integrator commits on main. When `modules.todos` is `false` or outside an adopted project, no integrator paradigm is enforced on main and independent review routing still applies where owed.
 
 ### Unexpected bugs
 
@@ -183,13 +183,14 @@ once, deduplicated, while preserving the existing restoration obligation.
 - **Fix bounded findings in context.** An agent that finds a
   documentation-only change, or a bounded code change of about five minutes
   (approach known, edit bounded, needing neither a plan, a builder nor a
-  handoff), makes it itself at once in a short-lived one-off worktree and files
-  nothing; finding it supplies the authority. Importance does not decide this
-  boundary; remaining judgment does. A change whose correctness is genuinely
-  contested still belongs in the lifecycle. A company's agent never holds repair
-  authority and reports instead. A `change` todo created despite meeting these
-  criteria may still take the in-context path at prepare entry
-  (`sdlc/procedure/lifecycle/overview`).
+  handoff), makes it itself at once where `general/policy/commits` places ad hoc
+  work (a short-lived one-off worktree when `modules.todos` is `true` in an
+  adopted project) and files nothing; finding it supplies the authority.
+  Importance does not decide this boundary; remaining judgment does. A change
+  whose correctness is genuinely contested still belongs in the lifecycle. A
+  company's agent never holds repair authority and reports instead. A `change`
+  todo created despite meeting these criteria may still take the in-context path
+  at prepare entry (`sdlc/procedure/lifecycle/overview`).
 
 - **Use the todo's `log` artifact for a breadcrumb.** A minimal FYI that
   changes neither scope nor a decision does not justify a new todo or a rewrite

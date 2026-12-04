@@ -20,7 +20,7 @@ pub enum RepositoryError {
     #[error(transparent)]
     GitHubRepository(#[from] crate::github::ResolveError),
     #[error(
-        "main is integrator-only; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration"
+        "main is integrator-only while modules.todos is enabled; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration (or set modules.todos: false when this repository does not use an integrator)"
     )]
     CanonicalAuthoring,
     #[error("{dir} is not inside a git repository's working tree")]

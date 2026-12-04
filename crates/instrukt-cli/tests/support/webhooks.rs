@@ -218,7 +218,7 @@ pub fn declare(computer: &Computer, declaration: &str) {
     computer.project.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: fork\nwebhooks: {declaration}\n",
+            "schema_version: {}\nproject: fork\nmodules: {{todos: false}}\nwebhooks: {declaration}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
