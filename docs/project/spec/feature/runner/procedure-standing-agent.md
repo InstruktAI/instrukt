@@ -24,6 +24,7 @@ Overlapping patterns never merge procedures; edits to patterns never fork an
 agent. A change of identity mode selects a different responsibility, without
 moving already accepted work out of its original responsibility.
 
+<!-- planned-change:machine-channel-self-update -->
 Only the activating computer resolves the activation: the emitting computer,
 or for an external fact the reacting computer
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). A project home uses that
@@ -39,6 +40,25 @@ nor a domain publisher's checkout substitutes for that home. An absent home is a
 visible activation failure, never a request to forward work. A person reference
 remains representable; executing a person home is unsupported and fails visibly.
 Unknown origin never means platform.
+<!-- change:machine-channel-self-update -->
+Only the activating computer resolves the activation: the emitting computer,
+or for an external fact the reacting computer
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). A project home uses that
+computer's registered project checkout; a company home uses that computer's
+`~/.instrukt/companies/<name>/`
+(`project/instrukt/spec/feature/configuration/company-homes`); platform uses the
+platform's machine-local execution home on that computer so platform standing
+agents activate and operate even when no local `instrukt` development checkout
+is registered there. Platform and company-home enablement use the
+machine's global events setting; the execution checkout's project override
+governs that project's events, rather than platform or company responsibilities.
+A general or domain procedure declaring company home has one responsibility per
+company home that receives its events. Neither the invoking working directory
+nor a domain publisher's checkout substitutes for that home. An absent home is a
+visible activation failure, never a request to forward work. A person reference
+remains representable; executing a person home is unsupported and fails visibly.
+Unknown origin never means platform.
+<!-- /planned-change:machine-channel-self-update -->
 
 The assignment is system-origin: no initiating session becomes its dispatcher,
 and no starter's human lineage is inherited. Event origin remains the producer's
@@ -386,6 +406,17 @@ When that rest condition holds and the agent's current work is recorded
 Then its thread leaves the active list and stays findable and reachable
 And the next activation wakes that same thread without a new generation
 ```
+
+<!-- planned:machine-channel-self-update -->
+### UC-PSA31: Activate a platform standing agent without a local instrukt checkout
+
+```gherkin
+Given an operator's computer has no local instrukt development checkout registered and holds an enabled published platform standing procedure
+When a matching local platform event arrives on that computer
+Then the standing agent starts in the platform's machine-local execution home with its procedure assignment and receives the event
+And no unrelated project checkout or company home substitutes for it and the agent acquires no company context
+```
+<!-- /planned:machine-channel-self-update -->
 
 ## Known caveats
 
