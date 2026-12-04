@@ -276,7 +276,14 @@ pub fn tick(
     let mut staged = crate::reclamation::Reported::default();
     let standings = crate::reclamation::read_standings(&considered, cx.wiring, &mut staged);
     crate::reclamation::stage_idle(&considered, &standings, cx.wiring, &mut staged);
-    let deferred = crate::reclamation::Deferred::prepare(standings, cx.wiring);
+    let deferred = crate::reclamation::Deferred::prepare(
+        cx.home,
+        cx.env,
+        &admitted,
+        &considered,
+        standings,
+        cx.wiring,
+    );
     // Deleting staged output and releasing delivered worktrees runs once the
     // runner lock is released, so the next invocation and every command are
     // not held up by it; this tick itself returns only once it is done.
@@ -572,7 +579,15 @@ pub fn run(
                     tracing::error!(event = "runner_wakeup_failed", error = %err);
                 }
                 drop(invocation);
-                deferred = reclaim(&considered, cx.wiring, &mut reclaimed, deferred);
+                deferred = reclaim(
+                    cx.home,
+                    cx.env,
+                    &admitted,
+                    &considered,
+                    cx.wiring,
+                    &mut reclaimed,
+                    deferred,
+                );
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
             }
             Err(error) => {
@@ -714,6 +729,9 @@ impl<R: Default + Send + 'static> DeferredPass<R> {
 /// the other observed. A thread that ended by a panic is logged and its
 /// report is lost; the next one starts.
 fn reclaim(
+    home: &Home,
+    env: &Env,
+    admitted: &Admitted,
     considered: &[Considered],
     wiring: &RunnerWiring,
     staged: &mut crate::reclamation::Reported,
@@ -725,7 +743,9 @@ fn reclaim(
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(deferred) = crate::reclamation::Deferred::prepare(standings, wiring) else {
+    let Some(deferred) =
+        crate::reclamation::Deferred::prepare(home, env, admitted, considered, standings, wiring)
+    else {
         return DeferredPass::Idle(reported);
     };
     DeferredPass::start(
