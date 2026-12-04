@@ -234,6 +234,10 @@ pub struct Request<'a> {
     /// a registered runner service then restarts onto it, whichever module
     /// the install names.
     pub migrated: bool,
+    /// Invoked from `instrukt run --service` during in-service self-update:
+    /// converge units without stopping the active runner service (which exits
+    /// cleanly afterward so the service manager restarts onto the new binary).
+    pub defer_runner_restart: bool,
 }
 
 /// The upgrade boundary of an existing home: backs up, then migrates,

@@ -233,8 +233,11 @@ fn is_older_timestamp(candidate: &str, baseline: &str) -> bool {
 }
 
 /// Parses `SHA256SUMS` and extracts the single expected checksum entry for
-/// `target` (`instrukt-<identity>-<target>.tar.gz`). Refuses missing, malformed,
-/// or duplicate entries for `target`.
+/// `target` (`instrukt-v<ver>-<target>.tar.gz` for `stable`, or
+/// `instrukt-v<ver>-edge.<sha12>-<target>.tar.gz` for `edge`). Maps
+/// `-edge.<sha12>` archive names to their compiled `+edge.<sha12>` build
+/// identity (`scripts/install.sh`). Refuses missing, malformed, or duplicate
+/// entries for `target`.
 pub fn parse_checksum_for_target(
     checksums_text: &str,
     target: &str,
@@ -263,7 +266,7 @@ pub fn parse_checksum_for_target(
             return Err(format!("unsafe filename in SHA256SUMS: `{name}`"));
         }
         let Some(middle) = name
-            .strip_prefix("instrukt-")
+            .strip_prefix("instrukt-v")
             .and_then(|rest| rest.strip_suffix(&suffix))
         else {
             continue;
@@ -281,10 +284,15 @@ pub fn parse_checksum_for_target(
                 "duplicate SHA256SUMS entries for target `{target}`"
             ));
         }
+        let identity = if let Some((ver, sha)) = middle.rsplit_once("-edge.") {
+            format!("{ver}+edge.{sha}")
+        } else {
+            middle.to_owned()
+        };
         matched = Some(ParsedChecksum {
             sha256: sum.to_ascii_lowercase(),
             archive_name: name.to_owned(),
-            identity: middle.to_owned(),
+            identity,
         });
     }
 
@@ -440,20 +448,25 @@ mod tests {
         let sum_a = "0".repeat(64);
         let sum_b = "1".repeat(64);
         let text = format!(
-            "{sum_a}  instrukt-0.4.0+edge.bbbbbbbbbbbb-aarch64-apple-darwin.tar.gz\n\
-             {sum_b}  instrukt-0.4.0+edge.bbbbbbbbbbbb-x86_64-unknown-linux-gnu.tar.gz\n"
+            "{sum_a}  instrukt-v0.4.0-edge.bbbbbbbbbbbb-aarch64-apple-darwin.tar.gz\n\
+             {sum_b}  instrukt-v0.4.0-edge.bbbbbbbbbbbb-x86_64-unknown-linux-gnu.tar.gz\n"
         );
         let parsed = parse_checksum_for_target(&text, "aarch64-apple-darwin").unwrap();
         assert_eq!(parsed.sha256, sum_a);
         assert_eq!(parsed.identity, "0.4.0+edge.bbbbbbbbbbbb");
         assert_eq!(
             parsed.archive_name,
-            "instrukt-0.4.0+edge.bbbbbbbbbbbb-aarch64-apple-darwin.tar.gz"
+            "instrukt-v0.4.0-edge.bbbbbbbbbbbb-aarch64-apple-darwin.tar.gz"
         );
 
+        let stable_text = format!("{sum_a}  instrukt-v0.4.2-aarch64-apple-darwin.tar.gz\n");
+        let stable_parsed =
+            parse_checksum_for_target(&stable_text, "aarch64-apple-darwin").unwrap();
+        assert_eq!(stable_parsed.identity, "0.4.2");
+
         let dup = format!(
-            "{sum_a}  instrukt-0.4.0-aarch64-apple-darwin.tar.gz\n\
-             {sum_b}  instrukt-0.4.1-aarch64-apple-darwin.tar.gz\n"
+            "{sum_a}  instrukt-v0.4.0-aarch64-apple-darwin.tar.gz\n\
+             {sum_b}  instrukt-v0.4.1-aarch64-apple-darwin.tar.gz\n"
         );
         assert!(parse_checksum_for_target(&dup, "aarch64-apple-darwin").is_err());
         assert!(parse_checksum_for_target(&text, "aarch64-unknown-linux-gnu").is_err());
