@@ -89,23 +89,23 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
 
     // Sync and a scheduled tick are refused, the machine layer left as found.
     let sync = env.run(repo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 12; migrate it with `instrukt install`");
     let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 12; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Reading the configuration or the documentation is refused too.
     let read = env
         .run(repo.path(), ["config", "get", "ticks", "--global"])
         .failure();
-    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 12; migrate it with `instrukt install`");
     let docs = env
         .run(
             repo.path(),
             ["docs", "get", "project/migrating/policy/kept"],
         )
         .failure();
-    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 12; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Validation reads it converted in memory and says what converts it.
