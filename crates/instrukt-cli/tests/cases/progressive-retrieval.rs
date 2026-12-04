@@ -393,6 +393,13 @@ const ABSENT: &str = "docs/elsewhere/spec/absent.md";
 fn published_closures(env: &TestEnv) -> Repo {
     let mut files = demo_files();
     files.extend(refused_files());
+    files.push((
+        "instrukt.yaml",
+        format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    ));
     let absent = env.instrukt_home().join(ABSENT);
     std::fs::create_dir_all(absent.parent().unwrap()).unwrap();
     std::fs::write(&absent, "published elsewhere\n").unwrap();
@@ -562,7 +569,7 @@ fn an_agent_finds_the_file_behind_a_snippet_it_read() {
     insta::assert_snapshot!("snippet-source", stdout(&env, &read));
 }
 
-const RUNTIMES: &str = "schema_version: 10\nrunner: {runtime: t3}\n";
+const RUNTIMES: &str = "schema_version: 11\nrunner: {runtime: t3}\n";
 
 /// A machine whose runtime mapping knows one agent CLI.
 fn machine(env: &TestEnv) {

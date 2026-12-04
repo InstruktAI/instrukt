@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "format!(\"patch:\\n{}validate:\\n{}{}\", stderr(&env, &refused_patch),\nstdout(&env, &retired_val), stderr(&env, &retired_val))"
+---
+patch:
+instrukt: refused; nothing was written: [TMP]/retired-autostart/instrukt.yaml: runner.autostart: retired boolean form; expected a mapping with optional keys `enabled`, `prep`, and `work`
+validate:
+[TMP]/retired-autostart/instrukt.yaml: runner.autostart: retired boolean form; expected a mapping with optional keys `enabled`, `prep`, and `work`

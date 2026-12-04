@@ -36,16 +36,25 @@ infrastructure readiness.
 
 Keep the developer's existing choices unless their requested outcome changes
 them. Ask only for unresolved facts or intent instrukt cannot supply. Settle
-participating computers, each project's placement, intended module enablement (blueprint, todos, events and history),
-the one ingress computer, the one computer that reacts to external facts, and
-the operator-supplied cluster endpoint. Preserve an
+participating computers, each project's placement, intended module enablement
+(blueprint, default-on todos for adopted project repositories, opt-in events,
+and default-on history), the one ingress computer, the one computer that reacts
+to external facts, and the operator-supplied cluster endpoint. Preserve an
 existing runtime choice; an unset `runner.runtime` stays unset until the
 developer chooses one for runtime-dependent work.
 
-Offer history with its default-on setting like the other modules. Explain that
-local history needs no NATS, and that history demands the local NATS server,
-whose cluster endpoint merged search uses, even when events are off. For an explicitly core-only setup, record
-`modules.history: false`; existing history remains stored when disabled.
+Offer history and todos like the other modules, explaining both default-on
+settings: history defaults on globally (local history needs no NATS, while
+history demands the local NATS server whose cluster endpoint merged search uses
+even when events are off), and todos defaults on for adopted project
+repositories (requiring GitHub and making `main` integrator-only; `events`
+stays opt-in). For an explicitly core-only setup, record `modules.history:
+false` and, per project (or globally), `modules.todos: false`; existing history
+remains stored when disabled. When `modules.todos` is active on an adopted
+repository and `instrukt docs validate` flags unknown pending slugs from a
+legacy TeleClaude workspace (`pending-slug-unknown`), assess each legacy slug
+against its real remaining need before migrating it into an `instrukt` todo or
+removing stale pending doc references — never blindly carry dead legacy slugs.
 
 Prepare one brief for the participating agents containing the agreed facts and
 each computer's intended result. Read each computer's machine ID, and its own

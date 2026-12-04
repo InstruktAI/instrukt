@@ -143,9 +143,25 @@ runner admission predicate or todo hold.
 
 ### Todo pickup
 
-`runner.autostart` controls todos only. It is a boolean or a map
-`{<kind>: bool}`, set globally and overridable in a project. These settings
-do not enable or disable standing-agent event activation.
+`runner.autostart` controls todos only, using the explicit `{enabled, prep, work}`
+mapping owned by `project/instrukt/spec/feature/configuration/layered-configuration`,
+set globally and overridable in a project. These settings do not enable or disable
+standing-agent event activation (`modules.events`) or automatic pull-request
+review (`review.automatic`).
+
+`runner.autostart.enabled: false` stops all automatic todo pickup across both
+`prep` and `work`. When `runner.autostart.enabled: true`, `runner.autostart.prep`
+governs automatic pickup into preparation (subject to holds, prerequisites and
+approvals), and `runner.autostart.work` governs entry into build/implementation
+and scheduled task execution — both on fresh runner pickup and inside a
+continuing `todo-orchestrator` transitioning from preparation to build. When
+preparation completes (or build entry is attempted) while `runner.autostart.work`
+is disabled for the todo's kind, `instrukt` places an automatic build-entry hold
+on the prepared todo and releases its execution claim so work stops cleanly.
+Holds and `runner.autostart` remain orthogonal: an explicit hold stops a todo in
+any phase, and releasing a hold (including an automatic build-entry hold, via
+CLI `--release` or removing the GitHub `on-hold` label) lets the next eligible
+phase proceed on pickup while `runner.autostart.enabled` is true.
 
 In automatic mode the runner dispatches eligible work: for a todo's lane it
 starts the procedure that declares the flavor's `orchestrator` role (`todo-orchestrator`,
@@ -214,7 +230,7 @@ children, compose their ending notices or turn stamps/verdicts into dispatch eve
 
 ### Deliberate pickup and switched-off modules
 
-With `runner.autostart` false, a session picks up work deliberately with
+With `runner.autostart.enabled` false, a session picks up work deliberately with
 `instrukt todo work <slug>`, which records the claim as automatic dispatch does.
 Deliberate work entry ensures the `<slug>/work` branch and uses configured
 `runtime.start_thread` to place its orchestrator in the todo's one managed
@@ -289,6 +305,25 @@ Given a developer has a running runner on their computer while a local work writ
 When the runner evaluates configuration on a wake, skips a wake while dispatch is busy, and completes the next unblocked wake
 Then the runner's configuration admission outcome and skipped-wake status update without waiting for the local work write to finish
 And the developer inspecting runner status sees the updated admission outcome, the skipped wake while it stands, and no skipped wake after the unblocked wake, with inspection making no local changes
+```
+
+### UC-RD5: Automatically hold prepared work at build entry when work autostart is disabled and resume on release
+
+```gherkin
+Given a developer enables automatic pickup for preparation while disabling automatic build pickup for a work kind
+When the runner picks up a new todo of that kind and preparation completes
+Then the todo is prepared and automatically placed on hold with its execution claim released
+And the runner does not start build while that hold stands
+When the hold is released
+Then the runner picks up the prepared todo into build
+```
+
+### UC-RD6: Stop all automatic todo pickup with the master autostart switch
+
+```gherkin
+Given a developer disables the master automatic pickup switch while phase and kind switches remain enabled
+When the runner considers eligible preparation and build todos
+Then no todo is picked up automatically in either preparation or build
 ```
 
 

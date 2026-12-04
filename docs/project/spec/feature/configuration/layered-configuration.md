@@ -32,6 +32,14 @@ explicit project value overrides the global value. Operational enablement is
 owned by `project/instrukt/spec/feature/runner/history`; infrastructure demand
 is owned by `project/instrukt/spec/feature/runner/module-installation`.
 
+### Todos enablement
+
+`modules.todos` is a boolean allowed in both layers. Inside an adopted project
+repository it defaults on; outside an adopted project (and in the global layer
+alone) it defaults off. An explicit global value overrides that default, and an
+explicit project value overrides the global value (`modules.todos: false` opts a
+project out).
+
 ### Destructive runtime retention
 
 `runner.purge_finished_after` is global-only and off until explicitly enabled.
@@ -260,7 +268,7 @@ layer or company home never decides or overrides a machine's release channel
 | `schema_version` | each document | configuration |
 | `agents.<name>.git_author` | global only | commit composition |
 | `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
-| `modules: {blueprint, todos, events, history}` (booleans; history defaults on, others off; core has no switch) | both (project overrides global) | each module |
+| `modules: {blueprint, todos, events, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint and events default off; core has no switch) | both (project overrides global; either overrides defaults) | each module |
 | `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
 | `events.watch: [{remote, ref}]` | project only | runner |
 | `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
@@ -279,7 +287,7 @@ layer or company home never decides or overrides a machine's release channel
 | `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
-| `runner.autostart` (boolean or map `{<kind>: bool}`) | both; the project overrides | runner |
+| `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
 | `project` | project only | docs and publication |
 | `requires` (modules the flavor needs) | project only | publication |
 | `board` (GitHub project `<owner>/<number>`; automatically set up and repaired with views) | project only | the `todos` module |
@@ -475,7 +483,7 @@ agent-facing consumers retrieve the value through its alias.
 | `schedule_check` | Set, update or clear the check with native scheduled tasks bound to this thread and running in its own session, as the `schedule_check` contract above requires. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `look_around` | Use native project thread listing and available current-thread metadata filters. Select the requested project and include settled threads when needed. Retain the runtime's visibility limits for children; listing absence proves no missing child. |
 | `steer` | Use native thread/child input with its supported steering mode. Preserve the running turn and children. For a target that queues rather than interjects, hand over now for its next supported turn. |
-| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. Ad hoc work uses its own one-off worktree; only the integrator writes main. |
+| `start_thread` | Use supplied placement.selection profile/kind/instance/model/effort/options for native startup where supported. The host CLI passes --provider and --model and records its effort/options flag gap. For a repository todo, start `t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>` (on another computer use `--worktree origin/<slug>/work --branch <slug>/work`). instrukt derives these names; creation refuses an existing local branch. Native shared children inherit `<slug>/work`. After deliberate native startup, enter `instrukt todo work <slug> --placement-evidence <file\|->` containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. While `modules.todos` is enabled in an adopted project, ad hoc work uses its own one-off worktree and only the integrator writes main. |
 | `cancel_child` | Use native delegated-task cancellation for the supplied own-child task id, preserving its branch, workspace and unfinished evidence. Read the returned cancellation state before deciding its remaining work. |
 | `finish_thread` | Preserve unfinished obligations. External agents and runner automation never settle a standing agent; a standing procedure may self-settle when parked dormant with no pending work, and other threads, including a resting conversation and a delivered or withdrawn todo's orchestrator thread, use native settling, which applies when the current turn ends. A settled standing thread stays reachable and wakes in place on a message. |
 | `discover_environments` | Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access. |
@@ -723,7 +731,7 @@ And the configuration is unchanged
 | `backup` | global-only mapping with required `endpoint` (`https` URL, or loopback `http`, without credentials), `region`, `bucket`, `access_key_id` and `secret_access_key` (`${NAME}` references resolving to non-blank values in `~/.instrukt/secrets.env`), `age_recipient` (public `age` recipient); optional `prefix`, `keep` (positive integer), `time` (`HH:MM` 24-hour local time) | absent (unconfigured); when present, `keep` defaults to `14`, `prefix` defaults to empty, and `time` follows the published global schema default (`instrukt config schema --global`). |
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
-| `runner.autostart` | boolean or map of kind to boolean | `false` (manual); in a map, an omitted kind is `false`. |
+| `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). Earlier `bool` and `{<kind>: bool}` documents migrate forward to this shape on upgrade and in-memory read. | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
 | `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
@@ -783,6 +791,31 @@ But when a project configuration or company home declares home backup, or the gl
 Then validation reports the offending setting and configuration writes refuse it
 ```
 
+### UC-CL11: Configure separate preparation and work autostart controls across configuration layers
+
+```gherkin
+Given a developer configures automatic todo pickup with separate preparation and work controls across the global and project layers
+When the developer inspects the effective configuration and the published editor schema
+Then project settings override global settings while omitted work kinds default to enabled under their phase gate
+And the editor schema declares every valid phase and kind option with no extra keys allowed
+```
+
+### UC-CL12: Reject retired or unknown automatic pickup settings on current configuration
+
+```gherkin
+Given a developer has a current-schema configuration document carrying a retired boolean form or an unknown setting under automatic pickup
+When the developer validates or writes that configuration
+Then validation reports the offending setting and configuration writes refuse it
+```
+
+### UC-CL13: Forward-migrate legacy automatic pickup configuration to explicit phase and kind controls
+
+```gherkin
+Given a developer has an older global or project configuration carrying automatic pickup in a legacy boolean or kind-map form
+When the developer upgrades or reads that configuration
+Then it converts forward to explicit preparation and work controls preserving the previously enabled work kinds
+```
+
 <!-- planned:machine-channel-self-update -->
 ### UC-CL14: Configure the machine's release channel globally
 
@@ -794,7 +827,6 @@ But when they supply an unsupported channel value (such as nightly) or declare a
 Then validation reports the offending declaration and configuration writes refuse it
 ```
 <!-- /planned:machine-channel-self-update -->
-
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a

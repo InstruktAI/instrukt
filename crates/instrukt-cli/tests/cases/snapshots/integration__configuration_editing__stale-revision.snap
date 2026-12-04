@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
-assertion_line: 123
 expression: "stderr(&env, &refused)"
 ---
-instrukt: the configuration changed since revision 7af58f86b9cdc545 (current revision 6e6209c9dda19f8d); the patch was not applied — read it again
+instrukt: the configuration changed since revision 5026b82a74b75053 (current revision 6a9202a64a24546e); the patch was not applied — read it again
