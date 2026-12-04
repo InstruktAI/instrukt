@@ -2799,6 +2799,17 @@ mod tests {
             "Plan v1",
         )
         .unwrap();
+        let original_hold = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: slug.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record
+            .hold;
         let err = work
             .stamp(
                 &project,
@@ -2818,10 +2829,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(
-            view.record.hold.as_ref().map(|h| h.reason.as_str()),
-            Some("waiting on vendor reply")
-        );
+        assert_eq!(view.record.hold, original_hold);
         assert!(
             !view
                 .record

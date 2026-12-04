@@ -695,18 +695,19 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
     );
     let before = repo.read("instrukt.yaml");
     let rev = Revision::of(before.as_bytes()).to_string();
-    env.run(
-        repo.path(),
-        [
-            "config",
-            "patch",
-            "--revision",
-            &rev,
-            "--yaml",
-            "runner:\n  autostart: true\n",
-        ],
-    )
-    .failure();
+    let refused_patch = env
+        .run(
+            repo.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &rev,
+                "--yaml",
+                "runner:\n  autostart: true\n",
+            ],
+        )
+        .failure();
     assert_eq!(repo.read("instrukt.yaml"), before);
 
     repo.write(
@@ -716,12 +717,15 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
         ),
     );
     let retired_val = env.run(repo.path(), ["config", "validate"]).failure();
-    let retired_out = format!(
-        "{}{}",
-        stdout(&env, &retired_val),
-        stderr(&env, &retired_val)
+    insta::assert_snapshot!(
+        "retired-autostart-rejected",
+        format!(
+            "patch:\n{}validate:\n{}{}",
+            stderr(&env, &refused_patch),
+            stdout(&env, &retired_val),
+            stderr(&env, &retired_val)
+        )
     );
-    assert!(retired_out.contains("runner.autostart"), "{retired_out}");
 }
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL13

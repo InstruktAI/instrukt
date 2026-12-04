@@ -734,12 +734,13 @@ mod tests {
     #[test]
     fn duplicate_on_hold_labeled_preserves_existing_hold_intact() {
         let mut record = sample_record();
-        record.hold = Some(HoldRecord {
+        let original = HoldRecord {
             source: HoldSource::Manual,
             reason: "waiting on vendor".into(),
             by: Actor::Person { name: "dev".into() },
             at: Timestamp::UNIX_EPOCH,
-        });
+        };
+        record.hold = Some(original.clone());
         let actor = Actor::GitHub {
             login: "maintainer".into(),
         };
@@ -751,10 +752,7 @@ mod tests {
             Timestamp::from_second(100).unwrap(),
             None,
         );
-        assert_eq!(
-            record.hold.as_ref().map(|h| h.reason.as_str()),
-            Some("waiting on vendor")
-        );
+        assert_eq!(record.hold, Some(original));
         assert!(record.hold_history.is_empty());
     }
 
