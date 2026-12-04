@@ -86,6 +86,22 @@ locks.
   adding status-side judgment, and reports any unreadable-state error from
   runner's query in the section's `errors` list with path and reason.
 
+<!-- planned:machine-channel-self-update -->
+### Self-update status
+
+The report carries an additive self-update status section in both text output
+and `instrukt status --json`. It consumes runner's local-only, lock-free
+self-update standing query (`project/instrukt/spec/feature/runner/self-update`),
+adds no compatibility or update-state judgment of its own, reads no private
+runner state file directly, and never contacts remote GitHub Releases or
+acquires update locks.
+
+- It renders the machine's channel, active release, any held breaking release,
+  and update/assessment standing verbatim from runner's query without adding
+  status-side judgment, and reports any unreadable-state error from runner's
+  query with path and reason.
+<!-- /planned:machine-channel-self-update -->
+
 ### Reading and failure
 
 - Except for the bounded instruction-target query, sections use local state
@@ -159,6 +175,19 @@ And no remote object storage call is made and no home file is modified
 But when home backup is unconfigured or has not yet run
 Then the backup section reports that state clearly and status still succeeds
 ```
+
+<!-- planned:machine-channel-self-update -->
+### UC-IS6: See machine channel and self-update standing in status without remote calls
+
+```gherkin
+Given an operator's computer has a configured or default release channel and runner supplies a local self-update standing answer
+When the operator or an agent reads instrukt's status in text or JSON form
+Then the report includes the additive self-update section showing the channel, active release, any held breaking release, and update and assessment standing rendered from runner's local standing without adding status-side judgment
+And no remote release service is contacted and no home file is modified
+But when no update has run yet or no breaking release is held
+Then the self-update section reports that standing clearly and status still succeeds
+```
+<!-- /planned:machine-channel-self-update -->
 
 ## Known caveats
 

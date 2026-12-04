@@ -230,6 +230,29 @@ screening admission on that computer: capability-free calls and
 door without disclosing secret or embedded credential material, while every
 other capability the global layer admits runs unchanged.
 
+<!-- planned:machine-channel-self-update -->
+### Machine release channel configuration
+
+The machine's release channel is allowed in the global layer only; a project
+layer or company home never decides or overrides a machine's release channel
+(`project/instrukt/policy/deployment-authority`,
+`project/instrukt/spec/feature/runner/self-update`).
+
+- Accepted values are `edge` and `stable` (with no third `nightly` channel;
+  nightly is the release cadence of `stable`).
+- When omitted in the global layer, the effective release channel defaults to
+  `stable`.
+- Any other channel value in the global layer, or any release-channel
+  declaration in a project layer or company home, is a validation finding
+  (`sdlc/principle/design-fundamentals`, Fail Fast): `config patch` refuses a
+  write introducing it, and `config validate` reports it without changing
+  anything.
+- The admitted effective channel is exposed to runner self-update
+  (`project/instrukt/spec/feature/runner/self-update`) and fleet membership
+  advertisement
+  (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
+<!-- /planned:machine-channel-self-update -->
+
 ### Layer rules
 
 | Key | Layer | Meaning owned by |
@@ -756,6 +779,18 @@ Then the backup declaration is accepted and secret values remain undisclosed
 But when a project configuration or company home declares home backup, or the global declaration uses an insecure or credential-bearing endpoint, embeds literal credentials, references missing or blank secrets, or supplies an invalid recipient, schedule time, bucket, region, prefix or retention count
 Then validation reports the offending setting and configuration writes refuse it
 ```
+
+<!-- planned:machine-channel-self-update -->
+### UC-CL11: Configure the machine's release channel globally
+
+```gherkin
+Given an operator manages a computer's global machine configuration
+When they configure the machine's release channel as edge or stable, or omit it
+Then configuration accepts the declaration and resolves omitted values to stable
+But when they supply an unsupported channel value (such as nightly) or declare a release channel in a project layer or company home
+Then validation reports the offending declaration and configuration writes refuse it
+```
+<!-- /planned:machine-channel-self-update -->
 
 ## Known caveats
 
