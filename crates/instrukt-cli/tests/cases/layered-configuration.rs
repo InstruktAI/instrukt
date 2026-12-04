@@ -37,7 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str = "schema_version: 10\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 11\nrunner: {runtime: t3}\nagents: {}\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -45,7 +45,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 10\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
+        "schema_version: 11\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
     );
     let own = project(
         &env,
@@ -67,12 +67,12 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     // Without an explicit global modules.todos, adopted projects default on while
     // events stays off and global-only / unadopted reads default off; explicit
     // global or project layers override in precedence order (project > global > default).
-    write_global(&env, "schema_version: 10\n");
+    write_global(&env, "schema_version: 11\n");
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
         "opt-in",
-        "schema_version: 6\nproject: opt-in\nmodules:\n  todos: true\n",
+        "schema_version: 7\nproject: opt-in\nmodules:\n  todos: true\n",
     );
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.events"]), @"false");
@@ -83,7 +83,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 10\nmodules:\n  todos: false\n");
+    write_global(&env, "schema_version: 11\nmodules:\n  todos: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -317,18 +317,18 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let repo = project(
         &env,
         "kept",
-        "schema_version: 6\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
+        "schema_version: 7\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 10; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 11; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 11; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 10; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 11; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -347,7 +347,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 10; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 11; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
@@ -514,11 +514,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 11 is newer than this instrukt supports (10); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 12 is newer than this instrukt supports (11); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 11, newer than this instrukt supports (10); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 12, newer than this instrukt supports (11); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -656,4 +656,206 @@ fn global_backup_configuration_validates_redacts_and_withholds_only_backup() {
     .unwrap();
     env.run(env.home(), ["config", "validate", "--company", "acme"])
         .failure();
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL11
+#[test]
+fn separate_prep_and_work_autostart_controls_layer_and_publish_strict_schema() {
+    let env = TestEnv::new();
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  autostart:\n    enabled: true\n    prep:\n      enabled: true\n      task: false\n    work:\n      enabled: false\n"
+        ),
+    );
+    let repo = project(
+        &env,
+        "layered-autostart",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: layered-autostart\nrunner:\n  autostart:\n    work:\n      enabled: true\n      feature: false\n"
+        ),
+    );
+
+    let got = env
+        .run(repo.path(), ["config", "get", "runner.autostart"])
+        .success();
+    let effective: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&got.get_output().stdout).unwrap();
+    assert_eq!(effective["enabled"].as_bool(), Some(true));
+    assert_eq!(effective["prep"]["enabled"].as_bool(), Some(true));
+    assert_eq!(effective["prep"]["feature"].as_bool(), Some(true));
+    assert_eq!(effective["prep"]["change"].as_bool(), Some(true));
+    assert_eq!(effective["prep"]["bug"].as_bool(), Some(true));
+    assert_eq!(effective["prep"]["task"].as_bool(), Some(false));
+    assert_eq!(effective["work"]["enabled"].as_bool(), Some(true));
+    assert_eq!(effective["work"]["feature"].as_bool(), Some(false));
+    assert_eq!(effective["work"]["change"].as_bool(), Some(true));
+    assert_eq!(effective["work"]["bug"].as_bool(), Some(true));
+    assert_eq!(effective["work"]["task"].as_bool(), Some(true));
+
+    repo.commit("initial");
+    env.run(repo.path(), ["sync"]).success();
+    let schema_path = repo.path().join(".instrukt/schemas/instrukt.schema.json");
+    let schema: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(schema_path).unwrap()).unwrap();
+    let autostart = &schema["properties"]["runner"]["properties"]["autostart"];
+    assert_eq!(autostart["type"], "object");
+    assert_eq!(autostart["additionalProperties"], false);
+    for key in ["enabled", "prep", "work"] {
+        assert!(autostart["properties"].get(key).is_some(), "missing {key}");
+    }
+    for phase in ["prep", "work"] {
+        let phase_schema = &autostart["properties"][phase];
+        assert_eq!(phase_schema["type"], "object");
+        assert_eq!(phase_schema["additionalProperties"], false);
+        for key in ["enabled", "feature", "change", "bug", "task"] {
+            assert_eq!(phase_schema["properties"][key]["type"], "boolean");
+        }
+    }
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL12
+#[test]
+fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
+    let env = TestEnv::new();
+    write_global(&env, MACHINE);
+
+    let repo = project(
+        &env,
+        "retired-autostart",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nmodules: {{todos: false}}\n"
+        ),
+    );
+    let before = repo.read("instrukt.yaml");
+    let rev = Revision::of(before.as_bytes()).to_string();
+    let refused_patch = env
+        .run(
+            repo.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &rev,
+                "--yaml",
+                "runner:\n  autostart: true\n",
+            ],
+        )
+        .failure();
+    assert_eq!(repo.read("instrukt.yaml"), before);
+
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: retired-autostart\nmodules: {{todos: false}}\nrunner:\n  autostart: true\n"
+        ),
+    );
+    let retired_val = env.run(repo.path(), ["config", "validate"]).failure();
+    insta::assert_snapshot!(
+        "retired-autostart-rejected",
+        format!(
+            "patch:\n{}validate:\n{}{}",
+            stderr(&env, &refused_patch),
+            stdout(&env, &retired_val),
+            stderr(&env, &retired_val)
+        )
+    );
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL13
+#[test]
+fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
+    let env = TestEnv::new();
+    let legacy_global =
+        "schema_version: 10\nrunner:\n  runtime: t3\n  autostart:\n    feature: true\n";
+    write_global(&env, legacy_global);
+    let legacy_project = "schema_version: 6\nproject: legacy-kinds\nmodules: {todos: false}\nrunner:\n  autostart:\n    bug: true\n";
+    let repo = project(&env, "legacy-kinds", legacy_project);
+
+    env.run(repo.path(), ["config", "validate"]).success();
+    env.run(env.home(), ["install", "--module", "blueprint", "--json"])
+        .success();
+
+    let migrated_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        migrated_global["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
+    assert_eq!(
+        migrated_global["runner"]["autostart"]["enabled"].as_bool(),
+        Some(true)
+    );
+    for phase in ["prep", "work"] {
+        assert_eq!(
+            migrated_global["runner"]["autostart"][phase]["enabled"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            migrated_global["runner"]["autostart"][phase]["feature"].as_bool(),
+            Some(true)
+        );
+        for kind in ["change", "bug", "task"] {
+            assert_eq!(
+                migrated_global["runner"]["autostart"][phase][kind].as_bool(),
+                Some(false)
+            );
+        }
+    }
+
+    let got = env
+        .run(repo.path(), ["config", "get", "runner.autostart"])
+        .success();
+    let effective: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&got.get_output().stdout).unwrap();
+    assert_eq!(effective["enabled"].as_bool(), Some(true));
+    for phase in ["prep", "work"] {
+        assert_eq!(effective[phase]["enabled"].as_bool(), Some(true));
+        assert_eq!(effective[phase]["feature"].as_bool(), Some(true));
+        assert_eq!(effective[phase]["change"].as_bool(), Some(false));
+        assert_eq!(effective[phase]["bug"].as_bool(), Some(true));
+        assert_eq!(effective[phase]["task"].as_bool(), Some(false));
+    }
+    assert_eq!(repo.read("instrukt.yaml"), legacy_project);
+
+    // An unrelated write converts the v6 project layer to v7 while preserving
+    // live inheritance of global kinds rather than materializing false leaves.
+    let rev = Revision::of(legacy_project.as_bytes()).to_string();
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            &rev,
+            "--yaml",
+            "board: acme/7\n",
+        ],
+    )
+    .success();
+    let persisted_project: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&repo.read("instrukt.yaml")).unwrap();
+    assert_eq!(
+        persisted_project["schema_version"].as_u64(),
+        Some(PROJECT_SCHEMA_VERSION)
+    );
+    for phase in ["prep", "work"] {
+        assert!(
+            persisted_project["runner"]["autostart"][phase]
+                .get("feature")
+                .is_none()
+        );
+        assert_eq!(
+            persisted_project["runner"]["autostart"][phase]["bug"].as_bool(),
+            Some(true)
+        );
+    }
+    let after_write = env
+        .run(repo.path(), ["config", "get", "runner.autostart"])
+        .success();
+    let effective_after_write: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&after_write.get_output().stdout).unwrap();
+    assert_eq!(effective_after_write, effective);
 }

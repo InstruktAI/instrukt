@@ -15,11 +15,11 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 10;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 11;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
-pub const PROJECT_SCHEMA_VERSION: u64 = 6;
+pub const PROJECT_SCHEMA_VERSION: u64 = 7;
 
 /// The schema version of a company home's document
 /// (`~/.instrukt/companies/<name>/company.yaml`) this instrukt writes. The
@@ -67,7 +67,7 @@ impl LayerKind {
     pub fn baseline_schema_version(self) -> u64 {
         match self {
             LayerKind::Global => 8,
-            LayerKind::Project => PROJECT_SCHEMA_VERSION,
+            LayerKind::Project => 6,
             LayerKind::Company => COMPANY_SCHEMA_VERSION,
         }
     }
@@ -602,23 +602,7 @@ fn check_shape(
             Some(_) => out.push(invalid("expected a git author identity `Name <email>`")),
             None => out.push(invalid("expected a string")),
         },
-        Shape::Autostart => match value {
-            Value::Bool(_) => {}
-            Value::Mapping(map) => {
-                for (kind, on) in map {
-                    if !kind.is_string() || !on.is_bool() {
-                        out.push(KeyFinding::new(
-                            &join(path, &key_text(kind)),
-                            FindingKind::InvalidValue,
-                            "expected a kind mapped to true or false",
-                        ));
-                    }
-                }
-            }
-            _ => out.push(invalid(
-                "expected true, false or a mapping of kind to true or false",
-            )),
-        },
+        Shape::Autostart => super::_autostart::check(value, path, out),
         Shape::BranchPrefixes => {
             if !value.as_sequence().is_some_and(|seq| {
                 seq.iter()
@@ -806,7 +790,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 &["github", "api_url"],
                 text(DEFAULT_GITHUB_API_URL),
             );
-            insert_at(&mut root, &["runner", "autostart"], Value::Bool(false));
+            insert_at(
+                &mut root,
+                &["runner", "autostart"],
+                super::_autostart::default_value(),
+            );
             insert_at(
                 &mut root,
                 &["runner", "purge_finished_after"],
@@ -857,14 +845,14 @@ mod tests {
     }
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: true, purge_finished_after: 90d}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         requires: [todos]\n\
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
-        runner: {autostart: {build: true}}\n";
-    const BOTH: &str = "schema_version: 10\nmodules: {blueprint: true, todos: false, events: true}\n\
+        runner: {autostart: {enabled: true, work: {bug: false}}}\n";
+    const BOTH: &str = "schema_version: 11\nmodules: {blueprint: true, todos: false, events: true}\n\
         blueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
@@ -970,7 +958,7 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 10\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| format!("schema_version: 11\nruntimes:\n  t3:\n{actions}");
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1010,7 +998,7 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 10\nruntimes: {t3: {}}\n");
+            let mut doc = yaml("schema_version: 11\nruntimes: {t3: {}}\n");
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1206,7 +1194,7 @@ runner: {{purge_finished_after: {window}}}
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 10\n")
+            yaml("schema_version: 11\n")
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(

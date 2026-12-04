@@ -11,7 +11,20 @@ ticks: 'on'
 github:
   api_url: https://api.github.com
 runner:
-  autostart: false
+  autostart:
+    enabled: false
+    prep:
+      enabled: true
+      feature: true
+      change: true
+      bug: true
+      task: true
+    work:
+      enabled: true
+      feature: true
+      change: true
+      bug: true
+      task: true
   purge_finished_after: 'off'
   runtime: t3
 runtimes:
@@ -32,7 +45,7 @@ runtimes:
     discover_environments: Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access.
     connect_environment: Use native environment linking with the named computer as its hint and follow the connection's authentication flow. Report any unresolved operator prerequisite.
     dispatch_remote: Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success.
-schema_version: 6
+schema_version: 7
 agents: {}
 board: false
 workflow:

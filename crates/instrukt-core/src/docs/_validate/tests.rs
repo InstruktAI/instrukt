@@ -351,7 +351,7 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
     std::fs::create_dir_all(home.path().join(".instrukt")).unwrap();
     std::fs::write(
         home.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 10\nmodules:\n  todos: false\n",
+        "schema_version: 11\nmodules:\n  todos: false\n",
     )
     .unwrap();
     std::fs::write(
@@ -400,7 +400,7 @@ fn validate_project_docs(
     std::fs::create_dir_all(home_dir.path().join(".instrukt")).unwrap();
     std::fs::write(
         home_dir.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 10\n",
+        "schema_version: 11\n",
     )
     .unwrap();
     if publish_sdlc {
@@ -408,7 +408,7 @@ fn validate_project_docs(
     }
     std::fs::write(
         repo_dir.path().join(CONFIG_FILE_NAME),
-        format!("schema_version: 6\nproject: demo\n{project_yaml_extra}"),
+        format!("schema_version: 7\nproject: demo\n{project_yaml_extra}"),
     )
     .unwrap();
     for (rel, content) in files {
