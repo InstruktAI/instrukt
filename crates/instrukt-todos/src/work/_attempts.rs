@@ -373,6 +373,46 @@ impl Work {
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         orchestrator(&s, index)?;
+        if role.as_str() == "builder" {
+            require_prd_approval(&s.items[index].record)?;
+            let autostart = s.config.runner_autostart()?;
+            let record = &s.items[index].record;
+            let histories = super::_ops::artifact_histories(record);
+            if !crate::evidence::in_active_build(&record.stamps, &histories)
+                && !crate::evidence::work_gate_released(&record.stamps, &histories)
+                && super::_ops::should_gate_build_entry(&autostart, record)
+            {
+                let actor = s.actor()?;
+                let (model, model_provenance) = s.model_of(&actor);
+                let meta = super::_ops::WorkGateMeta {
+                    role: record
+                        .bindings
+                        .iter()
+                        .rev()
+                        .find(|b| {
+                            b.attempt.released_at.is_none()
+                                && matches!(&actor, crate::evidence::Actor::Session(sess) if b.session.as_ref() == Some(sess))
+                        })
+                        .map(|b| b.role.clone()),
+                    actor,
+                    now: s.now,
+                    eval_fingerprint: instrukt_core::publication::EvalFingerprint::current(
+                        self.home(),
+                    )?
+                    .map(|f| f.fingerprint),
+                    model,
+                    model_provenance,
+                };
+                let plan = record
+                    .current_digest(crate::evidence::artifact_names::IMPLEMENTATION_PLAN)
+                    .cloned();
+                s.commit("work gate held", |s| {
+                    super::_ops::place_work_gate_hold(&mut s.items[index].record, plan, &meta);
+                    Ok(())
+                })?;
+                return Err(super::_ops::work_gate_refusal(&s.items[index].record));
+            }
+        }
         let runtime = instrukt_core::ids::RuntimeName::parse(s.config.runner_runtime()?.name())
             .map_err(|e| WorkError::refused(e.to_string()))?;
         let record = &s.items[index].record;
