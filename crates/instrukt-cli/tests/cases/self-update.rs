@@ -24,7 +24,7 @@ fn build_release_archive(
     file_version: &str,
     stub_script: &str,
 ) -> Result<(String, Vec<u8>, String)> {
-    let target = host_target_triple().map_err(anyhow::Error::msg)?;
+    let target = host_target_triple()?;
     let root_name = format!("instrukt-v{file_version}-{target}");
     let archive_name = format!("{root_name}.tar.gz");
     let temp = tempfile::tempdir()?;
@@ -55,7 +55,7 @@ fn build_release_archive(
 /// Builds a `.tar.gz` archive containing a symbolic link member so native tar
 /// verification rejects it before extraction.
 fn build_symlink_archive(file_version: &str) -> Result<(String, Vec<u8>, String)> {
-    let target = host_target_triple().map_err(anyhow::Error::msg)?;
+    let target = host_target_triple()?;
     let root_name = format!("instrukt-v{file_version}-{target}");
     let archive_name = format!("{root_name}.tar.gz");
     let temp = tempfile::tempdir()?;

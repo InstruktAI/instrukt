@@ -225,7 +225,7 @@ pub(crate) fn download_and_install_binary(
     target_path: &Path,
     install_target: &InstallTarget,
 ) -> Result<(), String> {
-    let target = host_target_triple()?;
+    let target = host_target_triple().map_err(|err| err.to_string())?;
     let checksums_text = match &install_target.preloaded_checksums {
         Some(text) => text.clone(),
         None => {
@@ -236,7 +236,8 @@ pub(crate) fn download_and_install_binary(
         }
     };
 
-    let parsed = parse_checksum_for_target(&checksums_text, target)?;
+    let parsed =
+        parse_checksum_for_target(&checksums_text, target).map_err(|err| err.to_string())?;
     if parsed.identity != install_target.expected_release {
         return Err(format!(
             "SHA256SUMS identity `{}` does not match expected release `{}`",
