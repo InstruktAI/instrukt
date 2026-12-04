@@ -276,6 +276,109 @@ backup:
     }
 
     #[test]
+    fn legacy_autostart_with_unknown_boolean_keys_stays_untouched_and_fails_validation() {
+        for (kind, doc_text) in [
+            (
+                LayerKind::Project,
+                "schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    features: true\n",
+            ),
+            (
+                LayerKind::Global,
+                "schema_version: 10\nrunner:\n  autostart:\n    features: true\n",
+            ),
+        ] {
+            let upcycled = upcycle(yaml(doc_text), kind, None);
+            assert_eq!(
+                upcycled["runner"]["autostart"],
+                yaml("features: true\n"),
+                "{kind:?} unknown boolean key should not be rewritten",
+            );
+            let findings = crate::config::_schema::check(&upcycled, kind);
+            let keys: Vec<(&str, crate::config::FindingKind)> =
+                findings.iter().map(|f| (f.key.as_str(), f.kind)).collect();
+            assert_eq!(
+                keys,
+                [(
+                    "runner.autostart.features",
+                    crate::config::FindingKind::UnknownKey
+                )],
+                "{kind:?} validation should report unknown key",
+            );
+        }
+
+        let mixed = upcycle(
+            yaml(
+                "schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    feature: true\n    extra: false\n",
+            ),
+            LayerKind::Project,
+            None,
+        );
+        assert_eq!(
+            mixed["runner"]["autostart"],
+            yaml("feature: true\nextra: false\n"),
+        );
+        let findings = crate::config::_schema::check(&mixed, LayerKind::Project);
+        let keys: Vec<(&str, crate::config::FindingKind)> =
+            findings.iter().map(|f| (f.key.as_str(), f.kind)).collect();
+        assert_eq!(
+            keys,
+            [
+                (
+                    "runner.autostart.feature",
+                    crate::config::FindingKind::UnknownKey
+                ),
+                (
+                    "runner.autostart.extra",
+                    crate::config::FindingKind::UnknownKey
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_autostart_with_new_enabled_key_stays_untouched_and_does_not_corrupt_to_false() {
+        for (kind, doc_text) in [
+            (
+                LayerKind::Project,
+                "schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    enabled: true\n",
+            ),
+            (
+                LayerKind::Global,
+                "schema_version: 10\nrunner:\n  autostart:\n    enabled: true\n",
+            ),
+        ] {
+            let upcycled = upcycle(yaml(doc_text), kind, None);
+            assert_eq!(
+                upcycled["runner"]["autostart"],
+                yaml("enabled: true\n"),
+                "{kind:?} enabled: true must stay untouched instead of flipping to enabled: false",
+            );
+        }
+
+        let mixed = upcycle(
+            yaml(
+                "schema_version: 10\nrunner:\n  autostart:\n    enabled: true\n    feature: true\n",
+            ),
+            LayerKind::Global,
+            None,
+        );
+        assert_eq!(
+            mixed["runner"]["autostart"],
+            yaml("enabled: true\nfeature: true\n"),
+        );
+        let findings = crate::config::_schema::check(&mixed, LayerKind::Global);
+        let keys: Vec<(&str, crate::config::FindingKind)> =
+            findings.iter().map(|f| (f.key.as_str(), f.kind)).collect();
+        assert_eq!(
+            keys,
+            [(
+                "runner.autostart.feature",
+                crate::config::FindingKind::UnknownKey
+            )]
+        );
+    }
+
+    #[test]
     fn v6_project_kind_map_over_legacy_global_kind_map_preserves_inherited_kinds() {
         let global = upcycle(
             yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),

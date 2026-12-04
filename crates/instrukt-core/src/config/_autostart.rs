@@ -281,8 +281,9 @@ fn invalid(key: &str, message: &str) -> ConfigError {
 /// project kind map overlaid on `global`, kinds explicitly defined in `global`
 /// are omitted from the project phase maps so `overlay` preserves live
 /// inheritance instead of materializing `false` or copying machine-local state.
-/// Values that are neither a boolean nor an all-boolean mapping are left
-/// untouched so validation reports the defect.
+/// Values that are neither a boolean nor a mapping of known legacy work kinds
+/// (`feature`, `change`, `bug`, `task`) to booleans are left untouched so
+/// validation reports unknown keys and invalid values.
 pub(super) fn migrate_legacy_for(
     value: Value,
     kind: super::_schema::LayerKind,
@@ -314,7 +315,11 @@ pub(super) fn migrate_legacy_for(
             root.insert(Value::String("work".to_owned()), Value::Mapping(phase));
             Value::Mapping(root)
         }
-        Value::Mapping(map) if map.iter().all(|(k, v)| k.is_string() && v.is_bool()) => {
+        Value::Mapping(map)
+            if map.iter().all(|(k, v)| {
+                k.as_str().is_some_and(|name| KIND_KEYS.contains(&name)) && v.is_bool()
+            }) =>
+        {
             let inherit_global = kind == super::_schema::LayerKind::Project;
             let p_has_true = KIND_KEYS
                 .iter()
