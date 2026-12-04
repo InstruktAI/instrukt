@@ -52,6 +52,7 @@ unused; withdrawal waits for a complete demand read.
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+| Global `modules.events` enabled with zero adopted projects or company homes enabling events | Global platform `events` demand: the local NATS server and shared minute wake-up unless `ticks: off`, plus `Feature::StandingAgents` and the platform execution root runtime project when this computer activates standing procedures (excluding computers that only receive). Self-update adds no wake-up demand when core-only (`modules.history: false` with no enabled modules or connectors). |
 
 A brand-new local database is created on commands that need it under its own
 contract; an existing older one is upgraded only at the upgrade boundary
@@ -131,6 +132,7 @@ one rule whatever the root is:
 | A company home where this computer activates standing procedures: events on, and not a computer that only receives | `events` |
 | An adopted project's registered checkout with todos effective | `todos` |
 | An adopted project's registered checkout with events effective, where this computer activates its procedures | `events` |
+| The machine-local platform execution root (`~/.instrukt/platform/`) where global `modules.events` is on and this computer activates standing procedures (not a computer that only receives) | `events` |
 
 - `instrukt install` reuses each demanded root's runtime project and creates a
   missing one, once per canonical root however many rows demand it.

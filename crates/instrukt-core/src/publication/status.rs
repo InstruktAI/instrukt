@@ -24,6 +24,7 @@ pub struct Request<'a> {
     pub env: &'a Env,
     pub instructions: Result<Option<crate::interfaces::Answer>, String>,
     pub backup: &'a dyn crate::interfaces::HomeBackupStanding,
+    pub self_update: &'a dyn crate::interfaces::SelfUpdateStanding,
     pub now: jiff::Timestamp,
 }
 #[derive(Serialize)]
@@ -33,6 +34,7 @@ pub struct Report {
     pub runtime: Value,
     pub modules: Value,
     pub backup: Value,
+    pub self_update: Value,
     pub repository: Value,
     pub published: Vec<Value>,
     pub projects: Vec<Value>,
@@ -205,6 +207,22 @@ pub fn inspect(request: &Request<'_>) -> Report {
             true,
         ),
     };
+    let (self_update, self_update_failed) = match request.self_update.standing(&home) {
+        Ok(standing) => {
+            let mut value = standing.to_json();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("errors".into(), json!([]));
+            }
+            (value, false)
+        }
+        Err(err) => (
+            json!({
+                "standing": null,
+                "errors": [error(&err.path, &err.reason)],
+            }),
+            true,
+        ),
+    };
     let mut publication_errors = Vec::new();
     let records = match PublishedRecord::load_all(&home) {
         Ok(records) => records,
@@ -281,6 +299,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
         || !runtime_errors.is_empty()
         || !modules_errors.is_empty()
         || backup_failed
+        || self_update_failed
         || !repository_errors.is_empty()
         || published
             .iter()
@@ -291,6 +310,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
         runtime,
         modules: Value::Object(modules),
         backup,
+        self_update,
         repository,
         published,
         projects,
@@ -384,8 +404,11 @@ fn positions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ReleaseChannel;
     use crate::interfaces::{
-        BackupStanding, BackupStandingError, BackupSuccess, HomeBackupStanding,
+        BackupStanding, BackupStandingError, BackupSuccess, HeldReleaseSummary, HomeBackupStanding,
+        SelfUpdateStanding, UpdateAssessment, UpdateFailureStage, UpdateStanding,
+        UpdateStandingError, UpdateStandingStatus,
     };
 
     struct FixedStanding(Result<BackupStanding, BackupStandingError>);
@@ -400,12 +423,41 @@ mod tests {
         }
     }
 
-    fn run_inspect(standing: Result<BackupStanding, BackupStandingError>) -> Report {
+    struct FixedSelfUpdate(Result<UpdateStanding, UpdateStandingError>);
+
+    impl SelfUpdateStanding for FixedSelfUpdate {
+        fn standing(&self, _home: &Home) -> Result<UpdateStanding, UpdateStandingError> {
+            self.0.clone()
+        }
+    }
+
+    fn default_self_update() -> UpdateStanding {
+        UpdateStanding {
+            channel: ReleaseChannel::Stable,
+            active_release: "0.1.0".into(),
+            standing: UpdateStandingStatus::NeverChecked,
+            assessment: UpdateAssessment::NotAssessed,
+            held_release: None,
+            last_checked_at: None,
+            last_attempt_at: None,
+            last_success_at: None,
+            last_assessed_at: None,
+            assessed_release: None,
+            failure_stage: None,
+            last_error: None,
+        }
+    }
+
+    fn run_inspect_with(
+        standing: Result<BackupStanding, BackupStandingError>,
+        self_update: Result<UpdateStanding, UpdateStandingError>,
+    ) -> Report {
         crate::config::install_runtime_fixture();
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let env = Env::default();
         let fixed = FixedStanding(standing);
+        let fixed_su = FixedSelfUpdate(self_update);
         inspect(&Request {
             home: &home,
             cwd: dir.path(),
@@ -415,8 +467,13 @@ mod tests {
             env: &env,
             instructions: Ok(None),
             backup: &fixed,
+            self_update: &fixed_su,
             now: "2030-01-06T12:00:00Z".parse().unwrap(),
         })
+    }
+
+    fn run_inspect(standing: Result<BackupStanding, BackupStandingError>) -> Report {
+        run_inspect_with(standing, Ok(default_self_update()))
     }
 
     #[test]
@@ -483,6 +540,70 @@ mod tests {
         );
         assert_eq!(unreadable.backup["errors"][0]["reason"], "corrupt JSON");
         // Other sections remain intact even when backup standing fails.
+        assert_eq!(unreadable.instrukt["version"], "0.1.0");
+    }
+
+    #[test]
+    fn self_update_section_projects_standing_verbatim_and_marks_unreadable_unhealthy() {
+        let ts: jiff::Timestamp = "2030-01-06T03:00:00Z".parse().unwrap();
+        let held = run_inspect_with(
+            Ok(BackupStanding::Unconfigured),
+            Ok(UpdateStanding {
+                channel: ReleaseChannel::Stable,
+                active_release: "0.1.0".into(),
+                standing: UpdateStandingStatus::Held,
+                assessment: UpdateAssessment::Healthy,
+                held_release: Some(HeldReleaseSummary {
+                    version: "0.2.0".into(),
+                    tag: "v0.2.0".into(),
+                    release_url: Some(
+                        "https://github.com/InstruktAI/instrukt/releases/tag/v0.2.0".into(),
+                    ),
+                    detected_at: ts,
+                }),
+                last_checked_at: Some(ts),
+                last_attempt_at: None,
+                last_success_at: Some(ts),
+                last_assessed_at: Some(ts),
+                assessed_release: Some("0.1.0".into()),
+                failure_stage: None,
+                last_error: None,
+            }),
+        );
+        assert!(held.healthy());
+        assert_eq!(held.self_update["channel"], "stable");
+        assert_eq!(held.self_update["standing"], "held");
+        assert_eq!(held.self_update["assessment"], "healthy");
+        assert_eq!(held.self_update["held_release"]["version"], "0.2.0");
+        assert_eq!(held.self_update["errors"], json!([]));
+
+        let failed_update = run_inspect_with(
+            Ok(BackupStanding::Unconfigured),
+            Ok(UpdateStanding {
+                standing: UpdateStandingStatus::Failed,
+                assessment: UpdateAssessment::Unhealthy,
+                failure_stage: Some(UpdateFailureStage::Converge),
+                last_error: Some("converge failed".into()),
+                ..default_self_update()
+            }),
+        );
+        assert!(failed_update.healthy());
+        assert_eq!(failed_update.self_update["standing"], "failed");
+        assert_eq!(failed_update.self_update["failure_stage"], "converge");
+
+        let unreadable = run_inspect_with(
+            Ok(BackupStanding::Unconfigured),
+            Err(UpdateStandingError {
+                path: PathBuf::from("/tmp/self-update.json"),
+                reason: "corrupt JSON".into(),
+            }),
+        );
+        assert!(!unreadable.healthy());
+        assert!(unreadable.self_update["standing"].is_null());
+        assert_eq!(
+            unreadable.self_update["errors"][0]["path"],
+            "/tmp/self-update.json"
+        );
         assert_eq!(unreadable.instrukt["version"], "0.1.0");
     }
 }

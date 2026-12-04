@@ -44,6 +44,7 @@ every visit with it.
 | `repository` | outside a repository: none. Inside one: the project layer's presence and `project` slug, whether instrukt's hook sections are installed (`instrukt hooks status`), whether its code is on GitHub (the GitHub repository it resolves to, or the remote that is not one; `project/instrukt/spec/feature/work/github-record`), the positions the working tree holds (`docs/general/`, each `docs/domain/<x>/`, `docs/project/`), the commit last published for it and whether its main is ahead of that commit |
 | `published` | each published position on the computer (`general` and each domain): its owner project, the owner's checkout path, the commit published, and for a domain its `index.yaml` description or that it has none |
 | `projects` | every other project publication state records: its slug, checkout path and published commit |
+| `self_update` | runner's local-only self-update standing rendered verbatim from runner's standing query (`project/instrukt/spec/feature/runner/self-update`) |
 
 - The repository is **adopted** when its project layer names a `project` and
   its hook sections are installed; the report states adopted, partly adopted
@@ -85,6 +86,20 @@ locks.
 - It renders runner's standing payload verbatim without re-deriving fields or
   adding status-side judgment, and reports any unreadable-state error from
   runner's query in the section's `errors` list with path and reason.
+
+### Self-update status
+
+The report carries an additive self-update status section in both text output
+and `instrukt status --json`. It consumes runner's local-only, lock-free
+self-update standing query (`project/instrukt/spec/feature/runner/self-update`),
+adds no compatibility or update-state judgment of its own, reads no private
+runner state file directly, and never contacts remote GitHub Releases or
+acquires update locks.
+
+- It renders the machine's channel, active release, any held breaking release,
+  and update/assessment standing verbatim from runner's query without adding
+  status-side judgment, and reports any unreadable-state error from runner's
+  query with path and reason.
 
 ### Reading and failure
 
@@ -158,6 +173,17 @@ Then the report includes the additive backup section showing runner's standing, 
 And no remote object storage call is made and no home file is modified
 But when home backup is unconfigured or has not yet run
 Then the backup section reports that state clearly and status still succeeds
+```
+
+### UC-IS6: See machine channel and self-update standing in status without remote calls
+
+```gherkin
+Given an operator's computer has a configured or default release channel and runner supplies a local self-update standing answer
+When the operator or an agent reads instrukt's status in text or JSON form
+Then the report includes the additive self-update section showing the channel, active release, any held breaking release, and update and assessment standing rendered from runner's local standing without adding status-side judgment
+And no remote release service is contacted and no home file is modified
+But when no update has run yet or no breaking release is held
+Then the self-update section reports that standing clearly and status still succeeds
 ```
 
 ## Known caveats

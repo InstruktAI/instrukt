@@ -333,6 +333,7 @@ impl EventCatalog {
         let mut declarations = Event::declarations();
         declarations.push(super::DeadLettered::declaration());
         declarations.push(super::EventLost::declaration());
+        declarations.push(super::ReleaseHeld::declaration());
         Self::new(declarations)
     }
 

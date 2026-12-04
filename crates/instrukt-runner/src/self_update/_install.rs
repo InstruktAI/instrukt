@@ -1,0 +1,566 @@
+//! Native verified binary installation, atomic replacement, convergence
+//! invocation, and deterministic local post-install health assessment
+//! (`project/instrukt/spec/feature/runner/self-update`).
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use instrukt_core::BuildIdentity;
+use instrukt_core::config::{Configuration, Env};
+use instrukt_core::fsx;
+use instrukt_core::home::{HOME_DIR_NAME, Home, Opening};
+use instrukt_core::process::Invocation;
+use instrukt_outside::http::{ClientConfig, build_client, read_bounded_body};
+use sha2::{Digest as _, Sha256};
+
+use super::_admit::{host_target_triple, parse_checksum_for_target};
+use super::_poll::{MAX_CHECKSUMS_BYTES, check_download_url};
+use super::InstallTarget;
+
+/// Maximum release archive size accepted by self-update.
+const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+
+/// HTTP timeout for downloading a release archive.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Timeout for running `instrukt install` / `instrukt install --check`.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Timeout for checking `<binary> --version`.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Resolves the target binary path for self-update, enforcing the
+/// development-build safety guard. Returns `Ok(None)` when self-update is
+/// inactive (e.g. a development build without an explicitly isolated
+/// `INSTRUKT_INSTALL_DIR`).
+pub(crate) fn resolve_install_target(home: &Home, env: &Env) -> Result<Option<PathBuf>, String> {
+    let is_dev = instrukt_core::BUILD == BuildIdentity::Development || home.is_development();
+    if is_dev && targets_live_home(home) {
+        return Ok(None);
+    }
+
+    if let Some(raw_dir) = env
+        .get("INSTRUKT_INSTALL_DIR")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let dir = PathBuf::from(raw_dir);
+        if is_dev {
+            let xdg_bin = env
+                .get("XDG_BIN_HOME")
+                .filter(|s| !s.is_empty())
+                .map(Path::new);
+            if !is_allowed_dev_install_dir(&dir, home.machine_user_home(), xdg_bin) {
+                return Ok(None);
+            }
+        } else if !dir.is_absolute() {
+            return Err(format!(
+                "INSTRUKT_INSTALL_DIR must be an absolute path (got `{raw_dir}`)"
+            ));
+        }
+        let target = dir.join("instrukt");
+        verify_target_path(&target)?;
+        return Ok(Some(target));
+    }
+
+    if is_dev {
+        return Ok(None);
+    }
+
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("cannot locate active instrukt executable: {err}"))?;
+    let canonical = std::fs::canonicalize(&exe)
+        .map_err(|err| format!("cannot canonicalize active instrukt executable: {err}"))?;
+    verify_target_path(&canonical)?;
+    Ok(Some(canonical))
+}
+
+fn targets_live_home(home: &Home) -> bool {
+    let live = home.machine_user_home().join(HOME_DIR_NAME);
+    canonical_location(home.root()) == canonical_location(&live)
+}
+
+/// Whether `install_dir` is an explicitly isolated absolute directory strictly
+/// outside `$HOME/.local/bin`, `$XDG_BIN_HOME`, and `$HOME/.instrukt`.
+pub(crate) fn is_allowed_dev_install_dir(
+    install_dir: &Path,
+    machine_user_home: &Path,
+    xdg_bin_home: Option<&Path>,
+) -> bool {
+    if !install_dir.is_absolute() {
+        return false;
+    }
+    let resolved_dir = canonical_location(install_dir);
+    let mut forbidden = vec![
+        canonical_location(&machine_user_home.join(".local").join("bin")),
+        canonical_location(&machine_user_home.join(HOME_DIR_NAME)),
+    ];
+    if let Some(xdg) = xdg_bin_home
+        && xdg.is_absolute()
+    {
+        forbidden.push(canonical_location(xdg));
+    }
+    !forbidden.iter().any(|root| resolved_dir.starts_with(root))
+}
+
+fn canonical_location(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(path) => path,
+        Err(_) => match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => canonical_location(parent).join(name),
+            _ => path.to_path_buf(),
+        },
+    }
+}
+
+/// Refuses symlink or directory targets before writing or replacing the binary.
+fn verify_target_path(target: &Path) -> Result<(), String> {
+    if let Some(parent) = target.parent()
+        && let Ok(meta) = std::fs::symlink_metadata(parent)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "refusing to install into symlinked directory {}",
+            parent.display()
+        ));
+    }
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "refusing to replace symbolic link target {}",
+            target.display()
+        )),
+        Ok(meta) if meta.is_dir() => Err(format!(
+            "refusing to replace directory target {}",
+            target.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "cannot inspect install target {}: {err}",
+            target.display()
+        )),
+    }
+}
+
+/// Parses `"instrukt <version>"` output from `<binary> --version`.
+pub(crate) fn parse_reported_version(stdout: &str) -> Option<&str> {
+    let line = stdout.lines().next()?.trim();
+    let version = line.strip_prefix("instrukt ")?.trim();
+    (!version.is_empty() && !version.contains(char::is_whitespace)).then_some(version)
+}
+
+/// Validates `tar -tzf` names and `tar -tvzf` file types against the release
+/// layout (`<root>/`, `<root>/instrukt`, `<root>/README.md`), rejecting
+/// symlinks, hardlinks, devices, path traversal, and unexpected entries.
+pub(crate) fn inspect_tar_members(
+    root_name: &str,
+    names_output: &str,
+    verbose_output: &str,
+) -> Result<(), String> {
+    let verbose_lines: Vec<&str> = verbose_output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    for line in &verbose_lines {
+        let Some(kind) = line.chars().next() else {
+            continue;
+        };
+        if !matches!(kind, '-' | 'd') {
+            return Err(format!(
+                "release archive contains disallowed entry type `{kind}`"
+            ));
+        }
+    }
+
+    let name_lines: Vec<&str> = names_output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if name_lines.len() != verbose_lines.len() {
+        return Err("release archive member listing count mismatch".into());
+    }
+
+    let root_dir = format!("{root_name}/");
+    let expected_bin = format!("{root_name}/instrukt");
+    let expected_readme = format!("{root_name}/README.md");
+    let mut binary_count = 0usize;
+    let mut readme_count = 0usize;
+
+    for raw in name_lines {
+        let entry = raw.strip_prefix("./").unwrap_or(raw);
+        if entry.starts_with('/') || entry.contains('\\') || entry.split('/').any(|seg| seg == "..")
+        {
+            return Err(format!("release archive contains unsafe path `{raw}`"));
+        }
+        if entry == root_name || entry == root_dir {
+            continue;
+        }
+        if entry == expected_bin {
+            binary_count += 1;
+        } else if entry == expected_readme {
+            readme_count += 1;
+        } else {
+            return Err(format!(
+                "release archive contains unexpected member `{raw}`"
+            ));
+        }
+    }
+
+    if binary_count != 1 || readme_count != 1 {
+        return Err(format!(
+            "release archive missing required members (instrukt={binary_count}, README.md={readme_count})"
+        ));
+    }
+    Ok(())
+}
+
+/// Downloads, verifies (`SHA256SUMS` + tar layout/types + runnable `--version`
+/// identity), and atomically installs `install_target` onto `target_path`.
+/// Private staging under `state/.self-update-staging-*` is removed on every
+/// exit path.
+pub(crate) fn download_and_install_binary(
+    home: &Home,
+    api_url: &str,
+    target_path: &Path,
+    install_target: &InstallTarget,
+) -> Result<(), String> {
+    let target = host_target_triple().map_err(|err| err.to_string())?;
+    let checksums_text = match &install_target.preloaded_checksums {
+        Some(text) => text.clone(),
+        None => {
+            check_download_url(&install_target.checksums_url, api_url)?;
+            let bytes = download_bytes(&install_target.checksums_url, MAX_CHECKSUMS_BYTES)?;
+            String::from_utf8(bytes)
+                .map_err(|err| format!("downloaded SHA256SUMS is not UTF-8: {err}"))?
+        }
+    };
+
+    let parsed =
+        parse_checksum_for_target(&checksums_text, target).map_err(|err| err.to_string())?;
+    if parsed.identity != install_target.expected_release {
+        return Err(format!(
+            "SHA256SUMS identity `{}` does not match expected release `{}`",
+            parsed.identity, install_target.expected_release
+        ));
+    }
+    if let Some(expected_sha) = &install_target.expected_sha256
+        && &parsed.sha256 != expected_sha
+    {
+        return Err("SHA256SUMS digest drifted between poll and install".into());
+    }
+
+    let archive_url = install_target
+        .archive_url
+        .as_deref()
+        .filter(|_| install_target.archive_name.as_deref() == Some(parsed.archive_name.as_str()))
+        .map(str::to_owned)
+        .or_else(|| {
+            install_target
+                .assets
+                .iter()
+                .find(|asset| asset.name == parsed.archive_name)
+                .map(|asset| asset.download_url.clone())
+        })
+        .ok_or_else(|| {
+            format!(
+                "release {} has no downloadable asset matching `{}`",
+                install_target.tag, parsed.archive_name
+            )
+        })?;
+    check_download_url(&archive_url, api_url)?;
+
+    let archive_bytes = download_bytes(&archive_url, MAX_ARCHIVE_BYTES)?;
+    let actual_sha = hex::encode(Sha256::digest(&archive_bytes));
+    if actual_sha != parsed.sha256 {
+        return Err(format!(
+            "checksum mismatch for {}: expected {}, got {actual_sha}",
+            parsed.archive_name, parsed.sha256
+        ));
+    }
+
+    fsx::create_dir_all(home.state_dir())
+        .map_err(|err| format!("cannot create state directory for staging: {err}"))?;
+    let staging = fsx::temp_dir_in(
+        tempfile::Builder::new().prefix(".self-update-staging-"),
+        home.state_dir(),
+    )
+    .map_err(|err| format!("cannot create self-update staging directory: {err}"))?;
+    fsx::set_permissions(staging.path(), std::fs::Permissions::from_mode(0o700))
+        .map_err(|err| format!("cannot restrict self-update staging permissions: {err}"))?;
+
+    let archive_path = staging.path().join(&parsed.archive_name);
+    fsx::write(&archive_path, &archive_bytes)
+        .map_err(|err| format!("cannot write staged archive: {err}"))?;
+
+    let archive_arg = archive_path.display().to_string();
+    let names = Invocation::program("tar", &["-tzf", &archive_arg])
+        .run(Duration::from_secs(30))
+        .map_err(|err| format!("tar member listing failed: {err}"))?;
+    if !names.success {
+        return Err(format!(
+            "tar -tzf rejected {}: {}",
+            parsed.archive_name,
+            names.stderr.trim()
+        ));
+    }
+    let verbose = Invocation::program("tar", &["-tvzf", &archive_arg])
+        .run(Duration::from_secs(30))
+        .map_err(|err| format!("tar verbose listing failed: {err}"))?;
+    if !verbose.success {
+        return Err(format!(
+            "tar -tvzf rejected {}: {}",
+            parsed.archive_name,
+            verbose.stderr.trim()
+        ));
+    }
+
+    let root_name = parsed.archive_name.trim_end_matches(".tar.gz");
+    inspect_tar_members(root_name, &names.stdout, &verbose.stdout)?;
+
+    let extract = Invocation::program(
+        "tar",
+        &[
+            "-xzf",
+            &archive_arg,
+            "-C",
+            &staging.path().display().to_string(),
+        ],
+    )
+    .run(Duration::from_secs(60))
+    .map_err(|err| format!("extracting release archive failed: {err}"))?;
+    if !extract.success {
+        return Err(format!(
+            "tar -xzf failed for {}: {}",
+            parsed.archive_name,
+            extract.stderr.trim()
+        ));
+    }
+
+    let staged_binary = staging.path().join(root_name).join("instrukt");
+    let meta = std::fs::symlink_metadata(&staged_binary)
+        .map_err(|err| format!("extracted binary missing: {err}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("extracted instrukt binary is not a regular file".into());
+    }
+    fsx::set_permissions(&staged_binary, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("cannot mark staged binary executable: {err}"))?;
+
+    verify_binary_version(&staged_binary, &install_target.expected_release)?;
+    verify_target_path(target_path)?;
+
+    let binary_bytes = std::fs::read(&staged_binary)
+        .map_err(|err| format!("cannot read verified staged binary: {err}"))?;
+    fsx::atomic_write_with_permissions(
+        target_path,
+        &binary_bytes,
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .map_err(|err| format!("atomic binary replacement failed: {err}"))?;
+
+    drop(staging);
+    Ok(())
+}
+
+/// Runs `<target_binary> install` (or `--self-update-from-service` inside the
+/// owned runner service) against `home`.
+pub(crate) fn invoke_install(
+    target_binary: &Path,
+    home: &Home,
+    from_service: bool,
+) -> Result<(), String> {
+    let args: &[&str] = if from_service {
+        &["install", "--self-update-from-service"]
+    } else {
+        &["install"]
+    };
+    let done = Invocation::program(&target_binary.display().to_string(), args)
+        .env("INSTRUKT_HOME", &home.root().display().to_string())
+        .run(INSTALL_TIMEOUT)
+        .map_err(|err| format!("running post-update `instrukt install` failed: {err}"))?;
+    if !done.success {
+        let detail = if !done.stderr.trim().is_empty() {
+            done.stderr.trim()
+        } else {
+            done.stdout.trim()
+        };
+        return Err(format!("post-update `instrukt install` failed: {detail}"));
+    }
+    Ok(())
+}
+
+/// Deterministic local post-install health assessment:
+/// 1. `<target_binary> --version` matches `expected_release`,
+/// 2. `<target_binary> install --check` exits 0 (zero unmet findings),
+/// 3. current-schema global configuration loads cleanly.
+pub(crate) fn assess_installed_binary(
+    target_binary: &Path,
+    home: &Home,
+    expected_release: &str,
+) -> Result<(), String> {
+    verify_binary_version(target_binary, expected_release)?;
+    let check = Invocation::program(
+        &target_binary.display().to_string(),
+        &["install", "--check"],
+    )
+    .env("INSTRUKT_HOME", &home.root().display().to_string())
+    .run(INSTALL_TIMEOUT)
+    .map_err(|err| format!("post-install `instrukt install --check` failed to run: {err}"))?;
+    if !check.success {
+        let detail = if !check.stderr.trim().is_empty() {
+            check.stderr.trim()
+        } else {
+            check.stdout.trim()
+        };
+        return Err(format!(
+            "post-install `instrukt install --check` reported unmet findings: {detail}"
+        ));
+    }
+    Configuration::load_global(&home.opened(Opening::Diagnostic))
+        .map_err(|err| format!("global configuration unreadable after update: {err}"))?;
+    Ok(())
+}
+
+pub(crate) fn verify_binary_version(binary: &Path, expected_release: &str) -> Result<(), String> {
+    let done = Invocation::program(&binary.display().to_string(), &["--version"])
+        .run(VERSION_TIMEOUT)
+        .map_err(|err| format!("failed to run `--version` on {}: {err}", binary.display()))?;
+    if !done.success {
+        return Err(format!(
+            "`--version` exited non-zero on {}: {}",
+            binary.display(),
+            done.stderr.trim()
+        ));
+    }
+    let Some(reported) = parse_reported_version(&done.stdout) else {
+        return Err(format!(
+            "unexpected `--version` output `{}`",
+            done.stdout.trim()
+        ));
+    };
+    if reported != expected_release {
+        return Err(format!(
+            "binary version mismatch: expected `{expected_release}`, reported `{reported}`"
+        ));
+    }
+    Ok(())
+}
+
+fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let client = build_client(&ClientConfig {
+        connect_timeout: Duration::from_secs(10),
+        request_timeout: DOWNLOAD_TIMEOUT,
+        user_agent: format!("instrukt/{}", instrukt_core::BUILD_VERSION),
+        follow_redirects: true,
+    })
+    .map_err(|err| format!("failed to build download HTTP client: {err}"))?;
+
+    instrukt_outside::runtime::block_on(async {
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| format!("download failed: {}", err.without_url()))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("download returned HTTP {}", status.as_u16()));
+        }
+        read_bounded_body(response, max_bytes)
+            .await
+            .map_err(|err| format!("reading download body failed: {err}"))
+    })
+    .map_err(|err| format!("async runtime unavailable for download: {err}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_build_guard_allows_only_isolated_dirs_outside_live_bin_and_home() {
+        let user_home = Path::new("/tmp/test-user");
+        let xdg_bin = Path::new("/tmp/test-xdg-bin");
+
+        assert!(is_allowed_dev_install_dir(
+            Path::new("/tmp/test-isolated/bin"),
+            user_home,
+            Some(xdg_bin)
+        ));
+        assert!(!is_allowed_dev_install_dir(
+            Path::new("relative/bin"),
+            user_home,
+            Some(xdg_bin)
+        ));
+        assert!(!is_allowed_dev_install_dir(
+            &user_home.join(".local/bin"),
+            user_home,
+            Some(xdg_bin)
+        ));
+        assert!(!is_allowed_dev_install_dir(
+            &user_home.join(".local/bin/sub"),
+            user_home,
+            Some(xdg_bin)
+        ));
+        assert!(!is_allowed_dev_install_dir(
+            xdg_bin,
+            user_home,
+            Some(xdg_bin)
+        ));
+        assert!(!is_allowed_dev_install_dir(
+            &user_home.join(".instrukt/bin"),
+            user_home,
+            Some(xdg_bin)
+        ));
+    }
+
+    #[test]
+    fn tar_inspection_accepts_canonical_layout_and_rejects_symlinks_traversal_and_extras() {
+        let root = "instrukt-v0.1.1-aarch64-apple-darwin";
+        let names = format!("{root}/\n{root}/instrukt\n{root}/README.md\n");
+        let verbose = format!(
+            "drwxr-xr-x 0 user staff 0 Dec 4 19:00 {root}/\n\
+             -rwxr-xr-x 0 user staff 123 Dec 4 19:00 {root}/instrukt\n\
+             -rw-r--r-- 0 user staff 45 Dec 4 19:00 {root}/README.md\n"
+        );
+        assert!(inspect_tar_members(root, &names, &verbose).is_ok());
+
+        // Reject symlink entry
+        let sym_verbose = format!(
+            "drwxr-xr-x 0 user staff 0 Dec 4 19:00 {root}/\n\
+             lrwxr-xr-x 0 user staff 0 Dec 4 19:00 {root}/instrukt -> /bin/sh\n\
+             -rw-r--r-- 0 user staff 45 Dec 4 19:00 {root}/README.md\n"
+        );
+        assert!(inspect_tar_members(root, &names, &sym_verbose).is_err());
+
+        // Reject path traversal
+        let traversal_names = format!("{root}/\n../evil\n{root}/instrukt\n{root}/README.md\n");
+        let traversal_verbose = format!(
+            "drwxr-xr-x 0 user staff 0 Dec 4 19:00 {root}/\n\
+             -rw-r--r-- 0 user staff 1 Dec 4 19:00 ../evil\n\
+             -rwxr-xr-x 0 user staff 123 Dec 4 19:00 {root}/instrukt\n\
+             -rw-r--r-- 0 user staff 45 Dec 4 19:00 {root}/README.md\n"
+        );
+        assert!(inspect_tar_members(root, &traversal_names, &traversal_verbose).is_err());
+
+        // Reject unexpected extra member
+        let extra_names = format!("{root}/\n{root}/instrukt\n{root}/README.md\n{root}/extra\n");
+        let extra_verbose = format!(
+            "drwxr-xr-x 0 user staff 0 Dec 4 19:00 {root}/\n\
+             -rwxr-xr-x 0 user staff 123 Dec 4 19:00 {root}/instrukt\n\
+             -rw-r--r-- 0 user staff 45 Dec 4 19:00 {root}/README.md\n\
+             -rw-r--r-- 0 user staff 1 Dec 4 19:00 {root}/extra\n"
+        );
+        assert!(inspect_tar_members(root, &extra_names, &extra_verbose).is_err());
+    }
+
+    #[test]
+    fn parse_reported_version_extracts_exact_release_identity() {
+        assert_eq!(parse_reported_version("instrukt 0.1.1\n"), Some("0.1.1"));
+        assert_eq!(
+            parse_reported_version("instrukt 0.1.0+edge.bbbbbbbbbbbb\n"),
+            Some("0.1.0+edge.bbbbbbbbbbbb")
+        );
+        assert_eq!(parse_reported_version("other 0.1.1\n"), None);
+        assert_eq!(parse_reported_version("instrukt \n"), None);
+    }
+}

@@ -757,6 +757,28 @@ mod tests {
     }
 
     #[test]
+    fn shipped_installation_inspector_resolves_standing_configure_grants() {
+        let agents = Agents::parse(SHIPPED_AGENTS).unwrap();
+        let role = &agents.roles["installation-inspector"];
+        assert_eq!(role.class, crate::capabilities::RoleClass::Standing);
+        assert_eq!(role.github_app.as_deref(), Some("project"));
+        let caps = agents.capabilities("installation-inspector").unwrap();
+        assert_eq!(caps.class, crate::capabilities::RoleClass::Standing);
+        assert!(caps.grants.iter().any(|g| {
+            g.action == crate::capabilities::Action::InstallationWrite
+                && g.scope == crate::capabilities::Scope::Any
+        }));
+        assert!(caps.grants.iter().any(|g| {
+            g.action == crate::capabilities::Action::ConfigWrite
+                && g.scope == crate::capabilities::Scope::Any
+        }));
+        assert!(caps.grants.iter().any(|g| {
+            g.action == crate::capabilities::Action::BugReport
+                && g.scope == crate::capabilities::Scope::Any
+        }));
+    }
+
+    #[test]
     fn an_unknown_role_class_is_rejected() {
         assert!(
             Agents::parse(&SHIPPED_AGENTS.replacen("class: agent", "class: admin", 1)).is_err()

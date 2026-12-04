@@ -2,6 +2,8 @@
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
+instrukt.installation.release_held v1 — A breaking stable release was held on this computer pending upgrade. (subject: install, delivery: state)
+  instrukt events schema instrukt.installation.release_held
 instrukt.system.event.dead_lettered v1 — A persistently failing stream entry was parked in a dead letter destination. (subject: stream_entry, delivery: occurrence)
   instrukt events schema instrukt.system.event.dead_lettered
 instrukt.system.event.lost v1 — A reader could no longer read stream messages discarded before it reached them. (subject: stream_entry, delivery: occurrence)

@@ -243,6 +243,45 @@ by its runtime owner. History's enablement and company search-transport scope
 remain separate settings concerns. Maintenance limits and capture/extraction
 completion are not configuration values.
 
+### Machine release channel and standing inspector role
+
+Configuration owns the top-level global-only `channel` setting
+(`ReleaseChannel`: `stable` | `edge`, defaulting to `stable` when omitted; no
+third `nightly` channel) in `~/.instrukt/instrukt.yaml`
+(`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/policy/deployment-authority`):
+
+- **Schema evolution and lossless migration:** The global schema carries
+  `channel` as an optional top-level setting. Forward conversion from earlier
+  admitted global schema versions preserves every existing setting and leaves an
+  omitted `channel` absent (resolving to default `stable`). As a machine-owned
+  document conversion
+  (`project/instrukt/spec/feature/configuration/owned-files`,
+  `project/instrukt/spec/feature/runner/module-installation`), persistence runs
+  exclusively at the backup-first upgrade boundary (`instrukt install` and live
+  `instrukt backup restore`), while diagnostic reads convert in memory without
+  writing and other commands refuse older global documents under
+  `sdlc/policy/backward-compatibility-hygiene`.
+- **Layer enforcement and admission:** `channel` is global-only
+  (`Rule::GlobalOnly`). An invalid global value (such as `nightly` or any value
+  outside `stable` and `edge`), or any `channel` declaration in a project layer
+  or company home, is a validation finding at `channel`
+  (`sdlc/principle/design-fundamentals`, Fail Fast): `instrukt config patch`
+  refuses a write introducing it, `instrukt config validate` reports it without
+  changing anything, and machine-layer admission refuses the invalid global
+  layer (matching `ticks` and `runner.runtime`).
+- **Schema reflection and typed read:** `instrukt config schema --global` and
+  generated editor JSON Schema expose `channel` as an enumerated string with its
+  closed values and `stable` default. Consumers read the resolved channel
+  through `Configuration::release_channel` without re-parsing raw YAML or
+  restating the default (`sdlc/policy/domain-ownership`).
+- **Shipped `installation-inspector` role:** Configuration's shipped role
+  catalog (`crates/instrukt-core/src/config/shipped/agents.yaml`) declares the
+  standing `installation-inspector` role for breaking-release maintenance
+  activations, with its role class, configuration-maintenance grants, and
+  runtime/GitHub defaults defined authoritatively in that catalog and governed
+  by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+
 ### Workspace admission and entry
 
 Workspace operations use the existing action catalog, effective grants and
@@ -474,6 +513,13 @@ This context emits no events.
   when the loaded global layer carries `backup` findings) and validates backup
   configuration at entry
   (`project/instrukt/spec/feature/configuration/layered-configuration`).
+
+- **Runner (self-update and fleet channel)** — customer / supplier:
+  configuration supplies the computer's resolved global-only `channel`
+  (`edge` | `stable`, defaulting to `stable`), global `github.api_url`, and the
+  shipped `installation-inspector` standing role entry (`read`, `configure`,
+  `report`) (`project/instrukt/spec/feature/configuration/layered-configuration`,
+  `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 
 - **Workspace** — customer / supplier: configuration supplies the invoking
   repository's declared project slug for implicit default project scope

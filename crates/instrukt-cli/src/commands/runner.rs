@@ -265,6 +265,10 @@ pub struct InstallArgs {
     /// Render per-resource results and findings as JSON.
     #[arg(long)]
     json: bool,
+    /// Internal in-service self-update convergence flag: never unloads the
+    /// active runner service mid-convergence.
+    #[arg(long, hide = true)]
+    self_update_from_service: bool,
 }
 
 /// Converge infrastructure demanded by adopted projects; modules off withdraw
@@ -288,6 +292,7 @@ pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode>
         instrukt_runner::installation::converge(&instrukt_runner::installation::Request {
             conversations,
             migrated: upgraded.migrated,
+            defer_runner_restart: args.self_update_from_service,
             ..request.clone()
         })
     })?;
@@ -379,6 +384,7 @@ where
         company: Some(company.as_ref()),
         module_stores: crate::wiring::module_stores(&ctx.home)?,
         migrated: false,
+        defer_runner_restart: false,
     })
     .map_err(Into::into)
 }

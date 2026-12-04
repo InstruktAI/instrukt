@@ -253,10 +253,11 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         }
     };
     let backup = crate::backup::events_status_json(request.home, request.now);
+    let self_update = crate::self_update::events_status_json(request.home);
     if candidate.is_err() {
         // Nothing read from the full configuration can be shown: what depends
-        // on it is absent, while local backup standing and the admission error
-        // still surface.
+        // on it is absent, while local backup/self-update standing and the
+        // admission error still surface.
         return Ok(merge_status(
             status,
             serde_json::json!({
@@ -270,6 +271,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "notification_configured": notification_configured,
                 "runner_service": null,
                 "backup": backup,
+                "self_update": self_update,
             }),
         ));
     }
@@ -332,6 +334,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "notification_configured": notification_configured,
             "runner_service": runner_service,
             "backup": backup,
+            "self_update": self_update,
         }),
     ))
 }

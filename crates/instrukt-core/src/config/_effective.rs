@@ -556,6 +556,16 @@ impl Configuration {
             .unwrap_or(DEFAULT_GITHUB_API_URL))
     }
 
+    /// Machine-wide release channel (`channel`: `stable` or `edge`, defaulting
+    /// to `stable` when omitted).
+    pub fn release_channel(&self) -> Result<super::ReleaseChannel, ConfigError> {
+        match self.str_at(&[super::CHANNEL_KEY])? {
+            None => Ok(super::ReleaseChannel::default()),
+            Some(raw) => super::ReleaseChannel::parse(raw)
+                .ok_or_else(|| invalid(super::CHANNEL_KEY, "expected `stable` or `edge`")),
+        }
+    }
+
     /// `github.repository` (`owner/repo`), when the project sets it; the
     /// default is derived from the remote the default branch tracks.
     pub fn github_repository(&self) -> Result<Option<&str>, ConfigError> {

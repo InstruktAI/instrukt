@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 11;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 12;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -201,6 +201,8 @@ enum Shape {
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
     Llm,
+    /// Machine release channel (`channel`: `stable` | `edge`).
+    ReleaseChannel,
 }
 
 enum Node {
@@ -312,6 +314,10 @@ fn schema() -> Node {
             Leaf(ProjectOnly, Shape::Regenerable),
         ),
         ("ticks", Leaf(GlobalOnly, Shape::OnOff)),
+        (
+            super::_channel::CHANNEL_KEY,
+            Leaf(GlobalOnly, Shape::ReleaseChannel),
+        ),
         (super::_backup::BACKUP_KEY, Leaf(GlobalOnly, Shape::Backup)),
         (super::_llm::LLM_KEY, Leaf(GlobalOnly, Shape::Llm)),
         (
@@ -639,6 +645,7 @@ fn check_shape(
         Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
+        Shape::ReleaseChannel => super::_channel::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {
@@ -787,6 +794,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             insert_at(&mut root, &["ticks"], text("on"));
             insert_at(
                 &mut root,
+                &[super::_channel::CHANNEL_KEY],
+                text(super::_channel::ReleaseChannel::default().as_str()),
+            );
+            insert_at(
+                &mut root,
                 &["github", "api_url"],
                 text(DEFAULT_GITHUB_API_URL),
             );
@@ -852,7 +864,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 11\nmodules: {blueprint: true, todos: false, events: true}\n\
+    const BOTH: &str = "schema_version: 12\nmodules: {blueprint: true, todos: false, events: true}\n\
         blueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
@@ -958,7 +970,7 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 11\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| format!("schema_version: 12\nruntimes:\n  t3:\n{actions}");
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -998,7 +1010,7 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 11\nruntimes: {t3: {}}\n");
+            let mut doc = yaml("schema_version: 12\nruntimes: {t3: {}}\n");
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1194,7 +1206,7 @@ runner: {{purge_finished_after: {window}}}
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 11\n")
+            yaml("schema_version: 12\n")
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(

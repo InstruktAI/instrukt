@@ -8,6 +8,7 @@ modules:
   events: false
   history: true
 ticks: 'on'
+channel: stable
 github:
   api_url: https://api.github.com
 runner:

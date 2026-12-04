@@ -34,7 +34,7 @@ use instrukt_core::home::Opening;
 
 /// Context engineering for coding agents.
 #[derive(Debug, Parser)]
-#[command(name = "instrukt", version = env!("INSTRUKT_CLI_VERSION"), propagate_version = true)]
+#[command(name = "instrukt", version = instrukt_core::BUILD_VERSION, propagate_version = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
