@@ -46,6 +46,7 @@ pub struct InstallTarget {
     pub archive_name: Option<String>,
     pub expected_sha256: Option<String>,
     pub asset_updated_at: Option<String>,
+    pub response_etag: Option<String>,
     pub assets: Vec<ReleaseAsset>,
 }
 
@@ -58,7 +59,7 @@ pub enum PollAction {
     /// breaking release was held).
     UpToDate,
     /// A newer compatible release is ready for verified binary installation.
-    Install(InstallTarget),
+    Install(Box<InstallTarget>),
     /// Transient unavailability; retried on the next due poll without marking
     /// a permanent install failure.
     TemporaryUnavailable(String),
@@ -172,7 +173,6 @@ pub fn poll_channel(
             record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
-            state.etag = etag;
             match evaluate_stable(active_release, &releases) {
                 Ok(decision) => {
                     if let Some(breaking) = &decision.breaking {
@@ -194,10 +194,16 @@ pub fn poll_channel(
                                 "stable release {} has no SHA256SUMS asset",
                                 compatible.tag
                             );
+                            state.etag = None;
                             record_poll_failure(state, &reason, now);
                             return PollAction::Failed(reason);
                         };
-                        PollAction::Install(InstallTarget {
+                        // Defer committing the candidate's ETag until atomic
+                        // binary installation succeeds so a pre-replacement
+                        // failure retries on the next due poll instead of
+                        // locking behind `304 Not Modified`.
+                        state.etag = None;
+                        PollAction::Install(Box::new(InstallTarget {
                             channel: ReleaseChannel::Stable,
                             expected_release: compatible.version.to_string(),
                             tag: compatible.tag,
@@ -207,13 +213,16 @@ pub fn poll_channel(
                             archive_name: None,
                             expected_sha256: None,
                             asset_updated_at: sums_asset.updated_at.clone(),
+                            response_etag: etag,
                             assets: compatible.assets,
-                        })
+                        }))
                     } else {
+                        state.etag = etag;
                         PollAction::UpToDate
                     }
                 }
                 Err(error) => {
+                    state.etag = None;
                     let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     PollAction::Failed(redacted)
@@ -230,10 +239,10 @@ pub fn poll_channel(
             record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
-            state.etag = etag;
             let target = match host_target_triple() {
                 Ok(target) => target,
                 Err(error) => {
+                    state.etag = None;
                     let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     return PollAction::Failed(redacted);
@@ -242,6 +251,7 @@ pub fn poll_channel(
             let parsed = match parse_checksum_for_target(&checksums, target) {
                 Ok(parsed) => parsed,
                 Err(error) => {
+                    state.etag = None;
                     let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     return PollAction::Failed(redacted);
@@ -259,8 +269,12 @@ pub fn poll_channel(
                 &state.applied_edge_identities,
                 state.last_applied_asset_updated_at.as_deref(),
             ) {
-                Ok(EdgeDecision::UpToDate) => PollAction::UpToDate,
+                Ok(EdgeDecision::UpToDate) => {
+                    state.etag = etag;
+                    PollAction::UpToDate
+                }
                 Ok(EdgeDecision::Update(edge)) => {
+                    state.etag = None;
                     let archive_url = release
                         .assets
                         .iter()
@@ -272,7 +286,7 @@ pub fn poll_channel(
                         .find(|a| a.name == "SHA256SUMS")
                         .map(|a| a.download_url.clone())
                         .unwrap_or_default();
-                    PollAction::Install(InstallTarget {
+                    PollAction::Install(Box::new(InstallTarget {
                         channel: ReleaseChannel::Edge,
                         expected_release: edge.identity,
                         tag: release.tag_name,
@@ -282,10 +296,12 @@ pub fn poll_channel(
                         archive_name: Some(edge.archive_name),
                         expected_sha256: Some(edge.sha256),
                         asset_updated_at: edge.asset_updated_at,
+                        response_etag: etag,
                         assets: release.assets,
-                    })
+                    }))
                 }
                 Err(error) => {
+                    state.etag = None;
                     let redacted = _state::redact_error(&error.to_string());
                     record_poll_failure(state, &redacted, now);
                     PollAction::Failed(redacted)
@@ -617,6 +633,7 @@ pub fn execute_pass(
                 return false;
             }
 
+            state.etag = target.response_etag;
             if target.channel == ReleaseChannel::Edge {
                 state.record_applied_edge(
                     target.expected_release.clone(),
@@ -755,4 +772,99 @@ fn notify_failure(
     state.notified_failure_episode = Some(episode);
     let reference = format!("self-update:failed:{}:{target_release}", stage.as_str());
     crate::anomaly::notify(config, env, &reference, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::fsx;
+
+    use super::*;
+
+    #[test]
+    fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let releases_json = serde_json::json!([{
+            "tag_name": "v0.1.1",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/InstruktAI/instrukt/releases/tag/v0.1.1",
+            "assets": [{
+                "name": "SHA256SUMS",
+                "browser_download_url": format!("{base}/downloads/SHA256SUMS"),
+                "updated_at": "2030-01-01T11:00:00Z",
+                "size": 12
+            }]
+        }])
+        .to_string();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let has_matching_etag = req.lines().any(|line| {
+                    line.to_ascii_lowercase()
+                        .contains("if-none-match: \"etag-v011\"")
+                });
+                if has_matching_etag {
+                    let resp = "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-v011\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        releases_json.len(),
+                        releases_json
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let yaml = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: stable\ngithub:\n  api_url: {base}\n"
+        );
+        fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
+        let config = Configuration::load_global(&home).unwrap();
+        let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
+        let mut state = SelfUpdateState::default();
+
+        // First poll discovers v0.1.1 but must NOT persist the candidate ETag
+        // before binary installation succeeds.
+        let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+        let first = poll_channel(&home, &config, &env, &mut state, "0.1.0", t0, None);
+        assert!(matches!(first, PollAction::Install(_)));
+        assert!(
+            state.etag.is_none(),
+            "candidate ETag must remain uncommitted until install succeeds"
+        );
+
+        // Next due poll after a failed install retries with a full 200 instead
+        // of sending If-None-Match and getting locked behind 304 Not Modified.
+        let t1: Timestamp = "2030-01-01T12:06:00Z".parse().unwrap();
+        let second = poll_channel(&home, &config, &env, &mut state, "0.1.0", t1, None);
+        let PollAction::Install(retried) = second else {
+            panic!("expected retry PollAction::Install, got {second:?}");
+        };
+        assert_eq!(retried.response_etag.as_deref(), Some("\"etag-v011\""));
+        assert!(state.etag.is_none());
+
+        // Once installation commits the candidate's response_etag, the following
+        // due poll sends If-None-Match and receives 304 Not Modified.
+        state.etag = retried.response_etag;
+        let t2: Timestamp = "2030-01-01T12:12:00Z".parse().unwrap();
+        let third = poll_channel(&home, &config, &env, &mut state, "0.1.1", t2, None);
+        assert!(matches!(third, PollAction::UpToDate));
+
+        server.join().unwrap();
+    }
 }
