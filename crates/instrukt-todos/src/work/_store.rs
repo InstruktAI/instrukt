@@ -546,6 +546,63 @@ impl Store {
         self.read(Vec::new(), load_items)
     }
 
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
+    /// records `worktree` (compared canonically) in its session bindings.
+    /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
+    pub fn owns_worktree(&self, worktree: &Path) -> Result<bool, WorkError> {
+        let target = instrukt_core::git::canonical_path(worktree);
+        self.read(false, |conn, path, project| {
+            let sql = StateDbError::sqlite(path);
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT sb.worktree FROM session_bindings AS sb
+                     JOIN todos AS t ON t.id = sb.todo_id
+                     WHERE t.project = ?1
+                       AND t.status IN ('active', 'iceboxed', 'delivered')
+                       AND sb.worktree IS NOT NULL",
+                )
+                .map_err(&sql)?;
+            let rows = stmt
+                .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
+                .map_err(&sql)?;
+            for recorded in rows {
+                let recorded = recorded.map_err(&sql)?;
+                if instrukt_core::git::canonical_path(Path::new(&recorded)) == target {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
+    /// owns `branch` on its todo row or in its session bindings.
+    /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
+    pub fn owns_branch(&self, branch: &str) -> Result<bool, WorkError> {
+        self.read(false, |conn, path, project| {
+            let sql = StateDbError::sqlite(path);
+            let found: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM todos
+                     WHERE project = ?1
+                       AND status IN ('active', 'iceboxed', 'delivered')
+                       AND branch = ?2
+                     UNION ALL
+                     SELECT 1 FROM session_bindings AS sb
+                     JOIN todos AS t ON t.id = sb.todo_id
+                     WHERE t.project = ?1
+                       AND t.status IN ('active', 'iceboxed', 'delivered')
+                       AND sb.branch = ?2
+                     LIMIT 1",
+                    params![project.as_str(), branch],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(&sql)?;
+            Ok(found.is_some())
+        })
+    }
+
     /// Every local item and the provider state of the project, from one
     /// reader.
     pub fn existence(&self) -> Result<(Vec<LocalItem>, ProviderState), WorkError> {

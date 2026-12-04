@@ -22,12 +22,12 @@
 use std::path::{Path, PathBuf};
 
 use instrukt_core::fsx::LockGuard;
-use instrukt_core::git;
-use instrukt_core::ids::CommitSha;
+use instrukt_core::git::{self, MoveRemoveOutcome, OriginBranchOutcome, WorktreeMoveError};
+use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_runner::interfaces::{
     DeliveredRelease, DeliveredRemains, DeliveredResource, ProjectRef, SectionAdmission,
-    SectionOutcome, TodoWorktree, WorkInterfaceError, WorktreeHolder, WorktreeReclamation,
-    WorktreeStanding,
+    SectionOutcome, TodoWorkspaceOwnership, TodoWorktree, WorkInterfaceError, WorktreeHolder,
+    WorktreeReclamation, WorktreeStanding,
 };
 
 use super::_error::WorkError;
@@ -113,6 +113,20 @@ impl WorktreeReclamation for Work {
 
     fn holds(&self, project: &ProjectRef, todo: &TodoId) -> Result<bool, WorkInterfaceError> {
         Ok(Store::new(self.home(), &project.slug).item(todo)?.is_some())
+    }
+}
+
+impl TodoWorkspaceOwnership for Work {
+    fn owns_worktree(
+        &self,
+        project: &ProjectSlug,
+        worktree: &Path,
+    ) -> Result<bool, WorkInterfaceError> {
+        Ok(Store::new(self.home(), project).owns_worktree(worktree)?)
+    }
+
+    fn owns_branch(&self, project: &ProjectSlug, branch: &str) -> Result<bool, WorkInterfaceError> {
+        Ok(Store::new(self.home(), project).owns_branch(branch)?)
     }
 }
 
@@ -230,81 +244,38 @@ impl Release<'_> {
             self.keep(resource, cause);
             return Ok(false);
         }
-        if found.path == original {
-            if let Some(cause) = self.held(&found)? {
-                self.keep(resource, cause);
-                return Ok(false);
-            }
-            if _worktrees::exists(&staging).map_err(|source| WorkError::Io {
-                path: staging.clone(),
-                source,
-            })? {
-                self.keep(
-                    resource,
-                    format!(
-                        "something is at {}, where it is moved to",
-                        staging.display()
-                    ),
-                );
-                return Ok(false);
-            }
-            git::run(
-                self.root,
-                worktree_command("move", &original, Some(&staging)),
-            )?;
+        let already_staged = found.path != original;
+        if !already_staged && let Some(cause) = self.held(&found)? {
+            self.keep(resource, cause);
+            return Ok(false);
         }
-        // From here the worktree may be away from its path: every outcome
-        // either removes it or restores it there, or reports where it is.
-        let removal = (|| -> Result<(), String> {
-            let staged = self
-                .locate()
-                .map_err(|error| format!("git's worktree list could not be read: {error}"))?
-                .filter(|(listed, _)| listed.path == staging)
-                .map(|(listed, _)| listed)
-                .ok_or_else(|| "git no longer lists it where it was moved to".to_owned())?;
-            if let Some(cause) = self.not_ours(&staged) {
-                return Err(cause);
-            }
-            if let Some(cause) = self
-                .held(&staged)
-                .map_err(|error| format!("it could not be checked again: {error}"))?
-            {
-                return Err(cause);
-            }
-            git::run(self.root, worktree_command("remove", &staging, None))
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })();
-        match removal {
-            Ok(()) => {
+        let outcome =
+            git::move_aside_and_remove(self.root, &original, &staging, already_staged, |staged| {
+                if let Some(cause) = self.not_ours(staged) {
+                    return Err(cause);
+                }
+                if let Some(cause) = self
+                    .held(staged)
+                    .map_err(|error| format!("it could not be checked again: {error}"))?
+                {
+                    return Err(cause);
+                }
+                Ok(())
+            })
+            .map_err(|error| match error {
+                WorktreeMoveError::Io { path, source } => WorkError::Io { path, source },
+                WorktreeMoveError::Git(error) => WorkError::from(error),
+            })?;
+        match outcome {
+            MoveRemoveOutcome::Removed => {
                 self.released.push(resource);
-                return Ok(true);
+                Ok(true)
             }
-            Err(cause) => {
-                let back = match _worktrees::exists(&original) {
-                    Ok(true) => format!(
-                        "; it stays at {} since something is at its path",
-                        staging.display()
-                    ),
-                    Ok(false) => match git::run(
-                        self.root,
-                        worktree_command("move", &staging, Some(&original)),
-                    ) {
-                        Ok(_) => String::new(),
-                        Err(error) => format!(
-                            "; moving it back from {} failed, so it stays there: {error}",
-                            staging.display()
-                        ),
-                    },
-                    Err(error) => format!(
-                        "; whether its path is free could not be read ({error}), so it stays at {}",
-                        staging.display()
-                    ),
-                };
-                self.keep(resource, format!("{cause}{back}"));
+            MoveRemoveOutcome::Kept(cause) => {
+                self.keep(resource, cause);
+                Ok(false)
             }
         }
-        Ok(false)
     }
 
     /// Deletes the work branch locally and on origin, each only where it
@@ -331,13 +302,10 @@ impl Release<'_> {
                 }
                 None => match self.beyond(&tip, handed)? {
                     Some(cause) => self.keep(local, cause),
-                    None => {
-                        let name = format!("refs/heads/{branch}");
-                        match git::run(self.root, ["update-ref", "-d", &name, tip.as_str()]) {
-                            Ok(_) => self.released.push(local),
-                            Err(error) => self.keep(local, error.to_string()),
-                        }
-                    }
+                    None => match git::delete_local_branch_cas(self.root, &branch, &tip) {
+                        Ok(()) => self.released.push(local),
+                        Err(error) => self.keep(local, error.to_string()),
+                    },
                 },
             }
         }
@@ -348,62 +316,27 @@ impl Release<'_> {
         } else {
             None
         };
-        let Some(listed) = listed_origin else {
+        if listed_origin.is_none() {
+            return Ok(());
+        }
+        let Some(handed) = handed else {
+            self.keep(
+                origin,
+                "the record names no head handed to integration".to_owned(),
+            );
             return Ok(());
         };
-        // Origin's own answer decides, not the tracking ref: another
-        // computer may have published the branch since this one fetched.
-        let remote_ref = format!("refs/heads/{branch}");
-        let advertised = match git::run(self.root, ["ls-remote", REMOTE, remote_ref.as_str()]) {
-            Ok(advertised) => advertised,
-            Err(error) => {
-                self.keep(origin, format!("origin could not be read: {error}"));
-                return Ok(());
+        match git::delete_origin_branch_safe(self.root, REMOTE, &branch, handed) {
+            OriginBranchOutcome::Removed | OriginBranchOutcome::AlreadyAbsent => {
+                self.released.push(origin);
             }
-        };
-        let on_origin = advertised.lines().find_map(|line| {
-            let (sha, name) = line.split_once('\t')?;
-            (name == remote_ref)
-                .then(|| CommitSha::parse(sha).ok())
-                .flatten()
-        });
-        let Some(tip) = on_origin else {
-            // Already gone on origin: the stale tracking ref goes so git
-            // stops listing it.
-            git::run(self.root, ["update-ref", "-d", &tracking, listed.as_str()])?;
-            self.released.push(origin);
-            return Ok(());
-        };
-        if tip != listed && !git::answers(self.root, ["cat-file", "-e", tip.as_str()])? {
-            let refspec = format!("+{remote_ref}:{tracking}");
-            if let Err(error) = git::run(self.root, ["fetch", "--quiet", REMOTE, refspec.as_str()])
-            {
+            OriginBranchOutcome::Advanced => {
                 self.keep(
                     origin,
-                    format!("origin's tip {tip} could not be fetched: {error}"),
+                    format!("it holds commits beyond {handed}, the head handed to integration"),
                 );
-                return Ok(());
             }
-        }
-        if let Some(cause) = self.beyond(&tip, handed)? {
-            self.keep(origin, cause);
-            return Ok(());
-        }
-        let lease = format!("--force-with-lease={branch}:{tip}");
-        match git::run(
-            self.root,
-            [
-                "push",
-                "--quiet",
-                lease.as_str(),
-                REMOTE,
-                "--delete",
-                &branch,
-            ],
-        ) {
-            // A successful delete also removes the tracking ref.
-            Ok(_) => self.released.push(origin),
-            Err(error) => self.keep(origin, error.to_string()),
+            OriginBranchOutcome::TransientError(cause) => self.keep(origin, cause),
         }
         Ok(())
     }
@@ -427,15 +360,6 @@ impl Release<'_> {
         Ok((!within)
             .then(|| format!("it holds commits beyond {handed}, the head handed to integration")))
     }
-}
-
-/// `git worktree <verb> <path> [<to>]`.
-fn worktree_command(verb: &str, path: &Path, to: Option<&Path>) -> Vec<std::ffi::OsString> {
-    let mut args: Vec<std::ffi::OsString> = vec!["worktree".into(), verb.into(), path.into()];
-    if let Some(to) = to {
-        args.push(to.into());
-    }
-    args
 }
 
 /// The head the todo handed to integration: its latest finalized hand-off,
@@ -492,5 +416,111 @@ fn holder(binding: &Binding) -> WorktreeHolder {
         role: binding.role.clone(),
         attempt: binding.attempt.number,
         session: binding.session.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::StateDb;
+
+    #[test]
+    fn ownership_reads_false_without_creating_missing_database()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let project = ProjectSlug::parse("demo")?;
+        let store = Store::new(&home, &project);
+
+        assert!(!store.owns_worktree(Path::new("/tmp/absent"))?);
+        assert!(!store.owns_branch("fix/absent")?);
+        assert!(!home.state_db_file().exists());
+        assert!(!home.writer_lock_file().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn ownership_matches_canonical_worktrees_and_branches_for_owning_statuses_only()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let real_root = dir.path().join("real-wts");
+        std::fs::create_dir_all(&real_root)?;
+        let alias_root = dir.path().join("alias-wts");
+        std::os::unix::fs::symlink(&real_root, &alias_root)?;
+
+        let active_wt = real_root.join("active-wt");
+        let iceboxed_wt = real_root.join("iceboxed-wt");
+        let delivered_wt = real_root.join("delivered-wt");
+        let removed_wt = real_root.join("removed-wt");
+        let holder_wt = real_root.join("holder-wt");
+        for wt in [
+            &active_wt,
+            &iceboxed_wt,
+            &delivered_wt,
+            &removed_wt,
+            &holder_wt,
+        ] {
+            std::fs::create_dir_all(wt)?;
+        }
+
+        let mut db = StateDb::open(&home)?;
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            let rows = [
+                ("t-active", "demo", "active", Some("active/work"), &active_wt, Some("active/binding")),
+                ("t-iceboxed", "demo", "iceboxed", Some("iceboxed/work"), &iceboxed_wt, None),
+                ("t-delivered", "demo", "delivered", Some("delivered/work"), &delivered_wt, None),
+                ("t-removed", "demo", "removed", Some("removed/work"), &removed_wt, Some("removed/binding")),
+                ("t-holder", "demo", "structural_holder", Some("holder/work"), &holder_wt, Some("holder/binding")),
+            ];
+            for (id, project, status, todo_branch, wt, binding_branch) in rows {
+                tx.execute(
+                    "INSERT INTO todos(id, project, slug, kind, status, created_at, created_by, revision, catch_up, branch, sequence)
+                     VALUES (?1, ?2, ?1, 'feature', ?3, '2030-01-01T00:00:00Z', 'person:test', 1, 'coalesce', ?4, 0)",
+                    instrukt_core::state_db::rusqlite::params![id, project, status, todo_branch],
+                )
+                .map_err(instrukt_core::state_db::StateDbError::sqlite(&home.state_db_file()))?;
+                tx.execute(
+                    "INSERT INTO session_bindings(todo_id, role, attempt, runtime, semantic_key, session, worktree, branch, evidence)
+                     VALUES (?1, 'builder', 1, 't3', ?2, ?2, ?3, ?4, '{}')",
+                    instrukt_core::state_db::rusqlite::params![
+                        id,
+                        format!("key-{id}"),
+                        wt.to_string_lossy().as_ref(),
+                        binding_branch,
+                    ],
+                )
+                .map_err(instrukt_core::state_db::StateDbError::sqlite(&home.state_db_file()))?;
+            }
+            Ok(())
+        })?;
+        drop(db);
+
+        let demo = ProjectSlug::parse("demo")?;
+        let other = ProjectSlug::parse("other")?;
+        let store = Store::new(&home, &demo);
+        let other_store = Store::new(&home, &other);
+
+        // Owning statuses match canonically via symlinked alias and direct path.
+        assert!(store.owns_worktree(&alias_root.join("active-wt"))?);
+        assert!(store.owns_worktree(&alias_root.join("iceboxed-wt"))?);
+        assert!(store.owns_worktree(&alias_root.join("delivered-wt"))?);
+        // Non-owning statuses and other projects are excluded.
+        assert!(!store.owns_worktree(&alias_root.join("removed-wt"))?);
+        assert!(!store.owns_worktree(&alias_root.join("holder-wt"))?);
+        assert!(!other_store.owns_worktree(&alias_root.join("active-wt"))?);
+
+        // Branches match both `todos.branch` and `session_bindings.branch` for owning statuses only.
+        assert!(store.owns_branch("active/work")?);
+        assert!(store.owns_branch("active/binding")?);
+        assert!(store.owns_branch("iceboxed/work")?);
+        assert!(store.owns_branch("delivered/work")?);
+        assert!(!store.owns_branch("removed/work")?);
+        assert!(!store.owns_branch("removed/binding")?);
+        assert!(!store.owns_branch("holder/work")?);
+        assert!(!store.owns_branch("holder/binding")?);
+        assert!(!other_store.owns_branch("active/work")?);
+        Ok(())
     }
 }

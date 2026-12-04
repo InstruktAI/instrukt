@@ -970,6 +970,27 @@ impl BehavioralExtractionPort {
     }
 }
 
+/// Work's read-only, lock-free ownership answer for ad-hoc worktree
+/// submission and reclamation (`project/instrukt/spec/domain/work`): whether
+/// a project's live or delivered todo owns a linked worktree path or branch.
+pub trait TodoWorkspaceOwnership: Send + Sync {
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of `project`
+    /// records `worktree` (compared canonically) in its session bindings.
+    fn owns_worktree(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+        worktree: &std::path::Path,
+    ) -> Result<bool, WorkInterfaceError>;
+
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of `project`
+    /// owns `branch` on its todo row or in its session bindings.
+    fn owns_branch(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+        branch: &str,
+    ) -> Result<bool, WorkInterfaceError>;
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
@@ -987,6 +1008,9 @@ pub struct RunnerWiring {
     /// project's todos module is on.
     pub review: Option<Arc<dyn AutomaticReview>>,
     pub work: Option<WorkPorts>,
+    /// Work's lock-free todo workspace/branch ownership lookup, wired
+    /// unconditionally for ad-hoc submission and reclamation.
+    pub todo_ownership: Option<Arc<dyn TodoWorkspaceOwnership>>,
     pub workflow: Option<Arc<dyn WorkflowAssignments>>,
     /// Workflow's worktree standing, read for worktree reclamation.
     pub standings: Option<Arc<dyn WorktreeStandings>>,
@@ -1211,6 +1235,7 @@ impl std::fmt::Debug for RunnerWiring {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunnerWiring")
             .field("work", &self.work.is_some())
+            .field("todo_ownership", &self.todo_ownership.is_some())
             .field("github_credentials", &self.github_credentials.is_some())
             .field("review", &self.review.is_some())
             .field("workflow", &self.workflow.is_some())
