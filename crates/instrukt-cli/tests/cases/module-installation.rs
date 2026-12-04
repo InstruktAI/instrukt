@@ -73,6 +73,11 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     } else {
         modules.replacen("{", "{history: false, ", 1)
     };
+    let modules = if modules.contains("todos:") {
+        modules
+    } else {
+        modules.replacen("{", "{todos: false, ", 1)
+    };
     let repo = documented::project(env, slug, &[]);
     documented::sync(env, &repo);
     // The selected runtime runs on this computer: installation asks it for
@@ -296,7 +301,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{events: true}");
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
     let health = ReceiverHealth::new(&env);
     event_config(
         &env,
@@ -408,7 +413,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     .success();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: false}\n",
+        "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: false}\n",
     );
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
@@ -435,7 +440,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     env.run(env.home(), ["install", "--check"]).success();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n",
+        "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n",
     );
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
@@ -458,7 +463,7 @@ fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("diagnostic-test-key")
@@ -597,7 +602,7 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
     let first = ReceiverHealth::new(&env);
     event_config(
         &env,
@@ -704,7 +709,7 @@ fi
     env.remove_env("REPLACEMENT_UNIT");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: false}\n",
+        "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: false}\n",
     );
     env.run(env.home(), ["install"]).success();
     assert!(!pending.exists());
@@ -1005,7 +1010,7 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
@@ -1230,7 +1235,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     drop(socket);
@@ -1942,7 +1947,7 @@ fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     let bytes = std::fs::read(&binary).unwrap();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: blueprint\nmodules: {history: false, blueprint: false}\n",
+        "schema_version: 6\nproject: blueprint\nmodules: {history: false, todos: false, blueprint: false}\n",
     );
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
     env.run(env.home(), ["install"]).success();

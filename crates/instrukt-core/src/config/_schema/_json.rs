@@ -41,6 +41,9 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
         head.extend(std::mem::take(object));
         *object = head;
     }
+    if layer == LayerKind::Project {
+        schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+    }
     schema
 }
 
