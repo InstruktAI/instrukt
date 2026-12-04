@@ -90,8 +90,13 @@ is refused. Placing a second hold on an already-held todo is refused without
 pointing callers at release and leaves the recorded hold intact (hold reasons
 stay immutable under `sdlc/policy/todo-creation-discipline`).
 An automatic hold records the cause that produced it, such as a
-failed task or unresolved diagnosis. `instrukt todo show` exposes the hold's
-reason and source.
+failed task, unresolved diagnosis, or completed preparation with
+`runner.autostart.work` disabled for the todo's kind (`project/instrukt/spec/feature/runner/work-dispatch`).
+An automatic build-entry hold also records a build-entry hold stamp bound to
+the current preparation and releases the todo's active execution claim so work
+stops cleanly; releasing that hold (via `--release` or removing the GitHub
+`on-hold` label) records release evidence for that preparation so build may
+proceed. `instrukt todo show` exposes the hold's reason and source.
 
 `instrukt todo create <slug> <content> --kind <kind> --hold --reason <reason>`
 places the same manual hold as the todo is created, in the creation's one
@@ -115,15 +120,17 @@ holders carry no dispatch hold; each child carries its own.
 
 ### Holds from GitHub
 
-An attributable `hold` label addition by a collaborator with write access sets
-the dispatch hold with source `github`, reason `held from GitHub by <login>`,
-GitHub actor and time. An authorized removal releases the current hold and
-retains the releasing GitHub login. Both arrive and take effect when the
-runner's reflection pass reads the todo's issue, using the same item-level hold
-and release semantics as the CLI, including preservation of work, claims and
-running sessions. There is one current hold per todo, with its audit retained.
-Inbound action authorization, replay accounting and output-label reflection
-belong to `project/instrukt/spec/feature/work/github-record` (UC-GR9).
+An attributable `on-hold` label addition by a collaborator with write access
+sets the dispatch hold with source `github`, reason `held from GitHub by <login>`,
+GitHub actor and time when the todo is not already held. An authorized removal
+of `on-hold` releases the current hold (including an automatic build-entry hold,
+recording build-entry release evidence) and retains the releasing GitHub login.
+Both arrive and take effect when the runner's reflection pass reads the todo's
+issue, using the same item-level hold and release semantics as the CLI,
+including preservation of work, claims and running sessions. There is one
+current hold per todo, with its audit retained. Inbound action authorization,
+bot-action filtering, replay accounting and output-label reflection belong to
+`project/instrukt/spec/feature/work/github-record` (UC-GR9).
 
 ## Use cases
 

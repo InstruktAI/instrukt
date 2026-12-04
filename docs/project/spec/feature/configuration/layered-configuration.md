@@ -264,7 +264,7 @@ other capability the global layer admits runs unchanged.
 | `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
-| `runner.autostart` (boolean or map `{<kind>: bool}`) | both; the project overrides | runner |
+| `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
 | `project` | project only | docs and publication |
 | `requires` (modules the flavor needs) | project only | publication |
 | `board` (GitHub project `<owner>/<number>`; automatically set up and repaired with views) | project only | the `todos` module |
@@ -705,7 +705,7 @@ And the configuration is unchanged
 | `backup` | global-only mapping with required `endpoint` (`https` URL, or loopback `http`, without credentials), `region`, `bucket`, `access_key_id` and `secret_access_key` (`${NAME}` references resolving to non-blank values in `~/.instrukt/secrets.env`), `age_recipient` (public `age` recipient); optional `prefix`, `keep` (positive integer), `time` (`HH:MM` 24-hour local time) | absent (unconfigured); when present, `keep` defaults to `14`, `prefix` defaults to empty, and `time` follows the published global schema default (`instrukt config schema --global`). |
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
-| `runner.autostart` | boolean or map of kind to boolean | `false` (manual); in a map, an omitted kind is `false`. |
+| `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). Earlier `bool` and `{<kind>: bool}` documents migrate forward to this shape on upgrade and in-memory read. | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
 | `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
@@ -763,6 +763,31 @@ When the operator validates or writes the global configuration
 Then the backup declaration is accepted and secret values remain undisclosed
 But when a project configuration or company home declares home backup, or the global declaration uses an insecure or credential-bearing endpoint, embeds literal credentials, references missing or blank secrets, or supplies an invalid recipient, schedule time, bucket, region, prefix or retention count
 Then validation reports the offending setting and configuration writes refuse it
+```
+
+### UC-CL11: Configure separate preparation and work autostart controls across configuration layers
+
+```gherkin
+Given a developer configures automatic todo pickup with separate preparation and work controls across the global and project layers
+When the developer inspects the effective configuration and the published editor schema
+Then project settings override global settings while omitted work kinds default to enabled under their phase gate
+And the editor schema declares every valid phase and kind option with no extra keys allowed
+```
+
+### UC-CL12: Reject retired or unknown automatic pickup settings on current configuration
+
+```gherkin
+Given a developer has a current-schema configuration document carrying a retired boolean form or an unknown setting under automatic pickup
+When the developer validates or writes that configuration
+Then validation reports the offending setting and configuration writes refuse it
+```
+
+### UC-CL13: Forward-migrate legacy automatic pickup configuration to explicit phase and kind controls
+
+```gherkin
+Given a developer has an older global or project configuration carrying automatic pickup in a legacy boolean or kind-map form
+When the developer upgrades or reads that configuration
+Then it converts forward to explicit preparation and work controls preserving the previously enabled work kinds
 ```
 
 ## Known caveats

@@ -37,7 +37,7 @@ pub fn admit_github_org(
     if &Revision::of(&doc.bytes) != expected {
         return Ok(());
     }
-    let (before, next) = patched(layer, &path, &doc, patch)?;
+    let (before, next) = patched(layer, &path, &doc, patch, None)?;
     let declared = |value: &Value| {
         value
             .get("github")
@@ -120,7 +120,7 @@ mod tests {
         (root, home, revision)
     }
 
-    const MACHINE: &str = "schema_version: 10\n";
+    const MACHINE: &str = "schema_version: 11\n";
 
     fn admit(
         home: &Home,
@@ -207,7 +207,7 @@ mod tests {
 
     /// A machine layer that declares `homes`, and a lookup that would
     /// refuse any owner it were asked about.
-    const DECLARED: &str = "schema_version: 10\ngithub: {org: homes}\n";
+    const DECLARED: &str = "schema_version: 11\ngithub: {org: homes}\n";
     const REFUSING: Stub = Stub(Ok(AccountKind::Personal));
 
     #[test]

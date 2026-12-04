@@ -800,6 +800,12 @@ pub struct Assignment {
     /// attempt neither released nor declared not started. The claim
     /// holder's own driver or task binding is not one.
     pub role_attempt_live: bool,
+    /// The lifecycle phase this assignment belongs to (`prep` or `work`),
+    /// derived from recorded evidence (`work-dispatch`, "Todo pickup").
+    pub autostart_phase: instrukt_core::config::AutostartPhase,
+    /// Whether an automatic build-entry hold has been explicitly released for
+    /// the current preparation evidence.
+    pub work_gate_released: bool,
 }
 
 /// Reading workflow's derived state for dispatch.

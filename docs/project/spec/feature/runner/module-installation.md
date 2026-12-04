@@ -63,8 +63,9 @@ adds no wake-up/NATS/receiver demand.
 
 `modules.events` is authoritative. Sources with events off are a configuration
 finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
-or receiver demand. `runner.autostart: false` leaves the enabled module's demand
-intact: deliberate todo pickup still has reflection and timing responsibilities.
+or receiver demand. `runner.autostart.enabled: false` leaves the enabled module's
+demand intact: deliberate todo pickup still has reflection and timing
+responsibilities.
 
 ### Upgrading a home an earlier release left behind
 

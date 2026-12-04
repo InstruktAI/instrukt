@@ -70,7 +70,7 @@ fn machine() -> TestEnv {
 fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     let env = machine();
     let repo = env.git_repo("migrating");
-    let project = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json\nschema_version: 6\nproject: migrating\n# who approves\napprovals: {prd: peer}\n";
+    let project = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json\nschema_version: 7\nproject: migrating\n# who approves\napprovals: {prd: peer}\n";
     repo.write("instrukt.yaml", project)
         .write("docs/project/index.yaml", "expanded: [project/migrating/policy/kept]\n")
         .write(
@@ -89,30 +89,30 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
 
     // Sync and a scheduled tick are refused, the machine layer left as found.
     let sync = env.run(repo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 10; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
     let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 10; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Reading the configuration or the documentation is refused too.
     let read = env
         .run(repo.path(), ["config", "get", "ticks", "--global"])
         .failure();
-    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 10; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
     let docs = env
         .run(
             repo.path(),
             ["docs", "get", "project/migrating/policy/kept"],
         )
         .failure();
-    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 10; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 11; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Validation reads it converted in memory and says what converts it.
     let validated = env
         .run(repo.path(), ["config", "validate", "--global"])
         .success();
-    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 10; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 11; `instrukt install` converts it");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // The upgrade boundary converts it with every setting kept; the
@@ -184,7 +184,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     std::fs::create_dir_all(&normal).unwrap();
     std::fs::write(
         normal.join("instrukt.yaml"),
-        "schema_version: 10\nticks: off\n",
+        "schema_version: 11\nticks: off\n",
     )
     .unwrap();
     env.instrukt(env.home())

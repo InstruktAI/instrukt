@@ -10,7 +10,7 @@ use super::_effective::effective_value;
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_features::{Feature, availability};
 use super::_interpolate::{Interpolator, Mode, join, key_text};
-use super::_layer::{Layer, read_usable};
+use super::_layer::{Layer, read_project_usable, read_usable};
 use super::_module::Module;
 use super::_runtime::{RuntimeDeclaration, resolve_runtime};
 use super::_schema::{self, DEFAULT_GITHUB_API_URL, KeyFinding, LayerKind};
@@ -208,7 +208,7 @@ fn findings_in_scope(
                 records
                     .into_iter()
                     .filter(|p| p.checkout.is_dir())
-                    .map(|p| read_usable(home, &Layer::Project(p.checkout)))
+                    .map(|p| read_project_usable(home, &p.checkout, Some(value)))
                     .collect::<Result<_, _>>()?
             }
         };
@@ -502,7 +502,14 @@ pub fn connector_procedure_finding(
 /// the inspection notice, and the next commit brings it current
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    let view = super::_layer::inspect_layer(home, layer)?;
+    let global = if layer.kind() == LayerKind::Project {
+        super::_layer::inspect_layer(home, &Layer::Global)
+            .ok()
+            .and_then(|view| view.value)
+    } else {
+        None
+    };
+    let view = super::_layer::inspect_layer_over(home, layer, global.as_ref())?;
     let path = view.path;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
@@ -559,7 +566,14 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
 
 /// Validate the addressed layer using machine records, without other checkout reads.
 pub fn validate_local(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    let view = super::_layer::inspect_layer(home, layer)?;
+    let global = if layer.kind() == LayerKind::Project {
+        super::_layer::inspect_layer(home, &Layer::Global)
+            .ok()
+            .and_then(|view| view.value)
+    } else {
+        None
+    };
+    let view = super::_layer::inspect_layer_over(home, layer, global.as_ref())?;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
             path: view.path,

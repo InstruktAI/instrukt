@@ -11,6 +11,7 @@
 mod _admitted;
 mod _agents;
 mod _agents_file;
+mod _autostart;
 mod _backup;
 mod _company;
 mod _company_document;
@@ -56,6 +57,7 @@ pub use _admitted::{
     AdmissionError, Admitted, AdmittedCompany, AdmittedProject, AdmittedSecrets, Candidate,
     Current, Offer, serve,
 };
+pub use _autostart::{AutostartConfig, AutostartPhase, AutostartPhaseConfig};
 pub use _backup::{
     BACKUP_KEY, BackupAdmission, BackupConfig, BackupTime, DEFAULT_BACKUP_KEEP,
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
