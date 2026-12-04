@@ -38,8 +38,7 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 | Fact | Agreement and scope |
 | --- | --- |
 | `ingress.computer` | All participants use the same existing stable instrukt machine ID for the one ingress. A runtime environment ID or hostname does not substitute for it. |
-| `redis.cluster.url` | All event participants reach the same logical Redis database and stream namespace. URL spellings may differ when they resolve to that same store. |
-| `redis.cluster.username`, `redis.cluster.password` | Machine-local credential references grant the required access to that common store, the fleet query's included (`project/instrukt/spec/feature/runner/module-installation`); credentials and reference spellings need not match. |
+| `nats.cluster.url` | All event, fleet, merged-history and sign-in participants name the same cluster NATS server. URL spellings may differ when they resolve to that same server. |
 | Project identity and placement | The coordination brief records which computer holds each participating project and its local checkout. Project `project` identity and source declarations identify the same project wherever needed. This is a configuration-management fact, not a new YAML key or a replacement for todo claims. |
 | `ingress.reactions` | All participants use the same existing stable instrukt machine ID for the one computer that reacts to external facts, or all leave it out so the ingress reacts. |
 | Ingress source homes | Every project declaring inbound sources has its adopted checkout on ingress, and every company home declaring them has its `company.yaml` there; their signing references resolve in the owner-only secrets file of the declaring home on the ingress computer. |
@@ -48,8 +47,8 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 
 These are the cross-computer and edge-local agreements in
 `project/instrukt/spec/feature/configuration/layered-configuration` and
-`project/instrukt/spec/feature/runner/module-installation`. Local Redis sockets,
-local credentials, runtime selection, tick policy and project-specific module
+`project/instrukt/spec/feature/runner/module-installation`. The local NATS server,
+the key's seed, runtime selection, tick policy and project-specific module
 overrides remain local. Secret material stays at its declaring computer;
 coordination carries references and verification findings.
 
@@ -57,11 +56,12 @@ coordination carries references and verification findings.
 
 The skill reads configuration before asking questions and asks the developer
 only for unresolved intent or facts instrukt cannot answer: participating
-computers, desired module enablement (blueprint, todos, events and default-on history), ingress and reacting computer choice, operator-supplied cluster
-endpoint and project placement. Existing choices are kept unless the requested
-outcome changes them. An unset runtime is the one compiled into instrukt, so the
-skill does not ask for it; the agent's host does not select one, and an unknown
-name is a finding.
+computers, desired module enablement (blueprint, default-on todos for adopted
+project repositories, opt-in events, and default-on history), ingress and
+reacting computer choice, operator-supplied cluster endpoint and project
+placement. Existing choices are kept unless the requested outcome changes them.
+An unset runtime is the one compiled into instrukt, so the skill does not ask
+for it; the agent's host does not select one, and an unknown name is a finding.
 
 The selected `runner.runtime` chooses the configured action values rendered
 by `general/procedure/ai-to-ai-operations`, retrieved on demand by the skill. Each target still retains its own runtime
@@ -77,9 +77,18 @@ and `instrukt config validate [--global]` to record and check only the intended
 differences. Missing layers use `instrukt config init [--global]`. A stale
 revision requires a fresh read and recomputed difference.
 
-Offer history like the other modules, explaining its default-on setting and
-independent cluster Redis demand for merged search. A core-only setup explicitly
-disables history. Local history search needs no Redis.
+Offer history and todos like the other modules, explaining both default-on
+settings: history defaults on globally (demanding the local NATS server
+independently of events, with merged search traveling over the cluster NATS
+endpoint; local history search needs no NATS), and todos defaults on for
+adopted project repositories (requiring GitHub and making `main` integrator-only;
+events stays opt-in). A core-only setup explicitly disables `modules.history`
+and, per project (or globally), `modules.todos: false`. When `modules.todos` is
+active on an adopted repository and `instrukt docs validate` flags unknown
+pending slugs from a legacy TeleClaude workspace (`pending-slug-unknown`),
+assess each legacy slug against its real remaining need before migrating it into
+an instrukt todo or removing stale pending doc references — never blindly carry
+dead legacy slugs.
 
 Only enabled modules authorize their infrastructure. After recording
 desired settings, the local agent uses `instrukt install` with the module scope supported by
@@ -100,17 +109,24 @@ instances already configured in T3, ask where the developer wants them in that
 order, and record their profiles and order changes with
 `instrukt config patch --agents --revision <rev>`. A stale revision requires a
 fresh read and recomputed difference. For a supported harness not ready, guide
-login or key setup and wait for readiness. Keep model-provider keys with T3.
-instrukt creates no T3 provider instance and implements no ACP. Selection and
-upgrade semantics belong to
+login or key setup and wait for readiness. Keep agent runtimes' model-provider
+keys with T3. instrukt creates no T3 provider instance and implements no ACP.
+Selection and upgrade semantics belong to
 `project/instrukt/spec/feature/configuration/agent-selection`; editing the
 agents file belongs to
 `project/instrukt/spec/feature/configuration/configuration-editing`.
 
-Write instrukt-owned signing and Redis secrets only through `instrukt secrets
-set` or `instrukt secrets generate`, without echoing values. Every computer's
-interactive and scheduled paths read its one protected machine-local file
-(`project/instrukt/spec/feature/configuration/owned-files`).
+For untrusted-text screening (`llm.screening` in the global layer,
+`project/instrukt/spec/feature/configuration/layered-configuration`), record
+`url`, `model`, optional `${NAME}` `api_key` (omitted for local servers such as
+LM Studio that need no key), and optional `timeout`. Tell the operator to bring
+a plain model with no built-in search or browsing; instrukt performs no runtime
+check on which model is configured.
+
+Write instrukt-owned signing and `llm.*` API key secrets only through
+`instrukt secrets set` or `instrukt secrets generate`, without echoing values.
+Every computer's interactive and scheduled paths read its one protected
+machine-local file (`project/instrukt/spec/feature/configuration/owned-files`).
 
 ### Roles and GitHub Apps
 
@@ -220,7 +236,7 @@ And it offers the local skill path for that computer without claiming cluster co
 - Local command availability can lag this pending specification. Missing
   commands leave the relevant work incomplete.
 - Linking, authentication, edge TLS/provider registration and provision of
-  the cluster Redis endpoint remain operator prerequisites.
+  the cluster NATS server remain operator prerequisites.
 
 ## See Also
 

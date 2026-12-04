@@ -1,6 +1,6 @@
 //! Unfinished work, working status, and unavailable notice intervals.
 use instrukt_core::home::Home;
-use instrukt_core::ids::ProjectSlug;
+use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
@@ -8,18 +8,19 @@ use std::collections::BTreeSet;
 
 use super::_relay::Accepted;
 use super::_store::{Conversation, Stage};
+use super::_turn_status::{TurnStatusIdentity, read_turn_status};
 use super::ConversationError;
 
 /// When a message's no-work interval opened, as the status and the notice
-/// both read it: its own interval, or, while the relay cannot acquire the
-/// conversation source, that failure's start clamped at the message's
-/// admission, whichever is earlier. `None` while neither is open.
+/// both read it: its own interval, or, while the relay cannot operate, that
+/// failure's start clamped at the message's admission, whichever is earlier.
+/// `None` while neither is open.
 pub fn effective_since(
     own: Option<Timestamp>,
-    admitted: Option<Timestamp>,
+    admitted: Timestamp,
     relay: Option<Timestamp>,
 ) -> Option<Timestamp> {
-    let relay = relay.map(|since| admitted.map_or(since, |admitted| since.max(admitted)));
+    let relay = relay.map(|since| since.max(admitted));
     match (own, relay) {
         (Some(own), Some(relay)) => Some(own.min(relay)),
         (own, relay) => own.or(relay),
@@ -32,7 +33,7 @@ pub struct Unfinished {
     pub conversation: String,
     pub message: String,
     /// Its sender, the provider identity.
-    pub sender: Option<String>,
+    pub sender: String,
     /// When its effective interval ([`effective_since`]) opened, while it is
     /// open.
     pub since: Option<Timestamp>,
@@ -41,22 +42,23 @@ pub struct Unfinished {
 
 /// The admitted messages of one company's connector that are not complete,
 /// oldest written first, each with what its status shows. A message is
-/// complete once its answer is posted, or its turn completed with nothing to
-/// post; one whose answer is not yet posted stays unfinished. It shows the
-/// unavailable text while its effective interval ([`effective_since`]) is
-/// open, the newest message the agent has written in its turn once there is
-/// one, until its answer is posted, and the working text otherwise.
+/// complete once its explicit reply or standard error reply is posted. While
+/// waiting, it shows the unavailable text if its effective interval
+/// ([`effective_since`]) is open, any curated progress update published via
+/// `instrukt company status` for its currently active turn, or the calm
+/// working text otherwise.
 pub fn unfinished(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
 ) -> Result<Vec<Unfinished>, ConversationError> {
     Ok(RunnerState::new(home)
-        .read(|conn, path| read_unfinished(conn, path, company, connector))?
+        .read(|conn, path| read_unfinished(Some(home), conn, path, company, connector))?
         .unwrap_or_default())
 }
 
 fn read_unfinished(
+    home: Option<&Home>,
     conn: &instrukt_core::state_db::rusqlite::Connection,
     path: &std::path::Path,
     company: &ProjectSlug,
@@ -65,7 +67,10 @@ fn read_unfinished(
     type Row = (
         String,
         String,
+        String,
         Option<String>,
+        String,
+        String,
         Option<String>,
         Option<String>,
         Option<String>,
@@ -79,8 +84,29 @@ fn read_unfinished(
         .optional()
         .map_err(state::sql(path))?;
     let mut q = conn
-            .prepare("SELECT m.conversation,m.message,m.sender,m.unavailable_since,m.admitted_at,m.turn_update FROM conversation_messages m WHERE m.company=?1 AND m.connector=?2 AND m.send_unknown_at IS NULL AND ((m.state=?3 AND m.sender_name IS NOT NULL) OR m.state IN (?4,?5) OR (m.state=?6 AND m.superseded_at IS NULL) OR (m.state=?7 AND EXISTS(SELECT 1 FROM conversation_answers x WHERE x.company=m.company AND x.connector=m.connector AND x.conversation=m.conversation AND x.turn=m.turn AND x.posted_at IS NULL))) ORDER BY m.written_us, m.message")
-            .map_err(state::sql(path))?;
+        .prepare(
+            "SELECT m.conversation,m.message,m.sender,m.unavailable_since,m.admitted_at,m.state,m.dispatch_command_id,
+                    c.conversation,c.session
+             FROM conversation_messages m
+             LEFT JOIN connected_conversations c ON c.company=m.company AND c.connector=m.connector
+               AND c.conversation=(
+                   SELECT bound.conversation FROM connected_conversations bound
+                   WHERE bound.company=m.company AND bound.connector=m.connector
+                     AND (bound.conversation=m.conversation OR (bound.session_scope='company' AND bound.conversation=''))
+                   ORDER BY bound.session_scope='conversation' DESC LIMIT 1)
+             WHERE m.company=?1 AND m.connector=?2 AND m.send_unknown_at IS NULL
+               AND ((m.state=?3 AND m.sender_name IS NOT NULL)
+                    OR m.state IN (?4,?5)
+                    OR (m.state=?6 AND m.superseded_at IS NULL)
+                    OR (m.state=?7 AND EXISTS(
+                        SELECT 1 FROM conversation_answers x
+                        WHERE x.company=m.company AND x.connector=m.connector AND x.conversation=m.conversation
+                          AND (x.source_message=m.message OR (x.source_message IS NULL AND x.turn=m.turn))
+                          AND x.posted_at IS NULL
+                    )))
+             ORDER BY m.written_us, m.message",
+        )
+        .map_err(state::sql(path))?;
     let rows: Vec<Row> = q
         .query_map(
             params![
@@ -100,6 +126,9 @@ fn read_unfinished(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )
@@ -116,21 +145,59 @@ fn read_unfinished(
     };
     let relay = at(relay.flatten())?;
     rows.into_iter()
-        .map(|(conversation, message, sender, own, admitted, update)| {
-            let since = effective_since(at(own)?, at(admitted)?, relay);
-            let status = match update {
-                _ if since.is_some() => instrukt_connector::Status::Unavailable,
-                Some(update) => instrukt_connector::Status::Update(update),
-                _ => instrukt_connector::Status::Working,
-            };
-            Ok(Unfinished {
+        .map(
+            |(
                 conversation,
                 message,
                 sender,
-                since,
-                status,
-            })
-        })
+                own,
+                admitted,
+                stage,
+                dispatch_command_id,
+                binding_conversation,
+                binding_session,
+            )| {
+                let session = binding_session
+                    .as_deref()
+                    .map(SessionRef::parse)
+                    .transpose()
+                    .map_err(|error| state::invalid(path, error.to_string()))?;
+                let admitted = admitted.parse::<Timestamp>().map_err(|e| {
+                    state::invalid(path, format!("unreadable interval time `{admitted}`: {e}"))
+                })?;
+                let since = effective_since(at(own)?, admitted, relay);
+                let status = if since.is_some() {
+                    instrukt_connector::Status::Unavailable
+                } else if let (Some(home), Some(input_id), Some(binding_conv), Some(session)) = (
+                    home.filter(|_| stage == Stage::Sent.as_str()),
+                    dispatch_command_id.as_deref(),
+                    binding_conversation.as_deref(),
+                    session.as_ref(),
+                ) {
+                    match read_turn_status(
+                        home,
+                        company.as_str(),
+                        connector,
+                        binding_conv,
+                        &conversation,
+                        &message,
+                        TurnStatusIdentity { session, input_id },
+                    ) {
+                        Some(curated) => instrukt_connector::Status::Update(curated),
+                        None => instrukt_connector::Status::Working,
+                    }
+                } else {
+                    instrukt_connector::Status::Working
+                };
+                Ok(Unfinished {
+                    conversation,
+                    message,
+                    sender,
+                    since,
+                    status,
+                })
+            },
+        )
         .collect()
 }
 
@@ -169,11 +236,9 @@ pub fn notices(
             retire_notices(tx, company.as_str(), connector, &conversation)?;
         }
         let mut due = BTreeSet::new();
-        for message in read_unfinished(tx, &path, company, connector)? {
-            if message.since.is_some_and(|since| since + NOTICE_AFTER <= now)
-                && let Some(sender) = message.sender
-            {
-                due.insert((message.conversation, sender));
+        for message in read_unfinished(None, tx, &path, company, connector)? {
+            if message.since.is_some_and(|since| since + NOTICE_AFTER <= now) {
+                due.insert((message.conversation, message.sender));
             }
         }
         let mut notices = Vec::new();
@@ -207,15 +272,27 @@ pub fn notice_step(
     let accepted_turns = accepted.turns(company, connector, &notice.conversation);
     RunnerState::new(home).write::<_, ConversationError>(|tx| {
         let path = state::db_path(tx);
-        let overdue = read_unfinished(tx, &path, company, connector)?.into_iter().any(|message| {
+        let overdue = read_unfinished(None, tx, &path, company, connector)?.into_iter().any(|message| {
             message.conversation == notice.conversation
-                && message.sender.as_deref() == Some(notice.sender.as_str())
+                && message.sender == notice.sender
                 && message.since.is_some_and(|since| since + NOTICE_AFTER <= now)
         });
         if !overdue { return Ok(NoticeStep::Cancelled); }
         for turn in accepted_turns {
             let answered = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE company=?1 AND connector=?2 AND conversation=?3 AND sender=?4 AND turn=?5)",
+                "SELECT EXISTS(
+                    SELECT 1 FROM conversation_messages m
+                    WHERE m.company=?1 AND m.connector=?2 AND m.conversation=?3 AND m.sender=?4
+                      AND (
+                          m.turn=?5
+                          OR EXISTS(
+                              SELECT 1 FROM conversation_answers x
+                              WHERE x.company=m.company AND x.connector=m.connector
+                                AND x.conversation=m.conversation AND x.turn=?5
+                                AND x.source_message=m.message
+                          )
+                      )
+                 )",
                 params![company.as_str(), connector, notice.conversation, notice.sender, turn],
                 |row| row.get::<_, bool>(0),
             ).map_err(state::sql(&path))?;
@@ -303,25 +380,6 @@ pub(super) fn available(
     })
 }
 
-/// Keep `update`, the newest message the agent has written in the running
-/// turn of `message`, as what its status shows.
-pub(super) fn turn_update(
-    state: &RunnerState,
-    c: &Conversation,
-    conversation: &str,
-    message: &str,
-    update: Option<&str>,
-) -> Result<(), StateError> {
-    state.write(|tx| {
-        tx.execute(
-            "UPDATE conversation_messages SET turn_update=?5 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4 AND turn_update IS NOT ?5",
-            params![c.company.as_str(), c.connector, conversation, message, update],
-        )
-        .map_err(state::sql(&state::db_path(tx)))?;
-        Ok(())
-    })
-}
-
 /// A recovered no-work interval rearms the person's next outage notice.
 pub(super) fn retire_notices(
     tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
@@ -331,10 +389,10 @@ pub(super) fn retire_notices(
 ) -> Result<usize, StateError> {
     let path = state::db_path(tx);
     let company_id = ProjectSlug::parse(company).map_err(|error| state::invalid(&path, error))?;
-    let active = read_unfinished(tx, &path, &company_id, connector)?
+    let active = read_unfinished(None, tx, &path, &company_id, connector)?
         .into_iter()
         .filter(|message| message.conversation == conversation && message.since.is_some())
-        .filter_map(|message| message.sender)
+        .map(|message| message.sender)
         .collect::<BTreeSet<_>>();
     let senders = {
         let mut query = tx.prepare("SELECT sender FROM conversation_refusals WHERE company=?1 AND connector=?2 AND conversation=?3 AND reason='unavailable'")

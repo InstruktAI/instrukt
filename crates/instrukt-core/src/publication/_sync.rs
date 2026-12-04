@@ -11,12 +11,11 @@ use super::_agents::{MergeRefusal, merge_key, targets};
 use super::_editor::{EditorChange, EditorChangeKind, write_editor_schemas};
 use super::_fingerprint;
 use super::_patch::{Claim, Contribution, patch};
-use super::_render::{GENERATED_LINE, Renderer, UnitRendering};
+use super::_render::{Renderer, UnitRendering, global_file_text};
 use super::_source::{self, Committed, Project};
 use super::_tree::{self, ClaimRecord, ProjectClaimRecord};
 use super::_tx::{LinkOutcome, STAGING_PREFIX, Transaction, destination, own_destination, sweep};
 use super::_units;
-use super::_units::LEGEND;
 use super::{PublicationError, PublishedRecord, record_path};
 use crate::config::{self, Configuration, Layer, Module};
 use crate::docs::{
@@ -35,6 +34,9 @@ const DOCS_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The docs lock's file name below the home's lock directory.
 const DOCS_LOCK: &str = "docs.lock";
+
+/// Generated collection output retired by the index-format transition.
+const RETIRED_COLLECTION: &str = "third-party";
 
 /// What one sync is asked to do.
 #[derive(Clone, Copy)]
@@ -82,7 +84,7 @@ impl fmt::Display for Refusal {
                 let verb = if named.len() == 1 { "is" } else { "are" };
                 write!(
                     f,
-                    "{} {verb} named after a reserved name: `general` and `project` are reserved and `third-party` keeps its special case, so no domain may take them",
+                    "{} {verb} named after a reserved name: `general` and `project` are reserved, so no domain may take them",
                     named.join(" and ")
                 )
             }
@@ -231,7 +233,7 @@ impl From<PublicationError> for SyncError {
 /// could not, and reports those it still cannot whatever its outcome.
 pub fn sync(request: &SyncRequest<'_>) -> Result<SyncReport, SyncError> {
     let started = Instant::now();
-    config::migrate(request.home, &Layer::Global).map_err(PublicationError::from)?;
+    config::bring_current(request.home, &Layer::Global).map_err(PublicationError::from)?;
     let mut project = _source::locate(request.cwd)?;
     if request.home.is_development() {
         project.primary = project.worktree.clone();
@@ -327,14 +329,12 @@ struct Reported<'r> {
 /// Everything a sync computed before it writes anything.
 struct Prepared {
     committed: Committed,
-    /// The committed tree is a company's repository: none of its documents
-    /// is published as documentation.
-    company: bool,
     /// The published positions the committed tree holds, by the domain
     /// name each is addressed by.
     held: Vec<DomainName>,
-    /// The index as it was, and as this sync leaves it.
-    index: GlobalIndex,
+    /// Whether this ordinary sync retires the generated collection.
+    retire_collection: bool,
+    /// The index as this sync leaves it.
     patched: GlobalIndex,
     /// Every claimed position's owner before this sync.
     owners: BTreeMap<DomainName, ProjectSlug>,
@@ -368,7 +368,7 @@ fn publish(
     report: &mut Reported<'_>,
 ) -> Result<SyncOutcome, PublicationError> {
     let home = request.home;
-    config::migrate(home, &Layer::Global)?;
+    config::bring_current(home, &Layer::Global)?;
     config::bring_current(home, &Layer::Project(project.worktree.clone()))?;
     let committed = Committed::read(&project.primary, commit)?;
     let checkout = crate::fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-sync-"))
@@ -390,18 +390,9 @@ fn publish(
         commit: commit.clone(),
         refusal,
     };
-    // A company's repository publishes no knowledge: its documents are the
-    // company's, never positions, snippets or third-party docs
-    // (`project/instrukt/spec/domain/publication`).
-    let company = super::_render::company_home(
-        &config::classify_root(committed.file(config::CONFIG_FILE_NAME)),
-        committed.entry_index(super::_company::COMPANY_INDEX) == super::_source::EntryIndex::Absent,
-    );
-    let (held, reserved) = if company {
-        (Vec::new(), Vec::new())
-    } else {
-        _tree::held_positions(&committed)
-    };
+    // A company's repository publishes its ordinary project knowledge as
+    // every project does (`project/instrukt/spec/domain/publication`).
+    let (held, reserved) = _tree::held_positions(&committed);
     if !reserved.is_empty() {
         return Ok(refused(Refusal::ReservedDomain(reserved)));
     }
@@ -413,7 +404,7 @@ fn publish(
         ..request.wiring.clone()
     };
     let mut notices: Vec<Notice> = Vec::new();
-    if !company {
+    {
         let validation = docs::validate(&ValidationRequest {
             repo_root: checkout.path(),
             home,
@@ -437,15 +428,9 @@ fn publish(
     let corpus = Corpus::from_sources(
         Some(project.slug.clone()),
         Some(home),
-        if company {
-            Vec::new()
-        } else {
-            committed.doc_sources()
-        },
+        committed.doc_sources(),
     );
-    // A company's repository holds no published position, so it has no
-    // compressed unit to check.
-    if !company {
+    {
         let positions: Vec<Position> = held
             .iter()
             .map(Position::of_domain)
@@ -467,8 +452,7 @@ fn publish(
             return Ok(refused(Refusal::Units(unit_findings)));
         }
     }
-    if !company
-        && let Some(claim) = ProjectClaimRecord::load(home, &project.slug)?
+    if let Some(claim) = ProjectClaimRecord::load(home, &project.slug)?
         && claim.owner != project.slug
     {
         return Ok(refused(Refusal::Claim(Claim::ProjectOwned {
@@ -477,13 +461,12 @@ fn publish(
         })));
     }
     let owners = _tree::claims(home)?;
-    let (index, undigested) = GlobalIndex::load_with_undigested(home)?.unwrap_or_default();
-    let patched = if company {
-        index.clone()
-    } else {
+    let (index, undigested, retire_collection) = GlobalIndex::load_for_publication(home)?
+        .unwrap_or_else(|| (GlobalIndex::default(), Vec::new(), true));
+    let patched = {
         // The invoking project's own entries are replaced by its patch; every
         // other project's entry left without a digest is persisted so, and
-        // named. A company's sync persists no index.
+        // named.
         report.findings.extend(
             index
                 .snippets
@@ -546,9 +529,8 @@ fn publish(
 
     let prepared = Prepared {
         committed,
-        company,
         held,
-        index,
+        retire_collection,
         patched,
         owners,
         global,
@@ -620,7 +602,7 @@ pub(super) fn lock_outputs(home: &Home) -> Result<LockGuard, PublicationError> {
 /// Checks every location the sync will write or remove, before the first
 /// write. A location the repository or instrukt controls — a rendered
 /// output in the project or one recorded for retraction; in the home a
-/// published domain, a third-party doc, the index, the eval
+/// published domain, a retired collection, the index, the eval
 /// fingerprint records, an uncompressed copy of a global agent file, the
 /// outputs record or the published record — that
 /// lies behind a symbolic link refuses the sync; a link at the location
@@ -648,15 +630,8 @@ fn preflight(
         .collect();
     let mut targets: Vec<PathBuf> = claimed.iter().map(|d| home.domain_dir(d)).collect();
     targets.extend(claimed.iter().map(|d| _tree::claim_path(home, d)));
-    let docs = home.docs_dir();
-    for index in [&prepared.index, &prepared.patched] {
-        targets.extend(
-            index
-                .third_party
-                .iter()
-                .filter(|d| mine(&d.source_project))
-                .map(|d| docs.join(&d.path)),
-        );
+    if prepared.retire_collection {
+        targets.push(home.docs_dir().join(RETIRED_COLLECTION));
     }
     targets.push(home.project_docs_dir(&project.slug));
     targets.push(_tree::project_claim_path(home, &project.slug));
@@ -688,15 +663,9 @@ pub(super) fn position_indexes(
         if owner == project {
             continue;
         }
-        let position = Position::of_domain(domain);
-        let path = home.domain_dir(domain).join(INDEX_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(PublicationError::Io { path, source }),
+        let Some(index) = super::home_position_index(home, domain)? else {
+            continue;
         };
-        let index = PositionIndex::parse(&position, &text)
-            .map_err(|source| PublicationError::Parse { path, source })?;
         indexes.insert(domain.clone(), index);
     }
     for domain in held {
@@ -808,7 +777,7 @@ fn global_files(
             let uncompressed = prose.global_file(&file.runtime)?;
             copies.insert(
                 runtime.cli,
-                global_file_text(runtime.cli, &uncompressed.text, None),
+                global_file_text(runtime.cli, &uncompressed.text, None)?,
             );
         }
         plan.findings
@@ -825,7 +794,7 @@ fn global_files(
             runtime.cli,
             &global.text,
             global.units.then_some(copy.as_path()),
-        );
+        )?;
         plan.global.push(GlobalWrite {
             at: destination(&file.home, Path::new(runtime.file))?,
             path: file.path(),
@@ -914,6 +883,9 @@ fn write(
             path: root.to_path_buf(),
             source,
         })?;
+    if prepared.retire_collection {
+        tx.remove_dir(&in_home(&home.docs_dir().join(RETIRED_COLLECTION))?)?;
+    }
     // Positions: staged whole, then swapped in, each claimed in the
     // ownership record.
     let published: BTreeSet<&DomainName> = prepared.held.iter().collect();
@@ -935,11 +907,7 @@ fn write(
             tx.remove_file(&in_home(&_tree::claim_path(home, domain))?)?;
         }
     }
-    // A company's repository publishes no project position, no third-party
-    // doc and no contribution to the index.
-    if !prepared.company {
-        _project_docs::publish_project_docs(home, project, prepared, &staging, tx)?;
-    }
+    _project_docs::publish_project_docs(home, project, prepared, &staging, tx)?;
 
     // Outside the home, from the owner of `docs/general/`: the global agent
     // files with their settings keys, written whole and never removed;
@@ -1024,29 +992,6 @@ fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, PublicationError> {
         })
 }
 
-/// The text written to the global file of the agent runtime `cli`: the
-/// generated line, then, for a file that holds a unit, the line naming its
-/// uncompressed `copy` and how to read a snippet in full followed by the
-/// units' legend, then `rendering`. Where the runtime's file format puts
-/// something of its own first, as Cursor's rule file does with its
-/// frontmatter, the generated line follows it.
-fn global_file_text(cli: &str, rendering: &str, copy: Option<&Path>) -> String {
-    let opening = match copy {
-        Some(copy) => format!(
-            "{GENERATED_LINE}\nFull prose: `{}` (no runtime loads it); any snippet: `instrukt docs get <id>`.\n\n{LEGEND}\n\n",
-            copy.display()
-        ),
-        None => format!("{GENERATED_LINE}\n"),
-    };
-    if cli == "cursor" {
-        format!(
-            "---\ndescription: Instrukt doctrine\nglobs: \"\"\nalwaysApply: true\n---\n\n{opening}{rendering}"
-        )
-    } else {
-        format!("{opening}{rendering}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,23 +1000,27 @@ mod tests {
 
     #[test]
     fn cursors_frontmatter_comes_first_and_the_generated_line_right_after_it() {
-        insta::assert_snapshot!(global_file_text("cursor", RENDERING, None));
+        insta::assert_snapshot!(global_file_text("cursor", RENDERING, None).unwrap());
     }
 
     #[test]
     fn another_runtimes_file_opens_with_the_generated_line() {
-        insta::assert_snapshot!(global_file_text("claude", RENDERING, None));
+        insta::assert_snapshot!(global_file_text("claude", RENDERING, None).unwrap());
     }
 
     const COPY: &str = "/home/someone/.instrukt/rendered/claude.uncompressed.md";
 
     #[test]
     fn a_file_holding_a_unit_names_its_copy_then_the_legend_after_the_generated_line() {
-        insta::assert_snapshot!(global_file_text("claude", RENDERING, Some(Path::new(COPY))));
+        insta::assert_snapshot!(
+            global_file_text("claude", RENDERING, Some(Path::new(COPY))).unwrap()
+        );
     }
 
     #[test]
     fn a_cursor_file_holding_a_unit_opens_with_its_frontmatter_before_the_copy_line() {
-        insta::assert_snapshot!(global_file_text("cursor", RENDERING, Some(Path::new(COPY))));
+        insta::assert_snapshot!(
+            global_file_text("cursor", RENDERING, Some(Path::new(COPY))).unwrap()
+        );
     }
 }

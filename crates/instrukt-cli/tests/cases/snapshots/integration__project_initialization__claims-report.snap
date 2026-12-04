@@ -10,7 +10,6 @@ editor schemas (.instrukt/schemas/): created
   .instrukt/schemas/general-index.schema.json: schema written
   .instrukt/schemas/domain-index.schema.json: schema written
   .instrukt/schemas/project-index.schema.json: schema written
-  .instrukt/schemas/company-index.schema.json: schema written
   .instrukt/schemas/snippet-schema.schema.json: schema written
   .instrukt/schemas/instrukt.schema.json: schema written
   instrukt.yaml: modeline inserted
@@ -27,7 +26,7 @@ claims of the first sync (nothing is published until it runs):
   docs/general/: free; the sync claims it
   docs/domain/free/: free; the sync claims it
   docs/domain/ops/: owned by project `other`; the sync would be refused
-  docs/domain/project/: refused: a reserved name; no domain may be called `general`, `project` or `third-party`
+  docs/domain/project/: refused: a reserved name; no domain may be called `general` or `project`
   instance `claudeAgent` (claude): home source: native_variable; instruction_relocation_unverified
   global agent file of claude (claudeAgent): the sync writes [TMP]/home/.claude/CLAUDE.md
   global agent file of codex (codex): the sync writes [TMP]/home/.codex/AGENTS.md

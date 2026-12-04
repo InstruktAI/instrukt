@@ -12,6 +12,9 @@ use crate::ids::{DomainName, ProjectSlug};
 /// The directory name of the home below the user's home directory.
 pub const HOME_DIR_NAME: &str = ".instrukt";
 
+pub const WORKSPACES_DIR_NAME: &str = "workspaces";
+pub const WORKSPACE_LOCK_FILE_NAME: &str = "workspace.lock";
+
 /// The home could not be located.
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
@@ -19,10 +22,73 @@ pub enum HomeError {
     HomeUnset,
     #[error("development execution requires a distinct INSTRUKT_HOME")]
     DevelopmentNeedsIsolation,
+    #[error(
+        "development builds refuse to run against the live home {}; use `scripts/dev-instrukt` or set INSTRUKT_HOME to an isolated directory",
+        live.display()
+    )]
+    DevelopmentLiveHome { live: PathBuf },
 }
 
-/// Paths into one home. Holds no open resources; creating one touches
-/// nothing on disk.
+/// How one command opens the home, decided once per command by its catalog
+/// owner. Owners never read the command: they read the opening's
+/// properties ([`Opening::older_documents`], [`Opening::store_access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// A command that writes: older machine-owned documents and owned stores
+    /// behind this build are refused; stores are read live; the entry writes.
+    Write,
+    /// A command that only reads, live: refuses what is behind, writes nothing.
+    Read,
+    /// A read that leaves stores and their side files as found: refuses what
+    /// is behind and reads stores from a sidecar-free image. A command that
+    /// learns after admission that it writes turns writing then.
+    Quiet,
+    /// The diagnostic reads: older machine-owned documents read converted in
+    /// memory, stores from a sidecar-free image; nothing is ever migrated.
+    Diagnostic,
+    /// The upgrade boundary (`instrukt install`, `instrukt backup restore`):
+    /// reads older documents converted in memory until it has migrated them,
+    /// and reads stores live.
+    Boundary,
+}
+
+/// What a read does with a machine-owned document older than this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderDocuments {
+    /// Refuse it, naming the `instrukt install` door.
+    Refuse,
+    /// Read it converted in memory; nothing is written.
+    ConvertInMemory,
+}
+
+/// How a lock-free read reaches an owned store's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreAccess {
+    /// Through SQLite on disk, seeing later commits.
+    Live,
+    /// Through an in-memory image that leaves the file and its side files as
+    /// found.
+    Snapshot,
+}
+
+impl Opening {
+    pub fn older_documents(self) -> OlderDocuments {
+        match self {
+            Self::Diagnostic | Self::Boundary => OlderDocuments::ConvertInMemory,
+            Self::Write | Self::Read | Self::Quiet => OlderDocuments::Refuse,
+        }
+    }
+
+    pub fn store_access(self) -> StoreAccess {
+        match self {
+            Self::Quiet | Self::Diagnostic => StoreAccess::Snapshot,
+            Self::Write | Self::Read | Self::Boundary => StoreAccess::Live,
+        }
+    }
+}
+
+/// Paths into one home, with the [`Opening`] its command opened it with.
+/// Holds no open resources; creating one touches nothing on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
     user_home: PathBuf,
@@ -30,8 +96,7 @@ pub struct Home {
     state_dir: PathBuf,
     machine_user_home: PathBuf,
     development: bool,
-    inspection: bool,
-    state_read_only: bool,
+    opening: Opening,
 }
 
 // Resolve an existing ancestor even when first use has not created the
@@ -49,17 +114,35 @@ fn canonical_location(path: &Path) -> PathBuf {
 impl Home {
     /// The home of the user whose `HOME` the process runs with.
     pub fn from_env() -> Result<Self, HomeError> {
-        match std::env::var_os("HOME") {
-            Some(home) if !home.is_empty() => {
-                let mut selected = Self::at_user_home(PathBuf::from(home));
-                if let Some(root) = std::env::var_os("INSTRUKT_HOME").filter(|s| !s.is_empty()) {
-                    selected.root = PathBuf::from(root);
+        Self::from_env_with(
+            crate::BUILD,
+            std::env::var_os("HOME").map(PathBuf::from),
+            std::env::var_os("INSTRUKT_HOME").map(PathBuf::from),
+            std::env::var_os("INSTRUKT_DEVELOPMENT").as_deref() == Some(std::ffi::OsStr::new("1")),
+        )
+    }
+
+    fn from_env_with(
+        build: crate::BuildIdentity,
+        home: Option<PathBuf>,
+        instrukt_home: Option<PathBuf>,
+        development: bool,
+    ) -> Result<Self, HomeError> {
+        match home {
+            Some(home) if !home.as_os_str().is_empty() => {
+                let mut selected = Self::at_user_home(home);
+                if let Some(root) = instrukt_home.filter(|s| !s.as_os_str().is_empty()) {
+                    selected.root = root;
                     selected.state_dir = canonical_location(&selected.root.join("state"));
                 }
-                if std::env::var_os("INSTRUKT_DEVELOPMENT").as_deref()
-                    == Some(std::ffi::OsStr::new("1"))
+                let live = selected.machine_user_home.join(HOME_DIR_NAME);
+                if build == crate::BuildIdentity::Development
+                    && crate::fsx::path_under(&selected.root, &live)
                 {
-                    if selected.root == selected.machine_user_home.join(HOME_DIR_NAME) {
+                    return Err(HomeError::DevelopmentLiveHome { live });
+                }
+                if development {
+                    if crate::fsx::path_under(&selected.root, &live) {
                         return Err(HomeError::DevelopmentNeedsIsolation);
                     }
                     selected.user_home = selected.root.join("user");
@@ -80,35 +163,19 @@ impl Home {
             state_dir: canonical_location(&root.join("state")),
             root,
             development: false,
-            inspection: false,
-            state_read_only: false,
+            opening: Opening::Write,
         }
     }
 
-    /// Select nonmutating owned-configuration reads for this invocation.
-    pub fn for_inspection(&self) -> Self {
+    /// This home as a command opened with `opening` reaches it.
+    pub fn opened(&self, opening: Opening) -> Self {
         let mut home = self.clone();
-        home.inspection = true;
-        home.state_read_only = true;
+        home.opening = opening;
         home
     }
-    pub fn for_writing(&self) -> Self {
-        let mut home = self.clone();
-        home.inspection = false;
-        home.state_read_only = false;
-        home
-    }
-    pub fn for_configuration_read(&self) -> Self {
-        let mut home = self.clone();
-        home.inspection = true;
-        home.state_read_only = false;
-        home
-    }
-    pub fn is_state_read_only(&self) -> bool {
-        self.state_read_only
-    }
-    pub fn is_inspection(&self) -> bool {
-        self.inspection
+
+    pub fn opening(&self) -> Opening {
+        self.opening
     }
 
     pub fn machine_user_home(&self) -> &Path {
@@ -181,7 +248,7 @@ impl Home {
     }
 
     /// `~/.instrukt/docs/` — the published tree: `general/` and one
-    /// directory per published domain, beside `project/<slug>/` and third-party docs.
+    /// directory per published domain, beside `project/<slug>/`.
     pub fn docs_dir(&self) -> PathBuf {
         self.root.join("docs")
     }
@@ -195,12 +262,6 @@ impl Home {
     /// The committed project position in the published store.
     pub fn project_docs_dir(&self, project: &ProjectSlug) -> PathBuf {
         self.docs_dir().join("project").join(project.as_str())
-    }
-
-    /// `~/.instrukt/docs/third-party/` — published third-party docs, at
-    /// their path below a project's `docs/third-party/`.
-    pub fn third_party_dir(&self) -> PathBuf {
-        self.docs_dir().join("third-party")
     }
 
     /// `~/.instrukt/state/index.yaml` — the global index.
@@ -251,12 +312,6 @@ impl Home {
         self.state_dir().join("instrukt.db")
     }
 
-    /// The Redis socket address keeps the home spelling. A short home
-    /// alias can fit the Unix socket address limit when the resolved path does not.
-    pub fn redis_socket(&self) -> PathBuf {
-        self.root.join("state/redis/redis.sock")
-    }
-
     /// `~/.instrukt/state/writer.lock` — the per-computer writer lock every
     /// state-database write runs under.
     pub fn writer_lock_file(&self) -> PathBuf {
@@ -285,6 +340,14 @@ impl Home {
     /// without waiting, so one such release runs at a time.
     pub fn delivered_release_lock_file(&self) -> PathBuf {
         self.state_dir().join("delivered-release.lock")
+    }
+
+    /// `~/.instrukt/state/ad-hoc-release.lock` — held by runner deferred
+    /// reclamation across ad-hoc waiting and post-merge git, runtime,
+    /// filesystem, and remote steps, outside the runner and writer locks;
+    /// taken without waiting and ordered strictly before `writer.lock`.
+    pub fn ad_hoc_release_lock_file(&self) -> PathBuf {
+        self.state_dir().join("ad-hoc-release.lock")
     }
 
     /// `~/.instrukt/state/runner.lock` — serializes runner invocations; it
@@ -321,18 +384,20 @@ impl Home {
         self.state_dir().join("computer-fleet.json")
     }
 
-    /// Dedicated SQLite database storing per-Redis last observed reachability
-    /// for background writers, isolated from the state database's writer lock
-    /// (`project/instrukt/spec/domain/runner`, Runner background state).
-    pub fn redis_reachability_db_file(&self) -> PathBuf {
-        self.state_dir().join("redis-reachability.db")
+    /// Atomic state file holding the run loop's last skipped wake until the
+    /// next unblocked wake removes it, isolated from the state database's
+    /// writer lock (`project/instrukt/spec/domain/runner`, Runner background
+    /// state).
+    pub fn runner_skipped_wake_file(&self) -> PathBuf {
+        self.state_dir().join("runner-skipped-wake.json")
     }
 
-    /// Write-isolation lock for [`Home::redis_reachability_db_file`], taken
-    /// only by background reachability transitions and retirement
-    /// (`project/instrukt/spec/domain/runner`, Runner background state).
-    pub fn redis_reachability_lock_file(&self) -> PathBuf {
-        self.state_dir().join("redis-reachability.lock")
+    /// Atomic state file holding what the running runner last did with the
+    /// configuration it admitted (`replaced` or `kept`), isolated from the
+    /// state database's writer lock (`project/instrukt/spec/domain/runner`,
+    /// Runner background state).
+    pub fn runner_admission_file(&self) -> PathBuf {
+        self.state_dir().join("runner-admission.json")
     }
 
     /// `~/.instrukt/state/history.lock` — the history store's
@@ -348,6 +413,23 @@ impl Home {
     /// the state database (`project/instrukt/spec/feature/runner/history`).
     pub fn history_db_file(&self) -> PathBuf {
         self.state_dir().join("history.db")
+    }
+
+    /// Foreground extraction requests, isolated from history maintenance writes.
+    pub fn history_requests_db_file(&self) -> PathBuf {
+        self.state_dir().join("history-requests.db")
+    }
+
+    pub fn history_requests_lock_file(&self) -> PathBuf {
+        self.state_dir().join("history-requests.lock")
+    }
+
+    /// Fixed-command retention intents and their independent writer lock.
+    pub fn thread_retention_db_file(&self) -> PathBuf {
+        self.state_dir().join("thread-retention.db")
+    }
+    pub fn thread_retention_lock_file(&self) -> PathBuf {
+        self.state_dir().join("thread-retention.lock")
     }
 
     /// `~/.instrukt/state/review.lock` — the write-isolation unit of the
@@ -408,6 +490,24 @@ impl Home {
         self.state_dir().join("requested-review.db")
     }
 
+    /// `~/.instrukt/state/company-replies.db` — write-isolated explicit reply
+    /// outbox written by `instrukt company reply` and ingested by the runner.
+    pub fn company_replies_db_file(&self) -> PathBuf {
+        self.state_dir().join("company-replies.db")
+    }
+
+    /// `~/.instrukt/state/company-replies.lock` — write-isolation lock for
+    /// [`Home::company_replies_db_file`].
+    pub fn company_replies_lock_file(&self) -> PathBuf {
+        self.state_dir().join("company-replies.lock")
+    }
+
+    /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
+    /// status files written atomically by `instrukt company status`.
+    pub fn company_turn_status_dir(&self) -> PathBuf {
+        self.state_dir().join("company-turn-status")
+    }
+
     /// `~/.instrukt/state/eval-fingerprint/` — per published commit.
     pub fn eval_fingerprint_dir(&self) -> PathBuf {
         self.root.join("state").join("eval-fingerprint")
@@ -442,9 +542,14 @@ impl Home {
         self.state_dir().join("backup-staleness-notified.json")
     }
 
-    /// `~/.instrukt/git/` — ingested external repositories.
-    pub fn git_dir(&self) -> PathBuf {
-        self.root.join("git")
+    /// Durable living work, including its retained removals.
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join(WORKSPACES_DIR_NAME)
+    }
+
+    /// Serializes workspace mutations and excludes live-home restore.
+    pub fn workspace_lock_file(&self) -> PathBuf {
+        self.state_dir().join(WORKSPACE_LOCK_FILE_NAME)
     }
 
     /// `~/.instrukt/locks/` — home-wide lock files (the docs lock, the
@@ -476,7 +581,6 @@ mod tests {
             home.company_secrets_file(&project),
             home.domain_dir(&domain),
             home.index_file(),
-            home.third_party_dir(),
             home.publication_state_dir(),
             home.publication_outputs_dir(),
             home.claims_dir(),
@@ -487,23 +591,103 @@ mod tests {
             home.reflection_lock_file(),
             home.withdrawal_lock_file(),
             home.delivered_release_lock_file(),
+            home.ad_hoc_release_lock_file(),
             home.runner_lock_file(),
             home.runner_workers_dir(),
             home.computer_fleet_file(),
-            home.redis_reachability_db_file(),
-            home.redis_reachability_lock_file(),
+            home.runner_skipped_wake_file(),
+            home.runner_admission_file(),
             home.requested_review_db_file(),
             home.requested_review_lock_file(),
+            home.company_replies_db_file(),
+            home.company_replies_lock_file(),
+            home.company_turn_status_dir(),
             home.eval_fingerprint_dir(),
             home.blueprint_dir(&project),
             home.machine_id_file(),
             home.backup_state_file(),
             home.backup_lock_file(),
             home.backup_staleness_notified_file(),
-            home.git_dir(),
             home.locks_dir(),
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());
         }
+    }
+
+    #[test]
+    fn development_builds_refuse_live_home_and_symlinks_into_it() {
+        use crate::BuildIdentity::{Development, Release};
+        let scratch = tempfile::tempdir().unwrap();
+        let user_home = scratch.path().canonicalize().unwrap().join("user");
+        let live = user_home.join(".instrukt");
+        std::fs::create_dir_all(&live).unwrap();
+
+        // Unset INSTRUKT_HOME targets $HOME/.instrukt -> refused in dev build.
+        let err =
+            Home::from_env_with(Development, Some(user_home.clone()), None, false).unwrap_err();
+        assert!(
+            matches!(err, HomeError::DevelopmentLiveHome { .. }),
+            "{err}"
+        );
+
+        // Explicit $HOME/.instrukt and child path inside it -> refused in dev build.
+        assert!(matches!(
+            Home::from_env_with(
+                Development,
+                Some(user_home.clone()),
+                Some(live.clone()),
+                false
+            ),
+            Err(HomeError::DevelopmentLiveHome { .. })
+        ));
+        assert!(matches!(
+            Home::from_env_with(
+                Development,
+                Some(user_home.clone()),
+                Some(live.join("nested")),
+                false
+            ),
+            Err(HomeError::DevelopmentLiveHome { .. })
+        ));
+
+        // Symlink pointing to $HOME/.instrukt -> refused in dev build.
+        let alias = scratch.path().join("alias-to-live");
+        std::os::unix::fs::symlink(&live, &alias).unwrap();
+        assert!(matches!(
+            Home::from_env_with(Development, Some(user_home.clone()), Some(alias), false),
+            Err(HomeError::DevelopmentLiveHome { .. })
+        ));
+
+        // Isolated INSTRUKT_HOME (including sibling `.instrukt-dev`) -> allowed.
+        let isolated = user_home.join(".instrukt-dev");
+        let ok = Home::from_env_with(
+            Development,
+            Some(user_home.clone()),
+            Some(isolated.clone()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok.root(), isolated.as_path());
+        assert!(!ok.is_development());
+
+        // INSTRUKT_DEVELOPMENT=1 with isolated INSTRUKT_HOME keeps dev user_home semantics.
+        let dev = Home::from_env_with(
+            Development,
+            Some(user_home.clone()),
+            Some(isolated.clone()),
+            true,
+        )
+        .unwrap();
+        assert!(dev.is_development());
+        assert_eq!(dev.user_home(), isolated.join("user").as_path());
+
+        // Release builds allow live home when INSTRUKT_DEVELOPMENT is unset,
+        // and refuse it when INSTRUKT_DEVELOPMENT=1.
+        let release = Home::from_env_with(Release, Some(user_home.clone()), None, false).unwrap();
+        assert_eq!(release.root(), live.as_path());
+        assert!(matches!(
+            Home::from_env_with(Release, Some(user_home), None, true),
+            Err(HomeError::DevelopmentNeedsIsolation)
+        ));
     }
 }

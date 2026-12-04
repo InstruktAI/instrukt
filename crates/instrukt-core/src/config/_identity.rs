@@ -1,7 +1,7 @@
-//! The company identity a company repository's committed project layer
-//! declares (`project/instrukt/spec/domain/configuration`, The company
-//! identity): the key its `project` carries after `company-`, and the name
-//! people write the company by, `company_name`.
+//! What a committed project layer declares (`project/instrukt/spec/domain/configuration`):
+//! a company repository's identity — its key after `company-` and the name
+//! people write the company by, `company_name` — and any project layer's
+//! catalog-initialization metadata ([`CatalogOwner`]).
 
 use serde_yaml_ng::Value;
 
@@ -120,6 +120,63 @@ pub fn company_identity(document: Option<&[u8]>) -> Result<CompanyIdentity, Iden
     identity_of(&value)
 }
 
+/// The catalog-initialization metadata a non-company project layer
+/// declares (`project/instrukt/spec/domain/configuration`, Shipped skill
+/// values and committed metadata): its `project` slug and the owner segment
+/// of its committed `github.repository`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogOwner {
+    pub project: ProjectSlug,
+    pub owner: String,
+}
+
+/// Why a project-layer document declares no catalog-initialization metadata.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CatalogOwnerFinding {
+    #[error("the repository has no project layer `instrukt.yaml`")]
+    NoProjectLayer,
+    #[error("the project layer `instrukt.yaml` cannot be read as YAML ({0})")]
+    Unreadable(String),
+    #[error("the project layer declares no valid `project` slug")]
+    Project,
+    #[error("the project layer declares no `github.repository`")]
+    RepositoryMissing,
+    #[error("`github.repository: {0}` is not `<owner>/<repo>`")]
+    Repository(String),
+}
+
+/// The catalog-initialization metadata the project-layer document
+/// `document` (its bytes, `None` when the repository has none) declares, or
+/// the finding that it declares none. The repository is judged by the one
+/// `<owner>/<repo>` rule every reader of `github.repository` applies.
+pub fn catalog_owner(document: Option<&[u8]>) -> Result<CatalogOwner, CatalogOwnerFinding> {
+    let bytes = document.ok_or(CatalogOwnerFinding::NoProjectLayer)?;
+    let value: Value = serde_yaml_ng::from_slice(bytes)
+        .map_err(|error| CatalogOwnerFinding::Unreadable(error.to_string()))?;
+    let project = value
+        .get("project")
+        .and_then(Value::as_str)
+        .and_then(|project| ProjectSlug::parse(project).ok())
+        .ok_or(CatalogOwnerFinding::Project)?;
+    let configured = value
+        .get("github")
+        .and_then(|github| github.get("repository"))
+        .ok_or(CatalogOwnerFinding::RepositoryMissing)?;
+    let text = configured.as_str();
+    let valid = text.filter(|text| crate::github::owner_repo(text).is_some());
+    let repository = valid.ok_or_else(|| {
+        CatalogOwnerFinding::Repository(
+            text.map_or_else(|| format!("{configured:?}"), str::to_owned),
+        )
+    })?;
+    // The one rule admitted `<owner>/<repo>`: the owner is what precedes `/`.
+    let owner = repository
+        .split_once('/')
+        .map_or(repository, |(owner, _)| owner)
+        .to_owned();
+    Ok(CatalogOwner { project, owner })
+}
+
 /// The company identity of a parsed project-layer document.
 pub(crate) fn identity_of(value: &Value) -> Result<CompanyIdentity, IdentityFinding> {
     let key = value
@@ -167,7 +224,8 @@ pub(super) fn findings(value: &Value) -> Vec<KeyFinding> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CompanyIdentity, CompanyName, CompanyNameError, IdentityFinding, company_identity, findings,
+        CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName, CompanyNameError,
+        IdentityFinding, catalog_owner, company_identity, findings,
     };
     use crate::config::FindingKind;
     use crate::ids::ProjectSlug;
@@ -240,6 +298,49 @@ mod tests {
         assert_eq!(
             CompanyName::parse("Acme\nInc"),
             Err(CompanyNameError::MoreThanOneLine)
+        );
+    }
+
+    #[test]
+    fn a_project_layer_with_a_github_repository_declares_its_catalog_owner() {
+        assert_eq!(
+            catalog_owner(Some(b"project: demo\ngithub:\n  repository: acme/demo\n")),
+            Ok(CatalogOwner {
+                project: ProjectSlug::parse("demo").unwrap(),
+                owner: "acme".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_project_layer_declares_no_catalog_owner() {
+        assert_eq!(
+            catalog_owner(None),
+            Err(CatalogOwnerFinding::NoProjectLayer)
+        );
+    }
+
+    #[test]
+    fn a_project_layer_without_a_project_slug_declares_no_catalog_owner() {
+        assert_eq!(
+            catalog_owner(Some(b"github:\n  repository: acme/demo\n")),
+            Err(CatalogOwnerFinding::Project)
+        );
+    }
+
+    #[test]
+    fn a_project_layer_without_a_github_repository_declares_no_catalog_owner() {
+        assert_eq!(
+            catalog_owner(Some(b"project: demo\n")),
+            Err(CatalogOwnerFinding::RepositoryMissing)
+        );
+    }
+
+    #[test]
+    fn a_project_layer_with_a_malformed_github_repository_carries_the_configured_value() {
+        assert_eq!(
+            catalog_owner(Some(b"project: demo\ngithub:\n  repository: ../x\n")),
+            Err(CatalogOwnerFinding::Repository("../x".to_owned()))
         );
     }
 }

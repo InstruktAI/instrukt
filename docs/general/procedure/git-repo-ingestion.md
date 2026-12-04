@@ -1,68 +1,62 @@
 ---
-activation_trigger: 'When an external Git repo must come local (clone or pull) before analysis.'
-description: 'Clone or pull external Git repos into a checkout root with reusable index and history artifacts.'
+activation_trigger: External repository source is needed locally for analysis, or an existing cached checkout needs reuse or updating.
+description: Find and reuse external source in the fixed plain-git clone cache, with durable notes in a living workspace only when warranted.
 visibility: public
 ---
 
 # Git Repo Ingestion — Procedure
 
-## Required reads
-
-- [general/spec/history-log](../spec/history-log.md)
-
 ## Goal
 
-Ingest a Git repository and produce durable artifacts that answer the current objective while preserving a reusable record of what the repository is and how it is organized.
+Answer the research objective from repository source, reusing the external
+checkout and grounding the answer in the revision read
+(`general/principle/grounding`).
 
 ## Preconditions
 
-- `git` is available.
-- Repo reference provided as host + owner + repo (preferred) or a full URL.
-- An objective describing what to learn or extract from the repo.
+- Git is available and the repository reference is known.
+- The question the source lookup must answer is known.
 
 ## Steps
 
-The checkout lives at `~/.instrukt/git/<host>/<owner>/<repo>/`; `index.md` and `history.md` live beside the checkout. These are re-creatable home artifacts.
-
-1. **Clone or pull the checkout** of `<host>/<owner>/<repo>` (from a URL, or `https://<host>/<owner>/<repo>.git`):
-   - No checkout yet: `git clone <url> <checkout>`.
-   - Existing checkout: when HEAD is detached, check out the default branch. When the working tree has local changes, do not pull; report them. Otherwise record HEAD, run `git fetch --all --prune` and `git pull --ff-only`, and record HEAD again.
-
-2. **Collect `latest_changes`** — one-line change summaries since the last sync: `git log --oneline <before>..<after>` when HEAD moved, otherwise none.
-
-3. **Derive the artifact path** from the repo reference as `<host>/<owner>/<repo>` (never from the checkout folder name). When given a URL, parse host/owner/repo from it.
-
-4. **Check history first** — read `history.md` and reuse prior answers if the objective is already covered.
-
-5. **Handle incremental changes** — when `latest_changes` is non-empty:
-   - Scan the files implied by the change summaries (or related folders).
-   - Re-check the entry points referenced in `index.md` (README/docs/examples).
-   - Update any affected sections in `index.md` that depend on repo contents.
-
-6. **Ensure `index.md` completeness** — minimum sections:
-   - Repo identity and structure
-   - Key entry points (README, docs, examples)
-   - Root agent file reference (if present)
-   - Brief interpretation of how the repo is organized
-
-7. **Update `index.md`** — preserve stable sections; refresh only what changed. Use inline `@` references for every file cited.
-
-8. **Agent file rule** — if a root agent instruction file exists (a shared entrypoint or a runtime-specific instruction file), include exactly one inline `@` reference to it in `index.md`. Do not reference agent files not found in the repo root.
-
-9. **Formulate answer** that satisfies the objective, grounded in repo evidence.
-
-10. **Append to history** using the required history entry format (see required reads).
-
-11. **Respond** with the formulated answer.
+1. **Find the checkout first.** Resolve the reference into host, owner and
+   repository. Inspect its fixed location at
+   `~/.instrukt/cache/git/<host>/<owner>/<repo>/` before cloning. An existing
+   path must be the intended repository; report a conflicting occupant and
+   preserve it (`general/principle/trust-and-guardrails`).
+2. **Use plain git.** Clone into that location when absent. For an existing
+   checkout, inspect its status and remotes. Preserve local changes and report
+   them before updating. For a clean checkout, record HEAD, refresh upstream
+   references with `git fetch`, update by fast-forward only with `git pull`,
+   and record the resulting HEAD. Read the current command contracts for option
+   syntax (`general/policy/command-contract-read`). When HEAD is detached,
+   select the upstream default branch before pulling; preserve a revision the
+   research explicitly needs.
+3. **Read the source directly.** Use native file and search tools against
+   README, documentation, examples and the implementation relevant to the
+   question. Record source paths and the revision supporting the answer
+   (`general/principle/grounding`).
+4. **Retain evolving knowledge when warranted.** For multi-session research
+   or collaborative notes, find or join a living workspace through
+   `general/procedure/living-workspace`, linking the repository and revision.
+   Revise topical findings in place and link them from the entry document.
+   A quick source lookup produces its answer directly
+   (`general/spec/living-workspaces`).
+5. Deliver the answer with its source evidence and any unresolved gaps.
 
 ## Outputs
 
-- Repo checkout, keyed by `<host>/<owner>/<repo>`.
-- Repo artifacts: `index.md` and `history.md`, keyed by `<host>/<owner>/<repo>`.
-- Answer delivered to the user.
+- A reusable plain-git checkout in the fixed clone cache and a source-grounded
+  answer; durable evolving notes use the workspace selected for their subject.
 
 ## Recovery
 
-- If the clone fails, verify network access and repo URL validity.
-- If `history.md` is corrupted, delete it and rebuild from a fresh ingestion.
-- If `index.md` sections are stale after multiple incremental syncs, regenerate from scratch.
+- **Clone or fetch fails.** Report the failing operation and check repository
+  identity and network access before retrying.
+- **Local changes or a diverged branch prevent fast-forward update.** Preserve
+  the checkout, report its state and resolve it with its owner. Use the known
+  revision only when it still supports the question
+  (`general/principle/trust-and-guardrails`).
+- **Existing notes no longer match the source.** Revisit the affected topical
+  findings against the chosen revision and update their workspace map
+  (`general/procedure/living-workspace`).

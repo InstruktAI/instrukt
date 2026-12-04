@@ -1,0 +1,104 @@
+---
+source: crates/instrukt-cli/tests/cases/work-dispatch.rs
+expression: "work::redact(&format!(\"{held}---\\n{released}---\\n{resumed}\"))"
+---
+gated-change · change · active
+identity: <id 1>
+record status: held
+created: <time> by Test Developer
+revision: 7
+intent:
+  Prepare automatically and pause before build.
+reflection: pending: not yet reflected
+issue: #1
+claim: not held
+hold: prepared; work autostart disabled for change — release hold to start build (automatic, by session t3:instrukt:launch:<event 1>, <time>)
+sessions:
+  todo-orchestrator/1: t3:instrukt:launch:<event 1>
+    key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+    branch: gated-change/work; base: <commit 1>
+    worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1>
+    released: <time>
+artifacts:
+  input (1 version)
+    <digest 1> by Test Developer at <time>
+  implementation-plan (1 version)
+    <digest 2> by session t3:instrukt:launch:<event 1> at <time>
+  plan-review-findings (1 version)
+    <digest 3> by session t3:instrukt:launch:<event 1> at <time>
+stamps:
+  #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+  #5 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+workspace:
+  branch: gated-change/work
+  worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)
+  head: <commit 1>
+---
+gated-change · change · active
+identity: <id 1>
+record status: active
+created: <time> by Test Developer
+revision: 8
+intent:
+  Prepare automatically and pause before build.
+reflection: pending: not yet reflected
+issue: #1
+claim: not held
+hold: none
+sessions:
+  todo-orchestrator/1: t3:instrukt:launch:<event 1>
+    key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+    branch: gated-change/work; base: <commit 1>
+    worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1>
+    released: <time>
+released holds:
+  prepared; work autostart disabled for change — release hold to start build (released <time> by Test Developer)
+artifacts:
+  input (1 version)
+    <digest 1> by Test Developer at <time>
+  implementation-plan (1 version)
+    <digest 2> by session t3:instrukt:launch:<event 1> at <time>
+  plan-review-findings (1 version)
+    <digest 3> by session t3:instrukt:launch:<event 1> at <time>
+stamps:
+  #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+  #5 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+  #6 <time> work gate released — plan <digest 2> — by Test Developer, eval <digest 4>
+workspace:
+  branch: gated-change/work
+  worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)
+  head: <commit 1>
+---
+gated-change · change · active
+identity: <id 1>
+record status: active
+created: <time> by Test Developer
+revision: 11
+intent:
+  Prepare automatically and pause before build.
+reflection: reflected to GitHub
+issue: #1
+claim: held since <time> by session t3:instrukt:launch:<event 1>
+hold: none
+sessions:
+  todo-orchestrator/1: t3:instrukt:launch:<event 1>
+    key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+    branch: gated-change/work; base: <commit 1>
+    worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1>
+released holds:
+  prepared; work autostart disabled for change — release hold to start build (released <time> by Test Developer)
+artifacts:
+  input (1 version)
+    <digest 1> by Test Developer at <time>
+  implementation-plan (1 version)
+    <digest 2> by session t3:instrukt:launch:<event 1> at <time>
+  plan-review-findings (1 version)
+    <digest 3> by session t3:instrukt:launch:<event 1> at <time>
+stamps:
+  #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+  #5 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+  #6 <time> work gate released — plan <digest 2> — by Test Developer, eval <digest 4>
+workspace:
+  branch: gated-change/work
+  worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)
+  head: <commit 1>

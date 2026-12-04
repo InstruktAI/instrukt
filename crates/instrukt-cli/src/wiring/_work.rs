@@ -112,6 +112,14 @@ pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
     }))
 }
 
+/// Work's lock-free todo workspace/branch ownership lookup, wired
+/// unconditionally regardless of caller cwd or `modules.todos`.
+pub(super) fn todo_ownership(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::TodoWorkspaceOwnership>> {
+    Ok(Arc::new(work(ctx)?))
+}
+
 /// Work's answers for automatic review, wired whether or not a project's
 /// todos module is on.
 pub(super) fn review(
@@ -141,6 +149,7 @@ pub(super) fn evaluation(
         ctx.home.clone(),
         super::environment(ctx)?,
         ctx.clock.shared(),
+        crate::runtimes::registry(),
     )))
 }
 
@@ -157,6 +166,7 @@ pub(crate) fn work(ctx: &Ctx) -> anyhow::Result<Work> {
         ctx.home.clone(),
         super::environment(ctx)?,
         ctx.clock.shared(),
+        crate::runtimes::registry(),
     )
     .with_github(ctx.github.clone()))
 }

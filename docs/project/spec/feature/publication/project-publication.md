@@ -35,28 +35,32 @@ everything a forced one did.
   it stands in the project's primary worktree. Invoked from a linked worktree,
   sync publishes the same canonical main. Uncommitted and unmerged changes are
   never published.
-- **Which positions.** What the committed tree holds decides what the project
-  publishes: `docs/general/` when it exists, and each directory
-  `docs/domain/<x>/`, published as domain `<x>`. No setting declares them.
-  `docs/project/` is published under `~/.instrukt/docs/project/<slug>/…`,
-  where its ids remain `project/<slug>/…`.
-- **Configuration first.** Before publishing, sync brings both configuration
-  layers to the current schema version before any refusal or publication
+- **Which positions.** The admitted ordinary source inventory decides what
+  the project publishes: `docs/general/`, its ordinary domain positions and
+  `docs/project/`. Company-only source admission is defined by
+  `project/instrukt/spec/domain/publication`. No setting declares the ordinary
+  positions. Project documentation is published under
+  `~/.instrukt/docs/project/<slug>/…`, where its ids remain
+  `project/<slug>/…`.
+- **Configuration first.** Before publishing, sync reads the project layer
+  converted to the current schema version and is refused, directing to
+  `instrukt install`, while a machine-owned document is older
   (`project/instrukt/spec/domain/configuration`).
-- **A company's repository publishes no knowledge.** In a company's
-  repository (`project/instrukt/spec/feature/publication/agent-entrypoints`,
-  What makes a repository a company home), the company's index and documents
-  are no position, and a sync publishes no position from it: it writes
-  nothing under `~/.instrukt/docs/` and no entry into the global index, and
-  records the checkout and its published commit as it does for every project.
-
+- **Company project knowledge.** Company-owned ordinary project sources
+  publish under their committed project identity through the same owner-scoped
+  transaction. Company identity supplies no publication exemption. The release
+  base is a read-only input to the CI company skill, never a normally published
+  or advertised home position or company-owned copy. Ordinary company-project
+  discovery and reading retain their docs-owned behavior without the base
+  (`project/instrukt/spec/domain/docs`).
 ### Convergence
 
 - Every successful sync records the commit it published beside the project's
   checkout path under `~/.instrukt/state/publication/`. The runner consumes
   this existing state (`project/instrukt/spec/domain/runner`), and status
   shows it. It never makes a sync skip anything.
-- After configuration migration, every sync validates and renders canonical
+- Once the machine's configuration is current (an older one refuses the sync,
+  directing to `instrukt install`), every sync validates and renders canonical
   main, compares each output with what is in place, and writes only what is
   missing or different. When main equals the published commit and every
   output is current, sync changes nothing in the home or the project, except
@@ -103,6 +107,17 @@ everything a forced one did.
   pending ownership; retrieval decides what a reader sees
   (`project/instrukt/spec/domain/docs`).
 
+### Collection retirement
+
+Publication produces no dedicated third-party document bodies or collection
+index entries. The supported transition retires obsolete generated collection
+entries and copies from every contributing project, including sibling
+publishers, so historical shared collection state cannot keep refusing
+ordinary publication. Other published positions, entries and claims remain
+intact. Generated-state retirement preserves every project's authored files
+and reads no sibling checkout to remove its source. Retired collection data is not
+republished from an old source tree.
+
 ### Subscription entries and index identity
 
 The same atomic owner-scoped index patch carries a delivered procedure's validated
@@ -134,15 +149,15 @@ of other projects are carried over unchanged.
 
 | Refusal | Condition | Outcome |
 | --- | --- | --- |
-| Reserved name | a directory `docs/domain/general/`, `docs/domain/project/` or `docs/domain/third-party/` | sync refused, naming the directory and the rule that `general` and `project` are reserved, `third-party` keeps its special case, and no domain may take them |
+| Reserved name | a directory `docs/domain/general/` or `docs/domain/project/` | sync refused, naming the directory and the rule that `general` and `project` are reserved and no domain may take them |
 | Position owned by another project | `docs/general/`, or a `docs/domain/<x>/`, already claimed on this computer by another project | sync refused, naming the position and its current owner |
 | Duplicate id | a new entry's id is already held by another project's entry | sync refused, naming the id and its owner |
 
-After configuration migration, a refused sync changes no publication output,
+A refused sync changes no publication output,
 records no published commit, and exits non-zero. A position becomes free to
 claim once its owner's
-sync retracts it. No name is reserved beyond `general` and `project`, besides
-`third-party`'s existing special case, and no claim is curated.
+sync retracts it. No name is reserved beyond `general` and `project`, and no
+claim is curated.
 
 ### What publication renders and refuses by
 
@@ -195,8 +210,8 @@ Once the new publication is in place and its commit recorded, failing to
 remove the replaced publication's leftover copy does not fail the sync: the
 sync reports the leftover path and succeeds, and a later sync removes it.
 
-Configuration migration precedes publication admission. After that migration,
-a refused or failed sync changes no publication output in the home or project
+An older machine configuration refuses the sync before publication admission.
+A refused or failed sync changes no publication output in the home or project
 except removing leftovers a previous sync reported. A refused or failed sync still
 reports the leftovers it could not remove.
 
@@ -214,7 +229,6 @@ When publication runs for the project
 Then the published corpus contains the snippet as committed and the index contains its entry
 And uncommitted changes are absent from the published corpus
 ```
-
 ### UC-PUB2: Two projects publish on one computer without taking each other's docs
 
 ```gherkin
@@ -242,7 +256,7 @@ And another project's published documentation is unchanged
 ```gherkin
 Given a developer's project whose committed main is already published
 When publication runs for the project again
-Then after any required configuration migration, nothing in the published corpus, the index or the project changes
+Then nothing in the published corpus, the index or the project changes
 When a published snippet is deleted by hand and publication runs again with main unchanged
 Then the snippet is published again from its committed main and nothing else changes
 ```
@@ -302,6 +316,18 @@ And it says that general and project are reserved and no domain may take them
 And the previously published documentation is unchanged
 ```
 
+### UC-PUB11: A developer publishes ordinary documentation after collection retirement
+
+```gherkin
+Given a developer's computer holds generated curated collection entries and copies from multiple projects
+And those entries previously conflicted with another project's publication
+When the supported collection retirement runs and the developer publishes their documentation
+Then obsolete generated collection entries and copies from every contributing project are absent
+And historical collection collisions no longer refuse ordinary publication
+And other published documentation remains intact
+And generated-state retirement leaves every project's authored files untouched
+```
+
 ## Known caveats
 
 - Uncommitted or unmerged project edits remain outside the project store;
@@ -309,8 +335,6 @@ And the previously published documentation is unchanged
 - The default branch is the remote's default (`origin/HEAD`); without a
   remote, it is the local repository's current main line as git reports its
   default.
-- Third-party docs are published by their owning project like its positions,
-  with owner-scoped patching.
 - A sync refuses committed docs with structural validation findings, reports
   the findings, and retains the previous publication.
 

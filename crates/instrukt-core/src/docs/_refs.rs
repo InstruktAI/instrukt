@@ -90,6 +90,106 @@ pub(super) fn link(raw: &str) -> Option<(&str, &str)> {
     Some((text, target.strip_suffix(')')?))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotSection {
+    Required,
+    SeeAlso,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Slot {
+    pub span: Range<usize>,
+    pub reference: Reference,
+    pub section: SlotSection,
+}
+
+/// One entry of a `## Required reads` or `## See Also` section: a line
+/// outside fenced code that holds text once HTML comments are removed. The
+/// one definition of a structured reference entry, which reading required
+/// reads, checking links and See Also, and rewriting slots all walk.
+pub(super) struct Entry {
+    /// The line's index.
+    pub line: usize,
+    pub section: SlotSection,
+    /// The line's visible text, trimmed.
+    pub text: String,
+    /// The list item after its bullet, trimmed; `None` for a line that is
+    /// no list item.
+    pub item: Option<String>,
+}
+
+/// Every structured reference entry of `lines`, in order.
+pub(super) fn entries(lines: &[_text::Line<'_>]) -> Vec<Entry> {
+    let headings = _text::headings(lines);
+    let mut section = None;
+    let mut out = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(heading) = headings.iter().find(|h| h.line == index && h.level <= 2) {
+            section = match (
+                heading.level,
+                _text::normalize_title(&heading.title).as_str(),
+            ) {
+                (2, "required reads") => Some(SlotSection::Required),
+                (2, "see also") => Some(SlotSection::SeeAlso),
+                _ => None,
+            };
+            continue;
+        }
+        let Some(section) = section.filter(|_| !line.fenced) else {
+            continue;
+        };
+        let visible = _text::without_comments(line.text);
+        let text = visible.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let item = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|bullet| text.strip_prefix(bullet))
+            .map(|item| item.trim().to_owned());
+        out.push(Entry {
+            line: index,
+            section,
+            text: text.to_owned(),
+            item,
+        });
+    }
+    out
+}
+
+/// The byte span of `raw` in the line `line` of `lines`, from the start of
+/// the text.
+fn span_in(lines: &[_text::Line<'_>], line: usize, raw: &str) -> Option<Range<usize>> {
+    let line = lines.get(line)?;
+    let start = line.span.start + line.text.find(raw)?;
+    Some(start..start + raw.len())
+}
+
+/// Structured reference entries before any output-specific transformation.
+pub(super) fn slots(body: &str) -> Vec<Slot> {
+    let lines = _text::lines(body);
+    entries(&lines)
+        .into_iter()
+        .filter_map(|entry| {
+            let item = entry.item.as_deref()?;
+            let raw = match entry.section {
+                SlotSection::Required => item,
+                SlotSection::SeeAlso => item.split_whitespace().next().unwrap_or(""),
+            };
+            let reference = self::entry(raw.trim_matches('`'));
+            // Non-document external links in See Also retain their original form.
+            if entry.section == SlotSection::SeeAlso && reference.target.is_none() {
+                return None;
+            }
+            Some(Slot {
+                span: span_in(&lines, entry.line, raw)?,
+                reference,
+                section: entry.section,
+            })
+        })
+        .collect()
+}
+
 /// A link occupying a Required reads or See Also list entry. Its span
 /// covers only the markup, so rendering preserves the rest of the line.
 pub(super) struct ReferenceLink {
@@ -100,43 +200,19 @@ pub(super) struct ReferenceLink {
 }
 
 pub(super) fn links(lines: &[_text::Line<'_>]) -> Vec<ReferenceLink> {
-    let headings = _text::headings(lines);
-    let mut in_references = false;
-    let mut out = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if let Some(heading) = headings.iter().find(|h| h.line == index && h.level <= 2) {
-            in_references = heading.level == 2
-                && matches!(
-                    _text::normalize_title(&heading.title).as_str(),
-                    "required reads" | "see also"
-                );
-        }
-        if !in_references || line.fenced {
-            continue;
-        }
-        let visible = _text::without_comments(line.text);
-        let Some(item) = ["- ", "* ", "+ "]
-            .iter()
-            .find_map(|bullet| visible.trim().strip_prefix(bullet))
-            .map(str::trim)
-        else {
-            continue;
-        };
-        let Some((text, target)) = link(item) else {
-            continue;
-        };
-        let Some(offset) = line.text.find(item) else {
-            continue;
-        };
-        let start = line.span.start + offset;
-        out.push(ReferenceLink {
-            line: index,
-            span: start..start + item.len(),
-            text: text.to_owned(),
-            target: target.to_owned(),
-        });
-    }
-    out
+    entries(lines)
+        .into_iter()
+        .filter_map(|entry| {
+            let item = entry.item.as_deref()?;
+            let (text, target) = link(item)?;
+            Some(ReferenceLink {
+                line: entry.line,
+                span: span_in(lines, entry.line, item)?,
+                text: text.to_owned(),
+                target: target.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// How a See Also entry names its id.
@@ -158,28 +234,11 @@ pub(super) struct SeeAlso {
 /// The ids the `See Also` entries of `lines` open with, plain or as the
 /// text of a link.
 pub(super) fn see_also(lines: &[_text::Line<'_>]) -> Vec<SeeAlso> {
-    let headings = _text::headings(lines);
-    let Some(start) = headings
-        .iter()
-        .position(|h| h.level == 2 && _text::normalize_title(&h.title) == "see also")
-    else {
-        return Vec::new();
-    };
-    let from = headings[start].line + 1;
-    let to = headings
-        .iter()
-        .skip(start + 1)
-        .find(|h| h.level <= 2)
-        .map_or(lines.len(), |h| h.line);
-    lines[from..to]
-        .iter()
-        .filter(|line| !line.fenced)
-        .filter_map(|line| {
-            let text = _text::without_comments(line.text);
-            let item = ["- ", "* ", "+ "]
-                .iter()
-                .find_map(|bullet| text.trim().strip_prefix(bullet))
-                .map(str::to_owned)?;
+    entries(lines)
+        .into_iter()
+        .filter(|entry| entry.section == SlotSection::SeeAlso)
+        .filter_map(|entry| {
+            let item = entry.item?;
             let first = item.split_whitespace().next()?.trim_matches('`');
             let (raw, form) = match link(first) {
                 Some((text, _)) => (text, SeeAlsoForm::Linked),

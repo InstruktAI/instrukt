@@ -26,6 +26,8 @@ mod company_homes;
 mod company_plugin;
 #[path = "cases/compressed-units.rs"]
 mod compressed_units;
+#[path = "cases/computer-fleet-compatibility.rs"]
+mod computer_fleet_compatibility;
 #[path = "cases/configuration-editing.rs"]
 mod configuration_editing;
 #[path = "cases/conversations.rs"]
@@ -36,6 +38,8 @@ mod delivery_cycle;
 mod dependencies_and_holds;
 #[path = "cases/docs-repositories.rs"]
 mod docs_repositories;
+#[path = "cases/domain-plugin.rs"]
+mod domain_plugin;
 #[path = "cases/editor-schemas.rs"]
 mod editor_schemas;
 #[path = "cases/eval-report.rs"]
@@ -82,6 +86,8 @@ mod interpolation;
 mod known_issue_suppression;
 #[path = "cases/layered-configuration.rs"]
 mod layered_configuration;
+#[path = "cases/living-workspaces.rs"]
+mod living_workspaces;
 #[path = "cases/logging.rs"]
 mod logging;
 #[path = "cases/mcp-access.rs"]
@@ -112,6 +118,8 @@ mod release_installer;
 mod requested_review;
 #[path = "cases/roles-and-capabilities.rs"]
 mod roles_and_capabilities;
+#[path = "cases/screening.rs"]
+mod screening;
 #[path = "cases/session-continuity.rs"]
 mod session_continuity;
 #[path = "cases/single-ingress-webhook-termination.rs"]
@@ -140,6 +148,8 @@ mod work_dispatch;
 mod workflow_definition;
 #[path = "cases/worktree-reclamation.rs"]
 mod worktree_reclamation;
+#[path = "cases/worktree-submission.rs"]
+mod worktree_submission;
 
 #[cfg(feature = "t3-contract")]
 #[path = "cases/t3-contract.rs"]

@@ -1,5 +1,5 @@
 ---
-description: Current PRD and task-plan evidence, approval settings, and workspace placement.
+description: Current PRD and task-plan evidence, human approval gates, and workspace placement.
 ---
 # Preparation — Spec
 
@@ -11,19 +11,19 @@ description: Current PRD and task-plan evidence, approval settings, and workspac
 
 The work record keeps versioned preparation artifacts, review verdicts and
 approval stamps. The ledger shows current digests, review currency and the
-status of configured approval gates.
+status of the human approval gates.
 
 ## Canonical fields
 
 ### Approval gates (Invariant 3)
 
-- `approvals.prd` defaults to `human` and accepts `peer`. For a feature or any
-  todo with a PRD, `--build-started` and `--finalize-ready` require eligible
-  approval of the current PRD.
-- `approvals.task` defaults to `human` and accepts `peer`. Task-run dispatch and
-  `--task-firing-started` require eligible approval of the current task plan.
-- A human gate requires a human approval stamp. A peer gate accepts human or
-  peer attribution. Both bind the current target digest.
+- For a feature or any todo with a PRD, `--build-started` and
+  `--finalize-ready` require a human approval of the current PRD.
+- Task-run dispatch and `--task-firing-started` require a human approval of
+  the current task plan.
+- Only a human approval stamp satisfies either gate, bound to the current
+  target digest; nothing configures another approver. A peer approval stamp
+  recorded earlier stays in the record as history and satisfies neither gate.
 
 ### Carry and attribution
 
@@ -39,7 +39,7 @@ for a new workspace. Task child assignments carry no Git placement.
 
 ## Use cases
 
-### UC-PR2: Record a decision for the configured approval gate
+### UC-PR2: Record a decision for a human approval gate
 
 ```gherkin
 Given a todo's current artifact requires human approval
@@ -56,13 +56,13 @@ When its session records role completion from the unchanged clean head
 Then the completion stamp and attempt release commit together
 ```
 
-### UC-PR4: Gate feature implementation on configured PRD approval
+### UC-PR4: Gate feature implementation on human PRD approval
 
 ```gherkin
-Given a feature has a current PRD without an eligible approval
+Given a feature has a current PRD without a human approval
 When a caller records build start against the current plan
 Then the write is refused
-When eligible PRD approval is recorded for the current digest
+When a human approval of the PRD is recorded for the current digest
 Then the PRD gate admits the build-start stamp
 ```
 

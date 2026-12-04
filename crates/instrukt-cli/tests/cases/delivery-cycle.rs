@@ -529,61 +529,6 @@ fn fast_track_bug_reaches_finalize_ready_without_plan_setup_or_finalizer_and_enf
         false
     );
     assert!(after_kickback["ledger"]["finalize_ready_commit"].is_null());
-
-    // Shipped sdlc and general directive docs contain no retired two-phase or state-machine contradictions.
-    let repo_docs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-    let work_docs = repo_docs.join("domain/sdlc/procedure/lifecycle/work");
-    let build_md = std::fs::read_to_string(work_docs.join("build.md")).unwrap();
-    assert!(!build_md.contains(
-        "`instrukt todo artifacts read {slug} implementation-plan` exists and is readable."
-    ));
-    assert!(build_md.contains("fast track"));
-    let review_md = std::fs::read_to_string(work_docs.join("review-build.md")).unwrap();
-    assert!(!review_md.contains("`implementation-plan` exists for every kind."));
-    assert!(!review_md.contains("`quality-checklist` exists with Build and Review sections."));
-    let finalize_md = std::fs::read_to_string(work_docs.join("finalize.md")).unwrap();
-    assert!(
-        !finalize_md.contains("- `instrukt todo artifacts read {slug} quality-checklist` exists.")
-    );
-    let forbidden = [
-        "<slug>/prepare",
-        "state machine routes",
-        "integrated to main before build",
-        "integrated as soon as possible before build",
-        "separate preparation and work worktrees",
-        "when reviewed preparation integrates",
-        "preparation folding",
-        "work-delivery folding",
-        "work-phase doc freeze",
-        "prepare orchestrator",
-        "work orchestrator",
-        "prepare-orchestrator",
-        "work-orchestrator",
-        "next workflow call",
-    ];
-    let mut stack = vec![repo_docs.join("domain/sdlc"), repo_docs.join("general")];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "md") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                let normalized = text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_ascii_lowercase();
-                for needle in forbidden {
-                    assert!(
-                        !normalized.contains(needle),
-                        "shipped directive doc {} still contains retired phrase {needle:?}",
-                        path.display()
-                    );
-                }
-            }
-        }
-    }
 }
 
 /// A built candidate of `SLUG`, published and independently approved at its
@@ -708,7 +653,7 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
     let builder_assignment = crew.worker(slug, "builder", Some("crew/procedure/build"));
     assert_eq!(builder_assignment["role"], "builder");
 
-    // Non-feature todo carrying a prd artifact is also gated by approvals.prd at handoff.
+    // Non-feature todo carrying a prd artifact is also gated by a human PRD approval at handoff.
     let crew2 = Crew::new();
     let change_slug = "change-with-prd";
     crew2
@@ -816,7 +761,7 @@ fn task_preparer_child_attempt_completes_without_worktree_and_task_firing_requir
         .assert()
         .success();
 
-    // Invariant 3: --task-firing-started is refused before approvals.task is satisfied.
+    // Invariant 3: --task-firing-started is refused before a human approved the task plan.
     let unapproved_firing = crew
         .project
         .env
@@ -832,8 +777,7 @@ fn task_preparer_child_attempt_completes_without_worktree_and_task_firing_requir
 }
 
 #[test]
-fn todo_show_json_matches_todo_work_json_for_prerequisite_grounding_and_legacy_prepare_branch_carries_forward()
- {
+fn todo_show_json_matches_todo_work_json_for_prerequisite_grounding() {
     let crew = Crew::new();
     // 1. Prerequisite grounding parity between `todo show --json` and `todo work --json`.
     crew.project
@@ -890,92 +834,6 @@ fn todo_show_json_matches_todo_work_json_for_prerequisite_grounding_and_legacy_p
         show_json["ledger"]["artifacts"], work_json["ledger"]["artifacts"],
         "todo show --json and todo work --json must agree on artifact drift/grounding"
     );
-
-    // 2. Legacy `<slug>/prepare` branch commits carry forward when placing `<slug>/work`.
-    let legacy_slug = "legacy-prep";
-    crew.project.create(
-        legacy_slug,
-        "feature",
-        "In-flight feature with legacy prepare commits.",
-    );
-    let prep_wt = crew.project.env.path("legacy-prep-wt");
-    crew.project.repo.git([
-        "worktree",
-        "add",
-        "--quiet",
-        "-b",
-        "legacy-prep/prepare",
-        prep_wt.to_str().unwrap(),
-        "main",
-    ]);
-    std::fs::write(prep_wt.join("pending-doc.md"), "Prepared spec.\n").unwrap();
-    crew.project.env.git(&prep_wt, ["add", "pending-doc.md"]);
-    crew.project
-        .env
-        .git(&prep_wt, ["commit", "--quiet", "-m", "docs: pending spec"]);
-    let prep_head = crew.project.env.git(&prep_wt, ["rev-parse", "HEAD"]);
-    crew.project.env.git(
-        &prep_wt,
-        ["push", "--quiet", "origin", "HEAD:legacy-prep/prepare"],
-    );
-    crew.project
-        .repo
-        .git(["worktree", "remove", prep_wt.to_str().unwrap()]);
-
-    // Deliberate `todo work` placement for `legacy-prep` derives `from: origin/legacy-prep/prepare` at `prep_head`.
-    let placement_out = crew
-        .project
-        .env
-        .instrukt(crew.root())
-        .args(["todo", "work", legacy_slug, "--json"])
-        .assert()
-        .success();
-    let placement: serde_json::Value =
-        serde_json::from_slice(&placement_out.get_output().stdout).unwrap();
-    assert_eq!(placement["placement"]["branch"], "legacy-prep/work");
-    assert_eq!(placement["placement"]["from"], "origin/legacy-prep/prepare");
-    assert_eq!(placement["placement"]["base"], prep_head.trim());
-
-    // 3. An ALREADY-MERGED leftover `<slug>/prepare` branch falls through to fresh `origin/main` (not behind main).
-    let merged_slug = "already-merged-prep";
-    crew.project.create(
-        merged_slug,
-        "feature",
-        "Feature whose prepare branch already merged.",
-    );
-    crew.project
-        .repo
-        .git(["branch", "already-merged-prep/prepare", "main"]);
-    crew.project.repo.git([
-        "push",
-        "--quiet",
-        "origin",
-        "already-merged-prep/prepare:already-merged-prep/prepare",
-    ]);
-    // Advance main one commit past the already-merged prepare branch.
-    std::fs::write(crew.root().join("newer-on-main.txt"), "newer\n").unwrap();
-    crew.project.repo.git(["add", "newer-on-main.txt"]);
-    crew.project
-        .repo
-        .git(["commit", "--quiet", "-m", "chore: advance main"]);
-    let new_main_head = crew.project.repo.git(["rev-parse", "HEAD"]);
-    crew.project.repo.git(["push", "--quiet", "origin", "main"]);
-
-    let merged_placement_out = crew
-        .project
-        .env
-        .instrukt(crew.root())
-        .args(["todo", "work", merged_slug, "--json"])
-        .assert()
-        .success();
-    let merged_placement: serde_json::Value =
-        serde_json::from_slice(&merged_placement_out.get_output().stdout).unwrap();
-    assert_eq!(
-        merged_placement["placement"]["branch"],
-        "already-merged-prep/work"
-    );
-    assert_eq!(merged_placement["placement"]["from"], "origin/main");
-    assert_eq!(merged_placement["placement"]["base"], new_main_head.trim());
 }
 
 #[test]

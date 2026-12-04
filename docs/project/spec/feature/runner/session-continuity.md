@@ -1,85 +1,86 @@
 ---
-description: Unattended runtime adapter operations, native agent delegation and record bindings, native keyed launch, automatic succession and settled-thread inspection.
+description: Runner session orchestration — keyed native bindings, automatic succession, placement verification, runner quota marking and fallback, execution observation, approval attention, todo worktree lifecycle, and operational sessions listing.
 visibility: public
 ---
 # Session Continuity — Spec
 
 ## What it is
 
-The runner defines a Rust runtime-adapter trait and ships T3 first, selected
-with global `runner.runtime` or, unset, as the one compiled adapter. It acts where instrukt has no agent:
-todo orchestrator pickup, event-driven standing agents, recurring tasks,
-keyed singleton binding, event/approval delivery and conversation-link relay. Its implementation is code.
+The runner orchestrates unattended sessions over the runtime-neutral adapter
+facade in `project/instrukt/spec/feature/runtime/adapter`: todo orchestrator
+pickup, event-driven standing agents, recurring tasks, keyed singleton binding,
+event and approval delivery, execution observation, and operational session
+listing.
 
 An agent operating in its own conversation uses runtime-native operations via
-read-time `@config` instructions for delegation, child messages, peer messages,
-conversation reads, current-thread listing, status inspection and steering.
-Only a runtime capability absent natively may use an explicit adapter fallback.
-Native child reports and endings reach the parent through the runtime, without
-an instruction, instrukt child observation or a second parent wake.
-The runtime owns lifecycle, input delivery, restart, revival, handover,
-transcripts and cleanup, and performs the archives instrukt's thread retention
-decides (`project/instrukt/spec/feature/runner/thread-retention`). instrukt
-owns its work facts, events and schedules.
+read-time `@config` instructions; only a capability absent natively uses an
+explicit adapter fallback. Native child reports and endings reach the parent
+through the runtime without instrukt observing children or composing a second
+parent wake. The runtime owns lifecycle, input delivery, restart, revival,
+handover, live transcripts, and cleanup; instrukt owns its work facts, durable
+bindings, events, schedules, and operational state.
 
 ## Canonical fields
 
-### Adapter primitives
+### Runner capability requirements
 
-The trait's operations take structured inputs and return structured results. A
-session reference is the selected runtime name and its native id; instrukt
-creates no replacement session identity.
+Runner features require the following neutral capabilities from the selected
+runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
+`runner.runtime` is selected and validated belongs to
+`project/instrukt/spec/feature/configuration/layered-configuration`):
 
-| Primitive | Input and result | Released consumer |
-| --- | --- | --- |
-| `start_or_wake` | Execution checkout, exact procedure/home[/subject] responsibility, stable generation key and assignment facts; returns the existing or newly started session and runtime acceptance, separately from event input consumption. | Event activation of a standing procedure. |
-| `start` | Project or company home, durable start key, opening brief and optional worktree placement (creating a todo worktree on the derived phase branch or attaching an existing linked worktree); returns the session and, when requested, its worktree path. | Runner pickup of a todo orchestrator, scheduled task occurrences, conversation sessions and requested reviews. |
-| `send` | Native session id, structured input and delivery intent; acknowledges runtime acceptance separately from entry consumption. | Instrukt event/approval delivery and recovery of its own executions. |
-| `read_state` | Scoped native session id; returns semantic state, identity and available metadata with provenance, preserving unknown and unsupported observations. | Keyed reuse, delivery-boundary checks and runner-owned execution observation. |
-| `caller_identity` | Selected adapter plus caller environment; returns the native session id and any verified agent identity, or no caller. Performs no runtime I/O. | Read-time `runtime.session_id`, recorded role/assignment lookup, capability scope and commit attribution. |
-| `conversation_source` | Optional durable changes since an opaque source position, through two reads, each returning the next position; also supplies a native change-notification subscription. The turn read returns, for the conversations a caller names, normalized conversations/messages and native records, native ids and parent links, roles, available timestamps and typed runtime-neutral completed turns (native reference, ordered contributions, author kind/identity and text). The text read returns, over every conversation the source holds, each changed conversation by its native id with its own record, where the source holds one, and its finished messages, except a runtime's report of a background command it ran (for T3, a message whose `notification.source.kind` is `command` or `background_command`; a subagent's, a delegated task's or any other notification is returned), with native ids, roles, available timestamps, text and the native record without that text and without the members of its attached context that hold what the runtime captured; for T3, a `terminal` context record's `text`, a `review-comment` record's `diff`, an `element` record's `htmlPreview` and the `htmlPreview` of each of a `preview-annotation` record's `elements`, while every other member of those records, a review comment's `text` and an annotation's `comment` among them, stays. Each read validates, fingerprints and reads only the source tables it returns from; a read's fingerprint covers every row of those tables, the finished rows it leaves out of what it returns included, so a position of one read holds fingerprints the other does not share. | The connected-conversation answer relay (turn read) and history extraction (text read), without owning their storage, indexing or relay behavior. |
-| `read_conversation` | Optional native recent conversation/terminal read with source, attribution when available and extent; never synthesizes messages from terminal text. | Adapter recovery when supported; agents read natively. Consumption and assignment evidence are separate capabilities. |
-| `notify` | Session or work-item reference and an available deep link; returns acknowledgement or unsupported. Optional capability. | Anomaly notification when no explicit `runner.notify` command is configured. |
-| `finished_threads` | Registered project checkout; returns each thread the runtime lists for that project and reports finished, with its finishing time, its latest activity (a person reading or writing to it included), whether it is quiet (not running, queued, snoozed or waiting on a person's input or approval) and whether a person pinned it. A time the runtime does not report is unknown, never substituted. Optional capability: thread archiving. | Thread retention (`project/instrukt/spec/feature/runner/thread-retention`). |
-| `archive` | Native session id and the finished-thread observation it was chosen from; archives the thread only while that observation still holds: present, finished, quiet, not pinned and without activity after the observed latest activity. Returns archived, already archived (which is done) or changed (not archived). Optional capability: thread archiving. | Thread retention. |
+| Runner feature | Required runtime capabilities |
+| --- | --- |
+| Standing agents (`modules.events`) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
+| Todo pickup (`modules.todos`) | Keyed `start`, `send`, `read_state`, `caller_identity`, and the workspace capabilities declared by the workflow's typed `requires` (`project/instrukt/spec/feature/workflow/workflow-definition`). |
+| Recurring tasks (within `modules.todos`) | Keyed `start`, `read_state`, and start/recovery evidence. |
+| Requested review | Keyed `start` in the candidate's worktree (attaching a linked worktree as an existing worktree of the project's registered checkout, or in the registered checkout when the candidate lives there), idempotent `dispatch_send`, and `read_state` reporting whether a turn is in progress (`project/instrukt/spec/feature/runner/requested-review`). |
+| History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
+| Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
+| Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 
-The `send` primitive also delivers the runner's requested-review verdict
-notices to the session that asked, and `caller_identity` names that session
-when the review is asked for
-(`project/instrukt/spec/feature/runner/requested-review`).
+Requested review also uses `caller_identity` when available, to record the
+session that asks (without refusing a caller that resolves to none), and native
+input delivery (`send`), to return each verdict recorded for the head to that
+session (`project/instrukt/spec/feature/runner/requested-review`).
 
-`execution_root` takes an execution root and a mode, check or ensure. It
-returns whether the selected runtime holds a live project rooted exactly at
-that root, creating one in ensure mode, together with the runtime's own door
-for adding one. It never selects, alters or removes another project; an
-unreachable or refusing runtime returns its cause and no answer. Its released
-consumers are launch, for the root of the work it starts, and installation
-(`project/instrukt/spec/feature/runner/module-installation`).
+Submitted ad-hoc worktree reclamation consumes `runtime`'s declared optional
+`worktree_activity` capability (`Capability::WorktreeActivity`,
+`project/instrukt/spec/feature/runtime/adapter`) to check whether any active
+turn or pending work runs in a submitted worktree before removing declared
+regenerable output or removing a merged worktree
+(`project/instrukt/spec/feature/runner/worktree-reclamation`), failing closed
+on both unsupported capability (`MissingCapability`, reported with runtime and
+missing capability, distinct from transient failure) and transient observation
+errors without refusing configuration or module enablement.
+`instrukt repo submit` uses `caller_identity` when available to record the
+submitting session without refusing a terminal caller that resolves to none
+(`project/instrukt/spec/feature/runner/worktree-submission`).
 
-Worktree creation, shared native delegation and attachment to an existing
-worktree are distinct runtime capabilities. T3's native MCP path supports shared delegation, existing-worktree attachment and explicit provider/model selection; its unattended native launch adapter supports existing-worktree attachment. Agent workflow requirements use typed native capability metadata;
-unattended consumers use adapter capabilities. Notification and
-agent/model selection retain their optional capability contracts.
-Availability information, when the runtime supplies it, is adapter metadata;
-there are no configurable `available` or `model` commands. A
-runtime operation failure is distinct from an unsupported capability.
-Unsupported operations report the runtime and capability; an unavailable runtime
-leaves work pending.
+Receiving and publishing external webhook facts require no agent runtime on an
+ingress-only computer
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+Enabling any other runner feature while the selected runtime lacks a required
+capability is refused without changing configuration, naming the runtime and
+missing capability. A temporarily unreachable runtime is an execution failure,
+never a reason to select another adapter or create a replacement session.
+
+### Assignment facts and opening briefs
 
 Standing assignment input retains machine-readable procedure, home, subject,
-effective role (declared or `event-handler`), attendance and interruptibility
+effective role (declared or `event-handler`), attendance, and interruptibility
 facts beside its system-origin loader. Role-aware help and briefing use
-`project/instrukt/spec/feature/configuration/roles-and-capabilities`; the binding's
-recorded role/home/placement, not native provider identity, resolves its scope.
-Native child reservations also retain their dispatcher reference; later claim
-changes do not rewrite that relationship. Retained assignments whose producer
-recorded no dispatcher migrate to explicit unknown evidence. Unknown dispatcher
-provenance does not refuse otherwise legitimate commands or infer a parent from
-the current claim.
-The native binding is durable authoritative identity. Titles never rebuild it.
-Assignment facts retained by the owning domain remain authoritative through
-retries and succession. Unknown or contradictory ownership evidence fails
-visibly; publication cannot replace unknown initialized settings.
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`; the
+binding's recorded role, home, and placement — never native provider identity —
+resolve its scope. Native child reservations retain their dispatcher reference;
+later claim changes do not rewrite that relationship. Retained assignments whose
+producer recorded no dispatcher migrate to explicit unknown evidence, which
+neither refuses legitimate commands nor infers a parent from the current claim.
+
+The native binding is durable authoritative identity; display titles never
+rebuild it. Assignment facts retained by the owning domain remain authoritative
+through retries and succession. Unknown or contradictory ownership evidence
+fails visibly; publication never replaces unknown initialized settings.
 
 The opening brief carries the procedure's closure read, bound parameters,
 optional task `occurrence: <RFC 3339>`, and supplied briefing text. The runner
@@ -87,226 +88,131 @@ binds procedure parameters before dispatch. User text travels as separate
 process arguments or standard input, never as executable shell text.
 
 For subscribed procedures, the opening input establishes the assignment before
-its separately identified event data. Delivery has two intents: as soon as
-possible (default) and only at entry. The adapter exposes steering, queue-only
-or entry-only realization, as specified in
-`project/instrukt/spec/feature/runner/procedure-event-delivery`. T3 uses queued
-input rather than a required hook. Missing steering creates no finding.
-Runtime acceptance is transport evidence, not entry consumption or completion.
-All instrukt-owned delivery kinds — event, approval, requested-review verdict,
-author ask and runner-owned recovery — share the one session-wide waiting slot
-defined in `project/instrukt/spec/feature/runner/procedure-event-delivery`. Native agent
-messages and child reports belong to the runtime and do not occupy this
-instrukt-owned slot. Recovery here concerns only instrukt-started
-orchestrators/tasks, never their natively delegated workers.
+its separately identified event data. All instrukt-owned delivery kinds —
+`event`, `approval`, `verdict` (requested-review verdict), `review_ask`
+(author ask), and runner-owned `recovery` — share the one session-wide waiting
+slot, delivery intents, delivery-log composition, and input consumption
+observation owned by
+`project/instrukt/spec/feature/runner/procedure-event-delivery`. Native agent
+messages and child reports belong to the runtime and never occupy this
+instrukt-owned waiting slot. Recovery here concerns only instrukt-started
+orchestrators and tasks, never their natively delegated workers.
 
-### The waiting message is a delivery log
+### Start keys, locks, and human-facing titles
 
-The delivery-log composer — its composition timestamp, arrival-ordered entries,
-source identity and kind vocabulary (`event`, `approval`, `verdict`,
-`review_ask` or `recovery`), explicit unknown source times, untrusted-data
-framing and
-immutable retry batches — is owned by
-`project/instrukt/spec/feature/runner/procedure-event-delivery`.
-
-### Runtime evidence capabilities
-
-Native project identity is optional metadata, separate from instrukt project
-identity and the scoped native session reference (runtime, endpoint and native
-conversation incarnation). A missing native project id does not make an
-assignment invalid. A runtime's idle or exited process supplies no successful
-work outcome; unknown/unobservable, input-ready, running and terminal failure
-remain distinct. T3-specific state translation is confined to its adapter.
-
-Acceptance and consumption are distinct runtime capabilities. Each observation
-retains its native reference when supplied, source, meaning and observation
-time. Transport submission or a completed prior turn proves no consumption.
-Unknown or unsupported consumption keeps the one waiting slot occupied and
-reports the capability gap. Structured transcript/run ids are one adapter's
-evidence, not shared prerequisites. Assignment recovery likewise uses an explicit
-capability; unreadable initialization evidence stays a visible gap.
-
-For T3, a persisted user message or assigned run can precede provider entry.
-Preparing and queued runs supply no consumption evidence. A queued CLI send can
-be accepted while its user message is absent from the recent CLI transcript.
-Observation preserves accepted or unknown state until native entry evidence is
-available; a run id alone never upgrades that state to consumed. The real-release
-check in `project/instrukt/spec/feature/runner/t3-contract` exercises these
-provider-free states alongside the fake.
-
-### Operational sessions surface
-
-`instrukt sessions list [--since <duration> | --all] [--json]` inspects the
-runtime threads instrukt binds to its objects, not an agent's way to look
-around. It lists project sessions with separate semantic key and display title,
-state and available native activity time with provenance, newest known time first. The default settled-thread window is three days;
-active non-settled threads remain visible regardless of age. `--since` accepts
-integer `s`, `m`, `h`, `d` or `w` durations; `--all` includes all settled threads.
-The flags are mutually exclusive. Filtering uses only native timestamps whose adapter-declared meaning supports
-the activity window. Missing activity is explicitly unknown and remains visible
-as unfilterable; local observation time is separate and never substitutes for it.
-An invalid supplied timestamp is an observation error. T3 uses the later of
-`updatedAt` and `settledAt`; other adapters expose their supported meaning.
-
-Keyed starts replay their captured native command and thread IDs automatically.
-There is no operator start-resolution or deleted-thread replacement command.
-Manual standing reservations retain the separate `events bind` contract.
-
-Agent-native `run`, `send`, `alive`, `conversation` and `link` facades are absent
-from this surface. Explicit capability-gap fallbacks, if a runtime needs one,
-are named in its configuration instruction; no fallback is enabled for a native
-operation. Session ending remains runtime-owned. Extracted history and merged
-search belong to `project/instrukt/spec/feature/runner/history`, independently
-of this operational session surface. The runner's automatic starts return acceptance
-to its own dispatch path, never an instruction for an agent to execute.
-
-### Runtime choice and feature availability
-
-`runner.runtime` is global-only and names a compiled adapter. Unset, it is the
-one adapter compiled into this instrukt.
-`t3` is the first shipped implementation. No code chooses a runtime from
-installed tools or session environment variables. Unknown adapter names are
-validation findings. Runtime instruction entries are configuration prose, not
-adapter verb templates.
-
-
-| Feature | Needs |
-| --- | --- |
-| Standing agents (`modules.events`) | `start_or_wake`, input handover and consumption observation, `read_state`, assignment-evidence recovery, plus the assignment/continuation capabilities required by the subscription. Steering is optional. |
-| Todo pickup (`modules.todos`) | Keyed orchestrator `start`, `send`, `read_state`, required delivery evidence and caller identity. Worker operations use native instruction entries. Workflow workspace requirements describe native delegation capabilities, separately from unattended adapter capabilities. |
-| Recurring tasks (within `modules.todos`) | Keyed `start`, `read_state` and required start/recovery evidence. |
-| History extraction (`modules.history`, default on) | Optional `conversation_source` with native change notifications; an unknown or unsupported runtime reports extraction unavailable, without selecting one or blocking configuration. |
-| Conversations (a company home's declared connector) | Keyed `start` in a company home, `send`, `read_state`, and `conversation_source` with native change notifications for the answer back, per `project/instrukt/spec/feature/company/conversations`. |
-| Requested review (no module switch) | Keyed `start` in the candidate's worktree (attaching a linked worktree as an existing worktree of the project's registered checkout, or in the registered checkout when the candidate lives there); `dispatch_send`, native input delivery under a command identity instrukt recorded before the frame, which the runtime accepts once, so sending it again opens no second turn and reports the acceptance (`project/instrukt/spec/feature/runner/t3-contract`); and `read_state` reporting whether a turn is in progress; per `project/instrukt/spec/feature/runner/requested-review`. Without them `instrukt review start` refuses, naming the runtime and the missing capability. |
-| Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent. |
-| Thread retention (global `runner.archive_finished_after` set) | Thread archiving: `finished_threads` and `archive`. |
-
-Requested review also uses `caller_identity` when available, to record the
-session that asks (without refusing a caller that resolves to none), and native
-input delivery (`send`), to return each verdict recorded for the head to that
-session (`project/instrukt/spec/feature/runner/requested-review`).
-
-
-Receiving and publishing external facts need no agent runtime. A computer that
-is the ingress and not the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`) validates with events
-enabled for a declaring home whether or not its runtime is installed there: the project's effective
-switch for a project source, the machine's global switch for a company source.
-Its receiver installs and serves as on any ingress. The standing-agent row
-applies where activation happens: on the reacting computer, and for the events
-a computer emits itself; a procedure activation the ingress accepts for an event
-of its own fails visibly at its execution boundary while that runtime is not installed there.
-Every other feature in the table keeps its requirement.
-
-Enabling a module while `runner.runtime` names no compiled adapter, or with its native/adapter path
-lacking a required capability, is refused without changing configuration, with
-the ingress exception above. The refusal and
-`config validate` name the runtime and missing capability, or the unknown
-runtime name. A temporarily unreachable runtime is an execution failure,
-never a reason to select another adapter or create a replacement session.
-Enablement reads the selected workflow's typed `requires` declaration under
-`project/instrukt/spec/feature/workflow/workflow-definition`; it does not infer
-requirements from action prose. Missing steering is a supported degradation,
-not an enablement failure. Conversation links read T3's durable projection database without a session token and use
-native input delivery, not on a CLI link command. Notification remains
-unavailable on T3's published CLI; instrukt does not rebuild it.
-
-How configuration treats a retention window set while the selected runtime
-lacks thread archiving is `project/instrukt/spec/feature/configuration/layered-configuration`'s.
-
-### Start keys and locks
-
-Every instrukt-owned start has a stable object key independent of its readable
-title. Runner retains one current binding per object and a history of retired
-generations. Each generation has a fixed native command key and thread ID,
-derived from its execution scope, runtime endpoint/home, object key and generation.
-Retries retain both IDs, the native project ID and the entire captured request.
-
+Every instrukt-owned start has a stable semantic object key independent of its
+readable title. The runner retains one current binding per object and a history
+of retired generations in instrukt-owned durable state. Each generation
+captures its fixed native command and thread identities, resolved execution
+root, model selection, and launch request before creation; retries replay the
+captured request without recomputing it.
 
 | Assignment | Semantic key |
 | --- | --- |
 | Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |
 | Runner-owned todo orchestrator | `instrukt:todo:<encoded-project>/<todo-id>:<encoded-role>:<attempt>` |
-| Native child assignment | The same role-attempt semantic key is supplied to native delegation and retained by work; it is not an adapter-discovery key. |
+| Native child assignment | The same role-attempt semantic key supplied to native delegation and retained by work; not an adapter-discovery key. |
 | Task occurrence | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
-| Requested reviewer | `instrukt:review:<encoded-project>:<head>`, the full id of the head commit asked for |
+| Requested reviewer | `instrukt:review:<encoded-project>:<head>` |
 | Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
-| Conversation session | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
-
+| Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
+| Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
 
 A requested reviewer keeps the key of the head it was started for when an ask
 for a later head wakes it (Keyed wake).
 
-
-
 For standing keys, the canonical home token is `project:<slug>`,
-`company:<name>` or `platform`; a person token retains its kind but cannot execute.
-A subject token is the complete typed reference from the event envelope. Encode
-each whole component with the rule below. Home identity omits the subject suffix;
-subject identity requires it. The object key stays fixed across succession;
-its generation increases once under the object lock after confirmed native
-archive or deletion, or after an idle thread is confirmed misplaced (T3
-realization below), and only when outstanding or new work needs a session.
-Settled and idle threads in their checkout's own project remain reusable.
-Observation/send failures retain their target; they never establish terminal
-presence. Native archive/deletion owns provider detachment; neither the create
-receipt nor a misplacement rollover proves a process exit, and a rolled-over
-thread is idle and never sent to again.
+`company:<name>`, or `platform`; a person token retains its kind and cannot
+execute. A subject token is the complete typed reference from the event
+envelope. Components are UTF-8 percent-encoded leaving only ASCII letters,
+digits, `-`, `_`, `.`, `~` unescaped, with uppercase hex digits. Occurrences
+normalize to RFC 3339 UTC with `Z`, omitting a zero fractional part and
+trimming trailing fractional zeros; retries and catch-up retain that instant.
+Attempts are positive integers increasing per todo and role; request IDs are
+generated 32-character lowercase hex identities allocated and persisted before
+dispatch. A retry retains its key; an unresolved attempt cannot be bypassed by
+allocating another attempt or request ID. Matching is exact, and the execution
+scope is independent of optional native project identity.
 
-Components are UTF-8 percent-encoded, leaving only ASCII letters, digits, `-`,
-`_`, `.`, `~` unescaped; hex digits are uppercase. Occurrences are the scheduled
-instant normalized to RFC 3339 UTC with `Z`, omitting a zero fractional part
-and trimming trailing fractional zeros; retries and catch-up retain that instant. Attempts are positive integers increasing per todo and role;
-request ids are generated 32-character lowercase hex identities. Allocate and
-persist them before dispatch. A retry retains its key; an unresolved attempt
-cannot be bypassed by allocating another attempt or request id. Matching is
-exact. The execution scope is independent of optional native project identity.
+The `todo-id` is the immutable todo identity, not the mutable slug. A todo
+rename keeps its keys and any outstanding startup's captured branch and opening
+input; a later same-slug todo has a different identity and cannot collide with
+retained earlier keys. A project-slug or procedure-id change requires
+reconciliation of outstanding keys and bindings before dispatch under the
+changed address. Completed task occurrences retain their key and are never
+started again.
 
-The `todo-id` is the immutable `todos.id` (32 lowercase hex characters), not
-the mutable slug. A todo rename keeps its keys and any outstanding startup's captured branch and opening input; a later same-slug todo has a
-different identity and cannot collide with the retained earlier keys.
-A project-slug or procedure-id change requires reconciliation of outstanding
-keys and bindings before dispatch under the changed address.
-Completed task occurrences retain their key and are not started again.
+Every start or wake claims an exact-key lock and retains OS ownership through
+native operations and local acceptance. Short writer transactions persist
+identity before creation; none spans runtime I/O. Native delegated children
+retain the work-owned reservation and native delegation path without acquiring
+a second launcher. Elapsed time never changes the generation.
 
-Every start or wake claims `runtime_key_locks` and retains exact-key OS ownership
-through native operations and local acceptance. Short writer transactions persist
-identity before creation; none spans runtime I/O. Native delegated children keep
-the existing work-owned reservation and T3 delegation path. They acquire no
-second launcher. Elapsed time never changes the generation.
+Every start freezes a readable title without an object-key suffix: `<role> ·
+<todo-slug>` for todo roles, procedure name and optional typed subject for
+standing procedures, `task · <task-slug>` for tasks, `review · <branch> @
+<first 12 characters of the head>` for requested reviewers, `run ·
+<procedure-name>` for ad-hoc runs, and company-formatted titles for
+conversations (`project/instrukt/spec/feature/company/conversations`). Titles
+are presentation only; existing native titles are never rewritten by startup or
+migration.
 
-### Human-facing thread titles
+### Keyed dispatch, placement verification, and succession
 
+The binding owns native identity; listings serve people and never choose an
+actor. Live start and delivery tracking rely on instrukt-owned durable state,
+adapter acceptance receipts and idempotency keys where supported, and live
+runtime state observation — never on reading a runtime's internal database.
+When a pending start's reply is lost, replay reuses the captured native command
+and thread identities and opening request without allocating another generation
+or sending the opening brief separately.
 
-Every start captures a readable label without an object-key suffix. Todo roles
-use `<role> · <todo-slug>`, standing procedures use their name and optional typed
-subject, tasks use `task · <task-slug>`, requested reviewers use
-`review · <branch> @ <first 12 characters of the head>`, and runs use
-`run · <procedure-name>`.
-Company owns conversation title formatting from optional connector display facts:
-`<Company> · #<channel> · "<first words>"`, `<Company> · DM with <name>`, or
-`<Company> · Slack thread` without enrichment. The preview uses the first eight
-whitespace-separated words, capped at 80 Unicode characters with an ellipsis
-when shortened. Titles are presentation only, frozen with each launch request.
-Existing native titles are never rewritten by startup or migration.
+A standing conversation may prepare its own isolated checkout through
+`runtime.prepare_workspace` while retaining its native session and project.
+Its responsibility remains bound to that session and home; subsequent event
+delivery reuses it and its native workspace. The assignment's home checkout
+identifies project authority, not a replacement for native working placement.
+After resumption the agent verifies its actual workspace before continuing.
+Replacing a closed or misplaced standing thread remains the existing succession
+operation; it is distinct from moving the same open conversation.
 
+Every placement runs in the checkout's own runtime project. Whenever the runner
+adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
+event, approval, recovery, verdict-notice, author-ask, and conversation input
+alike, for every binding kind — it compares the
+session's native project against the live runtime project rooted at the exact
+execution checkout through a read-only lookup (`execution_root` in `check`
+mode; comparison never registers a project). The binding's recorded project is
+not proof of a match, and a checkout with no live project of its own never
+matches. A misplaced session receives no input and is not adopted:
 
-### Keyed dispatch and recovery
+- When reported `input-ready` or `failed`, its owner rolls it over to one
+  successor generation in the checkout's own project under the object lock,
+  transferring pending work (unconsumed events, active work claims, or
+  unanswered conversation messages) and leaving the misplaced session untouched
+  as history. A todo successor attaches a retained worktree only when it is a
+  registered worktree of the checkout on the captured branch; otherwise it
+  starts with fresh worktree placement on its captured base and branch. Input
+  delivery and approval attention never roll a session over themselves; their
+  pending input waits for the owner's succession, taking the object lock before
+  any input lock.
+- When reported `running`, `needs-input`, or unobservable, it is left
+  undisturbed; work stays pending and operator surfaces name the session and
+  checkout, stating that it rolls over once idle or archived.
+- A manual reservation never adopts a misplaced session and performs no
+  rollover.
 
-The binding owns native identity. Native-ID reads establish presence, project
-and placement; listings serve people and never choose an actor. When a pending
-ID is absent, its exact native creation receipt distinguishes never-created from
-created-then-deleted; that evidence survives projection deletion. A lost launch
-reply replays the same command/thread IDs and opening message receipt. It neither
-allocates another generation nor sends the opening assignment separately.
-
-Confirmed native archive/deletion, or an idle thread confirmed misplaced, with
-outstanding work allocates one successor under the object lock.
-Standing transfers only unconsumed events using its
-existing generation accounting. Work validates eligible active claims and commits
-its binding/claim, runner acceptance, opening receipt and execution tracking
-together. Company harvests available completed answers before adoption, preserves
-answer posting identities/state, and transfers unanswered questions in order.
-A released or ineligible assignment receives no successor.
+Confirmed native archive or deletion (`gone`) with eligible outstanding work
+allocates one successor generation under the object lock: standing transfers
+only unconsumed events under its existing generation accounting; work validates
+eligible active claims and commits its binding/claim, runner acceptance,
+opening receipt, and execution tracking atomically; company preserves retained
+explicit answers and transfers unanswered messages in order. A released or
+ineligible assignment receives no successor. Settled and idle sessions in their
+checkout's own project remain reusable and wake on delivery. Observation or
+send failures retain their target and never establish terminal presence.
+Corrupt or contradictory binding or project evidence fails visibly without
+arbitrary adoption.
 
 ### Keyed wake
 
@@ -314,398 +220,189 @@ A keyed wake sends input to a session an instrukt start key binds, addressed by
 the session. The caller names the session and the object it wakes it for; the
 runner finds the key whose current generation is that session, holds that
 key's lock from recording to the runtime's acceptance, and sends under a
-command identity derived from the key, the generation and the waking object.
+command identity derived from the key, the generation, and the waking object.
 The caller records that identity with its object before anything reaches the
 runtime, and a replay sends the same identity again, which the runtime accepts
 once.
 
 A wake never starts a session and never moves a generation. A session no
 instrukt key binds, or one whose key's current generation is another session,
-is not woken. Neither is a session whose thread was archived or deleted, or one
-with a turn in progress. Each answer names the session and why, and the caller
-decides what follows.
+is not woken. Neither is a session that was archived or deleted (`gone`), or
+one with a turn in progress. Each answer names the session and why, and the
+caller decides what follows.
 
 A reviewer wake is addressed by a reviewed head. The runner asks work for the
 head's reviewer of record (`project/instrukt/spec/feature/work/github-apps`)
 and keyed-wakes that session with coordinates only. A head with no reviewer of
-record has no reviewer to wake. The requested-review caller wakes only a reviewer of record under a
-requested-reviewer key of the asking project
+record has no reviewer to wake. The requested-review caller wakes only a
+reviewer of record under a requested-reviewer key of the asking project
 (`project/instrukt/spec/feature/runner/requested-review`).
 
-
-### T3 realization of keyed dispatch
-
-The adapter calls authenticated `orchestration.launchThread` over the existing
-WebSocket transport with a fixed `commandId`, `threadId`, `projectId`, supplied
-title (`generateTitle:false`), explicit model/modes and initial message. The
-model selection carries the resolved provider instance and model and, as
-`options`, the selection's effort and extra settings in T3's native option form
-(a list of option `id` and `value`), translated as for native delegation; a
-selection without effort or settings sends none. Scoped
-short-lived tokens are revoked after use. T3 0.1.8 stamps WebSocket launches and
-sends `createdBy:"user"`; that native stamp is accepted.
-
-Before first launch, authenticated `GET /api/projects` supplies registered project
-IDs and roots. Exclude deleted projects, compare canonical paths when available
-and otherwise resolved original paths, and select the one live project whose
-root is exactly the checkout. A project rooted at an ancestor or a descendant of
-the checkout never stands in for it: `root` placement would run the session in
-that other folder and `worktree` placement would branch another repository.
-When no live project has that root, launch adds one through `execution_root` in
-ensure mode and starts in it. The checkout is always the execution root instrukt
-derives from the work's home — a registered project checkout, a company home or
-the platform checkout — so only such a root is ever added. A retry of a
-generation replays its captured project; a successor generation never inherits
-a retired generation's project and resolves its checkout's project afresh. Two
-live projects at one root are contradictory project evidence. An unreachable
-runtime, a refused addition or malformed metadata leaves work pending before
-launch with instrukt's own cause naming the checkout, which reaches operator
-surfaces unchanged and is retried on later passes.
-
-After model preparation, `server.getConfig` supplies normalized settings,
-project overrides, managed limits and selected-provider mode capabilities.
-Resolve the standalone CLI's `full-access/default` ceiling narrowed by managed
-maximum runtime mode. Use effective global/project `defaultRuntimeMode` within
-that ceiling, recording a ceiling fallback explicitly. If the selected instance
-cannot support the inherited runtime mode, select its broadest supported mode
-no broader than that mode, or `approval-required` if none qualifies. An absent
-or empty native capability list preserves the inherited mode. Interaction stays
-`default`. Unknown/malformed mode values fail before launch. Persist the typed
-resolved pair and its native resolution reason with project/start/thread IDs
-before native mutation; retries never recompute it. A present legacy thread
-without captured modes supplies its actual pair through
-`orchestration.getThreadProjection`.
-
-Native placement uses `root`, `worktree` with the captured base/branch, or
-`existing_worktree` with the verified absolute path and branch (for a
-successor's retained worktree or an initial launch into an existing linked
-worktree). T3 owns preparation and release; a launch reply can precede completed
-workspace preparation. Observe placement on later passes before accepting usable
-worktree delivery, preserving base ancestry verification and never resending the
-opening brief just because placement is preparing.
-
-Every placement runs in the checkout's own project. Whenever instrukt adopts,
-wakes or succeeds an instrukt-owned thread, and before every input it delivers
-to one — event, approval, recovery, verdict-notice, author-ask and
-conversation input alike, for every
-binding kind — it looks up the checkout's project in T3's project snapshot by
-exact root, read-only, and compares it with the thread's native project. The
-comparison never registers a project. The binding's recorded project is not
-proof of a match, and a checkout with no live project of its own never
-matches. A thread that does not match is misplaced: it is not adopted and is
-sent nothing, and the input stays pending.
-
-A misplaced thread reported `input-ready` or `ended failed` is rolled over by
-its owner, at the same succession point and under the same object lock that
-follow confirmed archive or deletion, with the same transfer of outstanding
-work: a standing agent's delivery, a todo or task execution's observation or
-follow-up, and a company conversation's succession. The new generation
-launches as any successor does, adding the checkout's project if it is still
-missing, and the misplaced thread is left as it is, as history; instrukt never
-sends to it again. A todo successor attaches a retained worktree only when it
-is a registered worktree of the checkout on the captured branch; a worktree
-the misplaced thread holds elsewhere is left untouched, and the successor
-starts with `worktree` placement on its captured base and branch. Input
-delivery and approval attention never roll a thread over themselves; their
-pending input waits for the owner's succession, and approval attention keeps
-its own rule: once the claim moves to the successor, the notice is not routed
-to the former holder, and the successor derives the decision from the work
-record. Taking the object lock before any input lock, the owner never rolls
-over from inside input delivery.
-
-A misplaced thread reported `running`, `needs-input` or `unknown` is left
-alone: a turn in progress, a pending request or an unobserved state is never
-cut off. Its work stays pending, and operator surfaces carry instrukt's own
-outcome naming the thread and the checkout, stating that the thread rolls over
-once it is idle or archived.
-
-A manual reservation never adopts a misplaced thread: a candidate a project
-listing returns meets the same comparison and is refused, with no rollover.
-A person writing to a company's agent is told only that the assistant is
-unavailable for a while. No project root is retained beside the binding.
-
-Service failures retain the captured request and actual cause for retry/status.
-No unresolved-start permission state, five-minute start anomaly or operator
-recovery command remains. Corrupt or contradictory binding/project evidence
-fails visibly without arbitrary adoption. Acceptance is distinct from input
-consumption and task completion.
-
-### Model selection and adapter translation
+### Runner quota marking and fallback policy
 
 `project/instrukt/spec/feature/configuration/agent-selection` owns role-keyed
-selection in `agents.yaml`. The adapter translates a profile's kind, existing
-T3 provider-instance id and typed option names; it owns no model catalogue,
-role order or tier chains. Every T3 built-in harness has shipped defaults.
-ACP discovery and configuration remain with the configuration skill; instrukt
-creates no T3 provider instance and implements no ACP protocol.
+selection in configuration, and the selected runtime adapter supplies
+background-refreshed provider readiness and usage-window facts
+(`project/instrukt/spec/feature/runtime/adapter`).
 
 An instrukt-owned start selects from the last known readiness facts and never
-acquires them itself. The runner keeps those facts current in the background, on
-a wake of its own and never on a start; the adapter translates them. Generic
-runner policy owns quota expiry, marking and the ordered walk of configured
-profiles and tier chains; those decisions are not adapter translation. A refresh
-that fails or runs past its limit keeps the last known facts and is reported in
-`instrukt events status`; it never refuses a start. With no facts known yet, a
-start proceeds in the configured order. A refusal by the runtime at the start
-itself is the signal, handled as any refused start. Existing keyed conversations
-retain their captured selection without a new-start probe.
+acquires them on the start path. The runner keeps those facts current in the
+background on a wake of its own. A refresh that fails or runs past its limit
+retains the last known facts and reports the cause in `instrukt events status`;
+it never refuses a start. With no facts known yet, a start proceeds in the
+configured order; a runtime refusal at launch is handled as any refused start.
+Existing keyed sessions retain their captured selection without a new-start
+probe.
 
-For T3, a refresh reads the local server's `server.getConfig` WebSocket RPC and
-its `providers: ServerProvider[]` snapshot. The runner issues one read-scoped
-session when it starts, with `t3 auth session issue --scope orchestration:read
---ttl <lifetime> --token-only --label instrukt-readiness`, keeps its token only in
-memory, issues the next one before it expires and then revokes the earlier one,
-and revokes the last one when it stops; the token's lifetime and the limit of each
-CLI launch are declared in `crates/instrukt-runner/src/runtime/_t3_readiness.rs`.
-Server discovery, token framing and RPC framing follow T3's internal protocol.
-Runtime-descriptor version, negotiated orchestration protocol and consumed
-response-shape validation admit a snapshot; CLI/server release strings are
-diagnostics, not exact-release gates. An unknown descriptor version or
-protocol/shape, a failed or slow token issue and a failed read are a failed
-refresh, reported with the operation and a safe failure category, without raw
-outputs or credentials. A token that cannot be revoked is logged: it is
-read-scoped and lapses at the end of the TTL it was issued with. A hard process
-stop before revocation leaves the session bounded by its short TTL.
+Runner policy owns quota expiry, marking, and the ordered walk of configured
+profiles and tier chains:
 
-The same read answers publication's question which agent runtimes are
-configured (`project/instrukt/spec/feature/publication/agent-entrypoints`):
-each enabled provider instance in the response's server settings, its open
-well-formed driver name (wire driver `claudeAgent` is reported as `claude`
-for compatibility), without filtering through model-selection decoding. The
-canonical selection name and the established native loader family remain separate:
-an unfamiliar wire driver named `claude` does not acquire Claude loading merely
-by colliding with the index alias. The adapter reports
-registry-agent identity independently from the instance and driver names.
-The adapter combines settings with the invocation's inherited native variables:
-`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `OPENCODE_CONFIG_DIR`, `FX_HOME`, `KIRO_HOME`
-and `PI_CODING_AGENT_DIR`. Settings translated into effective Codex/Claude
-native variables and Codex shadow links retain their pinned precedence.
-Otherwise a nonsecret instance value precedes an inherited native value.
-Defaults use the inherited machine user home. Generic instance HOME/USERPROFILE,
-OpenCode XDG, Grok variables and private Antigravity profile derivation do not
-select instruction targets. Opaque/redacted overrides remain unknown.
-Relocated Claude/fx targets carry `instruction_relocation_unverified`;
-Antigravity's default target carries `runtime_home_differs` because pinned T3
-forces a private profile. These facts qualify receipt separately from output.
-A home or overlay folder its settings name by a relative path is not known either: T3
-resolves it against its own process working directory, which the response
-does not report (its `cwd` is the workspace it serves), so such an instance
-is reported with that path as unknown, with no home and no folder, and
-nothing is guessed. An
-instance T3 failed to create is reported disabled in the provider snapshot;
-its settings still decide whether it is configured, so publication can repair
-what stopped its creation. A default instance T3 runs without a settings
-entry is configured when the snapshot reports it enabled. A Codex
-instance on an overlay home (`shadowHomePath`) reports its shared home as the
-home and the overlay as a folder in which a link to the published file must
-exist: at the pinned release Codex runs from the overlay, and T3 links into
-it only the shared entries present when it creates the provider, makes those
-links itself and refuses to create the provider over a file that is not a
-link (`apps/server/src/provider/Drivers/CodexHomeLayout.ts` at the pinned
-release). The adapter reads an instance's home as the pinned release does
-(`project/instrukt/spec/feature/runner/t3-contract`). A server that cannot be reached or
-read answers nothing, and publication leaves the global agent files as they
-are.
+- Automatic starts skip unavailable and degraded marks until expiry at the
+  command clock; an available mark clears the addressed restriction.
+- A usage window at 100% restricts the profile's configured models it applies
+  to until its reset. Missing resets default to one hour from the snapshot's
+  observation time, recording that default.
+- A snapshot's windows are applied once, when the snapshot is read; a start
+  applies restrictions already in force and never re-applies a reused
+  snapshot's windows, so a reused snapshot never renews a lapsed restriction.
+- Overlapping exhausted windows use the latest active reset; a reset already
+  past has lapsed.
+- Applying a snapshot synchronizes the observed quota marks of every profile it
+  covers in one transaction: models at a full window are marked and the
+  profile's other observed marks are removed. A failed refresh changes no mark.
+- Observed quota marks and manual restrictions remain independent: applying a
+  snapshot never alters a manual restriction.
+- Availability and skip diagnostics retain cause and expiry. Launch-error text
+  supplies neither quota evidence nor no-start proof.
+- An unstructured launch failure retains its key and captured inputs for
+  recovery. Only proven pre-creation rejection or explicit no-start resolution
+  permits chain fallback; capacity evidence never proves that startup created
+  no session.
 
-The T3 adapter interprets combined probe facts: Claude warning/unknown from a
-failed or incomplete authentication probe is unready; Codex ready/unknown from a
-successful custom no-auth probe is usable. It reports missing, disabled,
-uninstalled, unauthenticated, unavailable or error-state instances with reasons.
-Reported model slugs and aliases are acquisition facts; T3's native `auto` and
-`default` picks are exempt from reported-model membership.
+Observed execution outcomes also supply capacity evidence, independently of
+quota snapshots. The runtime adapter translates a completed run's actual
+provider instance and selected model, native run identity and event time.
+Neither CLI error text nor agent prose is parsed.
+This observation accompanies existing execution inspection and the recording
+of a failed native attempt; it adds no polling task or launch-time probe.
 
-Runner policy applies those facts in configured order. Automatic starts skip
-unavailable and degraded marks until expiry at the command clock; available
-clears the addressed restriction. A usage window at 100% restricts the profile's
-configured models it applies to until its reset. The adapter reports a window's
-scope: at the pinned T3 release a Claude window scoped to one model family is
-reported under the id `seven_day_<name>`, labelled `Weekly · <Name>`, and applies
-to the profile's configured models whose family is `<name>`. A configured model's
-family is the second `-`-separated segment of its id, after the provider prefix
-(`claude-fable-5-1` is `fable`), or the whole id when it has one segment,
-compared lowercase; T3's reported aliases tie only the current model of a family
-to that family's name, so they are not used. Every other window applies to all
-of the profile's configured models, and a scoped window matching none of them
-restricts nothing. Missing resets use one hour from the time the
-snapshot was observed and record that default. A snapshot's windows are applied
-once, when the snapshot is read; a start applies the restrictions in force and
-never applies the windows of a snapshot it reuses again, so a reused snapshot
-never renews a lapsed restriction. Overlapping exhausted windows use the latest
-active reset; a reset already past has lapsed. Applying a snapshot makes the
-observed quota marks of every profile it covers match that snapshot: models it
-reports at a full window are marked, and the profile's other observed marks are
-removed in the same transaction. A failed refresh changes no mark. Observed quota marks and manual
-restrictions remain independent: applying a snapshot never changes a manual one. Availability and skip diagnostics retain cause
-and expiry. Launch-error text supplies no quota evidence or no-start proof.
+The runner retains the newest capacity outcome per runtime, instance and model.
+A quota outcome restricts every configured profile using that instance and
+model until the reported reset. Without a reset it uses the runner's declared
+quota retry interval (`QUOTA_DEFAULT_SECONDS` in
+`crates/instrukt-runner/src/agents.rs`), anchored to the failure's event time and
+labelled as a retry cooldown. Expiry permits an attempt; it establishes no
+provider recovery.
+Re-observing an outcome never renews or reinstates its restriction. An observed
+successful run that started after the restriction's failure clears that
+execution-derived restriction; older successful runs and other failure classes
+clear nothing. Its retained event time also prevents older failures being
+reinstated after success. Snapshot refreshes and absent quota telemetry never
+clear execution-derived restrictions, and neither outcome changes manual
+restrictions or independently applicable snapshot restrictions.
 
-The selected adapter supplies the selection-realization report: generic starts,
-standing assignments and generations carry it without declaring native limits.
-Configuration retains neutral effort and extra settings; the T3 boundary maps
-effort to its native option ids for native launch and native delegation alike.
-Before a new launch the adapter checks the native options against the option
-descriptors `server.getConfig` reports for the selected model, by T3's own
-rules for delegated tasks: an option the model does not offer, a value outside
-a choice's ids, a non-boolean for a boolean option, or any value that is
-neither text nor boolean refuses the start before creation, naming the
-profile, model and each rejected option; a start never launches with its
-options dropped. A model T3 reports no descriptors for is launched with its
-options unchecked. A retry replays its captured selection unchecked. Host CLI
-starts pass instance/model and report their inability to express requested
-effort/options.
+Subsequent selections use these restrictions through the existing configured
+order. Existing sessions retain their identities and native recovery; a quota
+outcome alone neither replaces a worker nor establishes rejection before creation.
 
-An unstructured launch failure retains its key and selected inputs for recovery.
-Only proven pre-creation rejection or explicit no-start resolution permits chain
-fallback. Capacity evidence never proves that startup created no thread.
+### Operational sessions surface
 
-### Owned child-command cleanup
+`instrukt sessions list [--since <duration> | --all] [--json]` inspects the
+runtime sessions instrukt binds to its objects. It lists project sessions with
+separate semantic key and display title, state, and available native activity
+time with provenance, newest known time first. The default settled-thread
+window is configured for settled dormant sessions; active non-settled sessions
+and sessions with unknown activity time remain visible regardless of age.
+`--since` accepts integer `s`, `m`, `h`, `d`, or `w` durations and is mutually
+exclusive with `--all`. Filtering uses only native timestamps whose
+adapter-declared meaning supports the activity window; local observation time
+never substitutes for native activity, and an invalid supplied timestamp is an
+observation error.
 
-Every child command instrukt launches has a process group. Instrukt attempts
-to stop that group on every outcome: success, failure, timeout and interruption.
-It stops the descendants it can signal before reporting completion.
-An absent process group is already stopped. On macOS, if the child has been
-reaped when instrukt attempts cleanup, a group instrukt can no longer signal
-counts as cleaned up. Instrukt logs the group ID, and the command keeps the
-child's result. If instrukt records the reap during a refused signal attempt,
-it tries once more with that evidence. A refused signal is an error while
-instrukt has no reap recorded.
-This concerns instrukt's own commands, not a machine-wide process janitor or
-the runtime's standing agent lifecycle, which T3 owns.
-
-On SIGINT or SIGTERM, instrukt first passes the signal it received to each
-group, as a terminal passes it to the job in its foreground, so a command such
-as git releases what it holds before it ends. Whatever has not ended after the
-grace window (`STOP_GRACE` in `crates/instrukt-core/src/process.rs`) is then
-stopped, and instrukt ends with the signal.
-
-### T3 command translation
-
-Commands run on the computer hosting T3 and instrukt. `start` has no
-remote-environment flag. The project operand is its registered checkout, not an
-assumed current worktree: T3 may not recognise a linked checkout as `.`. The
-adapter runs the installed `t3` on the host's executable search path; there are
-no configured command templates in this adapter contract. Agent-native
-instruction prose is a separate configuration surface.
-
-| Operation | Native translation and evidence |
-| --- | --- |
-| Plain start | Authenticated `orchestration.launchThread` supplies fixed command/thread IDs, captured project/model/options/modes, title and opening message. Native acceptance and execution remain separate. |
-| Todo orchestrator start | Native `worktree` carries the captured remote base and `<slug>/work` branch. A successor attaches its verified retained `existing_worktree`; native shared children inherit that workspace. |
-| Existing linked-worktree start | An initial launch targeting an existing linked worktree (such as a requested review) attaches it via `existing_worktree` with its verified absolute path and branch. |
-| Send | `t3 thread send <id> -`, no `--wait`. A busy thread receives the text as its next turn under the shared waiting-slot rule. |
-| State | `t3 thread show --json --messages 0 <id>`. Decode runtime status and available pending-input, archive, project and worktree metadata. |
-| Conversation | `t3 thread show --json --messages 100 <id>`. Return recent messages and their runtime attribution; this is no full archive or search, and no evidence that a turn completed: completion comes only from the conversation source. |
-| Operational listing | `t3 thread list --project <checkout> --json` supplies native identity, title, state and activity for people. Known semantic keys come only from retained bindings. Listing never selects an actor. |
-| Linked-thread source | The adapter reads the T3 projection database read-only through the turn read, with per-conversation fingerprints over every record T3 holds of a conversation and native database change notifications. Each link owns its source/delivery positions. No T3 session token or `subscribeThread` is used; sends use native input delivery. |
-| Notify | Unsupported by the published `t3 thread` CLI. Report the capability gap; use an explicit `runner.notify` command for notifications. |
-| Finished threads | `t3 thread list --project <checkout> --json`. Finished is `settled` with `settledAt`. Quiet is a status of the `input-ready` or `failed` row below with `snoozed` false and no `pendingBackgroundTasks`; any other status, `unknown` included, is not quiet. A missing or malformed `status` or `snoozed`, or a malformed `pendingBackgroundTasks`, is not quiet; a listing that omits `pendingBackgroundTasks` reports none. Pinned is the projection row's `pinnedAt`. Latest activity is the latest of `updatedAt`, `settledAt` and the projection row's `opens.openedAt` (epoch milliseconds), read read-only from the projection database as for the linked-thread source, by bound parameters. A listed thread without a projection row is returned pinned, with unknown latest activity. |
-| Archive | Re-reads the projection: the thread row present with no `archivedAt` or `deletedAt`, `settledOverride` `settled` with `settledAt`, no `pinnedAt`, no `snoozedUntil` later than now, and no `updatedAt` or `opens.openedAt` later than observed; no run of the thread whose status is other than `completed`, `failed`, `interrupted`, `cancelled` or `rolled_back`; no runtime request of the thread `pending`; and no delegated task of the thread whose status is other than `completed`, `failed`, `interrupted`, `cancelled` or `idle`. Anything else reports changed. A projection that cannot be read, or whose tables lack what the re-read consumes, fails the archive with its cause, and nothing is archived. Then authenticated `orchestration.dispatchCommand` with `thread.archive` and a fresh command ID, over the scoped-token connection runner-owned queued input uses, with a token issued and revoked for that command. T3's refusal that the thread is already archived is reported as already archived. |
-
-Execution-root readiness reads the authenticated project snapshot and matches
-canonical roots exactly, as launch does. Ensure mode adds a missing root with
-`t3 project add <root>`, titled by T3 from the folder name, then reads the
-snapshot again: the project it finds there is the result. T3's running server
-accepts one active project per root, so a refusal because another addition
-landed first is a reuse confirmed by the same read. The door reported for a
-root that is still missing is `instrukt install`, or `t3 project add <root>`.
-
-T3 project listing includes settled threads and supplies no server-side time
-filter. The adapter reports their retained binding identities. Sending to a settled thread
-wakes a new turn and un-settles it; runner automation never settles or archives a standing agent
-(`project/instrukt/spec/feature/runner/procedure-standing-agent`), and settling one (whether
-by a human or by the standing procedure itself when dormant) is never evidence of absence or
-permission for a second keyed start. Archived or explicitly
-unknown threads report `gone`, a released or terminal assignment receives no successor, and
-archived transcripts remain extractable (`project/instrukt/spec/feature/runner/history`).
-Agent-invoked settling instructions are governed by
-`project/instrukt/spec/feature/configuration/layered-configuration`. The published CLI omits
-subagent threads from project listing; this surface reports only the threads the runtime
-exposes.
+Keyed starts replay their captured native command and session identities
+automatically; there is no operator start-resolution or deleted-session
+replacement command. Manual standing reservations retain the separate
+`events bind` contract. Agent-native `run`, `send`, `alive`, `conversation`,
+and `link` facades are absent from this surface. Session ending remains
+runtime-owned, and extracted history belongs to
+`project/instrukt/spec/feature/runner/history`.
 
 ### One worktree per todo team
 
-Each repository todo uses one T3-managed `<slug>/work` worktree and branch (agents never choose a bare slug or a role branch; `kind: task` creates no git worktree). The unified `todo-orchestrator` starts from canonical remote main through native keyed launch with `worktree` placement on `<slug>/work` (continuing from `origin/<slug>/work` on another computer, or from a legacy un-integrated `<slug>/prepare` branch during upgrade). Its orchestrator and native shared children — `intaker`, `architect`, `planner`, `builder`, reviewers, `verifier`, `deferrer`, and `finalizer` — all share that one worktree. A terminal successor uses native `existing_worktree` with its retained registered path and branch. A native follow-up never starts a replacement in the project root when it needs a retained worktree.
-Retry or wake uses the retained native assignment and its worktree. Deliberate entry first returns placement and the configured native start instruction; after native startup, `todo work <slug> --placement-evidence <file|->` records supplied native session, key, title, recorded worktree, branch, head and source. The caller must be that native session in the matching registered tree. Git cwd alone never binds an orchestrator. Runner-created bindings instead use its verified adapter result.
+Each repository todo uses one runtime-managed `<slug>/work` worktree and branch
+(`kind: task` creates no git worktree). Before creating `<slug>/work`, fetch
+`origin` and create the worktree from the canonical remote default branch (or
+continue an already-published `origin/<slug>/work` branch without resetting it
+to main). A fetch failure leaves startup unperformed with its cause visible.
+The orchestrator and its delegated workers share that one worktree; a terminal
+successor attaches its verified retained worktree and never starts a
+replacement in the project root when a retained worktree is required.
 
-A todo's recorded orchestrator resuming in its own placement needs no placement
-evidence (`project/instrukt/spec/feature/work/dependencies-and-holds`).
+Deliberate entry returns placement and the configured native start instruction;
+after startup, `todo work <slug> --placement-evidence <file|->` records the
+native session, key, title, worktree, branch, head, and source, verifying that
+the caller is that native session in the matching registered tree. Git working
+directory alone never binds an orchestrator. A recorded orchestrator resuming
+in its own placement needs no placement evidence
+(`project/instrukt/spec/feature/work/dependencies-and-holds`).
 
-Only the integrator writes main. Pending documentation authored in `<slug>/work` is folded into current contracts at work delivery, and after confirmed delivery the runner has the clean `<slug>/work` worktree released and `<slug>/work` deleted locally and on `origin`, on each computer that holds them (`project/instrukt/spec/feature/runner/worktree-reclamation`). Failure or dirty/in-use state retains the cleanup obligation and its cause; retained thread records and review evidence stay. The release goes through git's own worktree commands: the published `t3 thread` CLI has no operation that removes a worktree, and a delivered todo's thread keeps naming the path it was attached to. Ad hoc authoring uses its own one-off worktree, reviewed before integration.
+After confirmed delivery, the runner releases the clean `<slug>/work` worktree
+and deletes `<slug>/work` locally and on `origin` on each computer that holds
+them (`project/instrukt/spec/feature/runner/worktree-reclamation`). Failure or
+dirty/in-use state retains the cleanup obligation and its cause while retaining
+session records and review evidence.
 
-### Approval attention
+### Approval attention and execution observation
 
 Applying an approval or request-changes decision commits its work-record fact
 before attempting attention delivery. If the todo's current execution claim
-names a live orchestrator session, queue the decision, attribution and bound
+names a live orchestrator session, queue the decision, attribution, and bound
 evidence to that session with the as-soon-as-possible intent. A failed liveness
-read or send retains a pending notice with its cause; retry rechecks the current
-claim. A released or replaced claim cannot route a stale notice to its former
-holder. If no live claimant exists, the decision is only a state update; next
-pickup or a deliberate start derives from it. Approval attention neither starts
-an orchestrator nor publishes a decision event. Re-reading an already applied
-GitHub command creates no second attention item.
+read or send retains a pending notice with its cause; retry rechecks the
+current claim, and a released or replaced claim never routes a stale notice to
+its former holder. If no live claimant exists, the decision is only a state
+update; approval attention neither starts an orchestrator nor publishes a
+decision event.
 
-### T3 observation translation and work completion
+Work records retain sessions per todo, role, and attempt. Artifact writers and
+stamps retain `<runtime>:<id>` identity, and a step is complete only with its
+required artifact and stamp.
 
-| State | Runtime observation |
-| --- | --- |
-| `running` | `running`, `preparing`, `starting`, `resuming`, `queued` or `waiting`; this operational state supplies no proof of input consumption. A thread parked on work it delegated is `running`. |
-| `needs-input` | `waiting_for_input`, `waiting_for_approval` or a reported pending request (`pendingRequestCount` above zero), whatever the status. |
-| `input-ready` | T3 `idle`, `completed` or `stopped`, with no outstanding input. A settled thread is dormant and reachable; turn idleness establishes no task success. Listings retain its native `settled` metadata. |
-| `failed` | `failed`, `interrupted`, `cancelled` or `rolled_back`. |
-| `gone` | An explicit unknown-thread response, or a confirmed archived/unavailable thread. The thread's presence keeps the two apart: absent for the explicit unknown-thread response, archived for a shown archived thread. Outstanding owner-admitted work after confirmed terminal presence uses the automatic succession contract above. |
+A runner-owned execution lasts while its session holds the todo's execution
+claim (`project/instrukt/spec/feature/work/dependencies-and-holds`). Release or
+transfer of that claim ends the execution at the first observation that sees
+it, after which the former session receives no recovery send and raises no
+anomaly. While the todo waits on a person
+(`project/instrukt/spec/feature/work/github-record`), the session owes no
+evidence and an ended turn receives no recovery send and raises no anomaly.
+While the work record shows a live role attempt of the todo, a workspace or
+child attempt neither released nor declared not started, the claim holder owes
+no evidence, and an ended turn receives no recovery send and raises no anomaly.
+For a todo offered for pickup, the offer itself shows no session holds the
+claim. An observation that reads workflow's current assignment
+(`project/instrukt/spec/domain/workflow`) takes the claim holder, the person
+wait and the live role attempt from that one assignment and acts on what it
+read.
 
-An unrecognised status or response shape, command failure or unreachable runtime
-is an observation error, never `gone` or success. Status spellings and optional
-metadata must be verified against the installed T3 response before translation;
-a fake runtime fixture is not evidence of the live shape.
+For every other runner-owned execution, a present session ending `input-ready`
+without workflow advancement receives one recovery send; a repeated ending
+raises an anomaly (`project/instrukt/spec/feature/runner/anomaly-notification`).
+Confirmed native archive or deletion with an eligible active assignment runs
+the successor and work-claim transaction. Observation failure retries
+observation instead. Unrecovered executions remain listed in
+`instrukt events status` until workflow state advances.
 
-Work records retain sessions per todo, role and attempt; subsequent work reads that
-binding and confirms that its attempt is active and unreleased before sending
-a native follow-up to it. An ended turn can leave a reusable
-conversation within that active attempt. A released finalizer's record-only
-readiness write uses its retained binding after confirmed completion and release; further
-workspace work requires a new attempt. Artifact writers and stamps retain `<runtime>:<id>` identity. A
-step is complete only with its required artifact and stamp.
+### Owned child-command cleanup
 
-A runner-owned execution lasts while its session holds the todo's execution claim
-(`project/instrukt/spec/feature/work/dependencies-and-holds`). Release of that
-claim, or its transfer to another session, ends the execution. The runner acts on
-that at the first observation that finds the claim released or held by another
-session: from that observation on it sends the former session no recovery and
-raises no anomaly for it, whether its thread is present, settled or gone
-(`general/principle/session-lifecycle`: release of a claim, end of an execution
-and loss of a session are separate facts). While the todo waits on a person, as
-work decides for its `Needs you` marker
-(`project/instrukt/spec/feature/work/github-record`), the session owes no evidence:
-an ended turn receives no recovery send and raises no anomaly, whichever state its
-thread reports (`general/principle/session-lifecycle`: runtime silence alone
-establishes no missing work). For a todo that work offers for pickup, the offer
-itself shows that no session holds the claim: that observation treats the
-execution as ended without reading workflow's assignment. An observation that
-reads workflow's current assignment for the todo
-(`project/instrukt/spec/domain/workflow`) takes the claim holder and the person
-wait from that one assignment and acts on what it read.
-
-For every other runner-owned
-execution, a present thread ending without evidence receives one recovery send;
-a repeated ending raises an anomaly. Confirmed native archive/deletion with an
-eligible active assignment uses the common successor and work-claim transaction.
-Observation failure retries observation instead. Such an execution is listed in `instrukt events status` until its workflow
-state advances, whether or not a notification command is configured; recovered means
-that its state advanced (`project/instrukt/spec/feature/runner/anomaly-notification`). Release claims through work's command contract; ending
-conversations remains the runtime's responsibility.
-
-### Fresh canonical base
-
-Before creating `<slug>/work`, fetch origin and use
-`t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>`
-(or carry forward an un-integrated legacy prepare branch when present).
-Only the integrator writes and pushes gate-green exact commits to main; local
-main can lag and supplies no new-worktree base. A fetch failure leaves startup
-unperformed, with its cause visible. A retained published `<slug>/work` on
-another computer is continuation of the existing branch, using freshly fetched
-`origin/<slug>/work` with the same local branch name; it is never reset to main.
-For repositories whose canonical branch has another name, use that remote ref.
+Every child command instrukt launches runs in its own process group and is
+stopped on success, failure, timeout, and interruption. An absent process group
+is already stopped; on macOS, a group that can no longer be signaled after the
+child has been reaped counts as cleaned up while preserving the child's result,
+and a refused signal without a recorded reap is an error. On SIGINT or SIGTERM,
+instrukt forwards the signal to each process group before enforcing the grace
+window (`STOP_GRACE` in `crates/instrukt-core/src/process.rs`). This concerns
+only instrukt's own child commands, never a runtime's standing session
+lifecycle.
 
 ## Use cases
 
@@ -718,20 +415,19 @@ When the developer types a clarification in one conversation
 Then the clarification reaches the linked conversation identified as the developer's words
 ```
 
-### UC-SS2: Operator start resolution (retired)
+### UC-SS2
 
-Retired: the former operator/title-discovery goal is removed.
-
-### UC-SS3: A developer has runner pickup after choosing T3
+### UC-SS3: A developer has runner pickup into one managed worktree
 
 ```gherkin
-Given a developer explicitly chose T3 Code as this computer's runtime
+Given a developer has selected a compiled runtime supporting todo workspaces
 When the runner picks up an eligible prepared todo for work
-Then instrukt derives the phase branch and the adapter creates its orchestrator in that phase's one managed worktree
-And the orchestrator delegates workers natively with shared isolation and records their role-attempt bindings
-And all roles use that worktree and todo branch with one outstanding workspace role
-And agent reads and follow-ups use configured native instructions
+Then instrukt derives the todo branch and starts the orchestrator in that todo's one managed worktree
+And instrukt records durable role-attempt bindings attached to that managed worktree and todo branch
+And at most one workspace claim is held for that todo at a time
 ```
+
+### UC-SS4
 
 ### UC-SS5: A developer switches on a feature their runtime can carry
 
@@ -742,25 +438,18 @@ Then configuration accepts those supported requirements
 And an existing phase worktree remains available for native terminal succession
 ```
 
-### UC-SS6: A developer who has chosen no runtime works with the compiled one, never a detected one
+### UC-SS6
 
-```gherkin
-Given the developer has not set `runner.runtime`
-When the developer enables work dispatch or standing agents
-Then the one runtime compiled into instrukt is selected and named
-And nothing about installed tools or the caller's session changes that choice
-But when `runner.runtime` names no compiled adapter
-Then instrukt refuses naming the unknown runtime
-```
+### UC-SS7
 
 ### UC-SS8: Events keep one standing agent through a runtime outage
 
 ```gherkin
-Given a standing agent already has a keyed T3 conversation
+Given a standing agent already has a keyed runtime conversation
 And instrukt retains its durable native binding
-When an event arrives while T3 cannot be observed
-Then the event remains pending and no thread is started
-When T3 becomes reachable and dispatch is retried
+When an event arrives while the runtime cannot be observed
+Then the event remains pending and no session is started
+When the runtime becomes reachable and dispatch is retried
 Then instrukt reads the bound native conversation and sends it the event
 And a second conversation is not started
 ```
@@ -787,60 +476,55 @@ And no replacement conversation is started
 ### UC-SS11: Recover a created standing agent after its start reply was lost
 
 ```gherkin
-Given T3 created a standing agent's keyed conversation but instrukt lost the start reply
+Given the selected runtime created a standing agent's keyed conversation but instrukt lost the start reply
 When the runner resumes and replays the captured native launch
-Then it receives the same native thread and binds it
+Then it receives the same native session and binds it
 And retries unconfirmed event delivery there without creating another conversation
 ```
 
-### UC-SS12: Title identity conflicts (retired)
-
-Retired: the former operator/title-discovery goal is removed.
+### UC-SS12
 
 ### UC-SS13: Recover todo orchestrator pickup after its start reply was lost
 
 ```gherkin
-Given T3 created a developer's todo orchestrator but instrukt lost its start reply
+Given the selected runtime created a developer's todo orchestrator but instrukt lost its start reply
 When the runner resumes pickup after a restart
-Then it recovers that orchestrator's keyed thread without starting another
-And replay preserves the same native command/thread IDs and phase worktree
+Then it recovers that orchestrator's keyed session without starting another
+And replay preserves the same native command/session IDs and phase worktree
 ```
 
-### UC-SS14: A builder's ending wakes its idle orchestrator natively
+### UC-SS14: A builder's ending does not cause instrukt child polling or a second parent wake
 
 ```gherkin
-Given a developer's orchestrator delegated its bound builder through the runtime
+Given a developer's orchestrator has a bound native builder child
 And the orchestrator is idle
-When the builder reports its ending
-Then the runtime wakes that parent with its native child result
-And instrukt does not observe the child or compose a second ending delivery
-And the parent checks the recorded attempt, completion stamp and release before deciding what follows
+When the builder finishes in the runtime
+Then instrukt does not poll the child or compose a second ending delivery to the orchestrator
+And the recorded attempt remains uncompleted until explicit workflow evidence is stamped
 ```
 
-### UC-SS15: A busy orchestrator receives its child's native result
+### UC-SS15: A busy orchestrator receives no duplicate instrukt waiting-slot entry for a child's result
 
 ```gherkin
-Given a developer's orchestrator is working while its native reviewer child runs
-When that child reports its result
-Then the runtime delivers native parent attention through its supported boundary
-And no instrukt runtime-input entry or waiting slot is created for that result
-And the parent relates the native child id to its recorded role attempt before deciding what follows
+Given a developer's orchestrator is working while its bound native reviewer child runs
+When that child finishes in the runtime
+Then no instrukt runtime-input entry or waiting slot is created for that child result
+And the recorded role-attempt binding stays intact for inspection
 ```
 
-### UC-SS16: Assess native child failure without inferring workflow completion
+### UC-SS16: Native child failure never mutates workflow completion automatically
 
 ```gherkin
 Given a developer's orchestrator has a bound native child
 When native task evidence reports a failure, input wait or confirmed absence
-Then the parent assesses that evidence under its retained assignment
-And instrukt neither polls that child nor produces a parent notice
-And no completion stamp or attempt release is inferred
+Then instrukt neither polls that child nor produces a parent notice
+And no completion stamp or attempt release is inferred in the work record
 ```
 
 ### UC-SS17: Dispatch a later todo that reuses a slug
 
 ```gherkin
-Given a developer retains runtime threads for an earlier todo
+Given a developer retains runtime sessions for an earlier todo
 And a later todo reuses that todo's slug with a different immutable ID
 When the later todo dispatches a role or task occurrence
 Then its runtime key uses the later todo's immutable ID
@@ -851,10 +535,10 @@ And renaming the later todo preserves its existing keys
 ### UC-SS18: Wake a settled orchestrator in its retained conversation
 
 ```gherkin
-Given a developer's orchestrator is settled but remains reachable in T3
+Given a developer's orchestrator is settled but remains reachable in the selected runtime
 When instrukt delivers an event or approval to its recorded session
-Then T3 starts its next turn and un-settles that conversation
-And its native binding selects it without starting another thread
+Then the runtime starts its next turn and un-settles that conversation
+And its native binding selects it without starting another session
 ```
 
 ### UC-SS19: Find recent project conversations with truthful activity evidence
@@ -863,7 +547,7 @@ And its native binding selects it without starting another thread
 Given a developer's selected runtime exposes active and dormant conversations
 When the developer lists sessions within an activity window
 Then each result has separate semantic key and display title, state and available activity evidence with provenance
-And old dormant sessions with verified activity times are excluded unless --all is given
+And old dormant sessions with verified activity times are excluded unless all sessions are requested
 And active sessions and sessions with unknown activity time remain visible
 And local observation time never substitutes for native activity
 And the JSON form carries the same facts
@@ -875,39 +559,43 @@ And the JSON form carries the same facts
 Given a developer's standing agent has been settled longer than the sessions-list window
 When a later activation needs that responsibility
 Then its durable native-ID binding selects the same conversation independently of title
-And the existing conversation wakes without a new thread
+And the existing conversation wakes without a new session
 And the listing window has no part in that decision
 ```
 
+### UC-SS21
 
-### UC-SS22: A developer who deleted a standing agent's thread has the subject's events handled in a new one
+### UC-SS22: A developer who deleted a standing agent's session has the subject's events handled in a new one
 
 ```gherkin
 Given a developer's procedure keeps a standing agent for a subject
-When the developer deletes its thread in the runtime and a later event for that subject arrives
+When the developer deletes its session in the runtime and a later event for that subject arrives
 Then one successor starts with a new generation and native start key
 And it receives only pending and later events
-And an archived thread with pending work also receives a successor
+And an archived session with pending work also receives a successor
 ```
-
 
 ### UC-SS23: A developer keeps using a renamed standing agent
 
 ```gherkin
-Given a developer renames the bound thread of a standing agent
+Given a developer renames the bound session of a standing agent
 When a later event needs that agent
-Then the event reaches the same thread by its retained ID within the retained native project
+Then the event reaches the same session by its retained ID within the retained native project
 But if the native project changed, the event stays pending and status reports the conflict
 ```
 
 ### UC-SS24: A developer replaces a deleted task session consistently
 
 ```gherkin
-Given a task's bound thread is deleted or archived while its assignment is eligible
+Given a task's bound session is deleted or archived while its assignment is eligible
 When ordinary runner pickup resumes its outstanding work
 Then the runtime binding, work binding and claim move to one successor atomically
 And a lost acknowledgement replays that successor with the same IDs
 ```
+
+### UC-SS25
+
+### UC-SS26
 
 ### UC-SS27: A handed-off orchestrator's conversation stays settled
 
@@ -919,43 +607,7 @@ Then that conversation receives no recovery message and stays settled
 And no stopped execution is reported for it
 ```
 
-### UC-SS25: Keyed recovery commands (retired)
-
-Retired: the former operator/title-discovery goal is removed.
-
-### UC-SS21: Leave no instrukt-owned child processes behind (retired)
-
-Retired: owned child-command cleanup is part of the prose contract above.
-
-### UC-SS4: Conversation archive lookup (retired)
-
-Retired on this operational session surface. Searchable history belongs to
-`project/instrukt/spec/feature/runner/history`; the former adapter bindings
-remain retired.
-
-### UC-SS7: Agent-owned session ending (retired)
-
-Retired: the runtime owns session ending; its test bindings have been removed.
-
-### UC-SS26: Native delegation translates Antigravity effort to T3's thought_level option
-
-```gherkin
-Given a developer configures an Antigravity profile with xhigh effort in agents.yaml
-When instrukt prepares native delegation inputs for a role using that profile on T3
-Then the resolved native options map that effort to thought_level with value xhigh
-And those options carry no other effort option
-```
-
-### UC-SS28: A developer's todo pickup is accepted once T3 finishes preparing its worktree
-
-```gherkin
-Given the runner picks up a developer's eligible todo on T3
-And T3 answers the launch while it is still preparing that todo's worktree
-When T3 finishes preparing the worktree during that pickup
-Then the pickup accepts the orchestrator in that conversation and its managed worktree
-And no failed start is reported for it
-And the orchestrator has received its opening brief once
-```
+### UC-SS28
 
 ### UC-SS29: Start and deliver only in the checkout's own runtime project
 
@@ -966,23 +618,23 @@ When the runner starts a session for that checkout
 Then a runtime project is registered at the exact checkout
 And the session starts in that checkout's project
 And no session is started in the ancestor project
-When new work arrives for an idle bound thread whose project is rooted elsewhere
-Then that thread receives none of it
+When new work arrives for an idle bound session whose project is rooted elsewhere
+Then that session receives none of it
 And a successor starts in the checkout's own project and receives the work
-When new work arrives for a running bound thread whose project is rooted elsewhere
-Then the work stays pending and that thread receives none of it
-And the runner reports the thread and the checkout, and that the thread rolls over once idle
+When new work arrives for a running bound session whose project is rooted elsewhere
+Then the work stays pending and that session receives none of it
+And the runner reports the session and the checkout, and that the session rolls over once idle
 ```
 
 ### UC-SS30: A developer's todo pickup moves to the checkout's own project when its created orchestrator idles elsewhere
 
 ```gherkin
-Given T3 created a developer's todo orchestrator but the runner never accepted its start
-And that orchestrator's thread is idle in a runtime project rooted elsewhere than the checkout
+Given the selected runtime created a developer's todo orchestrator but the runner never accepted its start
+And that orchestrator's session is idle in a runtime project rooted elsewhere than the checkout
 When the runner resumes the pickup
 Then a successor orchestrator starts in the checkout's own runtime project, in that todo's managed worktree
 And the todo's orchestrator is the successor
-And the earlier thread receives nothing more
+And the earlier session receives nothing more
 And no failed start is reported for the pickup
 ```
 
@@ -990,75 +642,32 @@ And no failed start is reported for the pickup
 
 - A legacy native admission whose original startup request is unknown remains
   pending after terminal presence until its owner supplies an authorized
-  successor assignment. Existing worktree attachment does not invent its brief.
-
-- T3 host-CLI ASAP delivery is queue-only. Consumption, assignment recovery and
-  activity timestamps require their own supported evidence; a send acknowledgement
-  or completed prior run proves no consumption.
-- T3 native shared delegation inherits the parent's recorded workspace. Native
-  children may be absent from project listings; their parent recovers them through
-  native task evidence.
-- UC-SS4 is retired on this session surface; searchable history is owned by
-  `project/instrukt/spec/feature/runner/history`.
-- UC-SS7 is retired: session ending belongs to the runtime.
-- Pre-change unbound CLI starts cannot be retroactively deduplicated. Migration
-  refuses an unresolved old start without a recoverable native ID and preserves
-  all data. Settle it with the old version before upgrade.
-- T3's list JSON carries no worktree path. `show` decoder fields require verified
-  runtime evidence; a fixture alone establishes no native response guarantee.
-- T3's CLI has no effort/options flag, so an agent-driven `t3 thread start`
-  gets effort only from the T3 project default until upstream adds support.
-  Runner starts use the native launch, which carries the resolved options, and
-  native delegation passes supported resolved options; the full selection
-  contract is `project/instrukt/spec/feature/configuration/agent-selection`.
-- T3 conversation reads cover the latest 100 messages. Missing older evidence is
-  a visible gap; the operational session surface is independent of extracted
-  history under `project/instrukt/spec/feature/runner/history`.
-- T3's `thread.archive` takes no condition on the thread's state. A message a
-  person sends between the adapter's re-read and its archive command still
-  reaches an archived thread, whose queued run T3 then cancels; the person
-  unarchives the thread to continue.
-- T3 does not record every opening of a thread in `opens.openedAt`. A reading
-  it leaves unrecorded does not restart the thread's quiet time.
-
-- T3 reports a turn that ended on a plain message, with no pending request, as
-  `input-ready`; nothing in the thread tells a session that paused there from
-  one that stopped. This bears only on an execution that still lasts: a session
-  that an observation finds without the todo's execution claim is not weighed,
-  whatever its thread shows. For a session that holds the claim, such an ending
-  is left alone while the work record shows the todo waiting on a person. Outside that
-  wait, when the workflow state has not advanced, it receives the one recovery
-  send and a repeated ending raises the anomaly. A thread reported as `running`
-  or `needs-input` is sent no recovery, and that state alone raises no anomaly.
-  An earlier recovery input that ended unconfirmed is a separate ground
-  (`project/instrukt/spec/feature/runner/anomaly-notification`): with the
-  workflow state unmoved and outside a person wait, it raises the anomaly where
-  the execution reaches the recovery decision, a thread reported as `running`
-  or `needs-input` included. Confirmed native archive or deletion with an
-  eligible active assignment does not reach that decision: the successor
-  transaction comes first, and that input raises no anomaly there.
+  successor assignment; existing worktree attachment never invents its brief.
 - An observation that reads the claim holder and the person wait acts on what
-  it read. A release, a transfer or the start of a person wait that lands after
-  that reading is taken up by the next observation; the observation under way
-  can still send the recovery it decided on. The decision to send a recovery is
-  taken at observation and is not taken again at delivery, so a recovery input
-  already recorded can still reach a session whose claim was released, or whose
-  todo began waiting on a person, after it was recorded.
-  Whether and when it is delivered follows the ordinary delivery rules of
-  `project/instrukt/spec/feature/runner/procedure-event-delivery`, those for a
-  batch it shares with other entries included.
+  it read. A release, transfer, or person wait landing after that reading is
+  taken up by the next observation; a recovery input already recorded can still
+  reach a session whose claim was released or whose todo began waiting on a
+  person after it was recorded, governed by
+  `project/instrukt/spec/feature/runner/procedure-event-delivery`.
+- An earlier recovery input that ended unconfirmed raises an anomaly where the
+  execution reaches the recovery decision with workflow state unmoved and
+  outside a person wait (`project/instrukt/spec/feature/runner/anomaly-notification`);
+  confirmed archive or deletion runs the successor transaction first.
+- Searchable history belongs to `project/instrukt/spec/feature/runner/history`,
+  and session ending belongs to the runtime.
 
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md)
 - [project/instrukt/spec/feature/runner/event-activation](event-activation.md)
 - [project/instrukt/spec/feature/runner/procedure-standing-agent](procedure-standing-agent.md)
 - [project/instrukt/spec/feature/runner/procedure-event-delivery](procedure-event-delivery.md)
 - [project/instrukt/spec/feature/runner/work-dispatch](work-dispatch.md)
 - [project/instrukt/spec/feature/runner/anomaly-notification](anomaly-notification.md)
+- [project/instrukt/spec/feature/runner/history](history.md)
+- [project/instrukt/spec/feature/runner/thread-retention](thread-retention.md)
+- [project/instrukt/spec/feature/configuration/agent-selection](../configuration/agent-selection.md)
 - [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
 - [project/instrukt/spec/feature/configuration/interpolation](../configuration/interpolation.md)
-- https://github.com/pingdotgg/t3code/blob/bf469bb19669671d0df2efda74ed73867a7137c0/packages/shared/src/paletteSearch.ts — T3's `recordThreadOpen`, which decides which openings `opens.openedAt` records.
-- https://github.com/pingdotgg/t3code/blob/bf961f8121c6336915ecf7b3f97ce6e68ab38fd7/apps/server/src/mcp/OrchestratorMcpService.ts — T3's `threadStatus`, which decides when a shown or listed thread reports `waiting`, and the thread detail's `pendingRequestCount`, which counts its pending runtime requests (release `v0.1.13-nightly.20261125.5258`).
-- https://github.com/pingdotgg/t3code/blob/bf961f8121c6336915ecf7b3f97ce6e68ab38fd7/packages/shared/src/orchestrationV2PendingBackgroundWork.ts — T3's `backgroundWorkHoldsCompletion`, which decides which `pendingBackgroundTasks` hold a thread's completion (release `v0.1.13-nightly.20261125.5258`).

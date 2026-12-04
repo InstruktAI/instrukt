@@ -1,0 +1,53 @@
+---
+source: crates/instrukt-cli/tests/cases/living-workspaces.rs
+expression: transcript
+---
+Remove:
+removed: research
+retained: [TMP]/home/.instrukt/workspaces/.removed/global/research
+recovery window: 2030-01-01T00:00:00Z until 2030-01-08T00:00:00Z
+restore: instrukt workspace restore research --global
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+
+List after removal:
+scope: global
+tags:
+  (none)
+workspaces:
+  sibling | active | Sibling | [TMP]/home/.instrukt/workspaces/global/sibling
+    Other global work
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+
+Inspect removed:
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+instrukt: workspace is unavailable: [TMP]/home/.instrukt/workspaces/global/research
+
+Restore:
+restored
+path: [TMP]/home/.instrukt/workspaces/global/research
+.meta.yaml:
+schema_version: 1
+title: Research
+summary: Global research
+status: active
+tags: []
+revisions: 1
+created_at: 2030-01-01T00:00:00Z
+updated_at: 2030-01-01T00:00:00Z
+files:
+  .meta.yaml
+  index.md
+  notes.md
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+
+Occupied restore:
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+instrukt: cannot restore workspace: the live address [TMP]/home/.instrukt/workspaces/global/research is occupied; retained content was preserved
+
+Missing removal restore:
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+instrukt: no retained workspace removal at [TMP]/home/.instrukt/workspaces/.removed/global/missing
+
+Missing workspace removal:
+instrukt: clock overridden to 2030-01-01T00:00:00Z
+instrukt: workspace is unavailable: [TMP]/home/.instrukt/workspaces/global/missing

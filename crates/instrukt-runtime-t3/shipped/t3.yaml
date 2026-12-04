@@ -1,0 +1,54 @@
+runtimes:
+  t3:
+    prepare_workspace: >-
+      Call t3_worktree_status for this conversation. Inspect repository identity,
+      current Git branch, head and cleanliness at its reported worktreePath (or
+      projectWorkspaceRoot when unattached). Reuse a suitable attached isolated
+      checkout; preserve unfinished work and any in-flight candidate before
+      changing its branch. For an unattached conversation, call
+      t3_worktree_handoff with branch, baseRef, startFromOrigin,
+      runSetupScript and continuationPrompt. Independent work uses the freshly
+      fetched canonical remote/branch with startFromOrigin true; required local
+      commits use their local base with startFromOrigin false. Without a remote,
+      use the local canonical base. Set runSetupScript according to the task's
+      preparation needs. Include the task, exact base/candidate, preserved work
+      and next steps in continuationPrompt. Call handoff last in the turn: it
+      ends the live session and resumes this same conversation in the new
+      checkout. On continuation and later resume, confirm t3_worktree_status and
+      Git repository/branch/head before workspace-bound operations. Handoff
+      requires an unattached thread and creates a new branch/worktree; existing
+      worktree attachment is a separate native launch capability, not a handoff
+      option. Preserve an unsuitable existing attachment and report the precise
+      unresolved placement prerequisite. Shell cwd or a shell-created worktree
+      alone does not change native attachment. This operation authorizes no new
+      top-level thread.
+    open_pull_request: >-
+      Call t3_worktree_status and verify that the attached worktree's repository,
+      current Git branch and clean exact head match the supplied candidate.
+      Resolve placement through prepare_workspace before PR creation if they
+      differ. Call pull_request_create with base, title and body for the supplied
+      target and delivery; it pushes this thread's branch and creates and links
+      its PR, or returns the branch's existing open PR. It accepts no arbitrary
+      head or worktree argument. Use pull_request_read on the returned repository
+      and number to confirm repository, headBranch, headSha and baseBranch match
+      the supplied inputs. A mismatch is unresolved publication, not evidence
+      for another commit. Follow native linking and watch_pull_request
+      instructions for later pushes and waits, ending the turn after a watch;
+      use unwatch_pull_request before handing back. Preserve the integrator's
+      promotion ownership. When these native PR tools are available, use them
+      rather than gh or cafe. Report unavailable capability or failed operations
+      explicitly; neither implies an approved fallback.
+    dispatch: "Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. Each repository todo shares one recorded worktree on <slug>/work; all repository children inherit their orchestrator's workspace (task-preparer children on kind=task todos carry no worktree, branch, or base). Use the supplied brief, semantic key, title, role-attempt facts and resolved selection.profile, selection.kind, selection.instance, selection.model, selection.effort and selection.options. Pass the resolved provider/model and provider-native effort/options to native delegation; do not substitute project defaults. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id (and matching workspace/branch/head evidence for repository todos) for instrukt binding. Follow native completion delivery."
+    message_child: "Use native child/task messaging or continuation for the supplied child id. Within an outstanding attempt, relay the bounded follow-up under that role/attempt. For a newly reserved attempt, bind that attempt to the child id through instrukt first, then send its rendered brief to the child's thread (t3_thread_send, keeping the thread's context); the child works the round under the new role/attempt. Continue an idle or finished child through the same native continuation."
+    message_peer: "Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution."
+    read_thread: "Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service."
+    inspect_thread: "Read the identified native thread or own delegated task through its native status/result operation. Follow native completion/wake instructions; inspect a running task only when those instructions permit it or your scheduled reply check fires."
+    schedule_check: "Use native scheduled tasks. Set the check with schedule_task: bindToCurrentThread true and freshSession false, so each run continues this thread's own session, an interval schedule whose everyMs is the interval you chose (at least 60000), and a prompt that names it your scheduled reply check and lists no awaited items. Keep the returned scheduledTaskId in this conversation; it is the check's identity. Hold one check: change its interval by updating that scheduledTaskId, never by creating another. When a run fires, take what you still await from your own record and context, never from the run's prompt, which an update may not have reached. Clear the check with delete_scheduled_task and that scheduledTaskId; a run never looks it up with list_scheduled_tasks."
+    look_around: "Use native project thread listing and available current-thread metadata filters. Select the requested project and include settled threads when needed. Retain the runtime's visibility limits for children; listing absence proves no missing child."
+    steer: "Use native thread/child input with its supported steering mode. Preserve the running turn and children. For a target that queues rather than interjects, hand over now for its next supported turn."
+    start_thread: "Use the supplied placement.title verbatim as the thread title. Use the supplied placement.selection profile, kind, instance, model, effort and options for native startup. A host CLI start passes --provider <provider> --model <model>; effort/options have no CLI flags and remain explicit start evidence. Fetch origin before starting a todo worktree, then start t3 thread start <project> - --worktree origin/main --branch <slug>/work --title <display-title>; on another computer continuing a published branch, use --worktree origin/<slug>/work --branch <slug>/work. instrukt derives this branch name; creation refuses an existing local branch. Native shared children inherit the todo worktree. After deliberate native startup, enter instrukt todo work <slug> with --placement-evidence containing native session, key, title, recorded worktree, branch, head and source; shell cwd alone is not placement evidence. Wake a settled retained orchestrator in place. The CLI cannot attach an existing worktree to a replacement thread; resolve that placement or use native MCP existing-worktree start. While modules.todos is enabled in an adopted project, ad hoc work uses its own one-off worktree and only the integrator writes main."
+    cancel_child: "Use native delegated-task cancellation for the supplied own-child task id, preserving its branch, workspace and unfinished evidence. Read the returned cancellation state before deciding its remaining work."
+    finish_thread: "Preserve unfinished obligations. External agents and runner automation never settle a standing agent; a standing procedure may self-settle when parked dormant with no pending work, and other threads, including a resting conversation and a delivered or withdrawn todo's orchestrator thread, use native settling, which applies when the current turn ends. A settled standing thread stays reachable and wakes in place on a message."
+    discover_environments: "Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access."
+    connect_environment: "Use native environment linking with the named computer as its hint and follow the connection's authentication flow. Report any unresolved operator prerequisite."
+    dispatch_remote: "Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success."

@@ -84,6 +84,14 @@ identifier!(
 );
 
 identifier!(
+    /// A living workspace's name within one scope.
+    WorkspaceSlug,
+    "workspace slug",
+    is_slug,
+    "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit"
+);
+
+identifier!(
     /// The login of a GitHub organisation: the owner of company
     /// repositories.
     GitHubOrganisation,
@@ -114,7 +122,7 @@ identifier!(
     DomainName,
     "domain",
     is_domain,
-    "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit, and not a reserved name (`project`, `third-party`)"
+    "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit, and not a reserved name (`project`)"
 );
 
 identifier!(
@@ -127,15 +135,6 @@ identifier!(
     "snippet id",
     is_snippet_id,
     "`<domain>/<taxonomy>/<rest>` or `project/<slug>/<taxonomy>/<rest>`"
-);
-
-identifier!(
-    /// A third-party doc's identity: its path below `docs/third-party/`,
-    /// without `.md`.
-    ThirdPartyId,
-    "third-party doc id",
-    is_path_id,
-    "`/`-separated segments of letters, digits, `.`, `_` and `-`, no empty or `..` segment"
 );
 
 identifier!(
@@ -187,6 +186,23 @@ identifier!(
     /// An opaque runtime-native completed-turn reference.
     NativeTurnRef,
     "native turn reference",
+    is_session_id,
+    "non-empty text without whitespace or control characters"
+);
+
+identifier!(
+    /// A runtime-native run identifier for one turn execution.
+    RunId,
+    "run id",
+    is_session_id,
+    "non-empty text without whitespace or control characters"
+);
+
+identifier!(
+    /// A runtime-native input or command identifier correlating a delivered
+    /// message with its runtime turn.
+    InputId,
+    "input id",
     is_session_id,
     "non-empty text without whitespace or control characters"
 );
@@ -331,10 +347,8 @@ fn is_slug(value: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Names the identity grammar and the home's published tree reserve; no
-/// published domain carries one. `project` opens a project snippet's id;
-/// `third-party` is a directory of the published tree.
-const RESERVED_DOMAINS: [&str; 2] = ["project", "third-party"];
+/// Names reserved by the snippet identity grammar.
+const RESERVED_DOMAINS: [&str; 1] = ["project"];
 
 fn is_domain(value: &str) -> bool {
     is_slug(value) && !RESERVED_DOMAINS.contains(&value)
@@ -480,7 +494,7 @@ mod tests {
     fn domains_refuse_reserved_names() {
         assert!(DomainName::parse("general").is_ok());
         assert!(DomainName::parse("snippets").is_ok());
-        for bad in ["project", "third-party", "Sdlc"] {
+        for bad in ["project", "Sdlc"] {
             assert!(DomainName::parse(bad).is_err(), "{bad} should be refused");
         }
     }
@@ -492,12 +506,6 @@ mod tests {
         for bad in ["", " lead", "trail ", "two\nlines"] {
             assert!(RoleName::parse(bad).is_err(), "{bad:?} should be refused");
         }
-    }
-
-    #[test]
-    fn third_party_ids_are_path_shaped() {
-        assert!(ThirdPartyId::parse("rust/tokio").is_ok());
-        assert!(ThirdPartyId::parse("a//b").is_err());
     }
 
     #[test]
@@ -565,6 +573,22 @@ mod tests {
         let ok: ProjectSlug = serde_yaml_ng::from_str("instrukt").unwrap();
         assert_eq!(ok, ProjectSlug::parse("instrukt").unwrap());
         assert!(serde_yaml_ng::from_str::<ProjectSlug>("Not A Slug").is_err());
+    }
+
+    #[test]
+    fn run_and_input_ids_accept_native_tokens_and_refuse_whitespace_or_controls() {
+        for good in [
+            "run:thread:abc%201:ordinal:1",
+            "cmd-0192b1e2-3c4d-7000-8000-000000000001",
+            "deadbeef01",
+        ] {
+            assert!(RunId::parse(good).is_ok(), "RunId {good:?}");
+            assert!(InputId::parse(good).is_ok(), "InputId {good:?}");
+        }
+        for bad in ["", " ", " id", "a b", "a\nb", "a\0b", "a\rb", "a\x1bb"] {
+            assert!(RunId::parse(bad).is_err(), "RunId {bad:?}");
+            assert!(InputId::parse(bad).is_err(), "InputId {bad:?}");
+        }
     }
 }
 

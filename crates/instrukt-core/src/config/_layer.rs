@@ -8,22 +8,21 @@ use std::time::Instant;
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
-use super::_company_document::{self, CompanyDocument};
+use super::_company_document;
 use super::_error::{ConfigError, FindingKind, Findings};
 use super::_merge::merge_patch;
 use super::_schema::LayerKind;
 use super::_validate::{findings_for, todos_on};
 use crate::fsx::{LockGuard, atomic_write};
 use crate::git;
-use crate::home::Home;
+use crate::home::{Home, OlderDocuments, Opening};
 use crate::ids::ProjectSlug;
 
 /// How long a layer write waits for another writer of the same document;
 /// writes hold the lock for one read-modify-write only.
 pub(super) const WRITE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The file name of both configuration layers (and, in a home made before
-/// `company.yaml`, of its company's settings document).
+/// The file name of both configuration layers.
 pub const CONFIG_FILE_NAME: &str = "instrukt.yaml";
 
 /// One addressable layer document.
@@ -57,10 +56,9 @@ impl Layer {
         }
     }
 
-    /// The document's canonical path: for a company, its `company.yaml`,
-    /// which a home made before keeps as a root `instrukt.yaml` until
-    /// converted. Reads go through [`read_layer`]; this path keys the
-    /// document's write lock and names it where it is absent.
+    /// The document's canonical path: for a company, its `company.yaml`.
+    /// Reads go through [`read_layer`]; this path keys the document's write
+    /// lock and names it where it is absent.
     pub fn path(&self, home: &Home) -> PathBuf {
         match self {
             Layer::Global => home.global_config(),
@@ -71,20 +69,6 @@ impl Layer {
         }
     }
 
-    /// The path a finding or error names for the document: where it stands
-    /// (a company's legacy `instrukt.yaml` until converted, `company.yaml`
-    /// of two present), otherwise [`Layer::path`]. Nothing is converted.
-    pub fn located(&self, home: &Home) -> PathBuf {
-        if let Layer::Company(name) = self {
-            match _company_document::resolve(home, name) {
-                Ok(CompanyDocument::Present(path) | CompanyDocument::Legacy(path)) => return path,
-                Ok(CompanyDocument::Both { company, .. }) => return company,
-                Ok(CompanyDocument::Absent) | Err(_) => {}
-            }
-        }
-        self.path(home)
-    }
-
     pub(crate) fn init_door(&self) -> String {
         match self {
             Layer::Global => "instrukt config init --global".into(),
@@ -92,7 +76,30 @@ impl Layer {
             Layer::Company(name) => format!("instrukt config init --company {name}"),
         }
     }
+
+    /// Whether the machine owns the document: its layer and its company
+    /// homes, which convert only at the upgrade boundary
+    /// (`project/instrukt/spec/feature/configuration/owned-files`). A project
+    /// layer is committed to its repository.
+    pub(crate) fn machine_owned(&self) -> bool {
+        matches!(self, Layer::Global | Layer::Company(_))
+    }
+
+    /// The command that brings an older document of this layer current:
+    /// `instrukt install` for a machine-owned document, `init` for a project
+    /// layer.
+    fn upgrade_door(&self) -> String {
+        if self.machine_owned() {
+            UPGRADE_DOOR.into()
+        } else {
+            self.init_door()
+        }
+    }
 }
+
+/// The upgrade boundary's door, named by every refusal of an older
+/// machine-owned document.
+const UPGRADE_DOOR: &str = "instrukt install";
 
 /// An opaque digest of a layer document's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,32 +150,21 @@ pub(crate) fn read(path: &Path) -> Result<Option<Document>, ConfigError> {
     Ok(Some(Document { bytes, value }))
 }
 
-/// Reads `layer`'s document where it stands, with the path it was read
-/// from: a company's resolved document (its legacy `instrukt.yaml` until
-/// converted; both present refused), the project layer unless its file
-/// holds a company's settings, the machine's layer. `None` when there is
-/// none. Nothing is converted; the paths that persist a conversion run
-/// [`converted`](super::_company_document::converted) first.
+/// Reads `layer`'s document, with the path it was read from: a company's
+/// `company.yaml`, the project layer, the machine's layer. `None` when there is none. Nothing is
+/// converted.
 pub(crate) fn read_layer(
     home: &Home,
     layer: &Layer,
 ) -> Result<Option<(PathBuf, Document)>, ConfigError> {
     let path = match layer {
         Layer::Company(name) => match _company_document::resolve(home, name)? {
-            CompanyDocument::Present(path) | CompanyDocument::Legacy(path) => path,
-            CompanyDocument::Both { company, legacy } => {
-                return Err(ConfigError::BothCompanyDocuments { company, legacy });
-            }
-            CompanyDocument::Absent => return Ok(None),
+            Some(path) => path,
+            None => return Ok(None),
         },
         Layer::Global | Layer::Project(_) => layer.path(home),
     };
-    Ok(read(&path)?
-        .filter(|document| {
-            !(matches!(layer, Layer::Project(_))
-                && _company_document::declares_company(&document.value))
-        })
-        .map(|document| (path, document)))
+    Ok(read(&path)?.map(|document| (path, document)))
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> Result<Value, ConfigError> {
@@ -190,22 +186,37 @@ enum Version {
     Current,
     Older(u64),
     Newer(u64),
+    /// Below the baseline this instrukt brings forward.
+    Unsupported(u64),
     Unknown,
+}
+
+/// The refusal of a document at `path` of `kind` at schema version `found`,
+/// below the baseline this instrukt brings forward.
+fn unsupported(path: PathBuf, found: u64, kind: LayerKind) -> ConfigError {
+    ConfigError::UnsupportedSchema {
+        path,
+        found,
+        baseline: kind.baseline_schema_version(),
+    }
 }
 
 fn version(value: &Value, kind: LayerKind) -> Version {
     let current = kind.current_schema_version();
+    let baseline = kind.baseline_schema_version();
     match value.get("schema_version").and_then(Value::as_u64) {
         Some(v) if v == current => Version::Current,
-        Some(v) if (1..current).contains(&v) => Version::Older(v),
+        Some(v) if (1..baseline).contains(&v) => Version::Unsupported(v),
+        Some(v) if (baseline..current).contains(&v) => Version::Older(v),
         Some(v) if v > current => Version::Newer(v),
         _ => Version::Unknown,
     }
 }
 
 /// Refuses a document a command other than `init` and publication cannot
-/// use: one of a newer schema (upgrade instrukt) or an older one (migrate
-/// it first). A document without a usable version is left to validation.
+/// use: one of a newer schema (upgrade instrukt), one below its kind's
+/// baseline, or an older one (migrate it first). A document without a usable
+/// version is left to validation.
 pub(crate) fn require_usable(layer: &Layer, path: &Path, value: &Value) -> Result<(), ConfigError> {
     let current = layer.kind().current_schema_version();
     match version(value, layer.kind()) {
@@ -215,53 +226,51 @@ pub(crate) fn require_usable(layer: &Layer, path: &Path, value: &Value) -> Resul
             found,
             current,
         }),
+        Version::Unsupported(found) => Err(unsupported(path.to_path_buf(), found, layer.kind())),
         Version::Older(found) => Err(ConfigError::OlderSchema {
             path: path.to_path_buf(),
             found,
             current,
-            door: layer.init_door(),
+            door: layer.upgrade_door(),
         }),
     }
 }
 
-/// Whether reading `layer` through `home` persists its conversion: only the
-/// documents the machine owns (its layer and its company homes) outside
-/// inspection. A project layer is committed to its
-/// repository, so ordinary paths convert it in memory and leave the file as
-/// committed; [`migrate`] (the `config` writing verbs and the pre-commit
-/// hook) and [`patch`] are the paths that write it
-/// (`docs/project/spec/feature/configuration/owned-files.md`).
-pub(super) fn persists_conversion(home: &Home, layer: &Layer) -> bool {
-    !home.is_inspection() && matches!(layer, Layer::Global | Layer::Company(_))
-}
-
 /// Reads a layer for a read command: absent is `None`; an unusable schema
-/// version is refused.
+/// version is refused. A project layer is read converted in memory. An older
+/// machine-owned document is read converted in memory when `home`'s opening
+/// says so, and refused with the `instrukt install` door otherwise. Nothing
+/// is written.
 pub(crate) fn read_usable(home: &Home, layer: &Layer) -> Result<Option<Value>, ConfigError> {
-    if !persists_conversion(home, layer) {
-        return Ok(inspect_layer(home, layer)?.value);
+    if !converts_on_read(home, layer) {
+        return match read_layer(home, layer)? {
+            Some((path, doc)) => {
+                require_usable(layer, &path, &doc.value)?;
+                Ok(Some(doc.value))
+            }
+            None => Ok(None),
+        };
     }
-    migrate_if_needed(home, layer)?;
-    match read_layer(home, layer)? {
-        Some((path, doc)) => {
-            require_usable(layer, &path, &doc.value)?;
-            Ok(Some(doc.value))
-        }
-        None => Ok(None),
-    }
+    Ok(inspect_layer(home, layer)?.value)
 }
 
-pub(crate) fn migrate_if_needed(home: &Home, layer: &Layer) -> Result<(), ConfigError> {
-    if !persists_conversion(home, layer) {
-        return Ok(());
-    }
-    _company_document::converted(home, layer)?;
-    if read_layer(home, layer)?
-        .is_some_and(|(_, doc)| matches!(version(&doc.value, layer.kind()), Version::Older(_)))
-    {
-        migrate(home, layer)?;
-    }
-    Ok(())
+/// Like [`read_usable`] for a project layer, supplying the resolved `global`
+/// layer so legacy map-over-map `runner.autostart` inheritance preserves
+/// inherited global kinds.
+pub(crate) fn read_project_usable(
+    home: &Home,
+    root: &Path,
+    global: Option<&Value>,
+) -> Result<Option<Value>, ConfigError> {
+    let layer = Layer::Project(root.to_path_buf());
+    Ok(inspect_layer_over(home, &layer, global)?.value)
+}
+
+/// Whether a read of `layer` under `home` takes an older document converted
+/// in memory: always for a project layer, for a machine-owned document only
+/// when the opening converts older documents.
+fn converts_on_read(home: &Home, layer: &Layer) -> bool {
+    !layer.machine_owned() || home.opening().older_documents() == OlderDocuments::ConvertInMemory
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -270,6 +279,8 @@ pub struct LayerInspection {
     pub present: bool,
     pub schema_version: Option<u64>,
     pub migration: Option<String>,
+    #[serde(skip)]
+    pub(crate) retention_notice: Option<String>,
     #[serde(skip)]
     pub(crate) value: Option<Value>,
 }
@@ -325,6 +336,7 @@ pub fn unloadable_machine_layer(home: &Home) -> Option<ConfigError> {
             found,
             current: LayerKind::Global.current_schema_version(),
         }),
+        Version::Unsupported(found) => Some(unsupported(path, found, LayerKind::Global)),
         Version::Unknown => Some(ConfigError::UnknownSchema { path }),
         Version::Current | Version::Older(_) => None,
     }
@@ -332,6 +344,14 @@ pub fn unloadable_machine_layer(home: &Home) -> Option<ConfigError> {
 
 /// A current in-memory view, retaining the on-disk version and migration notice.
 pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, ConfigError> {
+    inspect_layer_over(home, layer, None)
+}
+
+pub(crate) fn inspect_layer_over(
+    home: &Home,
+    layer: &Layer,
+    global: Option<&Value>,
+) -> Result<LayerInspection, ConfigError> {
     let (path, document) = match read_layer(home, layer)? {
         Some((path, document)) => (path, Some(document)),
         None => (layer.path(home), None),
@@ -341,19 +361,32 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
         present: document.is_some(),
         schema_version: None,
         migration: None,
+        retention_notice: None,
         value: None,
     };
     if let Some(document) = document {
         let value = document.value;
         view.schema_version = value.get("schema_version").and_then(Value::as_u64);
         if let Version::Older(from) = version(&value, layer.kind()) {
+            let converts = if layer.machine_owned() {
+                format!("`{UPGRADE_DOOR}` converts it")
+            } else {
+                "file migrates on the next writing command".to_owned()
+            };
             view.migration = Some(format!(
-                "{}: schema_version {from} inspected as {}; file migrates on the next writing command",
+                "{}: schema_version {from} inspected as {}; {converts}",
                 path.display(),
                 layer.kind().current_schema_version()
             ));
+            if let Some(notice) = super::_migrate::retention_notice(&value, from, layer.kind()) {
+                if let Some(migration) = &mut view.migration {
+                    migration.push_str("; ");
+                    migration.push_str(&notice);
+                }
+                view.retention_notice = Some(notice);
+            }
         }
-        view.value = Some(inspected(layer, &path, value)?);
+        view.value = Some(inspected_over(layer, &path, value, global)?);
     }
     Ok(view)
 }
@@ -361,34 +394,64 @@ pub fn inspect_layer(home: &Home, layer: &Layer) -> Result<LayerInspection, Conf
 /// `raw`, a document of `layer` as read from `path`, as a read command uses
 /// it: an older schema converted in memory, an unusable one refused. Nothing
 /// is read or written.
-pub(crate) fn inspected(
+pub(crate) fn inspected(layer: &Layer, path: &Path, value: Value) -> Result<Value, ConfigError> {
+    inspected_over(layer, path, value, None)
+}
+
+pub(crate) fn inspected_over(
     layer: &Layer,
     path: &Path,
     mut value: Value,
+    global: Option<&Value>,
 ) -> Result<Value, ConfigError> {
-    if let Version::Older(from) = version(&value, layer.kind()) {
-        super::_migrate::selection(layer, &mut value)?;
-        value = super::_migrate::upcycle(value, from, layer.kind());
+    if let Version::Older(_) = version(&value, layer.kind()) {
+        value = super::_migrate::upcycle(value, layer.kind(), global);
     }
     require_usable(layer, path, &value)?;
     Ok(value)
 }
 
-/// The current revision of `layer`.
-pub fn revision(home: &Home, layer: &Layer) -> Result<Revision, ConfigError> {
-    let persists = persists_conversion(home, layer);
-    if persists {
-        migrate_if_needed(home, layer)?;
-    } else {
-        inspect_layer(home, layer)?;
+/// The resolved global layer available when converting an older project layer
+/// so legacy map-over-map `runner.autostart` inheritance stays intact.
+fn global_for_project_conversion(home: &Home) -> Result<Option<Value>, ConfigError> {
+    Ok(inspect_layer(home, &Layer::Global)?.value)
+}
+
+/// A committed project layer inspected without acquiring a Home or writing
+/// its in-memory conversion back to the checkout.
+pub(super) fn inspect_project_bytes(bytes: &[u8]) -> Result<Value, ConfigError> {
+    let path = Path::new(CONFIG_FILE_NAME);
+    std::str::from_utf8(bytes).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+    })?;
+    let raw = parse(path, bytes)?;
+    if matches!(version(&raw, LayerKind::Project), Version::Unknown) {
+        return Err(ConfigError::UnknownSchema {
+            path: path.to_path_buf(),
+        });
     }
+    let value = inspected(&Layer::Project(PathBuf::from(".")), path, raw)?;
+    let findings = super::_schema::check(&value, LayerKind::Project)
+        .into_iter()
+        .map(|finding| super::_error::Finding {
+            document: path.to_path_buf(),
+            key: finding.key,
+            kind: finding.kind,
+            message: finding.message,
+        })
+        .collect::<Vec<_>>();
+    if !findings.is_empty() {
+        return Err(ConfigError::Invalid(Findings(findings)));
+    }
+    Ok(value)
+}
+
+/// The current revision of `layer`, read as [`read_usable`] reads it.
+pub fn revision(home: &Home, layer: &Layer) -> Result<Revision, ConfigError> {
+    read_usable(home, layer)?;
     match read_layer(home, layer)? {
-        Some((path, doc)) => {
-            if persists {
-                require_usable(layer, &path, &doc.value)?;
-            }
-            Ok(Revision::of(&doc.bytes))
-        }
+        Some((_, doc)) => Ok(Revision::of(&doc.bytes)),
         None => Err(ConfigError::NoLayer {
             path: layer.path(home),
             door: layer.init_door(),
@@ -419,34 +482,28 @@ pub fn patch(
     if !patch.is_mapping() {
         return Err(ConfigError::PatchNotAMapping);
     }
-    if matches!(layer, Layer::Project(_)) {
-        migrate_if_needed(home, &Layer::Global)?;
-    }
-    _company_document::converted(home, layer)?;
     let started = Instant::now();
     let _lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
-    let Some((path, mut doc)) = read_layer(home, layer)? else {
+    let Some((path, doc)) = read_layer(home, layer)? else {
         return Err(ConfigError::NoLayer {
             path: layer.path(home),
             door: layer.init_door(),
         });
     };
     let inspected_revision = Revision::of(&doc.bytes);
-    // The machine's documents keep their conversion even when the patch is
-    // refused; a project layer is converted only by the write that applies
-    // the patch.
-    if matches!(layer, Layer::Global | Layer::Company(_))
-        && let Version::Older(from) = version(&doc.value, layer.kind())
-    {
-        super::_migrate::carry_over(home, layer, &mut doc.value, None)?;
-        doc.value = super::_migrate::upcycle(doc.value, from, layer.kind());
-        write(&path, &doc.bytes, &doc.value)?;
-        doc = read(&path)?.ok_or_else(|| ConfigError::NoLayer {
-            path: path.clone(),
-            door: layer.init_door(),
-        })?;
+    // An older machine-owned document converts only at the upgrade boundary;
+    // a project layer is converted by the write that applies the patch.
+    if layer.machine_owned() {
+        require_usable(layer, &path, &doc.value)?;
     }
-    let (before, next) = patched(layer, &path, &doc, patch)?;
+    let global = if layer.kind() == LayerKind::Project
+        && matches!(version(&doc.value, LayerKind::Project), Version::Older(_))
+    {
+        global_for_project_conversion(home)?
+    } else {
+        None
+    };
+    let (before, next) = patched(layer, &path, &doc, patch, global.as_ref())?;
     let current = Revision::of(&doc.bytes);
     if &inspected_revision != expected {
         return Err(ConfigError::RevisionMismatch {
@@ -484,7 +541,8 @@ fn refused_findings(
     before: &Value,
     next: &Value,
 ) -> Result<Vec<super::_error::Finding>, ConfigError> {
-    let mut findings = findings_for(&home.for_inspection(), layer, path, next)?;
+    // Judging the findings writes nothing, whatever the patch's opening.
+    let mut findings = findings_for(&home.opened(Opening::Read), layer, path, next)?;
     if layer.kind() == LayerKind::Project {
         let global = read_usable(home, &Layer::Global)?;
         if todos_on(before, global.as_ref())? {
@@ -520,10 +578,11 @@ pub(super) fn patched(
     path: &Path,
     doc: &Document,
     patch: &Value,
+    global: Option<&Value>,
 ) -> Result<(Value, Value), ConfigError> {
     let mut before = doc.value.clone();
-    if let Version::Older(from) = version(&before, layer.kind()) {
-        before = super::_migrate::upcycle(before, from, layer.kind());
+    if let Version::Older(_) = version(&before, layer.kind()) {
+        before = super::_migrate::upcycle(before, layer.kind(), global);
     }
     require_usable(layer, path, &before)?;
     let mut next = before.clone();
@@ -552,7 +611,12 @@ pub fn review_switch(
     if &Revision::of(&doc.bytes) != expected {
         return Ok(None);
     }
-    let (before, next) = patched(layer, &path, &doc, patch)?;
+    let global = if matches!(version(&doc.value, LayerKind::Project), Version::Older(_)) {
+        global_for_project_conversion(home)?
+    } else {
+        None
+    };
+    let (before, next) = patched(layer, &path, &doc, patch, global.as_ref())?;
     if !super::_review::switches_on(&before, &next)
         || !refused_findings(home, layer, &path, &before, &next)?.is_empty()
     {
@@ -601,27 +665,28 @@ pub enum MigrationOutcome {
     Migrated { from: u64 },
 }
 
-/// Brings `layer` to its kind's current schema version for a path that is not an
-/// `instrukt config` writing verb — publication, installation, ticks: the
-/// machine's layer is migrated on disk ([`migrate`]); a project layer is
-/// checked and converted in memory only, its file left as committed. Either
-/// way a newer or unknown version is refused.
+/// Checks `layer` for a path that is not an `instrukt config` writing verb —
+/// publication, adoption, installation, ticks — and converts nothing on disk:
+/// an older project layer is checked converted in memory, its file left as
+/// committed; an older machine-owned document is refused with the
+/// `instrukt install` door unless `home`'s opening reads it converted in
+/// memory. Either way a newer, unsupported or unknown version is refused.
 pub fn bring_current(home: &Home, layer: &Layer) -> Result<(), ConfigError> {
-    if persists_conversion(home, layer) {
-        migrate(home, layer)?;
-        return Ok(());
-    }
     let Some((path, doc)) = read_layer(home, layer)? else {
         return Ok(());
     };
     match version(&doc.value, layer.kind()) {
         Version::Current => Ok(()),
+        Version::Older(_) if !converts_on_read(home, layer) => {
+            require_usable(layer, &path, &doc.value)
+        }
         Version::Older(_) => inspected(layer, &path, doc.value).map(drop),
         Version::Newer(found) => Err(ConfigError::NewerSchema {
             path,
             found,
             current: layer.kind().current_schema_version(),
         }),
+        Version::Unsupported(found) => Err(unsupported(path, found, layer.kind())),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
     }
 }
@@ -631,7 +696,11 @@ pub fn bring_current(home: &Home, layer: &Layer) -> Result<(), ConfigError> {
 /// writes it; `None` when it is already
 /// current. A newer or unknown version is refused. The pre-commit hook
 /// converts the version a commit is being made from with this.
-pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, ConfigError> {
+pub fn converted_project_layer(
+    home: &Home,
+    root: &Path,
+    bytes: &[u8],
+) -> Result<Option<Vec<u8>>, ConfigError> {
     let path = root.join(CONFIG_FILE_NAME);
     let value = parse(&path, bytes)?;
     match version(&value, LayerKind::Project) {
@@ -641,56 +710,46 @@ pub fn converted_project_layer(root: &Path, bytes: &[u8]) -> Result<Option<Vec<u
             found,
             current: LayerKind::Project.current_schema_version(),
         }),
+        Version::Unsupported(found) => Err(unsupported(path, found, LayerKind::Project)),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
-        Version::Older(from) => {
-            let value = super::_migrate::upcycle(value, from, LayerKind::Project);
+        Version::Older(_) => {
+            let global = global_for_project_conversion(home)?;
+            let value = super::_migrate::upcycle(value, LayerKind::Project, global.as_ref());
             render(&path, bytes, &value).map(Some)
         }
     }
 }
 
-/// Acquires `layer`'s write lock when the stored document is of an older
-/// schema version; returns `None` when absent or already current, and refuses
-/// a newer or unknown schema before taking any lock.
-pub(super) fn lock_if_older(home: &Home, layer: &Layer) -> Result<Option<LockGuard>, ConfigError> {
-    let Some((path, doc)) = read_layer(home, layer)? else {
-        return Ok(None);
-    };
-    let current = layer.kind().current_schema_version();
-    match version(&doc.value, layer.kind()) {
-        Version::Current => Ok(None),
-        Version::Older(_) => Ok(Some(LockGuard::acquire(
-            &lock_path(home, &layer.path(home)),
-            WRITE_LOCK_TIMEOUT,
-        )?)),
-        Version::Newer(found) => Err(ConfigError::NewerSchema {
-            path,
-            found,
-            current,
-        }),
-        Version::Unknown => Err(ConfigError::UnknownSchema { path }),
-    }
+/// Who converts a document on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Converter {
+    /// `init`, the `config` writing verbs and the pre-commit hook: a project
+    /// layer converts; an older machine-owned document is refused with the
+    /// `instrukt install` door.
+    Checkout,
+    /// The upgrade boundary ([`super::MachineMigration`]), the one converter of
+    /// machine-owned documents.
+    UpgradeBoundary,
 }
 
 /// Brings `layer` to its kind's current schema version with its settings kept:
-/// an older document is rewritten through the same atomic write as a
-/// patch; a current one is left untouched; a newer one is refused.
-/// `init`, the `config` writing verbs, the pre-commit hook and, for the
-/// machine's layer, [`bring_current`] run this.
+/// an older document is rewritten through the same atomic write as a patch;
+/// a current one is left untouched; a newer one, or one below its kind's
+/// baseline, is refused. An older machine-owned document converts only at the
+/// upgrade boundary; here it is refused with the `instrukt install` door and
+/// left as found. `init`, the `config` writing verbs and the pre-commit hook
+/// run this.
 pub fn migrate(home: &Home, layer: &Layer) -> Result<MigrationOutcome, ConfigError> {
-    _company_document::converted(home, layer)?;
-    let lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
-    migrate_holding(home, layer, &lock, None)
+    convert(home, layer, Converter::Checkout)
 }
 
-/// Migrates `layer` while its write lock is already held, forwarding
-/// `agents_held` so legacy selection carry-over never re-acquires `agents.lock`.
-pub(super) fn migrate_holding(
+/// Brings `layer` current as `converter` may.
+pub(super) fn convert(
     home: &Home,
     layer: &Layer,
-    _layer_lock: &LockGuard,
-    agents_held: Option<&LockGuard>,
+    converter: Converter,
 ) -> Result<MigrationOutcome, ConfigError> {
+    let _lock = LockGuard::acquire(&lock_path(home, &layer.path(home)), WRITE_LOCK_TIMEOUT)?;
     let started = Instant::now();
     let Some((path, doc)) = read_layer(home, layer)? else {
         return Ok(MigrationOutcome::Absent);
@@ -703,11 +762,18 @@ pub(super) fn migrate_holding(
             found,
             current,
         }),
+        Version::Unsupported(found) => Err(unsupported(path, found, layer.kind())),
         Version::Unknown => Err(ConfigError::UnknownSchema { path }),
+        Version::Older(_) if layer.machine_owned() && converter == Converter::Checkout => {
+            require_usable(layer, &path, &doc.value).map(|()| MigrationOutcome::AlreadyCurrent)
+        }
         Version::Older(from) => {
-            let mut migrated = doc.value;
-            super::_migrate::carry_over(home, layer, &mut migrated, agents_held)?;
-            let migrated = super::_migrate::upcycle(migrated, from, layer.kind());
+            let global = if layer.kind() == LayerKind::Project {
+                global_for_project_conversion(home)?
+            } else {
+                None
+            };
+            let migrated = super::_migrate::upcycle(doc.value, layer.kind(), global.as_ref());
             let revision = write(&path, &doc.bytes, &migrated)?;
             tracing::debug!(
                 event = "config_migrated",
@@ -723,7 +789,8 @@ pub(super) fn migrate_holding(
 }
 
 /// Creates `layer` with its kind's current schema version (and, for a project,
-/// its slug) when absent; migrates an existing one. The project slug is
+/// its slug) when absent; migrates an existing project layer, and refuses an
+/// older machine-owned document with the `instrukt install` door. The project slug is
 /// `slug` when given, otherwise the primary worktree's folder name
 /// normalized; an empty normalization is refused.
 pub fn init(
@@ -740,7 +807,6 @@ pub fn init(
             source,
         })?;
         _company_document::ignore_local_material(&dir)?;
-        _company_document::convert(home, name)?;
         return _company_document::init_company(home, layer, name, started);
     }
     if path.exists() {
@@ -901,28 +967,34 @@ mod tests {
     }
 
     #[test]
-    fn an_older_committed_project_layer_converts_with_its_modeline_and_a_current_one_does_not() {
+    fn a_document_below_its_kinds_baseline_is_refused_naming_the_file_and_its_version() {
+        let layer = Layer::Global;
+        let path = Path::new("instrukt.yaml");
+        let below = layer.kind().baseline_schema_version() - 1;
+        let refused = require_usable(&layer, path, &yaml(&format!("schema_version: {below}\n")));
+        assert!(
+            matches!(
+                &refused,
+                Err(ConfigError::UnsupportedSchema { path: named, found, .. })
+                    if named == path && *found == below
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_current_committed_project_layer_needs_no_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         let root = Path::new("repo");
-        let modeline = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json";
-        let older = format!("{modeline}\nschema_version: 2\nproject: p\nactions: {{test: t}}\n");
-        let converted = converted_project_layer(root, older.as_bytes())
-            .unwrap()
-            .unwrap();
+        let current = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: p\n");
         assert_eq!(
-            crate::modeline::leading(&converted),
-            crate::modeline::leading(older.as_bytes()),
-            "the modeline is kept"
+            converted_project_layer(&home, root, current.as_bytes()).unwrap(),
+            None
         );
-        let value = yaml(&String::from_utf8(converted.clone()).unwrap());
-        assert_eq!(
-            value["schema_version"].as_u64(),
-            Some(PROJECT_SCHEMA_VERSION)
-        );
-        assert!(value.get("actions").is_none());
-        assert_eq!(converted_project_layer(root, &converted).unwrap(), None);
         let newer = format!("schema_version: {}\n", PROJECT_SCHEMA_VERSION + 1);
         assert!(matches!(
-            converted_project_layer(root, newer.as_bytes()),
+            converted_project_layer(&home, root, newer.as_bytes()),
             Err(ConfigError::NewerSchema { .. })
         ));
     }
@@ -1017,5 +1089,109 @@ mod tests {
                 Err(ConfigError::PatchNotAMapping)
             ));
         }
+    }
+
+    fn legacy_inheritance_fixture() -> (tempfile::TempDir, Home, PathBuf, Vec<u8>) {
+        super::super::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\nrunner:\n  runtime: t3\n  autostart:\n    enabled: true\n    prep: {{enabled: true, feature: true, change: false, bug: false, task: false}}\n    work: {{enabled: true, feature: true, change: false, bug: false, task: false}}\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = b"schema_version: 6\nproject: demo\nmodules: {todos: false}\nrunner:\n  autostart:\n    bug: true\n";
+        std::fs::write(root.join(CONFIG_FILE_NAME), legacy).unwrap();
+        (dir, home, root, legacy.to_vec())
+    }
+
+    #[test]
+    fn patch_converting_v6_project_kind_map_preserves_inherited_global_kinds() {
+        let (_dir, home, root, _legacy) = legacy_inheritance_fixture();
+        let layer = Layer::Project(root.clone());
+        let expected = revision(&home, &layer).unwrap();
+        patch(&home, &layer, &expected, &yaml("board: acme/7\n")).unwrap();
+
+        let written: Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(CONFIG_FILE_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(
+            written["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+        assert!(
+            written["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let cfg = super::super::Configuration::load(&home, Some(&root))
+            .unwrap()
+            .runner_autostart()
+            .unwrap();
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn migrate_converting_v6_project_kind_map_preserves_inherited_global_kinds() {
+        let (_dir, home, root, _legacy) = legacy_inheritance_fixture();
+        let layer = Layer::Project(root.clone());
+        assert_eq!(
+            migrate(&home, &layer).unwrap(),
+            MigrationOutcome::Migrated { from: 6 }
+        );
+
+        let written: Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(CONFIG_FILE_NAME)).unwrap())
+                .unwrap();
+        assert!(
+            written["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let cfg = super::super::Configuration::load(&home, Some(&root))
+            .unwrap()
+            .runner_autostart()
+            .unwrap();
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn converted_project_layer_preserves_inherited_global_kinds_for_pre_commit() {
+        let (_dir, home, root, legacy) = legacy_inheritance_fixture();
+        let converted = converted_project_layer(&home, &root, &legacy)
+            .unwrap()
+            .expect("v6 project layer converts to v7");
+        std::fs::write(root.join(CONFIG_FILE_NAME), &converted).unwrap();
+
+        let written: Value = serde_yaml_ng::from_slice(&converted).unwrap();
+        assert_eq!(
+            written["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+        assert!(
+            written["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let cfg = super::super::Configuration::load(&home, Some(&root))
+            .unwrap()
+            .runner_autostart()
+            .unwrap();
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
     }
 }

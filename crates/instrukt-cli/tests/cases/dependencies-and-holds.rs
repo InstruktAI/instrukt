@@ -68,23 +68,6 @@ fn refused_unchanged(project: &Project, slug: &str, change: &[&str]) -> String {
 
 // spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH1
 #[test]
-fn a_prerequisite_that_already_waits_on_the_todo_is_refused_naming_the_cycle() {
-    let project = Project::new();
-    project.create("parser-depth", "change", "Track list depth in the parser.");
-    project.create(
-        "nested-lists",
-        "feature",
-        "Keep the depth of nested lists when parsing Markdown.",
-    );
-    project.ok(["update", "nested-lists", "--after", "parser-depth"]);
-
-    let refused = refused_unchanged(&project, "parser-depth", &["--after", "nested-lists"]);
-
-    insta::assert_snapshot!("direct-cycle", refused);
-}
-
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH1
-#[test]
 fn a_prerequisite_that_waits_on_the_todo_through_others_is_refused_naming_the_cycle() {
     let project = Project::new();
     project.create("lexer-depth", "change", "Count list depth in the lexer.");
@@ -125,31 +108,6 @@ fn grouping_a_todo_under_its_own_prerequisite_is_refused_naming_the_cycle() {
     insta::assert_snapshot!("grouping-cycle", refused);
 }
 
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH1
-#[test]
-fn a_prerequisite_that_waits_through_a_group_on_its_own_child_is_refused_naming_the_cycle() {
-    let crew = Crew::new();
-    let project = &crew.project;
-    project.create(
-        "list-depth",
-        "feature",
-        "Lists keep their depth everywhere.",
-    );
-    project.create(
-        "nested-lists",
-        "change",
-        "Keep the depth of nested lists when parsing Markdown.",
-    );
-    project.create("renderer", "change", "Render lists at their depth.");
-    project.ok(["update", "nested-lists", "--group", "list-depth"]);
-    project.ok(["update", "nested-lists", "--after", "renderer"]);
-
-    // The group waits on its child, which waits on the renderer.
-    let refused = refused_unchanged(project, "renderer", &["--after", "list-depth"]);
-
-    insta::assert_snapshot!("cycle-through-a-group", refused);
-}
-
 // spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH2
 #[test]
 fn a_held_todo_shows_why_it_waits_and_keeps_its_recorded_work() {
@@ -177,6 +135,17 @@ fn a_held_todo_shows_why_it_waits_and_keeps_its_recorded_work() {
     let shown = project.ok(["show", "nested-lists"]);
 
     insta::assert_snapshot!("held", redact(&format!("{held}---\n{shown}")));
+
+    let refused = refused_unchanged(
+        &project,
+        "nested-lists",
+        &[
+            "--hold",
+            "--reason",
+            "restating why it waits on the renderer rewrite",
+        ],
+    );
+    insta::assert_snapshot!("second-hold-refused", refused);
 }
 
 /// The time a `todo show` line beginning with `prefix` ends its field

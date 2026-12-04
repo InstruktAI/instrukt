@@ -15,7 +15,7 @@ use instrukt_core::home::Home;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-// spec: project/instrukt/spec/feature/runner/t3-contract UC-TC1
+// spec: project/instrukt/spec/feature/runtime/t3-contract UC-TC1
 #[test]
 fn a_release_and_its_fake_are_checked_without_a_model_account() {
     if let Ok(stage) = std::env::var("T3_CONTRACT_STAGE") {
@@ -42,6 +42,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "real" => release::real(root),
             "overlay" => release::overlay(root),
             "fake" => (|| -> anyhow::Result<()> {
+                let advertised = release::authenticated_environment()?;
                 let readiness = release::readiness()?;
                 release::cli(
                     &["thread", "send", "--", "contract-thread", "-"],
@@ -57,11 +58,16 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     root,
                     shown["thread"]["projectId"].as_str().unwrap(),
                 )?;
+                let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(root, &root.join("project"))?;
+                let worktree_activity =
+                    release::worktree_activity_contract(root, &root.join("project"))?;
+                let worktree_activity_controls =
+                    release::fake_worktree_activity_controls(root, &root.join("project"))?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -72,6 +78,13 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
     }
     let version = release::VERSION.trim();
     let mut manifest = json!({"version":version,"instrukt_revision":option_env!("GITHUB_SHA"),"upstream_sha":std::env::var("T3_CONTRACT_UPSTREAM_SHA").ok(),"outcome":"failure","operation":"fixture prerequisites","exclusions":["provider execution and successful CLI start","ready-thread consumption and completed-turn relay","provider-generated assistant/reasoning/tool/diff/subagent payloads","authenticated provider quota/account behavior","worktree launch with an opening model turn"],"fake_operations":{"readiness translation":"not verified","version":"not verified","auth session issue/revoke":"not verified","thread list/show":"not verified","thread send":"not verified","thread start":"provider-dependent success path unverified","consume/finish":"provider-entry/completion fixture control, not live verified","fault flags":"fault injection, not vendor behavior","worktree preparation":"fixture control: a new-worktree launch answers preparing and T3 finishes only at the test's explicit step, never on reads; completed preparation is not live verified"}});
+    manifest["original_code_revision"] = json!(std::env::var("T3_CONTRACT_ORIGINAL_REVISION").ok());
+    manifest["candidate_inputs"] = std::env::var("T3_CONTRACT_CANDIDATE_INPUTS")
+        .ok()
+        .map(|input| {
+            serde_json::from_str::<Value>(&input).expect("candidate input provenance JSON")
+        })
+        .unwrap_or(Value::Null);
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut env = TestEnv::new();
         manifest["operation"] = json!("release acquisition/checksum");
@@ -90,7 +103,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         fs::create_dir_all(env.instrukt_home()).unwrap();
         fs::write(
             env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 8\nrunner: {runtime: t3}\nmodules: {history: true}\n",
+            "schema_version: 11\nrunner: {runtime: t3}\nmodules: {history: true}\n",
         )
         .unwrap();
         let mut overlay_env = TestEnv::new();
@@ -127,7 +140,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         fs::create_dir_all(overlay_env.instrukt_home()).unwrap();
         fs::write(
             overlay_env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 8\nrunner: {runtime: t3}\n",
+            "schema_version: 11\nrunner: {runtime: t3}\n",
         )
         .unwrap();
         manifest["operation"] =
@@ -144,6 +157,13 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     .join()
                     .expect("overlay contract worker thread"),
             )
+        });
+        if let Ok(bytes) = fs::read(env.path("release.json")) {
+            manifest["release"] = serde_json::from_slice(&bytes).expect("actual release evidence");
+        }
+        manifest["worker_failures"] = json!({
+            "real": real_result.as_ref().err().map(|error| format!("{error:#}")),
+            "overlay": overlay_result.as_ref().err().map(|error| format!("{error:#}"))
         });
         match (real_result, overlay_result) {
             (Ok(()), Ok(())) => {}
@@ -164,6 +184,12 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         }
         let real: Value =
             serde_json::from_slice(&fs::read(env.path("real.json")).unwrap()).unwrap();
+        if real["retention"]["purge_qualified"] == true {
+            let bytes = fs::read(env.path("purge-timing.json")).unwrap();
+            manifest["native_cleanup_timing"] = serde_json::from_slice(&bytes).unwrap();
+        }
+        // Keep native evidence even if a later fake comparison fails.
+        manifest["retention"] = real["retention"].clone();
         let overlay_links: Value =
             serde_json::from_slice(&fs::read(overlay_env.path("overlay.json")).unwrap()).unwrap();
         let mut fake_env = TestEnv::new();
@@ -172,7 +198,9 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let fake = FakeT3::create(&fake_env);
         fake.release(&format!("t3 v{version}"));
         common::t3_readiness::update(&fake_env, |value| {
-            value["providers"] = real["readiness"]["providers"].clone()
+            value["providers"] = real["readiness"]["providers"].clone();
+            value["environment"] = real["authenticated_environment"].clone();
+            value["environment"]["environmentId"] = json!("fake-contract-environment");
         });
         let project = fake_env.git_repo("project");
         project.commit("feat: fake boundary project");
@@ -194,6 +222,50 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "messages",
             real["fixture"]["messages"].clone(),
         );
+        // Worktree-activity fixture threads matching the real worker's setup.
+        let fake_idle_wt = fake_env.path("wt-idle");
+        let fake_active_wt = fake_env.path("wt-active");
+        fs::create_dir_all(&fake_idle_wt).unwrap();
+        fs::create_dir_all(&fake_active_wt).unwrap();
+        fake.seed(
+            release::WORKTREE_IDLE_THREAD,
+            project.path(),
+            "contract wt idle",
+            "",
+        );
+        fake.change(release::WORKTREE_IDLE_THREAD, "messages", json!([]));
+        fake.set_status(release::WORKTREE_IDLE_THREAD, "idle");
+        fake.change(
+            release::WORKTREE_IDLE_THREAD,
+            "worktreePath",
+            json!(fake_idle_wt),
+        );
+        fake.change(
+            release::WORKTREE_IDLE_THREAD,
+            "branch",
+            json!("contract/wt-idle"),
+        );
+        fake.project(&fake_env, release::WORKTREE_IDLE_THREAD);
+
+        fake.seed(
+            release::WORKTREE_ACTIVE_THREAD,
+            project.path(),
+            "contract wt active",
+            "contract wt active input",
+        );
+        fake.set_status(release::WORKTREE_ACTIVE_THREAD, "preparing");
+        fake.change(
+            release::WORKTREE_ACTIVE_THREAD,
+            "worktreePath",
+            json!(fake_active_wt),
+        );
+        fake.change(
+            release::WORKTREE_ACTIVE_THREAD,
+            "branch",
+            json!("contract/wt-active"),
+        );
+        fake.project(&fake_env, release::WORKTREE_ACTIVE_THREAD);
+
         // The retention fixture thread: settled long enough ago and opened
         // since, through the fake's controls for what the release reaches
         // with management commands.
@@ -202,11 +274,32 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let retained = fake.developer_starts_in(project.path());
         fake.settle_at(&retained, "2026-11-10T12:00:00Z");
         fake.opened_at(&retained, "2026-11-10T12:30:00Z");
+        if real["retention"]["purge_qualified"] == true {
+            fake.seed(
+                release::RETENTION_EXTERNAL,
+                project.path(),
+                "external deletion",
+                "",
+            );
+            for (id, side) in [
+                (release::RETENTION_SIDE, true),
+                (release::RETENTION_FORK, false),
+            ] {
+                fake.seed(id, project.path(), "contract fork", "");
+                fake.change(id, "messages", json!([]));
+                fake.settle_at(id, "2026-11-10T12:00:00Z");
+                fake.fork_from(id, &retained, side);
+            }
+        }
         manifest["operation"] =
             json!("fake readiness, queued input, transcript and steering boundaries");
-        release::worker(&fake_env, "fake", &fake_env.path("")).unwrap();
+        let fake_result = release::worker(&fake_env, "fake", &fake_env.path(""));
+        manifest["worker_failures"]["fake"] =
+            json!(fake_result.as_ref().err().map(|error| format!("{error:#}")));
+        fake_result.unwrap();
         let emulated: Value =
             serde_json::from_slice(&fs::read(fake_env.path("fake.json")).unwrap()).unwrap();
+        manifest["controlled_admission_refusals"] = emulated["admission_refusals"].clone();
         manifest["operation"] = json!("fake thread show transcript comparison");
         assert!(
             real["adapter"]["transcript"] == emulated["adapter"]["transcript"],
@@ -223,6 +316,27 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["fake_operations"]["project add/snapshot"] = json!(
             "compared check, ensure with the title T3 gives a root and a company home's repository-name title, duplicate refusal, reuse and ancestor-only pending launch"
         );
+        manifest["operation"] = json!("live worktree_activity observation");
+        assert_eq!(
+            real["worktree_activity"],
+            json!({
+                "supports": true,
+                "unregistered_idle": true,
+                "idle_with_hint": true,
+                "idle_without_hint": true,
+                "active_with_hint": format!("active:{}", release::WORKTREE_ACTIVE_THREAD),
+                "active_without_hint": format!("active:{}", release::WORKTREE_ACTIVE_THREAD),
+                "other_worktree_idle": true,
+                "missing_hint_idle": true,
+                "deleted_idle": true,
+            })
+        );
+        assert_eq!(real["worktree_activity"], emulated["worktree_activity"]);
+        manifest["worktree_activity"] = real["worktree_activity"].clone();
+        manifest["worktree_activity_controls"] = emulated["worktree_activity_controls"].clone();
+        manifest["fake_operations"]["worktree_activity"] = json!(
+            "compared unregistered checkout Idle, idle/other/missing-hint/deleted Idle, and active deferred-start Active (with and without hint) on both boundaries; provider-dependent shell signals (pendingRuntimeRequest, pendingBackgroundTasks, blockedOnThreadWait, activityRunStatus, delegated subagents) and fault injection are exercised as fake controls"
+        );
         manifest["operation"] = json!("WebSocket queued dispatch, replay, and required fields");
         assert_eq!(real["native_launch"], emulated["native_launch"]);
         manifest["native_launch"] = real["native_launch"].clone();
@@ -231,14 +345,15 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["fake_operations"]["WebSocket dispatch"] = json!(
             "compared queued acceptance, duplicate suppression and rejection of omitted provenance"
         );
-        manifest["operation"] = json!("thread archiving through finished threads and archive");
+        manifest["operation"] =
+            json!("production purge admission, fixed-command replay and content cleanup");
         assert_eq!(real["retention"], emulated["retention"]);
         manifest["retention"] = real["retention"].clone();
-        manifest["fake_operations"]["thread archiving"] = json!(
-            "compared the finished, quiet, pinned and opening facts the listing and projection decode to, the archive with its table re-read, the listing afterwards, and the refused second archive with the archived row"
+        manifest["fake_operations"]["thread purge"] = json!(
+            "compared production admission, changed-activity/pin refusal, side-chat loss, live-fork content preservation, deleted-source release, derived-identity replay and native attribution after restart and marker-plus-row-absence cleanup; fake cleanup scheduling is synchronous; unsupported platforms earn no purge qualification"
         );
         manifest["fake_operations"]["settle/pin/open"] = json!(
-            "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the archiving check"
+            "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
         );
         let mut observed = real["adapter"].clone();
         let mut fake_observed = emulated["adapter"].clone();
@@ -274,7 +389,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["overlay_links"] = overlay_links;
         manifest["steering_fixture"] = emulated["steering"].clone();
         manifest["fake_operations"]["version"] = json!(
-            "diagnostic response only; content is not compared and release equality is not an adapter gate"
+            "CLI diagnostic response only; optional purge separately selects the authenticated advertised evaluated pin/platform"
         );
         manifest["fake_operations"]["auth session issue/revoke"] = json!(
             "compared read-scoped acquisition and revoked credential denial on both boundaries; fake signature is fixture-only"

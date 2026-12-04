@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "document(\"mirror:legacy\", \"archive-alias\")"
+---
+{
+  "archive": "legacy-key",
+  "text": "Legacygoldtoken human archive."
+}

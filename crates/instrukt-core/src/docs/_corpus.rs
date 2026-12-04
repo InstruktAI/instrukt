@@ -1,5 +1,5 @@
 //! The parsed documentation of one repository: snippets with their
-//! pending material, baseline manifests and third-party docs.
+//! pending material and baseline manifests.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use super::_refs::{self, RefTarget, Reference};
 use super::_text::{self, Directive};
 use super::DocsError;
 use crate::home::Home;
-use crate::ids::{DomainName, ProjectSlug, SnippetId, ThirdPartyId, TodoSlug};
+use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
 
 /// One documentation file handed to the model: its path relative to the
 /// repository root (`/`-separated, beginning `docs/`) and its text.
@@ -167,44 +167,33 @@ pub(super) fn section_reads(
     project: Option<&ProjectSlug>,
     user_home: &Path,
 ) -> Vec<Reference> {
-    let Some(section) = required_reads_section(lines) else {
-        return Vec::new();
-    };
     let at_refs = _text::references(lines);
     let mut out = Vec::new();
-    for index in section {
-        let Some(line) = lines.get(index) else {
-            continue;
-        };
-        if line.fenced {
-            continue;
-        }
-        let visible = _text::without_comments(line.text);
-        let text = visible.trim();
-        let item = ["- ", "* ", "+ "]
-            .iter()
-            .find_map(|bullet| text.strip_prefix(bullet))
-            .map(str::trim);
-        if let Some(item) = item.filter(|item| _refs::link(item).is_some()) {
+    for entry in _refs::entries(lines)
+        .into_iter()
+        .filter(|entry| entry.section == _refs::SlotSection::Required)
+    {
+        if let Some(item) = entry
+            .item
+            .as_deref()
+            .filter(|item| _refs::link(item).is_some())
+        {
             out.push(_refs::entry(item));
             continue;
         }
         let paths: Vec<Reference> = at_refs
             .iter()
-            .filter(|r| r.line == index)
+            .filter(|r| r.line == entry.line)
             .map(|r| _refs::parse(&r.target, project, user_home))
             .collect();
         if !paths.is_empty() {
             out.extend(paths);
             continue;
         }
-        if text.is_empty() {
-            continue;
-        }
-        out.push(match item {
+        out.push(match entry.item.as_deref() {
             Some(token) => _refs::entry(token),
             None => Reference {
-                raw: text.to_owned(),
+                raw: entry.text,
                 target: None,
             },
         });
@@ -411,62 +400,6 @@ impl BaselineManifest {
     }
 }
 
-/// A curated third-party doc.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ThirdPartyDoc {
-    id: ThirdPartyId,
-    version: Version,
-}
-
-impl ThirdPartyDoc {
-    /// Its identity: `third-party/` and its path below the third-party
-    /// root, without `.md`.
-    pub fn id(&self) -> &ThirdPartyId {
-        &self.id
-    }
-
-    pub fn path(&self) -> &Path {
-        self.version.path()
-    }
-
-    pub fn description(&self) -> Option<&str> {
-        self.version.frontmatter.description.as_deref()
-    }
-
-    pub fn body(&self) -> &str {
-        self.version.body()
-    }
-
-    /// The entries of its `## Sources` section.
-    pub fn sources(&self) -> Vec<String> {
-        let lines = _text::lines(self.version.body());
-        let headings = _text::headings(&lines);
-        let Some(start) = headings
-            .iter()
-            .position(|h| _text::normalize_title(&h.title) == "sources")
-        else {
-            return Vec::new();
-        };
-        let from = headings.get(start).map_or(0, |h| h.line + 1);
-        let to = headings.get(start + 1).map_or(lines.len(), |h| h.line);
-        lines
-            .get(from..to)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|line| {
-                let item = line.text.trim();
-                item.strip_prefix("- ")
-                    .or_else(|| item.strip_prefix("* "))
-                    .map(|s| s.trim().to_owned())
-            })
-            .collect()
-    }
-
-    pub(super) fn version(&self) -> &Version {
-        &self.version
-    }
-}
-
 /// A file placed where no document lives, or a companion whose slug is
 /// malformed; kept for validation.
 #[derive(Debug, Clone, PartialEq)]
@@ -500,7 +433,6 @@ pub struct Corpus {
     snippets: Vec<Snippet>,
     by_id: HashMap<SnippetId, usize>,
     baselines: Vec<BaselineManifest>,
-    third_party: Vec<ThirdPartyDoc>,
     owned_domains: BTreeSet<DomainName>,
     paths: BTreeSet<String>,
     strays: Vec<Stray>,
@@ -540,7 +472,6 @@ impl Corpus {
             snippets: Vec::new(),
             by_id: HashMap::new(),
             baselines: Vec::new(),
-            third_party: Vec::new(),
             owned_domains: BTreeSet::new(),
             paths: files.keys().cloned().collect(),
             strays: Vec::new(),
@@ -597,10 +528,6 @@ impl Corpus {
                     path: PathBuf::from(path),
                     lines,
                 });
-            }
-            Some(Placement::ThirdParty(id)) => {
-                let version = Version::parse(path, text, None, self.project.as_ref(), &user_home);
-                self.third_party.push(ThirdPartyDoc { id, version });
             }
             Some(Placement::Unplaced(why)) => self.strays.push(Stray::Unplaced {
                 path: PathBuf::from(path),
@@ -669,10 +596,6 @@ impl Corpus {
 
     pub fn baselines(&self) -> &[BaselineManifest] {
         &self.baselines
-    }
-
-    pub fn third_party(&self) -> &[ThirdPartyDoc] {
-        &self.third_party
     }
 
     /// The domains this repository publishes: `general` when it holds

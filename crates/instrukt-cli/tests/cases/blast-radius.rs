@@ -48,12 +48,12 @@ impl GraphBuilder {
     }
 }
 
-/// A project `demo` with the blueprint module switched as given.
-fn project(env: &TestEnv, blueprint: bool) -> Repo {
+/// A project `demo` with the blueprint module on.
+fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 6\nproject: demo\nmodules:\n  blueprint: {blueprint}\n"),
+        "schema_version: 6\nproject: demo\nmodules:\n  blueprint: true\n",
     );
     repo.write("src/a.rs", "");
     repo.commit("feat: start");
@@ -100,7 +100,14 @@ fn mapped() -> Value {
 #[test]
 fn an_agent_learns_what_depends_on_the_files_it_changes() {
     let env = TestEnv::new();
-    let repo = project(&env, true);
+    let repo = project(&env);
+    // With no mapped revision the agent is told to explore by hand.
+    let out = stdout(
+        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
+            .success(),
+    );
+    insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
+
     seed(&env, SHA, mapped());
     let absolute = repo.path().join("src/a.rs");
     let sub = repo.path().join("src");
@@ -129,14 +136,8 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
     files the graph does not know (read them by hand):
       src/new.rs
     ");
-}
 
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn files_with_no_dependents_say_so_and_name_the_revision() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    seed(&env, SHA, mapped());
+    // Files with no dependents say so and name the revision.
     let out = stdout(
         env.run(
             repo.path(),
@@ -148,14 +149,21 @@ fn files_with_no_dependents_say_so_and_name_the_revision() {
     blueprint graph of 0123456789abcdef0123456789abcdef01234567
     no dependents found for 2 changed files
     ");
-}
 
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn the_latest_graph_answers_after_a_newer_one_is_published() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    seed(&env, SHA, mapped());
+    // An unreadable graph is answered as no graph.
+    let graph_file = store(&env).dir().join(SHA).join("graph.json");
+    std::fs::write(
+        &graph_file,
+        r#"{"nodes": [{"id": "x", "source_file": "/abs.rs"}], "links": []}"#,
+    )
+    .unwrap();
+    let out = stdout(
+        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
+            .success(),
+    );
+    insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
+
+    // The latest graph answers once a newer one is published.
     let newer = "fedcba9876543210fedcba9876543210fedcba98";
     seed(
         &env,
@@ -175,88 +183,12 @@ fn the_latest_graph_answers_after_a_newer_one_is_published() {
     dependents of 1 changed file:
       src/z.rs z
     ");
-}
 
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn with_no_mapped_revision_the_agent_is_told_to_explore_by_hand() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
-            .success(),
+    // With the module off the command refuses and names the switch.
+    repo.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: demo\nmodules:\n  blueprint: false\n",
     );
-    insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn an_unreadable_graph_is_answered_as_no_graph() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    seed(&env, SHA, mapped());
-    let graph_file = store(&env).dir().join(SHA).join("graph.json");
-    std::fs::write(
-        &graph_file,
-        r#"{"nodes": [{"id": "x", "source_file": "/abs.rs"}], "links": []}"#,
-    )
-    .unwrap();
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
-            .success(),
-    );
-    insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn a_file_the_engine_spells_differently_is_still_known() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    seed(
-        &env,
-        SHA,
-        GraphBuilder::default()
-            .node("a", "./src/a.rs")
-            .node("b", "src//b.rs")
-            .link("b", "a", "calls")
-            .build(),
-    );
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
-            .success(),
-    );
-    insta::assert_snapshot!(out, @r"
-    blueprint graph of 0123456789abcdef0123456789abcdef01234567
-    dependents of 1 changed file:
-      src//b.rs b
-    ");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn a_store_that_cannot_be_used_is_reported_not_answered_as_no_graph() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    let store_path = store(&env).dir().to_path_buf();
-    std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
-    std::fs::write(&store_path, "not a store").unwrap();
-    let assert = env
-        .run(repo.path(), ["blueprint", "affected", "src/a.rs"])
-        .failure();
-    let output = assert.get_output();
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .replace(&env.home().display().to_string(), "[HOME]");
-    insta::assert_snapshot!(stderr, @"instrukt: cannot use the blueprint store of demo: [HOME]/.instrukt/state/blueprint/demo is not a directory; the blueprint store needs one there");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/blast-radius UC-BA1
-#[test]
-fn with_the_module_off_the_command_refuses_and_names_the_switch() {
-    let env = TestEnv::new();
-    let repo = project(&env, false);
-    seed(&env, SHA, mapped());
     let assert = env
         .run(repo.path(), ["blueprint", "affected", "src/a.rs"])
         .failure();

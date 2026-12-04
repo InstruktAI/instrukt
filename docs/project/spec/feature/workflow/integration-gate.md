@@ -23,6 +23,17 @@ The finalized candidate is the workspace commit identified by the exact-SHA
 approval, verification disposition and `--finalize-ready` stamp defined in
 `project/instrukt/spec/feature/workflow/delivery-cycle`.
 
+In ordinary project repositories (never in a company home, where only an
+admitted proposal handed off via `runner.proposal_approved` enters automated
+review and integration under `project/instrukt/spec/domain/company`),
+submitted ad-hoc worktree heads (`runner.worktree_submitted`,
+`project/instrukt/spec/feature/runner/worktree-submission`) also enter the
+standing integrator's candidate composition alongside finalized todo commits,
+naming the exact submitted commit and branch. They remain subject to the same
+review-coverage, CI, and canonical-branch admission rules below: submitting a
+worktree wakes the integrator and grants no bypass of independent review
+coverage, required checks, or company-home proposal admission.
+
 The active candidate is the fetched `origin/integrate` head while it is not
 already contained in remote canonical main. An absent integrate ref or a head
 already contained in remote main means no candidate is pending. A failed or
@@ -30,7 +41,12 @@ unverified candidate remains active until the integrator promotes it or
 replaces it with a repaired candidate. Candidate observation uses these refs,
 not a separate candidate registry.
 
-CI runs on that candidate push. Each runner tick checks the active integrate
+The integrator starts CI through the project's configured trigger. Publishing
+the candidate ref alone does not imply a run: a project whose candidate checks
+require a pull request needs a PR with that exact head against its canonical
+branch. The PR's source branch may differ from `integrate`; the observed ref
+and the PR must identify the same candidate commit. Each runner tick checks the
+active integrate
 candidate’s GitHub CI status with a conditional request, respecting the
 source’s `X-Poll-Interval` header, and emits
 `runner.ci_completed`. That event wakes the standing integrator and identifies
@@ -188,22 +204,24 @@ evidence. Local verification outcomes apply to the commit tested.
 
 ### A company home's candidate
 
-Every candidate of a company home carries the repository's agent material,
-the home's rendered `AGENTS.md`
-(`project/instrukt/spec/feature/publication/agent-entrypoints`) and the
-company's skill with its plugin catalog entry
-(`project/instrukt/spec/feature/publication/company-plugin`), rendered by
-`instrukt docs render --plugin` from the knowledge that candidate holds and
-committed in it before it is verified. Once the repository exists, the
-integrator is the only writer that renders them onto its default branch
-(`general/policy/commits`).
+A company candidate's source model, entrypoint rendering and reproduction use
+the ordinary company model supplied by publication
+(`project/instrukt/spec/feature/publication/domain-plugin`).
 
-A candidate whose rendering is refused, or whose committed agent material
-differs from what its knowledge renders, holds no admission: it stays
-unpromoted and its failure stays with the integrator under the remediation
-routes above. For a company home without CI, `instrukt docs render --plugin
---check` passing on the exact candidate is the local admission evidence.
+Every company candidate carries the root `AGENTS.md` rendered only from its
+company-owned ordinary project sources. Company-base is not included in local
+candidate entrypoints or their reproduction. The integrator renders and checks that
+entrypoint before candidate verification. Skills and catalog publication remain
+the reviewed CI writer's responsibility under `general/policy/commits`; the
+integrator neither renders nor requires a new skill rendering in its candidate.
 
+A refused or non-reproducible entrypoint leaves the candidate unpromoted under
+the existing remediation routes. For a company home without CI,
+`instrukt docs render --check` on the exact candidate supplies the local
+rendering evidence. Existing exact-head independent review and candidate gates
+remain in force. Proposal admission is still the company context's answer
+(`project/instrukt/spec/domain/company`), including its explicit root rendered
+entrypoint case; changing company source format adds no proposal authority.
 The commit that carries the rendering is covered by reproduction (Review
 coverage of a candidate) and owes no review of its own, as a mechanical change
 owes none (`general/policy/commits`).
@@ -276,7 +294,6 @@ Then the integrator is woken with the repaired candidate's own result
 But when the project has no CI
 Then the integrator is woken with the exact candidate and told the project has no CI
 ```
-
 ### UC-IG2: A revert is verified as its own candidate
 
 ```gherkin

@@ -39,7 +39,7 @@ record distinguishes reflection still pending from reflection GitHub
 confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
 are the comments people address to the todo's orchestrator (Comments addressed
-to instrukt) and the hold label (GitHub hold label and output labels); a
+to instrukt) and the `on-hold` label (GitHub hold label and output labels); a
 decision the orchestrator records from an addressed comment, and a hold, are
 each applied to the record as their own change.
 <!-- /planned-change:github-mention-todo-agent -->
@@ -98,8 +98,9 @@ The GitHub project board and its views are the developer's cockpit. With todos
 enabled, instrukt sets them up and repairs them automatically, without an opt-in.
 The developer may name the board in the project layer (`board: <owner>/<number>`)
 through `instrukt config`. Otherwise instrukt sets up or finds the project's board
-and records its reference in the machine's work record; reflection never writes
-the committed project layer
+and records its reference in the machine's work record; a named board's
+reference is recorded there too once its setup has succeeded. Reflection never
+writes the committed project layer
 (`project/instrukt/spec/feature/configuration/owned-files`). An absent
 reference calls for setup, never silently disables the cockpit. Repeated setup,
 on any computer, reconciles existing resources instead of creating duplicate
@@ -131,14 +132,26 @@ withdrawn). Its owned cockpit views are:
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its record status is held, or a current approval gate waits
-for a human under `approvals.prd` or `approvals.task`. A PRD reaches that
+for a human. A PRD reaches that
 moment only after its current independent review approves its current target
 and report; drafting, revision and review work remain unmarked. Evidence or
 review invalidation returns the work to agents and clears the marker unless
-another person wait remains. Peer-only approval gates
-do not set it. Satisfying the gate, releasing the hold, or changing the gate to
-peer approval clears the marker when no other human wait remains. The marker
+another person wait remains. Satisfying the gate or releasing the hold clears
+the marker when no other human wait remains. The marker
 is output, never an inbound command or a workflow fact.
+
+The board is a display of the records: instrukt does not read back or write
+again what it wrote there. A todo's card is owed when its issue is not yet on
+the current board, when the `Record status` or `Needs you` the record gives
+differs from what instrukt last wrote to that card, while a failure of its
+last board update is kept for retry, or when setup in the same pass creates or
+re-creates an owned field or option, which owes every card.
+Reflection touches the board only in a pass that owes a card, or when no board
+is recorded or the board named in the project layer differs from the recorded
+one. Such a pass runs setup first and then writes the owed cards; a pass that
+owes none makes no board request. A setup failure is kept only on the cards
+that pass owed. A card moved, removed or archived by hand stays as it is until
+the record next changes that card.
 
 Setup creates missing fields and views and repairs owned layout, filter,
 column-field and option drift. Repeated setup reuses matching resources.
@@ -349,9 +362,8 @@ status and session delivery
 Input that reaches no todo agent changes no todo record. Code posts each fixed
 reply as the project App from local `work`, `workflow` and `runner` state alone
 (no outside lookup), and no model reads the input it answers. The held reply
-says the todo is on hold, with its recorded reason; when the issue carries the
-`hold` label it adds that removing the `hold` label resumes it, and otherwise
-states it resumes once that hold is released. The icebox reply says the todo is
+says the todo is on hold, with its recorded reason, and that removing the
+`on-hold` label resumes it. The icebox reply says the todo is
 parked in the icebox, outside active work; the waiting-on-prerequisites reply
 says the todo has not started yet and names the prerequisites it waits on; the
 not-started-yet reply says the task (or todo) has not started yet; the
@@ -424,30 +436,39 @@ or deleted.
 
 ### GitHub hold label and output labels
 
-`hold` is the one inbound control label. Adding it on the todo's issue by a
-collaborator with repository write access sets the todo's dispatch hold, with
-generated reason `held from GitHub by <login>`, GitHub actor, source and time.
-Removing it by a collaborator with write access releases the current dispatch
-hold and attributes that release to the removing login. Neither action changes
-the claim, artifacts, prerequisites or work already running. Structural holders
-keep their existing no-hold rule. Label actions from a login without write
-access change no work record; unlike approval commands, authorized hold changes
-need no membership in `github.approvers`.
+`on-hold` is the sole bidirectional hold label; there is no separate inbound
+`hold` label. Reflection applies `on-hold` on the todo's issue whenever the
+local record carries a dispatch hold and removes `on-hold` whenever the local
+record is unheld. Adding `on-hold` on the todo's issue by a collaborator with
+repository write access sets the todo's dispatch hold, with generated reason
+`held from GitHub by <login>`, GitHub actor, source and time, leaving any
+existing local hold intact. Removing `on-hold` by a collaborator with write
+access releases the current dispatch hold (including an automatic build-entry
+hold, recording build-entry release evidence) and attributes that release to
+the removing login. Neither action changes the claim, artifacts, prerequisites
+or work already running. Structural holders keep their existing no-hold rule.
+Label actions from a login without write access change no work record; unlike
+approval commands, authorized hold changes need no membership in
+`github.approvers`.
 
-Reading the issue reads attributable label changes and applies each accepted
-change once, in source order, retaining its GitHub action identity. Applied
-action identities are kept in the record. Retrying a read cannot reapply a
-processed action against a later manual hold. instrukt's own reflection
-writes are reconciled as output, not interpreted as fresh human commands.
+Reading the issue reads attributable `on-hold` label changes and applies each
+accepted change once, in source order, retaining its GitHub action identity.
+Applied action identities are kept in the record. Retrying a read cannot
+reapply a processed action against a later manual hold. Label actions authored
+by instrukt's own configured GitHub App bots (matched by verified bot identity)
+are ignored as reflection output and never interpreted as fresh human commands.
 A label snapshot lacking its action and author is insufficient to attribute a
 new hold or release. Inability to verify the actor or read changes is reported
-and leaves the record unchanged for that action.
+and leaves the record unchanged for that action; while any inbound label action
+remains unverified or unread, reflection withholds restoring `on-hold` so an
+unverified collaborator edit is not overwritten before verification retries.
 
 Every other label instrukt writes is output only. Reflection restores those
-labels from record status and never reads a collaborator's label edit as work
-state. Labels outside instrukt's output set remain collaborator-owned. Board
-lanes and `Record status` reflection retain the existing contract; moving a
-card changes no work fact. Hold semantics belong to
+labels (and unauthorized `on-hold` edits once verified) from record status and
+never reads a collaborator's edit to those labels as work state. Labels outside
+instrukt's output set remain collaborator-owned. Board lanes and `Record status`
+reflection retain the existing contract; moving a card changes no work fact.
+Hold semantics belong to
 `project/instrukt/spec/feature/work/dependencies-and-holds`.
 
 Reflection retains unfinished work across retries. Rate limiting defers
@@ -518,9 +539,9 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   And the Needs you field has only the red Yes option with its documented description
   When an unheld todo is drafting, being revised or awaiting independent review
   Then its Needs you marker is absent
-  When a todo is held or has reached its current human approval gate under the project's approvals configuration
+  When a todo is held or has reached its current human approval gate
   Then its Needs you marker is set
-  When that wait ends or only a peer approval is outstanding
+  When that wait ends
   Then the marker is cleared unless another human wait remains
   When an owned cockpit field or view is missing or its options, layout, filter or column field drift
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
@@ -566,15 +587,17 @@ Then the recorded decision stands with the words it was given in
 
 ```gherkin
 Given a developer follows a todo through its GitHub issue
-When a collaborator with write access adds the hold label
+When a collaborator with write access adds the on-hold label
 Then the todo is held with reason "held from GitHub by <login>" attributed to that collaborator
-When a collaborator with write access removes that label
+When instrukt's own bot adds or removes the on-hold label during reflection
+Then those reflection actions change no hold state
+When a collaborator with write access removes the on-hold label
 Then the dispatch hold is released with the removing login recorded
 And neither operation changes the todo's evidence or claim
-But when another instrukt-written label is edited or the board card is moved
+But when another instrukt-written label is edited, a retired hold label is edited, or the board card is moved
 Then no work state is changed and reflection restores the output labels
 But when the actor lacks write access
-Then their hold-label action changes no work record
+Then their on-hold label action changes no work record and reflection restores the on-hold label
 ```
 
 ### UC-GR10: Recover work across supported record schema upgrades
@@ -684,6 +707,9 @@ Then nothing is handed over for any todo agent, nothing answers it and the todo'
   `project/instrukt/spec/feature/work/state-database`'s.
 - Native artifact availability and accepted content size bound reflection;
   failure leaves the local evidence and pending reflection visible.
+- Drift of an owned field, option or view is repaired at the next pass that
+  writes a card, not within a tick of the drift.
 
 ## See Also
 - [project/instrukt/spec/domain/work](../../domain/work.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)

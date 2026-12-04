@@ -79,7 +79,9 @@ impl Flavor {
         let repo = env.git_repo("flows");
         repo.write(
             "instrukt.yaml",
-            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: flows\n"),
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: flows\nmodules:\n  todos: false\n"
+            ),
         )
         .write("docs/domain/crew/workflow/workflow.yaml", WORKFLOW);
         for (name, role) in PROCEDURES {

@@ -7,10 +7,10 @@ description: Compressed units — every repository that owns inline documentatio
 ## What it is
 
 A compressed unit is a source's dense counterpart, written by an agent and
-committed in the repository that holds the source. An entrypoint rendering
-holds a source's unit in place of its prose while the unit is current, so an
-agent receives every rule of the selection in less space, and the full prose
-of each rule stays one read away.
+committed in the repository that holds the source. An entrypoint or
+domain-baseline rendering holds a source's unit in place of its prose while
+the unit is current and enabled by scope, and the full prose of each rule
+stays one read away.
 
 A unit belongs to one source and is current only while that source is
 unchanged. A change to one source makes that source's unit alone stale; the
@@ -32,31 +32,39 @@ repository composes from its shared workflows
 
 ### Which sources have a unit
 
-A source needs a unit when an entrypoint rendering holds it in full:
+Each documentation position's `index.yaml` (`docs/general/index.yaml`, each
+`docs/domain/<x>/index.yaml`, and `docs/project/index.yaml`) selects that
+position's compression scope through its optional `compression` setting
+(`project/instrukt/spec/feature/docs/position-index`). This spec owns the
+published compression-scope vocabulary: four strictly ordered, monotonic levels
+defaulting to `baseline` when omitted:
 
-- each `expanded` id of `docs/general/index.yaml` and each id of its `agents`
-  lists, with their required-read closures;
-- each `expanded` id of a project's `docs/project/index.yaml`, with its
-  closure, for the snippets the project's root `AGENTS.md` holds in full;
-- each `expanded` document of a company's `docs/index.yaml`, with its
-  required reads.
+| Scope | In-scope sources of that position |
+| --- | --- |
+| `off` | None. |
+| `baseline` | Each `expanded` id (and, in `docs/general/index.yaml`, each `agents` id) with its transitive required reads within that position. |
+| `listed` | Everything in `baseline`, plus every delivered id named in that position's `listed` list. |
+| `everything` | Every delivered snippet of that position. |
 
-A domain's own `index.yaml` selects nothing compressed: the domain read, a
-`listed` snippet, a triggered procedure and a domain line always reach agents
-in prose (`project/instrukt/spec/feature/docs/progressive-retrieval`).
+A position's compression scope governs only snippets belonging to that
+position; a domain without `index.yaml` has no source in compression scope.
+Company-owned knowledge uses the ordinary project position. Company composition
+consumes source-position eligibility through
+`project/instrukt/spec/domain/publication`; it introduces no company-only
+scope rule or source path.
 
-A source's unit lives in the repository that holds the source: the
-repository that owns its position for a snippet, the company's repository
-for a company document. Every doc-owning repository keeps its units the same
+A source's unit lives in the repository that owns its ordinary position.
+The company's project units stay company-owned; release-base units stay with
+their release source rather than becoming company-owned copies. Every doc-owning repository keeps its units the same
 way, in one place outside every documentation position, each at the source's
 own path relative to `docs/`. A checkout anywhere, a fresh clone, a worktree,
 a company container or a CI runner, therefore renders with the same units
 offline. A unit lies outside every documentation position, so it is no
-snippet (`project/instrukt/spec/domain/docs`), and it is no company document
-(`project/instrukt/spec/feature/publication/agent-entrypoints`).
+snippet (`project/instrukt/spec/domain/docs`).
 
-An index that selects sources carries only the selection. No digest, model
-or other fact about a unit is written into it.
+A position index carries only its selection and compression scope; no digest,
+model or other fact about a unit is written into it. A company uses the
+ordinary project index.
 
 ### What a unit holds
 
@@ -72,34 +80,56 @@ or other fact about a unit is written into it.
 
 ### Current, stale, missing, orphaned
 
+A repository's in-scope sources are the union of each ordinary documentation
+position's sources selected by its compression scope. Only the CI company-skill
+renderer obtains release-base source values through
+`project/instrukt/spec/domain/publication`; normal company repository inspection
+and entrypoints operate on company-owned project sources without the base.
+Every in-scope source and every file in the repository's place for units without
+a unit finding
+(`project/instrukt/spec/domain/publication`) falls into exactly one of four
+mutually exclusive unit states; any unit or path carrying a unit finding is
+reported as a finding instead of standing in `current`, `stale`, or `missing`:
+
 | State | When |
 | --- | --- |
-| current | the unit's source digest equals the digest of its source's delivered prose |
-| stale | the unit exists and its source digest differs |
-| missing | a source of this repository that an entrypoint index of this repository inlines has no unit |
-| orphaned | the unit's source no longer exists; or its source is a `general`, project or company source that no entrypoint index of the repository inlines |
+| current | an in-scope source has a structurally admissible unit whose source digest equals the digest of its source's delivered prose |
+| stale | an in-scope source has a readable unit without a unit finding whose source digest differs from the digest of its source's delivered prose |
+| missing | an in-scope source has no unit |
+| orphaned | a file in the repository's place for units belongs to a source that no longer exists or is not an in-scope source of this repository |
 
-A unit of a domain snippet is orphaned only when the snippet no longer
-exists: another repository's `docs/general/index.yaml` may inline it. The
-state depends on the repository's committed content alone, so it is the same
-on every computer and for every runtime that renders it.
+Unit state depends on the repository's content and its positions' `index.yaml`
+compression scopes alone, independent of `instrukt.yaml`, any published home,
+or any live runtime.
 
 ### Rendering with units
 
-The entrypoint renderings hold sources this way: the global agent files, a
-project's root `AGENTS.md`, a company home's `AGENTS.md`
-(`project/instrukt/spec/feature/publication/agent-entrypoints`), and the main
-file of a company plugin's skill
-(`project/instrukt/spec/feature/publication/company-plugin`).
+These renderings hold baseline sources through this contract: the global agent
+files, a project's root `AGENTS.md`, a company home's `AGENTS.md`
+(`project/instrukt/spec/feature/publication/agent-entrypoints`), the main file
+of a company plugin's skill
+(`project/instrukt/spec/feature/publication/company-plugin`), and domain reads
+(`instrukt docs get --domain <x>`, consumed by `docs` under
+`project/instrukt/spec/feature/docs/progressive-retrieval`).
 
-- **A current unit replaces its source.** The rendering holds the unit's body
-  where it would hold the source, without the unit's frontmatter, under the
-  source's canonical id or company document path.
+- **Position scope precedence.** When the rendered documentation position sets
+  compression scope `off`, the rendering holds every source in prose and
+  carries no legend. Otherwise each source held in full is replaced by its
+  current, structurally admissible unit framed under its canonical id when its
+  owning position does not set compression scope `off`; a source whose owning
+  position sets `off` is held in prose. The company project index is the
+  controlling rendered position for the complete CI company skill; a normal
+  local company entrypoint contains only company-owned project sources.
+  Publication's final output map supplies actual full-prose locations.
 - **Stale and missing fall back, one source at a time.** A source whose unit
   is stale or missing is held in its full prose. That decision is taken for
   that source alone, changes how no other source is rendered, is no finding,
-  and never stops a sync, a commit, a rendering or a check. An orphaned unit
-  is never rendered.
+  and never stops a sync, a commit, a rendering, a domain read or a check. An
+  orphaned unit is never rendered.
+- **Domain-read home-finding disposition.** When a domain read loads a unit
+  from the published home and finds it unreadable or behind a symbolic link,
+  that source is held in its published prose and the read reports the unit and
+  finding without failing, matching global agent files.
 - **The legend once.** A rendering that holds at least one unit carries one
   fixed legend of the notation once, before the first unit, in text every
   runtime loads, including a runtime that strips HTML comments. A rendering
@@ -107,29 +137,63 @@ file of a company plugin's skill
 - **Deterministic.** The same content rendered by the same instrukt release
   yields the same bytes on every computer, with units as without them.
 
+### Runtime entrypoint budget check
+
+The budget check consumes ordinary source inputs admitted under
+`project/instrukt/spec/domain/publication`, including its company-only source
+boundary. Its measurements and source findings use that same admitted inventory.
+
+Publication provides a separate, read-only CLI check—independent of
+`instrukt docs units`, `instrukt docs validate` and `instrukt docs render`—that
+measures rendered global
+agent files against each runtime's declared vendor instruction-file size cap
+(`project/instrukt/spec/feature/publication/agent-entrypoints`).
+
+- **Scope.** Checks every runtime with a declared size cap when the repository
+  holds `docs/general/`. A repository without `docs/general/` renders no capped
+  global entrypoint and exits zero.
+- **Offline checkout rendering.** Reads the repository checkout alone—no home,
+  publication, live runtime, or network—and writes nothing. Renders each capped
+  runtime's global file from the repository's `docs/general/` and every
+  `docs/domain/<x>/` position in the checkout, with runtime-specific framing,
+  the notation legend when holding units, and a deterministic canonical
+  uncompressed-copy pointer line when holding units.
+- **Configured values and structural findings.** Resolves `@config` directives
+  against the repository's committed configuration defaults alone (no
+  machine-local layer or runtime session) and reports any `runtime.*` or
+  unresolvable `@config` path as a finding, failing non-zero. Any unit finding
+  on a checkout unit (`project/instrukt/spec/domain/publication`) is reported and
+  fails the check non-zero without falling back to prose. Stale and missing
+  units are non-findings and are rendered in prose for size measurement under
+  Rendering with units.
+- **Outcome.** Reports each checked runtime entrypoint's measured byte size and
+  declared cap. Exits zero when every checked entrypoint fits within its cap
+  (or none apply) and no finding is reported; exits non-zero when any finding
+  is reported or any checked entrypoint exceeds its cap, naming every finding
+  and every over-budget runtime entrypoint with its measured byte size and
+  declared cap.
+- **Independence.** `instrukt docs units`, `instrukt docs validate` and
+  `instrukt docs render` never fail on a runtime budget overrun.
+
 ### Structural rules
 
-A unit entering a rendering is held to every structural rule that rendering
-applies to its source: the directives it forbids or resolves, references an
-agent program would be left to resolve, and, in a company's knowledge, the
-rule that it references only the company's own documents and the plugin's
-visibility rules. A configured-value directive the unit carries and its
-source does not, or one the source carries and the unit lacks, breaks that
-rule. Each of these is a finding naming the unit, as is a unit whose
-frontmatter cannot be read or lacks its source digest or model:
+A unit entering a rendering is held to the structural rules that rendering
+applies to its source. Unit findings and each reader's disposition are owned
+by `project/instrukt/spec/domain/publication`: checkout inspection and sync
+retain the complete content checks, while home reads distinguish a broken
+cached unit from an authoritative position-index error. A unit with a finding
+never stands in for its source.
 
-- every unit is read from the repository's place for units and nowhere else,
-  and nothing is read through a symbolic link at or above that place or
-  inside it; such a link is a finding naming it;
-- a unit with a finding never stands in for its source. A rendering that
-  stops on a finding stops on it as on a finding of its source
-  (`project/instrukt/spec/feature/publication/agent-entrypoints`,
-  `project/instrukt/spec/feature/publication/company-plugin`,
-  `project/instrukt/spec/feature/publication/project-publication`); a
-  rendering that is written despite a finding, as a global agent file is
-  with a reference left for an agent program, holds the source's prose in
-  that unit's place and reports the finding.
+### Authored framing delivery
 
+Publication's authored release reading asset supplies Navigation and Notation
+text across final output kinds; the source home, selected regions and final
+placement are `project/instrukt/spec/feature/publication/domain-plugin`.
+The notation and unit-state decisions stay with this spec. The CI company
+skill uses its internal packaged prose map; normal company entrypoints use
+only company-project sources and ordinary local locations under
+`project/instrukt/spec/domain/publication`. The common reading asset is not
+company-base content.
 ### Inspecting units
 
 An agent or a pipeline asks instrukt, in a repository's checkout, which of
@@ -138,10 +202,11 @@ command, like the renderings'. It reads that checkout's files alone: no home,
 publication, database, configuration or network is needed, and a fresh clone
 with the binary is enough. It writes nothing.
 
-- It names each source whose unit is stale or missing, with the source's
-  canonical id or company document path, the source's file, where its unit
-  belongs, and the digest of its current delivered prose, which is the
-  source digest a renewed unit declares.
+- It names each ordinary source whose unit is stale or missing with its
+  canonical id, source file, unit destination and current delivered-prose digest,
+  which a renewed unit declares. Local company inspection uses company-project
+  sources only; it neither lists nor inspects the embedded base. Explicit CI
+  skill inputs follow `project/instrukt/spec/domain/publication`.
 - It names each orphaned unit, and each finding of the Structural rules above
   that it can establish from the checkout.
 - When every source that needs a unit has a current one and nothing is
@@ -160,10 +225,12 @@ home's global index: the digest of the snippet's delivered prose and, when
 the snippet has a unit, the source digest the unit declares and the digest
 of the unit's body. They are computed once, by the sync that publishes the
 commit, and read from there afterwards. The index holds these facts and no
-verdict on whether a unit is current. A company's knowledge is not published
-(`project/instrukt/spec/feature/configuration/company-homes`); its units carry
-their own source digests in its repository.
-
+verdict on whether a unit is current.
+Company-owned ordinary project knowledge uses the same publication lineage.
+The embedded base remains read-only CI company-skill input, identified by its
+release/source provenance, never normal knowledge publication or another
+company's publication claim
+(`project/instrukt/spec/domain/publication`).
 Which units the eval fingerprint covers is
 `project/instrukt/spec/feature/publication/eval-fingerprint`'s.
 
@@ -204,21 +271,81 @@ When every inlined source has a current unit and no unit is left over
 Then it is told there is nothing to compress
 ```
 
+### UC-CU4: A maintainer controls per-position compression scope in offline unit inspection
+
+```gherkin
+Given a fresh clone of a maintainer's repository holding always-on doctrine and a domain position, with no workspace configuration, home, or network
+And both positions select baseline compression in their own indexes
+When an agent acting for the maintainer inspects which sources need compressing
+Then it is told every missing or stale source in the domain's baseline alongside the always-on baseline, and any structural finding on a domain unit
+When the maintainer broadens a position's compression scope to include listed sources, and then to every delivered source in that position
+Then inspection expands to name the newly in-scope sources as needing compression
+When the maintainer turns compression off for a position
+Then inspection names no missing source for that position and reports any leftover unit of that position as orphaned
+```
+
+### UC-CU5: A maintainer checks rendered runtime entrypoints against declared size caps independently of compression
+
+```gherkin
+Given a fresh clone of a maintainer's repository holding always-on doctrine with current compressed units, and no home or live runtime
+And the repository also keeps company-only release knowledge for separate company-skill publication
+When the maintainer or their CI pipeline runs the runtime entrypoint budget check while every capped runtime entrypoint fits within its declared size cap
+Then the check reports each checked runtime entrypoint's measured size against its cap, writes nothing, and succeeds
+And the company-only release knowledge does not change that normal entrypoint report
+When the always-on selection grows so that a capped runtime entrypoint exceeds its declared size cap even with current units in place
+Then unit inspection and entrypoint rendering still succeed
+And the runtime entrypoint budget check writes nothing and fails, naming the over-budget runtime entrypoint, its measured byte size, and its declared cap
+When a checkout unit carries a structural finding
+Then the runtime entrypoint budget check writes nothing, reports the finding, and fails
+When the budget check runs in a repository that renders no capped runtime entrypoint
+Then it writes nothing and succeeds
+```
+
+### UC-CU6: A developer's agents receive published domain baselines compressed with per-source fallback and opt-out
+
+```gherkin
+Given a developer's computer publishes a domain whose compression scope includes its baseline
+And all but one of the domain's baseline sources have current compressed units while one baseline source's unit is stale or missing
+When an agent acting for the developer reads that domain on demand
+Then each baseline source with a current unit is held as its compressed unit under its name
+And the notation's legend appears once before the first unit
+And the source whose unit is stale or missing is held in prose alone
+When the maintainer turns compression off for that domain and republishes it
+And the agent reads that domain on demand again
+Then every baseline source is held in prose and no legend appears
+```
+
+### UC-CU7: An operator's company skill carries its knowledge compressed under the company's own compression decision
+
+```gherkin
+Given an operator keeps a company's knowledge in its repository, and the company's skill carries the release's company base, which ships no compressed units, before it
+And the company's index includes its baseline sources in compression scope
+And one company source has a current compressed unit, while another company source's unit is stale
+When the company's skill is rendered
+Then the main file holds the company source with a current unit as that unit, and the unit points to the source's full prose in a file inside the skill
+And the company source whose unit is stale is held in prose
+And the base sources are held in prose
+And the notation's legend appears once before the first unit
+When the company's index turns compression off
+And the company's skill is rendered again
+Then every base and company source is held in prose and no legend appears
+```
 ## Known caveats
 
 - instrukt decides whether a unit is current and structurally admissible,
-  never whether its text keeps every rule of its source. A unit the
-  post-merge automation commits reaches agents on the strength of the source
-  review alone; its model, its lineage and the eval fingerprint are what an
-  evaluation attributes a regression to.
+  never whether its text keeps every rule of its source. Semantic fidelity is
+  governed by `general/procedure/compressed-unit-authoring`; a unit's model,
+  lineage and the eval fingerprint support attribution of a compression
+  regression.
 - Between a merged prose change and its renewed unit, the rendering holds
   that source in prose, and a file close to its runtime's size limit can pass
   it for that while; the inspection names the source.
-- A domain repository's inspection names no missing unit for a domain
-  snippet that only another repository's always-on selection inlines; that
-  snippet is held in prose in the global files until its unit is committed.
-- A runtime's size limit is that runtime's; nothing measures a written file
-  against it.
+- The offline runtime entrypoint budget check renders each capped global file
+  from the repository checkout's own positions and a canonical
+  uncompressed-copy pointer line; domain description lines published on a
+  developer's machine by other repositories and machine-specific home path
+  lengths lie outside what a repository checkout holds. Only runtimes with
+  declared size caps are checked.
 
 ## See Also
 

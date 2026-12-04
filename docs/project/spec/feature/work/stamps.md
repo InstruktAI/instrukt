@@ -20,9 +20,10 @@ actor and its model provenance are distinct. A GitHub approval retains the
 identity GitHub reports; a human approval stated in a session is attributed
 to that session’s runtime and id and recorded by its agent. No identity is
 guessed. An agent session's model and version come from the active runtime adapter's
-read of that session's state (on T3, the provider and model `t3 thread show`
-reports for the caller's thread); when the adapter reports none, or the read
-fails, the stamp records the model as explicitly unknown, never a guess. Outside an agent session, model
+live `read_state` observation (`project/instrukt/spec/feature/runtime/adapter`;
+on T3 via `project/instrukt/spec/feature/runtime/t3`); when the adapter reports
+none, or the read fails, the stamp records the model as explicitly unknown,
+never a guess. Outside an agent session, model
 and version are explicitly absent and the actor is named. Every stamp copies the current published eval
 fingerprint at write time.
 
@@ -80,18 +81,32 @@ holder accepts completion or replay of its own bound attempt through
 | `--drift-reviewed <artifact> cosmetic\|substantive <reason>` | Artifact, classification, reason, digest and current grounding. |
 | `--intent-checked [--conversation <runtime:id>]` | Current `input` digest, checking actor and supplied conversation when present. |
 | `--kickback --reason <text>` | Current input, invalidated plan and affected review evidence. |
-| `--build-started` | Original base commit and current plan digest. Requires configured PRD approval where applicable. |
+| `--build-started` | Original base commit and current plan digest. Requires human PRD approval where applicable. |
 | `--build-complete` | Current commit. A later build-completion stamp clears recorded finalize readiness. |
 | `--role-complete` | Completion, with role and attempt number when bound and Git coordinates when the bound attempt has a workspace. |
 | `--deferrals-processed` | Current deferrals digest. |
 | `--finalize-ready` | Exact integration candidate. Appends `workflow.finalized` in the same transaction. |
 | `--verification pass\|fail\|blocked\|tier_0_skip\|hotfix_deferred [--follow-up <slug>]` | Exact commit and current `verification-findings` digest. A pass requires an independent session. |
-| `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires configured task-plan approval. |
+| `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
 
 Approval and intent-check attribution are specified in
 `project/instrukt/spec/feature/work/approvals`. Reflection and GitHub replay are
 specified in `project/instrukt/spec/feature/work/github-record`.
+
+### Automatic build-entry gate stamps
+
+When `instrukt` places an automatic build-entry hold because
+`runner.autostart.work` is disabled for a todo's kind, it records an internal
+`work_gate_held` stamp bound to the current preparation evidence (the current
+`implementation-plan` digest, or absent on a plan-less fast-track) in the same
+transaction as the automatic hold. When `--release` or authorized removal of
+the GitHub `on-hold` label releases a hold while an unmatched `work_gate_held`
+stamp stands, `instrukt` records an internal `work_gate_released` stamp bound
+to that same preparation evidence in the same transaction. Neither stamp is a
+direct `instrukt todo stamp` CLI flag; both render in `instrukt todo show` so
+the release of a build-entry gate stays auditable and bound to the preparation
+that earned it.
 
 ### Build start, completion and review rounds
 
@@ -132,6 +147,7 @@ UC-DC7 and UC-DC10 in `project/instrukt/spec/feature/workflow/delivery-cycle`.
 ## See Also
 
 - [project/instrukt/spec/domain/work](../../domain/work.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/workflow/delivery-cycle](../workflow/delivery-cycle.md)
 - [project/instrukt/spec/feature/work/state-database](state-database.md)
 - [project/instrukt/spec/feature/work/todos](todos.md)

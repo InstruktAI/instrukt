@@ -2,7 +2,6 @@
 use crate::common::TestEnv;
 use instrukt_core::state_db::rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::{path::PathBuf, process::Child, time::Duration};
 
 /// How a write to T3's database waits while the other work streams: the
@@ -25,7 +24,7 @@ impl T3Store {
         computer(env, "aaaaaaaaaaaaaaaa");
         std::fs::write(
             env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 1\nrunner: {runtime: t3}\n",
+            "schema_version: 11\nrunner: {runtime: t3}\n",
         )
         .unwrap();
         Self::create(env)
@@ -81,6 +80,18 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
     pub fn message(&self, thread: &str, id: &str, text: &str, at: &str, streaming: bool) {
         let payload = json!({"id":id,"threadId":thread,"role":"assistant","text":text,"createdAt":at,"updatedAt":at,"streaming":streaming,"runId":null,"nodeId":null,"attachments":[],"createdBy":"agent","creationSource":"provider"});
         self.db.execute("INSERT INTO orchestration_v2_projection_messages VALUES(?1,?2,'assistant',?3,?4,?4,?5) ON CONFLICT(message_id) DO UPDATE SET streaming=excluded.streaming,updated_at=excluded.updated_at,payload_json=excluded.payload_json",params![id,thread,streaming,at,payload.to_string()]).unwrap();
+    }
+    pub fn dialogue(&self, thread: &str, prefix: &str, human: &str, agent: &str) {
+        let at = "2026-11-08T10:00:00.000Z";
+        let run = format!("{prefix}-run");
+        for (suffix, role, text, actor, origin) in [
+            ("user", "user", human, "user", "web"),
+            ("reply", "assistant", agent, "agent", "provider"),
+        ] {
+            let id = format!("{prefix}-{suffix}");
+            let payload = json!({"id":id,"threadId":thread,"role":role,"text":text,"createdAt":at,"updatedAt":at,"streaming":false,"runId":run,"nodeId":null,"attachments":[],"createdBy":actor,"creationSource":origin});
+            self.db.execute("INSERT INTO orchestration_v2_projection_messages VALUES(?1,?2,?3,0,?4,?4,?5) ON CONFLICT(message_id) DO UPDATE SET payload_json=excluded.payload_json",params![id,thread,role,at,payload.to_string()]).unwrap();
+        }
     }
     pub fn native_records(&self) {
         let at = "2026-11-08T10:00:00.000Z";
@@ -152,17 +163,8 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
     /// T3 changes a row of each of its run, subagent and turn-item tables
     /// for `child`, and nothing else of it.
     #[allow(dead_code, reason = "used by the history scenarios")]
-    pub fn rewrite_runs_subagents_and_turn_items(&self) {
-        let at = "2026-11-08T11:00:00.000Z";
-        self.db.execute("UPDATE orchestration_v2_projection_runs SET completed_at=?1,payload_json=json_set(payload_json,'$.completedAt',?1) WHERE thread_id='child'",[at]).unwrap();
-        self.db.execute("UPDATE orchestration_v2_projection_subagents SET updated_at=?1,payload_json=json_set(payload_json,'$.result','Rewrittentoken result.','$.updatedAt',?1) WHERE thread_id='child'",[at]).unwrap();
-        self.db.execute("UPDATE orchestration_v2_projection_turn_items SET updated_at=?1,payload_json=json_set(payload_json,'$.output','Rewrittentoken output.','$.updatedAt',?1) WHERE thread_id='child' AND type='command_execution'",[at]).unwrap();
-    }
     /// T3's run, subagent and turn-item tables are gone.
     #[allow(dead_code, reason = "used by the history scenarios")]
-    pub fn remove_runs_subagents_and_turn_items(&self) {
-        self.db.execute_batch("DROP TABLE orchestration_v2_projection_runs; DROP TABLE orchestration_v2_projection_subagents; DROP TABLE orchestration_v2_projection_turn_items;").unwrap();
-    }
     /// T3's server writes two notifications into `child`: its report that a
     /// background command finished, with the command's output, and a
     /// delegated task's result whose own words open as such a report does.
@@ -353,31 +355,8 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
             deltas: 0,
         }
     }
-    /// T3's server descriptor, served by the test with the content it had.
-    /// Every read of T3's durable source opens the descriptor first, so while
-    /// the gate is held each source read becomes a point the test sees, and
-    /// can hold.
-    #[allow(dead_code, reason = "shared by the source-reading scenarios")]
-    pub fn gate(&self) -> Gate {
-        let state = self.file.parent().unwrap();
-        Gate::serve(
-            state.join("server-runtime.json"),
-            state.parent().unwrap().join("descriptor-gate"),
-        )
-    }
     pub fn remove_threads(&self) {
         self.db.execute_batch("DELETE FROM orchestration_v2_projection_messages;DELETE FROM orchestration_v2_projection_threads;").unwrap();
-    }
-    pub fn active_child(&self, append: bool) {
-        if append {
-            self.message(
-                "child",
-                "hidden-update",
-                "Unreported child progress.",
-                "2026-11-08T11:00:00.000Z",
-                false,
-            );
-        }
     }
     /// T3's database removed: the connection closed and the database, its
     /// WAL and its shared memory deleted.
@@ -390,46 +369,6 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
                 std::fs::remove_file(path).unwrap();
             }
         }
-    }
-    pub fn complete(&self) {
-        self.message(
-            "child",
-            "completion",
-            "Finished the next turn.",
-            "2026-11-08T11:00:00.000Z",
-            false,
-        );
-    }
-    pub fn archived_after_gap(&self) {
-        self.thread(
-            "archived-gap",
-            None,
-            Some("2026-11-08T12:00:00.000Z"),
-            "2026-11-08T12:00:00.000Z",
-        );
-        self.message(
-            "archived-gap",
-            "archived-message",
-            "Archivedgap treasure.",
-            "2026-11-08T12:00:00.000Z",
-            false,
-        );
-    }
-    pub fn break_shape(&self) {
-        self.db.execute_batch("ALTER TABLE orchestration_v2_projection_messages RENAME COLUMN payload_json TO incompatible_payload;").unwrap();
-    }
-    pub fn restore_shape(&self) {
-        self.db.execute_batch("ALTER TABLE orchestration_v2_projection_messages RENAME COLUMN incompatible_payload TO payload_json;").unwrap();
-    }
-    pub fn release_and_migration(&self) {
-        self.db
-            .execute("UPDATE effect_sql_migrations SET migration_id=1000", [])
-            .unwrap();
-        std::fs::write(
-            self.file.parent().unwrap().join("server-runtime.json"),
-            json!({"serverVersion":"future-compatible-release"}).to_string(),
-        )
-        .unwrap();
     }
 }
 
@@ -509,309 +448,21 @@ fn delta(db: &Connection, text: &str, streaming: bool) {
     .unwrap();
 }
 
-#[derive(Default)]
-struct Gating {
-    /// Held source reads served so far.
-    served: usize,
-    /// Whether a source read is waiting at the gate.
-    waiting: bool,
-    /// Whether reads wait at the gate until admitted.
-    held: bool,
-    /// Reads admitted while the gate is held.
-    admitted: usize,
-    /// `served` when the gate was last held.
-    armed_at: usize,
-    /// The pipe the server is opening for the next held read, while it waits
-    /// for a reader of it.
-    opening: Option<PathBuf>,
-    stop: bool,
-}
-
-/// See [`T3Store::gate`]. Open, the descriptor is a regular file and every
-/// read passes at once. Held, the descriptor is a link to a named pipe of the
-/// next read's own, so the process reading stands still at the start of a
-/// source read with everything before it done, until it is admitted. The
-/// pipes and the link they are reached through live in a directory of their
-/// own, so T3's state directory, which the source watches, changes only when
-/// the gate is held or opened. Dropping it restores the descriptor as it was.
-///
-/// A held read ends on its pipe's end of file, and macOS can leave a reader
-/// asleep in `read` when the pipe's last writer closes. After each held read
-/// the server therefore opens the pipe for writing and closes it again for as
-/// long as a reader still holds the pipe: each close signals end of file once
-/// more, and the read counts as served only once no reader holds the pipe.
-pub struct Gate {
-    descriptor: PathBuf,
-    pipes: PathBuf,
-    content: Option<Vec<u8>>,
-    /// What every read of the descriptor receives.
-    served: Vec<u8>,
-    shared: std::sync::Arc<(std::sync::Mutex<Gating>, std::sync::Condvar)>,
-    server: Option<std::thread::JoinHandle<()>>,
-}
-/// The `n`th held read's named pipe.
-fn make_pipe(pipes: &std::path::Path, n: usize) -> PathBuf {
-    let pipe = pipes.join(format!("pipe-{n}"));
-    nix::unistd::mkfifo(
-        &pipe,
-        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-    )
-    .unwrap();
-    pipe
-}
-/// The descriptor, through the current link, points to `pipe` from now on.
-fn point(pipes: &std::path::Path, pipe: &std::path::Path) {
-    let link = pipes.join("next");
-    std::os::unix::fs::symlink(pipe, &link).unwrap();
-    std::fs::rename(&link, pipes.join("current")).unwrap();
-}
-/// The descriptor becomes a link through the current link, in one rename.
-fn link_descriptor(pipes: &std::path::Path, descriptor: &std::path::Path) {
-    let next = pipes.join("descriptor-link");
-    std::os::unix::fs::symlink(pipes.join("current"), &next).unwrap();
-    std::fs::rename(&next, descriptor).unwrap();
-}
-/// The descriptor becomes a regular file holding `content`, in one rename.
-fn file_descriptor(pipes: &std::path::Path, descriptor: &std::path::Path, content: &[u8]) {
-    let next = pipes.join("descriptor-file");
-    std::fs::write(&next, content).unwrap();
-    std::fs::rename(&next, descriptor).unwrap();
-}
-/// Whether a reader still holds `pipe`. Opening it for writing without
-/// waiting succeeds only then, and closing that writer signals end of file to
-/// the reader once more.
-fn reader_holds(pipe: &std::path::Path) -> bool {
-    standing_writer(pipe).is_some()
-}
-/// A writer of `pipe` when a reader already stands at it, opened without
-/// waiting; `None` when no reader is there.
-fn standing_writer(pipe: &std::path::Path) -> Option<std::fs::File> {
-    let opened = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(pipe);
-    if opened.as_ref().err().and_then(std::io::Error::raw_os_error)
-        == Some(nix::errno::Errno::ENXIO as i32)
-    {
-        return None;
-    }
-    Some(opened.unwrap())
-}
-#[allow(dead_code, reason = "shared by the source-reading scenarios")]
-impl Gate {
-    fn serve(descriptor: PathBuf, pipes: PathBuf) -> Self {
-        let content = std::fs::read(&descriptor).ok();
-        let served = content.clone().unwrap_or_else(|| b"{}".to_vec());
-        std::fs::create_dir_all(&pipes).unwrap();
-        file_descriptor(&pipes, &descriptor, &served);
-        let shared = std::sync::Arc::new((
-            std::sync::Mutex::new(Gating::default()),
-            std::sync::Condvar::new(),
-        ));
-        let serving = shared.clone();
-        let path = pipes.clone();
-        let bytes = served.clone();
-        let mut pipe = make_pipe(&path, 0);
-        point(&path, &pipe);
-        let server = std::thread::spawn(move || {
-            let (lock, changed) = &*serving;
-            for n in 1.. {
-                // Held, the server waits for the next read at its pipe. Open,
-                // it still serves a read that reached the pipe before the
-                // gate opened: several reads can queue while it is held, and
-                // opening lets every one of them through.
-                let standing = {
-                    let mut gating = lock.lock().unwrap();
-                    loop {
-                        if gating.stop {
-                            return;
-                        }
-                        if gating.held {
-                            gating.opening = Some(pipe.clone());
-                            break None;
-                        }
-                        if let Some(writer) = standing_writer(&pipe) {
-                            break Some(writer);
-                        }
-                        gating = changed
-                            .wait_timeout(gating, Duration::from_millis(10))
-                            .unwrap()
-                            .0;
-                    }
-                };
-                // Blocks until a reader opens this read's pipe.
-                let mut writer = match standing {
-                    Some(writer) => writer,
-                    None => std::fs::OpenOptions::new().write(true).open(&pipe).unwrap(),
-                };
-                // Later readers wait at the next read's pipe.
-                let next = make_pipe(&path, n);
-                point(&path, &next);
-                let mut gating = lock.lock().unwrap();
-                gating.opening = None;
-                gating.waiting = true;
-                changed.notify_all();
-                while gating.held && gating.admitted == 0 && !gating.stop {
-                    gating = changed.wait(gating).unwrap();
-                }
-                if gating.admitted > 0 {
-                    gating.admitted -= 1;
-                }
-                drop(gating);
-                // A reader that ended while it waited is no longer there.
-                let _ = std::io::Write::write_all(&mut writer, &bytes);
-                drop(writer);
-                while reader_holds(&pipe) {
-                    std::thread::yield_now();
-                }
-                std::fs::remove_file(&pipe).unwrap();
-                let mut gating = lock.lock().unwrap();
-                gating.waiting = false;
-                gating.served += 1;
-                changed.notify_all();
-                drop(gating);
-                pipe = next;
-            }
-        });
-        Self {
-            descriptor,
-            pipes,
-            content,
-            served,
-            shared,
-            server: Some(server),
-        }
-    }
-    fn until(&self, what: &str, done: impl Fn(&Gating) -> bool) {
-        let (lock, changed) = &*self.shared;
-        let (gating, timeout) = changed
-            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(20), |gating| {
-                !done(gating)
-            })
-            .unwrap();
-        drop(gating);
-        assert!(!timeout.timed_out(), "timed out waiting for {what}");
-    }
-    /// A server waiting for a reader at a pipe nobody reads any more is
-    /// given a reader of its own, held until the server has opened the pipe.
-    fn release(changed: &std::sync::Condvar, mut gating: std::sync::MutexGuard<'_, Gating>) {
-        let Some(pipe) = gating.opening.clone() else {
-            return;
-        };
-        let reader = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(&pipe);
-        while gating.opening.is_some() {
-            gating = changed
-                .wait(gating)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        drop(gating);
-        drop(reader);
-    }
-    /// Later source reads wait at the gate.
-    pub fn hold(&self) {
-        let (lock, changed) = &*self.shared;
-        let mut gating = lock.lock().unwrap();
-        gating.held = true;
-        gating.armed_at = gating.served;
-        drop(gating);
-        changed.notify_all();
-        link_descriptor(&self.pipes, &self.descriptor);
-    }
-    /// Waits until a source read stands at the held gate.
-    pub fn held(&self) {
-        self.until("a source read at the gate", |gating| {
-            gating.held && gating.waiting
-        });
-    }
-    /// Lets the source read standing at the held gate through, and waits
-    /// until that read has ended.
-    pub fn admit(&self) {
-        self.held();
-        let served = {
-            let (lock, changed) = &*self.shared;
-            let mut gating = lock.lock().unwrap();
-            gating.admitted += 1;
-            changed.notify_all();
-            gating.served
-        };
-        self.until("the admitted source read", |gating| gating.served > served);
-    }
-    /// One step of admission, decided under the gate's own lock: whether
-    /// `stop` holds, given how many reads were served since the gate was last
-    /// held. When it does not and a read stands at the gate, that read is let
-    /// through and the step waits until it has ended. A read that arrives once
-    /// `stop` holds is never let through: it stays held. Returns whether
-    /// `stop` held.
-    pub fn admit_unless(&self, stop: impl Fn(usize) -> bool) -> bool {
-        let served = {
-            let (lock, changed) = &*self.shared;
-            let mut gating = lock.lock().unwrap();
-            if stop(gating.served - gating.armed_at) {
-                return true;
-            }
-            if !(gating.held && gating.waiting) {
-                return false;
-            }
-            gating.admitted += 1;
-            changed.notify_all();
-            gating.served
-        };
-        self.until("the admitted source read", |gating| gating.served > served);
-        false
-    }
-    /// Every source read passes at once again: later reads find the
-    /// descriptor a regular file.
-    pub fn open(&self) {
-        file_descriptor(&self.pipes, &self.descriptor, &self.served);
-        let (lock, changed) = &*self.shared;
-        let mut gating = lock.lock().unwrap();
-        gating.held = false;
-        changed.notify_all();
-        Self::release(changed, gating);
-    }
-}
-impl Drop for Gate {
-    fn drop(&mut self) {
-        {
-            let (lock, changed) = &*self.shared;
-            let mut gating = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            gating.stop = true;
-            gating.held = false;
-            changed.notify_all();
-            Self::release(changed, gating);
-        }
-        if let Some(server) = self.server.take() {
-            let _ = server.join();
-        }
-        let _ = std::fs::remove_file(&self.descriptor);
-        let _ = std::fs::remove_dir_all(&self.pipes);
-        if let Some(content) = &self.content {
-            let restored = std::fs::write(&self.descriptor, content);
-            // While a failing test unwinds, a second panic would abort it.
-            if !std::thread::panicking() {
-                restored.unwrap();
-            }
-        }
-    }
-}
-
 pub fn computer(env: &TestEnv, id: &str) {
     std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
     std::fs::write(env.instrukt_home().join("state/machine-id"), id).unwrap();
 }
 
-pub fn configure_cluster(env: &TestEnv, url: &str) {
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 1\nmodules: {{events: false, todos: false}}\nrunner: {{runtime: t3}}\nredis:\n  cluster:\n    url: {url}\n")).unwrap();
+pub fn configure_cluster(env: &TestEnv, cluster: &crate::common::nats::NatsServer) {
+    let declared = cluster.declaration(env, None);
+    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: {}\nmodules: {{events: false, todos: false}}\nrunner: {{runtime: t3}}\n{declared}",instrukt_core::config::GLOBAL_SCHEMA_VERSION)).unwrap();
 }
 pub struct Runner(Child);
 impl Drop for Runner {
     fn drop(&mut self) {
-        self.0.kill().unwrap();
+        if self.0.try_wait().unwrap().is_none() {
+            self.0.kill().unwrap();
+        }
         self.0.wait().unwrap();
     }
 }
@@ -822,8 +473,8 @@ impl Runner {
         self.0.try_wait().unwrap().is_none().then(|| self.0.id())
     }
 }
-pub fn runner(env: &TestEnv) -> Runner {
-    let mut child = env
+pub fn local_runner(env: &TestEnv) -> Runner {
+    let child = env
         .command(
             std::path::Path::new(env!("CARGO_BIN_EXE_instrukt")),
             env.home(),
@@ -833,25 +484,26 @@ pub fn runner(env: &TestEnv) -> Runner {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    // The query worker publishes readiness only after opening its request queue.
-    let config: Value = serde_yaml_ng::from_str(
-        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
-    )
-    .unwrap();
-    let mut conn = redis::Client::open(config["redis"]["cluster"]["url"].as_str().unwrap())
-        .unwrap()
-        .get_connection()
-        .unwrap();
+    Runner(child)
+}
+
+pub fn runner(env: &TestEnv) -> Runner {
+    let mut runner = local_runner(env);
+    let child = &mut runner.0;
+    // The query worker is ready once its request queue exists on the cluster
+    // endpoint: requests sent from then on wait there for it.
+    let cluster = cluster_client(env);
     crate::common::wait_until("history responder startup", Duration::from_secs(15), || {
-        if redis::cmd("EXISTS")
-            .arg(format!(
-                "instrukt:history:ready:{}",
-                std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
-                    .unwrap()
-                    .trim()
-            ))
-            .query::<bool>(&mut conn)
+        let queue = format!(
+            "fleet-history-{}",
+            std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
+                .unwrap()
+                .trim()
+        );
+        if cluster
+            .consumer_info("INSTRUKT_FLEET", &queue)
             .unwrap()
+            .is_some()
         {
             return true;
         }
@@ -861,29 +513,26 @@ pub fn runner(env: &TestEnv) -> Runner {
         );
         false
     });
-    Runner(child)
+    runner
 }
 
-/// Joins the computer of `env` to the cluster Redis at `url`, keeping its
-/// global layer, with the machine id `id`.
-pub fn join_cluster(env: &TestEnv, url: &str, id: &str) {
+/// Joins the computer of `env` to the cluster NATS server `cluster`, keeping
+/// its global layer, with the machine id `id`.
+pub fn join_cluster(env: &TestEnv, cluster: &crate::common::nats::NatsServer, id: &str) {
     computer(env, id);
     let path = env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&path).unwrap();
-    global.push_str(&format!("redis:\n  cluster:\n    url: {url}\n"));
+    global.push_str(&cluster.declaration(env, None));
     std::fs::write(path, global).unwrap();
 }
 
-/// A connection to the cluster Redis `env`'s global layer points at.
-pub fn cluster_connection(env: &TestEnv) -> redis::Connection {
+/// A client of the NATS server `env`'s global layer names as its endpoint.
+pub fn cluster_client(env: &TestEnv) -> instrukt_runner::transport::NatsClient {
     let config: Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
-    redis::Client::open(config["redis"]["cluster"]["url"].as_str().unwrap())
-        .unwrap()
-        .get_connection()
-        .unwrap()
+    crate::common::nats::client(config["nats"]["local"]["url"].as_str().unwrap())
 }
 
 /// `instrukt run` on `env`'s computer, once its evaluation responder has
@@ -899,17 +548,16 @@ pub fn evaluation_runner(env: &TestEnv) -> Runner {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let mut conn = cluster_connection(env);
+    let cluster = cluster_client(env);
     let id = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     crate::common::wait_until(
         "evaluation responder startup",
         Duration::from_secs(30),
         || {
-            if redis::cmd("HEXISTS")
-                .arg("instrukt:fleet:members")
-                .arg(id.trim())
-                .query::<bool>(&mut conn)
-                .unwrap()
+            // The membership bucket exists once the first entry is kept.
+            if cluster
+                .entries("instrukt_fleet_members")
+                .is_ok_and(|entries| entries.iter().any(|(key, _)| key == id.trim()))
             {
                 return true;
             }

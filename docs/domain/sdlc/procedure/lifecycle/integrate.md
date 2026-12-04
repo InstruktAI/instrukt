@@ -11,6 +11,7 @@ subscriptions:
   - runner.main_failing
   - runner.dependency_failing
   - runner.proposal_approved
+  - runner.worktree_submitted
 subscription_home: project
 interruptible: false
 ---
@@ -43,12 +44,15 @@ failure interpretation, promotion and recovery.
   `runner.main_failing` identifies remote main's head commit whose CI completed red,
   or `runner.dependency_failing` identifies a dependency branch, commit and failed check run for assessment,
   or `runner.proposal_approved` identifies a company home's open pull request,
-  its branch and the exact head commit whose approving verdict was admitted.
+  its branch and the exact head commit whose approving verdict was admitted,
+  or `runner.worktree_submitted` identifies an ordinary project's submitted
+  ad-hoc worktree branch and exact head commit.
 - One standing integrator session is recorded per subscribing procedure and
   project; the runner starts or wakes that session.
-- The integrator operates in the persistent integration worktree at
-  `.instrukt/trees/_integration/`, separately from the project checkout and todo
-  worktrees.
+- The integrator operates in its runtime-recognized isolated checkout,
+  separately from the canonical checkout and todo worktrees. The runtime owns
+  its path; its working branch is non-canonical. `origin/integrate` identifies
+  the published candidate independently of that local branch and path.
 - Every todo candidate — and every ad hoc candidate that owes independent review
   under `general/policy/commits` — MUST carry an independent reviewer's `APPROVE`
   stamp (or digest-bound review report for ad hoc branches) bound to that
@@ -112,6 +116,16 @@ Apply these configured action values to the identified assignment and session.
   exact head under Step 2 as a ready one-off head. A replay of the same
   project and head commit is the same logical handoff. The event authorizes
   nothing by itself: the approving verdict on that exact head does.
+- **`runner.worktree_submitted`:** an ordinary project's ad-hoc worktree head
+  was handed off via `instrukt repo submit` (`general/policy/commits`). Inspect
+  the submitted branch and exact `head` commit (never in a company home, where
+  only `runner.proposal_approved` admits proposals). Verify review coverage or
+  recorded author exemptions for the range under `general/policy/commits`
+  (`instrukt review show <head>`), and compose that exact head under Step 2
+  onto `origin/integrate` through the existing CI and review-coverage gate. A
+  replay of the same project, branch, and head is the same logical handoff. The
+  event authorizes nothing by itself: independent review coverage or exemptions
+  and green CI do.
 
 Event delivery retains idempotency keys and per-consumer cursors. A wake-up
 carries a reason to inspect current evidence, not authority to repeat a merge
@@ -121,9 +135,13 @@ or promote whatever commit now occupies the integration branch.
 
 1. Fetch current remote main and candidate branches. Inspect the integration
    worktree before reuse; preserve any unique edits or an in-flight candidate.
-   If `git worktree list` already lists a worktree on the `integrate` branch at
-   another path, relocate it to `.instrukt/trees/_integration/` with
-   `git worktree move` rather than creating a second worktree.
+   Prepare or reuse this session's isolated checkout with the configured
+   operation, supplying the project, non-canonical working branch, accepted
+   base and continuing task. Confirm runtime placement and Git identity before
+   composition; keep an existing candidate's exact head through any transition.
+
+   <!-- @config: runtime.prepare_workspace -->
+
 2. Compose from accepted upstream main in the integration worktree. Merge the
    finalized `<slug>/work` branch or ready one-off branch.
    Where `general/policy/commits` requires independent review, match independent
@@ -149,43 +167,49 @@ or promote whatever commit now occupies the integration branch.
    `instrukt docs render --check`. Include the folded snippets, updated
    `docs/project/index.yaml`, and regenerated entrypoints in the exact commit
    verified.
-5. In a company home — a repository whose project layer declares it a
-   company's repository — run `instrukt docs render --plugin` in the
-   integration worktree once everything is composed and folded. It renders
-   the repository's agent material, its `AGENTS.md` and the company's skill
-   with its catalog entry, from the knowledge the candidate holds and under
-   the company identity the repository declares. Commit any change it makes
-   through `instrukt repo commit` with its review-routing choice as the
-   candidate's last commit before the push. That rendering commit is mechanical
-   and covered by reproduction, so it owes no review of its own and records its
-   exemption on that basis (`general/policy/commits`). A rendering that
-   refuses names its finding and admits no candidate. Where the finding lies in
-   one member's content, take that member out and compose the rest again: a
-   todo's delivery returns as findings under Step 3, and a knowledge proposal's
-   pull request stays open and unmerged with the finding kept in this session
-   for the operator. Where it is the repository's own, such as a missing
-   company identity, promote nothing until it is repaired and keep it in this
-   session.
+5. In a company home, render and check only the root entrypoint in the
+   integration worktree after composition and folding: `instrukt docs render`
+   and `instrukt docs render --check`. Commit the mechanical rendering through
+   `instrukt repo commit` under its reproduction basis
+   (`general/policy/commits`). Preserve the candidate's owning reproduction and
+   full-tree checks. Reproducing an entrypoint grants no coverage to skill or
+   catalog changes; those outputs retain their authorized CI writer.
+   A finding admits no candidate: return affected content to its owner and
+   preserve the previous output until repaired. Company identity, proposal
+   authority and exact-head review retain their existing owners.
 6. The integrator may batch finalized candidates according to its judgment.
    Retain the work and commits represented by the batch so a failure can be
    attributed to its responsible todo or proposal.
 7. Push the resulting exact commit to `origin/integrate`. Keep main unchanged
    while verification is pending. A rejected candidate push is a failed
    publication, never verification evidence.
+8. Inspect the project's configured CI triggers. Where candidate CI requires
+   a pull request, open or reuse one from this runtime-attached working branch
+   to canonical main using the operation below. Supply its repository, branch,
+   frozen head, target, title and delivery description. Confirm the PR head is
+   exactly the commit published to `origin/integrate` and that its verification
+   starts. A PR for a different commit supplies no candidate evidence. Reuse
+   an existing PR on later candidates and verify its updated head after pushing.
+
+   <!-- @config: runtime.open_pull_request -->
 
 ### 3. Verify the exact candidate
 
-With CI, the push to `integrate` runs checks. The runner checks that candidate's
-CI status with conditional requests on ticks and wakes this session through
-`runner.ci_completed`. Yield to that event rather than constructing a local
-watch. Missing, incomplete or mismatched results leave main unchanged.
+With CI, start verification through the project's configured trigger; publishing
+`origin/integrate` alone suffices only when that push is a configured trigger.
+The runner checks the exact candidate's CI status with conditional requests on
+ticks and wakes this session through `runner.ci_completed`. Follow the runtime's
+native PR-watch instructions when a PR supplies that verification, and yield
+to native or runner completion delivery. Reconcile either wake against the
+same candidate. Missing, incomplete or mismatched results leave main unchanged.
 
 Without CI, the runner wakes this session through `runner.ci_completed` with
 the result `no_ci` for the exact candidate. Read the project's documented test
 command and run it in the integration worktree against that exact candidate.
-A missing documented check or failing command supplies no admission. In a
-company home, `instrukt docs render --plugin --check` passing on the exact
-candidate is that local admission evidence. This is the local gate;
+A missing documented check or failing command supplies no admission.
+In a
+company home, ordinary docs validation and `instrukt docs render --check` on
+the exact candidate supply the entrypoint-only local admission evidence. This is the local gate;
 builders, reviewers and the evaluator add no suite execution of their own.
 
 - **Green:** fast-forward main to exactly the verified candidate and push it.
@@ -287,13 +311,19 @@ confirm that remote main contains its exact head; GitHub then marks its pull
 request merged, and its branch and authoring worktree are its author's to
 remove.
 
+A submitted ad-hoc worktree (`runner.worktree_submitted`) likewise has no todo
+and no delivery record. After its promotion, confirm that remote main contains
+its exact head; the runner mechanically removes the submitted ad-hoc worktree
+and deletes its local and `origin` branches once merged
+(`general/policy/shared-machine-resources`).
+
 When all current work is settled — no open candidate in verification, no
 pending delivery or conflict, and no open human question — park as the standing
 integrator and finish this thread under `general/procedure/event-handling/overview`.
 The next `workflow.finalized`, `runner.ci_completed`, `runner.candidate_held`,
-`runner.main_failing`, `runner.dependency_failing` or `runner.proposal_approved`
-resumes this session in place; its mandate continues
-across idle turns under the recorded standing-session binding.
+`runner.main_failing`, `runner.dependency_failing`, `runner.proposal_approved`
+or `runner.worktree_submitted` resumes this session in place; its mandate
+continues across idle turns under the recorded standing-session binding.
 
 ## Outputs
 

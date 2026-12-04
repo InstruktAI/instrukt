@@ -16,8 +16,8 @@ tokio.workspace = true
 url.workspace = true
 instrukt-core.workspace = true
 instrukt-runner.workspace = true
+instrukt-runtime.workspace = true
 hex.workspace = true
-indexmap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,9 +25,6 @@ serde_yaml_ng.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-proptest.workspace = true
 
 [lints]
 workspace = true

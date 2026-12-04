@@ -1,7 +1,7 @@
 ---
 eval: true
 description: "Convert a task todo's raw input into a durable, repeatable task-plan
-  and request configured authorization. Non-SDLC: task routing within prepare,
+  and request the human's authorization. Non-SDLC: task routing within prepare,
   with no PRD, architecture, implementation plan or reviewer verdict."
 role: task-preparer
 parameters:
@@ -20,7 +20,7 @@ parameters:
 
 Turn a `kind=task` todo's raw `input` into a `task-plan` — the durable,
 authorized instruction set the task executes on every run — and then request
-the configured authorization. This procedure does not execute the task or
+the human's authorization. This procedure does not execute the task or
 create other todos. It is the task route of `instrukt todo work {slug}`.
 A task is non-SDLC: no PRD, architecture, implementation-plan, or reviewer
 verdict applies.
@@ -33,31 +33,28 @@ verdict applies.
 - Tasks have no git worktree: when dispatched as `task-preparer`, the session
   runs as a worktree-less child attempt (`instrukt todo attempt` / `bind`
   without worktree/branch/base flags) and authors no repository files or commits.
-- The `input` is the versioned intent record. Its current position-based
-  intent check is required; a new version invalidates the earlier check.
+- The `input` is the versioned intent record. For human-lineage work, the entry
+  audit compares it read-only against its authorizing human conversation
+  (`sdlc/policy/todo-creation-discipline`).
 
-### Native conversation evidence
+### Configured runtime operations
 
 <!-- @config: runtime.read_thread -->
+
+<!-- @config: runtime.message_peer -->
 
 ## Steps
 
 Use `instrukt <command> -h` for individual commands.
 
 0. **Audit the handoff.** Read `instrukt todo show {slug}`, the `input`, and
-   `log` when present. Apply the entry audit in
-   `sdlc/policy/todo-creation-discipline`. Take a current intent check as given
-   only when it verifies the current `input` version against the human's actual
-   originating conversation (an `--intent-checked` stamp bound to a relaying or
-   splitting session does not satisfy the check). If no valid current check
-   exists and you are the first non-author recipient, read the human's actual
-   originating conversation through the configured runtime read — tracing past
-   any relaying or splitting session — and record the check with
-   `instrukt todo stamp {slug} --intent-checked --conversation <origin-session>`
-   per `sdlc/policy/todo-creation-discipline`.
-   If the originating conversation is permanently unavailable, return the intent to the
-   human in the responsible thread; a new `input` version from that conversation becomes
-   the checkable basis.
+   `log` when present. If prerequisites are undelivered or a hold is active,
+   preserve state and stop without drafting. When `todo-orchestrator` has not
+   already cleared the preparation-entry audit on the current `input` version
+   (including initial entry, an unchanged `input` returning after an earlier
+   unresolved entry stop, or a materially revised `input`), apply
+   `sdlc/policy/todo-creation-discipline` using `runtime.read_thread` and
+   `runtime.message_peer` before drafting.
    Establish the requested action boundary, result, recipient, and timing from
    what the `input` carries, including its logically necessary implications and
    existing authoritative constraints. If another reasonable execution could
@@ -95,21 +92,15 @@ Use `instrukt <command> -h` for individual commands.
 
 5. **Write the `task-plan`.** `instrukt todo artifacts write {slug} task-plan "…"`.
 
-6. **Request configured authorization.** Inspect `instrukt todo show {slug}`.
+6. **Request the human's authorization.** Inspect `instrukt todo show {slug}`.
    When running as a dispatched `task-preparer` child, stamp
    `instrukt todo stamp {slug} --role-complete` and report the drafted `task-plan`
    to `todo-orchestrator`; when running directly as `todo-orchestrator`, present
-   the `task-plan` and unclaim (`instrukt todo update {slug} --unclaim`) if human
-   approval is pending. Human approval is
-   the default: the responsible session presents the `task-plan` and asks in
-   its thread. A peer gate uses a separate peer session to check the boundary,
-   result, recipient and timing against `input`, with no invented limits,
-   no repository work, the shallow duplicate check completed, and the intent
-   line, operations, result handoff and log present. There is no separate
-   reviewer verdict. A peer escalates money, public statements in the human's
-   name, granting access and legal commitments to the human in the thread.
-   Record authorization and its human or peer attribution through
-   `instrukt todo stamp {slug} --task-approved --by human|peer [--session <runtime:id>]`;
+   the `task-plan`, ask in your thread, and unclaim
+   (`instrukt todo update {slug} --unclaim`) while the approval is pending.
+   A human authorizes every task plan. There is no separate reviewer verdict.
+   Record the human's authorization through
+   `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`;
    GitHub approvals arrive by pull. Authorization binds `task_plan.digest` through
    `task_approved.target_digest` and retains `task_approved.by`; writing the plan never authorizes it.
 
@@ -127,7 +118,7 @@ Use `instrukt <command> -h` for individual commands.
 ## Outputs
 
 - A `task-plan` artifact (durable, repeatable instruction set).
-- A configured authorization request and evidence-bound human or peer stamp;
+- The request for the human's authorization and an evidence-bound human stamp;
   the intent record remains versioned separately from the task plan.
 
 ## Recovery
@@ -142,8 +133,9 @@ Use `instrukt <command> -h` for individual commands.
 - **Plausible duplicate found.** Refuse per Step 3; surface it to the human
   rather than guessing whether it is truly redundant.
 - **Refinement.** When the human revises the intent, rewrite the `task-plan` and
-  request configured authorization again. A changed plan invalidates its prior
-  approval binding; a new input version also invalidates the intent check.
+  request the human's authorization again. A changed plan invalidates its prior
+  approval binding; a materially revised human-lineage `input` receives one
+  fresh entry comparison (`sdlc/policy/todo-creation-discipline`).
 
 ## Discipline
 
