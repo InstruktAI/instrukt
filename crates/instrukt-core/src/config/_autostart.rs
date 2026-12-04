@@ -435,9 +435,10 @@ fn phase_json_schema(description: &str) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AutostartConfig, AutostartPhase, AutostartPhaseConfig, check, from_effective};
     use crate::config::_effective::effective_value;
-    use crate::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+    use crate::config::{FindingKind, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+    use serde_yaml_ng::Value;
 
     fn yaml(text: &str) -> Value {
         serde_yaml_ng::from_str(text).unwrap()

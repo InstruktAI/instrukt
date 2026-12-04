@@ -675,11 +675,14 @@ fn apply_on_hold_transition(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::evidence::{ContentDigest, HoldRecord, HoldSource, StampFact};
+    use super::{Bot, apply_on_hold_transition, is_configured_bot, output_labels_drifted};
+    use crate::evidence::{
+        Actor, ContentDigest, HoldRecord, HoldSource, ModelProvenance, StampFact, TodoStatus,
+    };
     use crate::work::{_model, _ops};
     use instrukt_core::ids::{ProjectSlug, TodoSlug};
     use instrukt_runner::interfaces::TodoKind;
+    use jiff::Timestamp;
     use serde_json::json;
 
     fn sample_record() -> _model::TodoRecord {
