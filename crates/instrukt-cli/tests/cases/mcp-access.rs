@@ -2427,32 +2427,39 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     // 5. Production INFO/WARN dual-attribution audit trail in `mcp.log` with zero credential values.
     let audit_log = std::fs::read_to_string(c.env.log_dir().join("mcp.log"))
         .expect("mcp.log written at default INFO level");
-    assert!(
-        audit_log.contains("mcp_operation_completed")
-            && audit_log.contains("steven@example.com")
-            && audit_log.contains("anna@example.com")
-            && audit_log.contains("open_docs"),
-        "expected INFO mcp_operation_completed dual-audit records in mcp.log:\n{audit_log}"
+    let normalized_audit = normalize_mcp_log(
+        &audit_log,
+        &[
+            (c.runtime.native_id(&dm_session), "[DM_SESSION]"),
+            (c.runtime.native_id(&channel_session), "[CHANNEL_SESSION]"),
+            (c.runtime.native_id(&anna_session), "[ANNA_SESSION]"),
+        ],
     );
-    assert!(
-        audit_log.contains("mcp_obo_refused") && audit_log.contains("bram@example.com"),
-        "expected WARN mcp_obo_refused records in mcp.log:\n{audit_log}"
-    );
-    for secret_val in [
-        STEVEN_LOGIN,
-        ANNA_LOGIN,
-        COMPANY_LOGIN,
-        CLIENT_SECRET,
-        anna_access.as_str(),
-        anna_refresh.as_str(),
-        steven_access.as_str(),
-        steven_refresh.as_str(),
-    ] {
-        assert!(
-            !audit_log.contains(secret_val),
-            "credential value leaked into mcp.log"
-        );
-    }
+    insta::assert_snapshot!("obo-audit-log", normalized_audit);
 
     c.kill_runner();
+}
+
+fn normalize_mcp_log(raw: &str, replacements: &[(String, &str)]) -> String {
+    raw.lines()
+        .filter(|line| !line.contains("event=state_db_migrated"))
+        .map(|line| {
+            let body = line.split_once(' ').map_or(line, |(_, rest)| rest);
+            let mut normalized = String::with_capacity(body.len());
+            let mut rest = body;
+            while let Some(idx) = rest.find("duration_ms=") {
+                normalized.push_str(&rest[..idx + "duration_ms=".len()]);
+                let after = &rest[idx + "duration_ms=".len()..];
+                let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+                normalized.push_str("[MS]");
+                rest = &after[digits..];
+            }
+            normalized.push_str(rest);
+            for (needle, placeholder) in replacements {
+                normalized = normalized.replace(needle.as_str(), placeholder);
+            }
+            format!("[TIME] {normalized}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
