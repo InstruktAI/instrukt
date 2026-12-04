@@ -2481,7 +2481,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extraction", seeded_receipt],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 11; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 12; migrate it with `instrukt install`");
         }
     }
     assert!(

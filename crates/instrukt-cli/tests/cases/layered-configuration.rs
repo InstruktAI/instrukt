@@ -326,9 +326,9 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 12; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 12; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
