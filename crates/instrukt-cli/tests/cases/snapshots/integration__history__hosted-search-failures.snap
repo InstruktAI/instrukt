@@ -19,6 +19,6 @@ expression: "value[\"failures\"]"
     "company": "unpruned",
     "computer": "aaaaaaaaaaaaaaaa",
     "operation": "hosted_search",
-    "detail": "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+    "detail": "history needs owner maintenance; run `instrukt history extract`"
   }
 ]

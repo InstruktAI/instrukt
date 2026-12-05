@@ -254,31 +254,13 @@ fn retain(
     (status["thread_retention"].clone(), events.join("\n"))
 }
 
-/// Requests extraction and waits for its completed outcome.
+/// Runs synchronous cold history extraction.
 fn extract(crew: &Crew, root: &std::path::Path) {
     let result = crew
         .project
         .env
         .run(root, ["history", "extract", "--json"])
         .success();
-    let mut receipt: serde_json::Value =
+    let _: instrukt_runner::history::Extraction =
         serde_json::from_slice(&result.get_output().stdout).unwrap();
-    let id = receipt["receipt"].as_str().unwrap().to_owned();
-    crate::common::wait_until(
-        "the retained human dialogue",
-        std::time::Duration::from_secs(20),
-        || {
-            if receipt["state"] == "completed" {
-                return true;
-            }
-            assert_eq!(receipt["state"], "pending");
-            let result = crew
-                .project
-                .env
-                .run(root, ["history", "extraction", &id, "--json"])
-                .success();
-            receipt = serde_json::from_slice(&result.get_output().stdout).unwrap();
-            receipt["state"] == "completed"
-        },
-    );
 }

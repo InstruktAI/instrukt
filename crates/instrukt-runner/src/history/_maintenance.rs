@@ -9,23 +9,26 @@ use instrukt_core::{
 };
 
 use super::{
-    _capture::SelectionRevision,
-    _db, _projection,
-    _requests::{self, ExtractionStatus},
-    _selection, Extraction, HistoryError, Sources,
+    _capture::SelectionRevision, _db, _projection, _selection, Extraction, HistoryError, Sources,
 };
 use crate::runtime::cold_text::{ColdTextSource, SourcePosition, TextChanges};
 
 /// Bounds work between atomic batches; individual existing schema/reclaim steps
 /// retain their established transaction boundary.
 pub(super) struct Budget {
-    until: std::time::Instant,
+    until: Option<std::time::Instant>,
     stopped: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl Budget {
     pub fn new() -> Self {
         Self {
-            until: std::time::Instant::now() + std::time::Duration::from_secs(120),
+            until: Some(std::time::Instant::now() + std::time::Duration::from_secs(120)),
+            stopped: None,
+        }
+    }
+    pub fn unbounded() -> Self {
+        Self {
+            until: None,
             stopped: None,
         }
     }
@@ -41,7 +44,11 @@ impl Budget {
         }
     }
     pub fn check(&self) -> Result<(), HistoryError> {
-        if std::time::Instant::now() >= self.until || self.cancelled() {
+        if self
+            .until
+            .is_some_and(|until| std::time::Instant::now() >= until)
+            || self.cancelled()
+        {
             Err(HistoryError::Pending)
         } else {
             Ok(())
@@ -63,7 +70,7 @@ pub(super) enum Outcome {
     Executed,
     /// `modules.history` is disabled; no extraction is demanded.
     Disabled,
-    /// Skipped because no request was pending and `next_due` had not arrived.
+    /// Skipped because `next_due` had not arrived.
     Skipped,
     /// Another maintainer holds the history writer lock.
     Contended,
@@ -87,7 +94,81 @@ impl Outcome {
     }
 }
 
-/// Sole history writer entry, shared by periodic supervision and private workers.
+/// Runs cold history extraction synchronously under `state/history.lock` with
+/// no durable request queue or receipt protocol.
+///
+/// Before waiting on `state/history.lock`, `StoreDb::open` checks the stored
+/// schema version so behind/newer/older/symlink stores fail immediately with
+/// the `instrukt install` door. Lock contention (`error.contended()`) is
+/// separated from real extraction failures so `worker_state` and `next_due`
+/// stay untouched while another maintainer holds the lock.
+pub fn extract(
+    home: &Home,
+    env: &Env,
+    sources: &Sources,
+    now: jiff::Timestamp,
+) -> Result<Extraction, HistoryError> {
+    if !super::enabled(home)? {
+        return Err(HistoryError::Disabled);
+    }
+    let mut db = match StoreDb::open(&_db::store(home)) {
+        Ok(db) => db,
+        Err(error) => return Err(finish_extract_error(home, error.into())),
+    };
+    if let Err(error) = _db::reclaim(&mut db) {
+        return Err(finish_extract_error(home, error));
+    }
+    let source = match super::source(home, env, &sources.runtimes) {
+        Ok(source) => source,
+        Err(error) => return Err(finish_extract_error(home, error)),
+    };
+    let result = drain(
+        home,
+        env,
+        sources,
+        source.as_ref(),
+        &mut db,
+        &Budget::unbounded(),
+    );
+    let delay = match &result {
+        Ok(_) => 600,
+        Err(error) => {
+            tracing::warn!(
+                event = "history_extract_failed",
+                source = source.identity(),
+                %error
+            );
+            60
+        }
+    };
+    if let Err(error) = db.write(|tx| -> Result<(), HistoryError> {
+        tx.execute(
+            "INSERT INTO history_maintenance VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET next_due=excluded.next_due",
+            params![source.identity(), now.as_second() + delay],
+        )?;
+        Ok(())
+    }) {
+        return Err(finish_extract_error(home, error));
+    }
+    match result {
+        Ok(report) => {
+            crate::state::worker_state(home, EXTRACTION, None);
+            Ok(report)
+        }
+        Err(error) => Err(finish_extract_error(home, error)),
+    }
+}
+
+fn finish_extract_error(home: &Home, error: HistoryError) -> HistoryError {
+    if error.contended() {
+        tracing::debug!(event = "history_extract_contended", %error);
+        return error;
+    }
+    crate::state::worker_state(home, EXTRACTION, Some(&error.to_string()));
+    error
+}
+
+/// Sole periodic history writer entry, shared by periodic supervision and private workers.
 pub fn maintain(
     home: &Home,
     env: &Env,
@@ -156,36 +237,7 @@ fn pass(
     if !super::enabled(home)? {
         return Ok(Outcome::Disabled);
     }
-    let requests = _requests::requests(home)?;
-    let source = match super::source(home, env, &sources.runtimes) {
-        Ok(source) => source,
-        Err(error) => {
-            for (_, source) in &requests {
-                _requests::record(
-                    &mut db,
-                    &requests,
-                    source,
-                    ExtractionStatus::Failed {
-                        detail: error.public_message().into_owned(),
-                    },
-                )?;
-            }
-            return Err(error);
-        }
-    };
-    for (_, requested_source) in requests
-        .iter()
-        .filter(|(_, requested)| requested != source.identity())
-    {
-        _requests::record(
-            &mut db,
-            &requests,
-            requested_source,
-            ExtractionStatus::Failed {
-                detail: "the selected runtime source changed; request a new extraction".into(),
-            },
-        )?;
-    }
+    let source = super::source(home, env, &sources.runtimes)?;
     let due: Option<i64> = db
         .conn()
         .query_row(
@@ -194,41 +246,25 @@ fn pass(
             |r| r.get(0),
         )
         .optional()?;
-    let mut requested = false;
-    for (receipt, requested_source) in &requests {
-        if requested_source == source.identity()
-            && _requests::stored_outcome(db.conn(), receipt)?.is_none()
-        {
-            requested = true;
-            break;
-        }
-    }
-    if !requested && due.is_some_and(|due| due > now.as_second()) {
+    if due.is_some_and(|due| due > now.as_second()) {
         return Ok(Outcome::Skipped);
     }
     let result = drain(home, env, sources, source.as_ref(), &mut db, budget);
-    let (status, delay) = match &result {
-        Ok(report) => (
-            Some(ExtractionStatus::Completed {
-                report: report.clone(),
-            }),
-            600,
-        ),
-        Err(HistoryError::Pending) => (None, 0),
+    let delay = match &result {
+        Ok(_) => 600,
+        Err(HistoryError::Pending) => 0,
         Err(error) => {
             tracing::warn!(event="history_maintenance_failed",source=source.identity(),%error);
-            (
-                Some(ExtractionStatus::Failed {
-                    detail: error.public_message().into_owned(),
-                }),
-                60,
-            )
+            60
         }
     };
-    if let Some(status) = status {
-        _requests::record(&mut db, &requests, source.identity(), status)?;
-    }
-    db.write(|tx| -> Result<(),HistoryError> {tx.execute("INSERT INTO history_maintenance VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET next_due=excluded.next_due",params![source.identity(),now.as_second()+delay])?;Ok(())})?;
+    db.write(|tx| -> Result<(), HistoryError> {
+        tx.execute(
+            "INSERT INTO history_maintenance VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET next_due=excluded.next_due",
+            params![source.identity(), now.as_second() + delay],
+        )?;
+        Ok(())
+    })?;
     match result {
         Err(HistoryError::Pending) => Ok(Outcome::Pending),
         other => other.map(|_| Outcome::Executed),
@@ -739,7 +775,7 @@ pub(super) mod tests {
         // A budget-exhausted partial pass (not cancelled) yields Pending without clearing failure.
         let t_due: jiff::Timestamp = "2026-12-01T13:01:05Z".parse().unwrap();
         let expired = Budget {
-            until: Instant::now() - Duration::from_secs(1),
+            until: Some(Instant::now() - Duration::from_secs(1)),
             stopped: None,
         };
         assert_eq!(
@@ -820,6 +856,38 @@ pub(super) mod tests {
             .unwrap(),
             Outcome::Disabled
         );
+        assert!(!fixture.extraction_failed());
+    }
+
+    #[test]
+    fn synchronous_extract_isolates_contention_from_worker_failure_and_completes_cleanly() {
+        let fixture = Fixture::new();
+        let t0: jiff::Timestamp = "2026-12-01T14:00:00Z".parse().unwrap();
+
+        // Contended open returns the sanitized retry message without poisoning worker_state.
+        let contended = finish_extract_error(
+            &fixture.home,
+            HistoryError::Store(StoreError::Lock(FsError::LockTimeout {
+                path: fixture.home.history_lock_file(),
+                waited: Duration::from_secs(30),
+            })),
+        );
+        assert!(contended.contended());
+        assert_eq!(
+            contended.public_message(),
+            "history extraction is already running in another process; retry shortly"
+        );
+        assert!(!fixture.extraction_failed());
+
+        // Real source failure records worker_state and returns an error.
+        assert!(extract(&fixture.home, &fixture.env, &fixture.sources, t0).is_err());
+        assert!(fixture.extraction_failed());
+
+        // Successful synchronous extract clears worker_state and returns Extraction.
+        fixture.fail.store(false, Ordering::Release);
+        let report = extract(&fixture.home, &fixture.env, &fixture.sources, t0).unwrap();
+        assert_eq!(report.loaded, 0);
+        assert_eq!(report.position, serde_json::json!({"seq": 1}));
         assert!(!fixture.extraction_failed());
     }
 }

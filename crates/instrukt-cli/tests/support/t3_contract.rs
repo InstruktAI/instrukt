@@ -1938,19 +1938,7 @@ pub fn real(root: &Path) -> Result<()> {
         );
         Ok(serde_json::from_slice(&output.stdout)?)
     };
-    let mut extracted = history(&["history", "extract", "--json"])?;
-    let receipt = extracted["receipt"]
-        .as_str()
-        .context("extraction receipt")?
-        .to_owned();
-    common::wait_until("real release dialogue maintenance", BOUND, || {
-        if extracted["state"] == "completed" {
-            return true;
-        }
-        extracted =
-            history(&["history", "extraction", &receipt, "--json"]).expect("extraction outcome");
-        extracted["state"] == "completed"
-    });
+    let extracted = history(&["history", "extract", "--json"])?;
     ensure!(
         extracted["loaded"]
             .as_u64()
@@ -2016,19 +2004,7 @@ pub fn real(root: &Path) -> Result<()> {
             .all(|kind| retained.get(kind).is_none()),
         "history retained records beside messages"
     );
-    let mut again = history(&["history", "extract", "--json"])?;
-    let receipt = again["receipt"]
-        .as_str()
-        .context("second extraction receipt")?
-        .to_owned();
-    common::wait_until("unchanged real release maintenance", BOUND, || {
-        if again["state"] == "completed" {
-            return true;
-        }
-        again = history(&["history", "extraction", &receipt, "--json"])
-            .expect("second extraction outcome");
-        again["state"] == "completed"
-    });
+    let again = history(&["history", "extract", "--json"])?;
     ensure!(
         again["loaded"] == 0,
         "unchanged history extraction loaded again"
