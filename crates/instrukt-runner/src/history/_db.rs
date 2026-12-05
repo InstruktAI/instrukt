@@ -90,6 +90,7 @@ const SCHEMA: Schema = Schema {
         Migration::Sql(
             "CREATE TABLE history_maintenance(source TEXT PRIMARY KEY,next_due INTEGER NOT NULL);",
         ),
+        Migration::Sql("DROP TABLE IF EXISTS history_maintenance_outcomes;"),
     ],
 };
 
@@ -237,8 +238,8 @@ pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
     Ok(Some(conn))
 }
 
-/// Receipt reads remain available while dialogue migration is in progress.
-pub(super) fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> {
+/// Sidecar-free snapshot read of `state/history.db`.
+fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> {
     Ok(store(home).read(instrukt_core::home::StoreAccess::Snapshot)?)
 }
 
@@ -642,6 +643,63 @@ pub(super) mod tests {
             0
         );
         assert_eq!(count(&db, "SELECT count(*) FROM history_reclaim"), 0);
+        db.execute(
+            "INSERT INTO history_fts(history_fts,rank) VALUES('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn v4_migration_drops_history_maintenance_outcomes_losslessly() {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let file = home.history_db_file();
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(&format!(
+            "{V1}\n{V3}\nCREATE TABLE history_maintenance(source TEXT PRIMARY KEY,next_due INTEGER NOT NULL);\n\
+             DROP TRIGGER history_insert; DROP TRIGGER history_delete; DROP TRIGGER history_update; DROP TABLE history_fts;\n\
+             {V2}\nDROP TABLE history_projection_records;\n\
+             ALTER TABLE history_conversations DROP COLUMN body;\n\
+             ALTER TABLE history_move DROP COLUMN records;\n\
+             CREATE VIRTUAL TABLE history_fts USING fts5(title,body,content='history_search',content_rowid='id');\n\
+             INSERT INTO history_conversations(id,source,native_id,computer,title,parent,aliases,document,limitations) VALUES(1,'t3:test','c1','local','Title',NULL,'[]','{{}}','[]');\n\
+             INSERT INTO history_messages(id,conversation,native_id,role,text) VALUES(1,1,'m1','user','Preservedtoken message');\n\
+             INSERT INTO history_fts(history_fts) VALUES('rebuild');\n\
+             INSERT INTO history_maintenance_outcomes(request,outcome) VALUES('req-1','{{\"state\":\"completed\"}}');\n\
+             INSERT INTO history_selection_move(id,revision,after_id,complete) VALUES(1,'rev-1',NULL,1);\n\
+             PRAGMA user_version=4;"
+        ))
+        .unwrap();
+        drop(db);
+
+        migrate(&home).unwrap();
+
+        let db = Connection::open(&file).unwrap();
+        let version: u32 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM sqlite_master WHERE name='history_maintenance_outcomes'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM history_selection_move WHERE id=1"
+            ),
+            1
+        );
+        assert_eq!(found(&home, "Preservedtoken"), ["c1"]);
+        let retained = retained_messages(&home, "t3:test", "c1").unwrap().unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].role, Role::User);
+        assert!(!retained[0].text.is_empty());
         db.execute(
             "INSERT INTO history_fts(history_fts,rank) VALUES('integrity-check',1)",
             [],

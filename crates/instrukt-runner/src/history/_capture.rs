@@ -1,6 +1,6 @@
 //! Revision-specific durable dialogue coverage, queried without acquiring a writer.
 use super::{
-    _inspection::{self, Budget, Readiness},
+    _inspection::{self, Budget},
     _selection, HistoryError,
 };
 use crate::{interfaces::MembershipRevision, runtime::cold_text::CompleteDialogue};
@@ -79,7 +79,6 @@ fn read(
     Ok(_inspection::query(
         home,
         &mut Budget::new(std::time::Duration::from_secs(2)),
-        Readiness::Dialogue,
         move |db| read_in(db, &source, &expected, &selection),
     )?
     .unwrap_or(Capture::Absent))
@@ -116,7 +115,6 @@ pub fn capture_many(
     let result = _inspection::query(
         home,
         &mut Budget::new(std::time::Duration::from_secs(2)),
-        Readiness::Dialogue,
         move |db| {
             rows.into_iter()
                 .map(|expected| {

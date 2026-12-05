@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ids::{DomainName, ProjectSlug};
+use crate::ids::{CommitSha, DomainName, ProjectSlug};
 
 /// The directory name of the home below the user's home directory.
 pub const HOME_DIR_NAME: &str = ".instrukt";
@@ -224,21 +224,20 @@ impl Home {
         self.companies_dir().join(company.as_str())
     }
 
-    /// The database of the company's knowledge proposals, in the home's local
-    /// state folder that its ignore lines keep out of its repository
-    /// (`project/instrukt/spec/domain/company`).
-    pub fn knowledge_proposals_db_file(&self, company: &ProjectSlug) -> PathBuf {
+    /// `<company>/.instrukt/proposals/` — lock-free per-commit atomic JSON
+    /// records of the company's knowledge proposals, kept out of its repository
+    /// by the home's ignore lines (`project/instrukt/spec/domain/company`).
+    pub fn knowledge_proposals_dir(&self, company: &ProjectSlug) -> PathBuf {
         self.company_dir(company)
             .join(".instrukt")
-            .join("knowledge-proposals.db")
+            .join("proposals")
     }
 
-    /// The lock the recordings of the company's proposal store take turns
-    /// on, beside its database.
-    pub fn knowledge_proposals_lock_file(&self, company: &ProjectSlug) -> PathBuf {
-        self.company_dir(company)
-            .join(".instrukt")
-            .join("knowledge-proposals.lock")
+    /// `<company>/.instrukt/proposals/<commit_sha>.json` — one recorded
+    /// knowledge proposal commit.
+    pub fn knowledge_proposal_file(&self, company: &ProjectSlug, commit: &CommitSha) -> PathBuf {
+        self.knowledge_proposals_dir(company)
+            .join(format!("{}.json", commit.as_str()))
     }
 
     /// `~/.instrukt/companies/<name>/secrets.env` — the company's own
@@ -413,23 +412,6 @@ impl Home {
     /// the state database (`project/instrukt/spec/feature/runner/history`).
     pub fn history_db_file(&self) -> PathBuf {
         self.state_dir().join("history.db")
-    }
-
-    /// Foreground extraction requests, isolated from history maintenance writes.
-    pub fn history_requests_db_file(&self) -> PathBuf {
-        self.state_dir().join("history-requests.db")
-    }
-
-    pub fn history_requests_lock_file(&self) -> PathBuf {
-        self.state_dir().join("history-requests.lock")
-    }
-
-    /// Fixed-command retention intents and their independent writer lock.
-    pub fn thread_retention_db_file(&self) -> PathBuf {
-        self.state_dir().join("thread-retention.db")
-    }
-    pub fn thread_retention_lock_file(&self) -> PathBuf {
-        self.state_dir().join("thread-retention.lock")
     }
 
     /// `~/.instrukt/state/review.lock` — the write-isolation unit of the
