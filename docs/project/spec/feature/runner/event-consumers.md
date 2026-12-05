@@ -83,6 +83,7 @@ replay old stream messages.
 
 ### Ordered failure and dead letters
 
+<!-- planned-change:route-company-inbound-via-nats -->
 The reliability defaults are three handling attempts, a 30,000 ms wait before a
 message whose attempt ended without an outcome is offered again, and a
 5,000 ms recovery sweep while running. While running, a reader with nothing to read
@@ -109,6 +110,40 @@ notice. Each park carries one identity per
 reader and message, so the stream keeps one record however many times it is
 published. The parked message stays in its source stream; other consumers still
 read it.
+<!-- change:route-company-inbound-via-nats -->
+The reliability defaults are three handling attempts, a 30,000 ms wait before a
+message whose attempt ended without an outcome is offered again, and a
+5,000 ms recovery sweep while running. While running, a reader with nothing to
+read waits on its stream for the next message for up to that sweep, instead of
+sleeping between reads, so a new message is handled as it arrives. Under
+serialized single-in-flight mode, a failed attempt is offered again at the next
+opportunity and later work in that consumer waits until the message is handled
+or parked. Under keyed-concurrency mode, a failed attempt enters delayed retry
+backoff and releases its key's active slot so unrelated keys and newer ready
+messages for the same key proceed while the deferred attempt waits. An attempt
+cut off by a crash or a stop counts as an attempt. Invocation shutdown retains
+pending obligations for the next drain. A malformed message enters this failure
+path with its original payload as evidence.
+
+At the final failed attempt the handler parks the message: it publishes a
+dead-letter record to the dead-letter stream of the message's endpoint
+(`INSTRUKT_LOCAL_DLQ` or `INSTRUKT_DLQ`) and ends the message's delivery. The
+record names the consumer and the source coordinate, retains the original
+envelope or raw payload, and records the attempt count, the message's stream
+time as first attempt, the last attempt and the last failure. When the last
+attempt ended without an outcome, the server's notice that attempts ran out is
+kept by the endpoint's advisory stream, and the consumer parks that message with
+the failure "attempts ran out without an outcome". Under serialized
+single-in-flight mode, a message whose attempts ran out unparked (because its
+last attempt was cut off or the park of its final failure failed) is parked
+with that failure before the reader handles any later message; under
+keyed-concurrency mode, parking an unparked exhausted message is isolated to
+that message's own delivery path and never blocks unrelated keys. One that no
+later message follows is parked from the server's notice. Each park carries one
+identity per reader and message, so the stream keeps one record however many
+times it is published. The parked message stays in its source stream; other
+consumers still read it.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 Every dead letter is announced as `instrukt.system.event.dead_lettered`, a
 fact recorded in the local event log and published like any other local fact,
