@@ -72,7 +72,7 @@ pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ) {
             pass.run(
                 ctx.clock.now(),
-                &mut instrukt_runner::thread_retention::Reported::resume(&ctx.home),
+                &mut instrukt_runner::thread_retention::Reported::default(),
             );
         }
         return Ok(ExitCode::SUCCESS);
