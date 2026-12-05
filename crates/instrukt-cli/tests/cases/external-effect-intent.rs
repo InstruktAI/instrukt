@@ -1,5 +1,6 @@
-//! Real-binary CLI integration scenario for
-//! `project/instrukt/spec/feature/runner/external-effect-intent` (`UC-EEI5`).
+//! Real-binary CLI integration scenarios for
+//! `project/instrukt/spec/feature/runner/external-effect-intent`
+//! (`UC-EEI5`, `UC-EEI8`, `UC-EEI9`, `UC-EEI10`).
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -51,6 +52,14 @@ fn setup_minimal_home(env: &mut TestEnv) -> anyhow::Result<Home> {
         ),
     )?;
     Ok(home)
+}
+
+fn seed_v1_store_file() -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let seed_home = Home::at_user_home(dir.path().to_path_buf());
+    drop(EffectIntentStore::open(&seed_home)?);
+    let path = seed_home.effect_intents_db_file();
+    Ok((dir, path))
 }
 
 fn normalize_home(text: &str, home: &Home) -> String {
@@ -144,50 +153,35 @@ fn setup_backup_home(
 
 // spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI5
 #[test]
-fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
+fn upgrade_boundary_and_callers_refuse_newer_schema_without_modifying_store() {
     let probe_key = EffectKey::new("github", "owner/repo#70", "mention.reply", "probe").unwrap();
-
-    // 1a. Newer schema (user_version = 2): `instrukt install --check --json` reports the store
-    //     finding without modifying the database or creating sidecars, and non-boundary callers
-    //     refuse fail-closed with typed `StoreError::Newer`.
-    let mut env_newer = TestEnv::new();
-    let home_newer = setup_minimal_home(&mut env_newer).unwrap();
-    let newer_db = home_newer.effect_intents_db_file();
+    let mut env = TestEnv::new();
+    let home = setup_minimal_home(&mut env).unwrap();
+    let db_path = home.effect_intents_db_file();
     {
-        let conn = Connection::open(&newer_db).unwrap();
+        let conn = Connection::open(&db_path).unwrap();
         conn.pragma_update(None, "user_version", 2).unwrap();
     }
-    let newer_bytes_before = std::fs::read(&newer_db).unwrap();
+    let bytes_before = std::fs::read(&db_path).unwrap();
 
-    let check_newer = env_newer
-        .run(env_newer.home(), ["install", "--check", "--json"])
+    let check = env
+        .run(env.home(), ["install", "--check", "--json"])
         .failure();
-    let report_newer: serde_json::Value =
-        serde_json::from_slice(&check_newer.get_output().stdout).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_json_snapshot!(
-        normalize_findings(&report_newer["findings"], &home_newer).unwrap(),
+        normalize_findings(&report["findings"], &home).unwrap(),
         @r#"
     [
       "store: the external-effect intent store at [EFFECT_INTENTS] is at schema version 2, newer than the 1 this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`"
     ]
     "#
     );
-    assert_eq!(std::fs::read(&newer_db).unwrap(), newer_bytes_before);
-    assert!(
-        !home_newer
-            .state_dir()
-            .join("effect-intents.db-wal")
-            .exists()
-    );
-    assert!(
-        !home_newer
-            .state_dir()
-            .join("effect-intents.db-shm")
-            .exists()
-    );
+    assert_eq!(std::fs::read(&db_path).unwrap(), bytes_before);
+    assert!(!home.state_dir().join("effect-intents.db-wal").exists());
+    assert!(!home.state_dir().join("effect-intents.db-shm").exists());
 
     assert!(matches!(
-        EffectIntentStore::open(&home_newer),
+        EffectIntentStore::open(&home),
         Err(EffectIntentError::Store(StoreError::Newer {
             found: 2,
             known: 1,
@@ -195,101 +189,97 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
         }))
     ));
     assert!(matches!(
-        get(&home_newer.opened(Opening::Quiet), &probe_key),
+        get(&home.opened(Opening::Quiet), &probe_key),
         Err(EffectIntentError::Store(StoreError::Newer {
             found: 2,
             known: 1,
             ..
         }))
     ));
+}
 
-    // 1b. Real V1 store paired with a non-empty hot rollback journal:
-    //     `instrukt install --check --json` reports the unrecovered store without modifying
-    //     either file or creating WAL/SHM sidecars, and `Opening::Quiet` `get` refuses with
-    //     typed `StoreError::RollbackPending`.
-    let seed_dir = tempfile::tempdir().unwrap();
-    let seed_home = Home::at_user_home(seed_dir.path().to_path_buf());
-    drop(EffectIntentStore::open(&seed_home).unwrap());
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI8
+#[test]
+fn upgrade_boundary_and_quiet_reads_refuse_interrupted_rollback_journal() {
+    let probe_key = EffectKey::new("github", "owner/repo#70", "mention.reply", "probe").unwrap();
+    let (_seed_dir, seed_db) = seed_v1_store_file().unwrap();
 
-    let mut env_journal = TestEnv::new();
-    let home_journal = setup_minimal_home(&mut env_journal).unwrap();
-    let journal_db = home_journal.effect_intents_db_file();
-    let journal_sidecar = home_journal.state_dir().join("effect-intents.db-journal");
-    std::fs::copy(seed_home.effect_intents_db_file(), &journal_db).unwrap();
+    let mut env = TestEnv::new();
+    let home = setup_minimal_home(&mut env).unwrap();
+    let db_path = home.effect_intents_db_file();
+    let journal_sidecar = home.state_dir().join("effect-intents.db-journal");
+    std::fs::copy(&seed_db, &db_path).unwrap();
     let journal_bytes = vec![0xd9u8; 512];
     std::fs::write(&journal_sidecar, &journal_bytes).unwrap();
-    let db_bytes_before = std::fs::read(&journal_db).unwrap();
+    let db_bytes_before = std::fs::read(&db_path).unwrap();
 
-    let check_journal = env_journal
-        .run(env_journal.home(), ["install", "--check", "--json"])
+    let check = env
+        .run(env.home(), ["install", "--check", "--json"])
         .failure();
-    let report_journal: serde_json::Value =
-        serde_json::from_slice(&check_journal.get_output().stdout).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_json_snapshot!(
-        normalize_findings(&report_journal["findings"], &home_journal).unwrap(),
+        normalize_findings(&report["findings"], &home).unwrap(),
         @r#"
     [
       "store: the external-effect intent store at [EFFECT_INTENTS] holds the rollback journal of an interrupted write; run `instrukt install` to recover it"
     ]
     "#
     );
-    assert_eq!(std::fs::read(&journal_db).unwrap(), db_bytes_before);
+    assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes_before);
     assert_eq!(std::fs::read(&journal_sidecar).unwrap(), journal_bytes);
-    assert!(
-        !home_journal
-            .state_dir()
-            .join("effect-intents.db-wal")
-            .exists()
-    );
-    assert!(
-        !home_journal
-            .state_dir()
-            .join("effect-intents.db-shm")
-            .exists()
-    );
+    assert!(!home.state_dir().join("effect-intents.db-wal").exists());
+    assert!(!home.state_dir().join("effect-intents.db-shm").exists());
 
     assert!(matches!(
-        get(&home_journal.opened(Opening::Quiet), &probe_key),
+        get(&home.opened(Opening::Quiet), &probe_key),
         Err(EffectIntentError::Store(StoreError::RollbackPending { .. }))
     ));
+}
 
-    // 2. Symbolic link at `state/effect-intents.db`: refused fail-closed by non-boundary
-    //    `EffectIntentStore::open`, `Opening::Quiet` `get`, and `instrukt install --check`.
-    let mut env_symlink = TestEnv::new();
-    let home_symlink = setup_minimal_home(&mut env_symlink).unwrap();
-    let target_db = home_symlink.state_dir().join("other-intents.db");
-    std::fs::copy(seed_home.effect_intents_db_file(), &target_db).unwrap();
-    std::os::unix::fs::symlink(&target_db, home_symlink.effect_intents_db_file()).unwrap();
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI9
+#[test]
+fn upgrade_boundary_and_callers_refuse_symlink_at_store_path() {
+    let probe_key = EffectKey::new("github", "owner/repo#70", "mention.reply", "probe").unwrap();
+    let (_seed_dir, seed_db) = seed_v1_store_file().unwrap();
+
+    let mut env = TestEnv::new();
+    let home = setup_minimal_home(&mut env).unwrap();
+    let target_db = home.state_dir().join("other-intents.db");
+    std::fs::copy(&seed_db, &target_db).unwrap();
+    let target_bytes_before = std::fs::read(&target_db).unwrap();
+    std::os::unix::fs::symlink(&target_db, home.effect_intents_db_file()).unwrap();
 
     assert!(matches!(
-        EffectIntentStore::open(&home_symlink),
+        EffectIntentStore::open(&home),
         Err(EffectIntentError::Store(StoreError::Symlink { .. }))
     ));
     assert!(matches!(
-        get(&home_symlink.opened(Opening::Quiet), &probe_key),
+        get(&home.opened(Opening::Quiet), &probe_key),
         Err(EffectIntentError::Store(StoreError::Symlink { .. }))
     ));
-    let check_symlink = env_symlink
-        .run(env_symlink.home(), ["install", "--check"])
-        .failure();
-    let symlink_stderr = normalize_home(
-        String::from_utf8_lossy(&check_symlink.get_output().stderr).trim(),
-        &home_symlink,
+    let check = env.run(env.home(), ["install", "--check"]).failure();
+    let stderr = normalize_home(
+        String::from_utf8_lossy(&check.get_output().stderr).trim(),
+        &home,
     );
     insta::assert_snapshot!(
-        symlink_stderr,
+        stderr,
         @"instrukt: live-home upgrade failed: [EFFECT_INTENTS] is a symbolic link; link the instrukt home or state/ directory instead"
     );
+    assert_eq!(std::fs::read(&target_db).unwrap(), target_bytes_before);
+}
 
-    // 3. `instrukt backup run` against `FakeS3` snapshots and verifies a populated V1
-    //    `state/effect-intents.db` online inside the encrypted archive.
-    let mut env_backup = TestEnv::new();
-    env_backup.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI10
+#[test]
+fn home_backup_snapshots_store_and_live_restore_refuses_while_lock_held() {
+    let mut env = TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
     let s3 = FakeS3::start().unwrap();
-    let (backup_home, identity, identity_file) = setup_backup_home(&mut env_backup, &s3).unwrap();
+    let (home, identity, identity_file) = setup_backup_home(&mut env, &s3).unwrap();
 
     let t1: Timestamp = "2030-01-06T02:50:00Z".parse().unwrap();
     let t2: Timestamp = "2030-01-06T02:51:00Z".parse().unwrap();
+    let t3: Timestamp = "2030-01-06T02:55:00Z".parse().unwrap();
     let backed_up_key =
         EffectKey::new("github", "owner/repo#71", "mention.refusal", "actor:bob").unwrap();
     let backed_up_intent = NewEffectIntent::new(
@@ -301,7 +291,7 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
     .with_scope_key("repo:owner/repo")
     .unwrap();
     let seeded_settled = {
-        let mut store = EffectIntentStore::open(&backup_home).unwrap();
+        let mut store = EffectIntentStore::open(&home).unwrap();
         store.begin(&backed_up_intent, t1).unwrap();
         store
             .settle(
@@ -312,11 +302,9 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
             .unwrap()
     };
 
-    env_backup
-        .run(env_backup.home(), ["backup", "run"])
-        .success();
+    env.run(env.home(), ["backup", "run"]).success();
 
-    let mid = std::fs::read_to_string(backup_home.machine_id_file())
+    let mid = std::fs::read_to_string(home.machine_id_file())
         .unwrap()
         .trim()
         .to_owned();
@@ -337,19 +325,33 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
         Some(EffectIntent::Settled(seeded_settled.clone()))
     );
 
-    // 4. Live-home `instrukt backup restore --yes` while `state/effect-intents.lock` is held
-    //    refuses before modifying the live home, naming the busy lock.
-    let live_secrets_bytes = std::fs::read(backup_home.secrets_file()).unwrap();
+    // Mutate live home after backup so busy-lock refusal and subsequent restore are both
+    // directly observable in live state.
+    let extra_key =
+        EffectKey::new("github", "owner/repo#71", "mention.reply", "post-backup").unwrap();
+    let extra_intent = NewEffectIntent::new(
+        extra_key.clone(),
+        "<!-- instrukt:reply:post-backup -->",
+        "github:issue:owner/repo#71:comments",
+    )
+    .unwrap();
+    {
+        let mut store = EffectIntentStore::open(&home).unwrap();
+        store.begin(&extra_intent, t3).unwrap();
+    }
+    let live_secrets_bytes = std::fs::read(home.secrets_file()).unwrap();
     let mut mutated_secrets_bytes = live_secrets_bytes.clone();
     mutated_secrets_bytes.extend_from_slice(b"LIVE_MARKER=untouched\n");
-    std::fs::write(backup_home.secrets_file(), &mutated_secrets_bytes).unwrap();
+    std::fs::write(home.secrets_file(), &mutated_secrets_bytes).unwrap();
+
+    // Holding `state/effect-intents.lock` causes live-home restore to refuse before mutating.
     {
-        let _held = LockGuard::try_acquire(&backup_home.effect_intents_lock_file())
+        let _held = LockGuard::try_acquire(&home.effect_intents_lock_file())
             .unwrap()
             .expect("effect-intents.lock must be acquirable before restore");
-        let busy = env_backup
+        let busy = env
             .run(
-                env_backup.home(),
+                env.home(),
                 [
                     "backup",
                     "restore",
@@ -361,7 +363,7 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
             .failure();
         let busy_stderr = normalize_home(
             String::from_utf8_lossy(&busy.get_output().stderr).trim(),
-            &backup_home,
+            &home,
         );
         insta::assert_snapshot!(
             busy_stderr,
@@ -372,33 +374,33 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
         );
     }
     assert_eq!(
-        std::fs::read(backup_home.secrets_file()).unwrap(),
+        std::fs::read(home.secrets_file()).unwrap(),
         mutated_secrets_bytes
     );
+    assert!(get(&home, &extra_key).unwrap().is_some());
 
-    // Removing the lock file and running a live-home restore succeeds, re-creates
-    // `state/effect-intents.lock` from `FIXED_STATE_LOCKS`, and preserves the exact
-    // archived external-effect intent record.
-    std::fs::remove_file(backup_home.effect_intents_lock_file()).unwrap();
-    env_backup
-        .run(
-            env_backup.home(),
-            [
-                "backup",
-                "restore",
-                "--identity",
-                identity_file.to_str().unwrap(),
-                "--yes",
-            ],
-        )
-        .success();
-    assert!(backup_home.effect_intents_lock_file().exists());
+    // Removing the lock file and running live-home restore succeeds, re-creates
+    // `state/effect-intents.lock` from `FIXED_STATE_LOCKS`, and restores the archived store.
+    std::fs::remove_file(home.effect_intents_lock_file()).unwrap();
+    env.run(
+        env.home(),
+        [
+            "backup",
+            "restore",
+            "--identity",
+            identity_file.to_str().unwrap(),
+            "--yes",
+        ],
+    )
+    .success();
+    assert!(home.effect_intents_lock_file().exists());
     assert_eq!(
-        std::fs::read(backup_home.secrets_file()).unwrap(),
+        std::fs::read(home.secrets_file()).unwrap(),
         live_secrets_bytes
     );
+    assert_eq!(get(&home, &extra_key).unwrap(), None);
     assert_eq!(
-        get(&backup_home, &backed_up_key).unwrap(),
+        get(&home, &backed_up_key).unwrap(),
         Some(EffectIntent::Settled(seeded_settled))
     );
 }
