@@ -3855,6 +3855,7 @@ fn a_stopped_runner_revokes_its_token_and_leaves_no_readiness_row() {
     // Hold the next renewal attempt in flight so SIGTERM aborts it
     // concurrently with the stop hook clearing the readiness failure file.
     c.runtime.flag("hold-issue", true);
+    clock.advance(1);
     wait("the in-flight renewal", || c.runtime.held_issue_running(1));
     // Stopped as a service manager stops it, the runner revokes its token
     // before it ends, and its readiness worker is no longer shown.
