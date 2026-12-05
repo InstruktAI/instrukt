@@ -523,11 +523,21 @@ or escalation notice, and applies no label action it finds there: each stays
 outstanding. Because `todos`, `withdrawal_intents`, `github_label_actions`,
 `runtime_inputs`, `github_mentions_seen`, `github_mention_cursors`,
 `github_mention_dedupe`, and `github_mention_surfaces` all live in
-`state/instrukt.db`, every short local reflection commit under
-`state/writer.lock` verifies atomically that the todo's live record is still the
-one it was decided on and that no `withdrawal_intents` row exists; one decided
-on a record that changed before it was recorded, such as an active record the
-withdrawal committed over meanwhile, is not recorded and stays outstanding.
+`state/instrukt.db`, each reflection boundary enforces the guard matching its
+effect: state-mutating label-action commits under `state/writer.lock` verify
+atomically that the todo's live record is still the one it was decided on and
+that no `withdrawal_intents` row exists (one decided on a record that changed
+meanwhile, such as an active record the withdrawal committed over, is not
+applied and stays outstanding); waking-handover eligibility checks verify live
+non-retired todo status and absence of a `withdrawal_intents` row before
+handing a mention to `runtime_inputs`; surface-validator updates
+(`github_mention_surfaces`) verify atomically that the owning `todos` row
+exists and has no `withdrawal_intents` row; and post-effect mention receipts
+(`github_mentions_seen`, `github_mention_dedupe`) together with confirmed
+waking handover cursors (`github_mention_cursors`) check only live `todos` row
+existence (surviving unrelated concurrent `todos.revision` changes so
+already-posted replies, refusals, escalation notices, and confirmed handovers
+are not posted or handed over again).
 Read positions (`events_page`/`events_last` in `reflections` and per-surface
 `since_ts` in `github_mention_surfaces`) never move past a mention or label
 action left outstanding. Whenever one is left outstanding this way, and when
