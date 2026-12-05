@@ -29,13 +29,17 @@ holds no review request for it.
 <!-- change:consolidate-review-stores-into-state-db -->
 The loop closes both ways through the runner's shared NATS event spine
 (`project/instrukt/design/architecture/homes`). `instrukt review start` admits
-the coordinates, appends `runner.review_requested` (subject
-`repository_ref:<project>/refs/heads/<branch>`) to `state/instrukt.db`'s event
-log, and announces it to NATS immediately. `procedure-activation` routes it to
-the project's standing `commit-reviewer` responsibility for that branch so
-re-reviews and disputes reach the same reviewer session (rolling over to a
-fresh session if archived). When `instrukt review record` commits a verdict
-version to `state/instrukt.db`, it appends `runner.review_recorded` in the same
+the coordinates, resolves the routing subject (`repository_ref:<project>/refs/heads/<branch>`
+for an initial review or fresh fallback, or the active standing
+`commit-reviewer` responsibility subject holding the earlier verdict's recording
+session when tracing `prior_report` or disputing a standing verdict), appends
+`runner.review_requested` to `state/instrukt.db`'s event log, and announces it
+to NATS immediately. `procedure-activation` routes it to the matching standing
+`commit-reviewer` responsibility so re-reviews and disputes reach the continuing
+reviewer across branch changes or renames (falling back to a fresh reviewer on
+re-review if the earlier reviewer was archived or unavailable, and failing
+closed on dispute). When `instrukt review record` commits a verdict version to
+`state/instrukt.db`, it appends `runner.review_recorded` in the same
 transaction, and the runner's NATS review-delivery consumer hands the event to
 every session that requested review of that head.
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
@@ -92,7 +96,7 @@ from work and derives none of its own.
 <!-- planned-change:consolidate-review-stores-into-state-db -->
 | Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here, and its current version was recorded by a requested reviewer of the project (Reaching the reviewer). |
 <!-- change:consolidate-review-stores-into-state-db -->
-| Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here, and its recording session is the active, present session of this branch's standing `commit-reviewer` responsibility (`procedure_responsibilities` for `repository_ref:<project>/refs/heads/<branch>`). |
+| Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here, and its recording session is the active, present session of a standing `commit-reviewer` responsibility for this project (`procedure_responsibilities`). |
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 The head's verdict here is the head verdict work records for this computer: one
@@ -341,19 +345,41 @@ requested-review database or lock file exists.
 
 | Part | Value |
 | --- | --- |
-| Subject | `repository_ref:<project>/refs/heads/<branch>` |
-| Data | `project`, `kind` (`review`, `re_review`, or `dispute`), `worktree`, `branch`, `head`, `base`, `report`, optional `prior_report`, optional `disposition`, `sources`, and optional `asker`. |
-| Occurrence identity | Deterministic digest of `runner.review_requested`, `project`, `head`, `kind`, and canonical coordinates so repeating the same ask deduplicates via the event log and NATS JetStream without starting a second review. |
+| Subject | `repository_ref:<project>/refs/heads/<branch>` for an initial review or fresh fallback; for a re-review naming `prior_report` or a dispute on an unchanged head, the active standing `commit-reviewer` responsibility subject (`procedure_responsibilities.subject`) holding the earlier verdict's recording session, preserving the continuing reviewer across branch changes or renames. |
+| Data | `project`, `kind` (`review`, `re_review`, or `dispute`), `worktree`, `branch`, `head`, `base`, `report`, optional `prior_report`, optional `disposition`, `sources`, optional `asker`, optional `routing_subject`, optional `challenged_version`, optional `prior_report_digest`, and optional `disposition_digest`. |
+| Occurrence identity | Deterministic digest of `runner.review_requested`, `project`, `head`, `kind`, canonical coordinates, any standing verdict version being challenged (`challenged_version`), and content digests of `prior_report` and `disposition` when present — so retries of the same outstanding ask deduplicate via the event log and NATS JetStream while a subsequent dispute of a newly recorded verdict version (or an amended disposition) at the same file paths emits a distinct occurrence. |
+
+For a re-review naming `--prior-report`, `instrukt review start` traces the
+earlier head of the asking project first by the prior report's SHA-256 digest
+via Work (`commit_with_report`), and if no standing verdict version matches, by
+the latest logged `runner.review_requested` event for the project whose
+canonical `report` path equals the canonical `prior_report` path (and whose
+head differs from the new head). When that earlier head's verdict stands here
+and its recording session holds an active, non-terminal standing
+`commit-reviewer` responsibility of the project in `procedure_responsibilities`
+confirmed present and not `gone` via `read_state`, `runner.review_requested`
+uses that responsibility's `subject` so `procedure-activation` delivers the
+re-review to the continuing reviewer even when the fixing head sits on a
+different or renamed branch. When reuse is impossible (no earlier head traced,
+earlier verdict does not stand, recording session is not an active standing
+reviewer of the project, or the runtime reports it archived/gone), the ask logs
+the reason and falls back to `repository_ref:<project>/refs/heads/<branch>`,
+starting or succeeding to a fresh standing reviewer. For a dispute on an
+unchanged head, the recording session of the head's standing verdict must hold
+an active, non-terminal standing `commit-reviewer` responsibility of the project
+confirmed live via `read_state`; otherwise `Review state` refuses fail-closed
+before appending any event.
 
 `procedure-activation` routes `runner.review_requested` to
 `sdlc/procedure/lifecycle/work/review-commits` under role `commit-reviewer`
 (`subscription_identity: subject`), executing in the project's registered
 checkout where the shared `.git` object database holds `base..head`. Standard
 standing delivery (`project/instrukt/spec/feature/runner/procedure-event-delivery`)
-starts the branch's standing reviewer session on the first ask, delivers
-subsequent re-reviews and disputes on that branch to the same reviewer session
-through `runtime_inputs`, and rolls over automatically to a fresh successor
-session if that reviewer was archived or deleted (`gone`).
+starts a standing reviewer session on the first ask for a subject, delivers
+subsequent re-reviews and disputes to the continuing reviewer session through
+`runtime_inputs`, and rolls over automatically to a fresh successor session if
+an already-targeted reviewer becomes archived or deleted (`gone`) before
+delivery.
 
 ### Beside automatic review requests
 
@@ -367,9 +393,9 @@ reviewer's verdict under the same head-verdict rules as any other review
 
 An admitted ask returns immediately after recording and announcing
 `runner.review_requested`. The reply names the event ID, `head`, `base`, `kind`,
-subject (`repository_ref:<project>/refs/heads/<branch>`), whether the identical
-ask was already logged (`repeated`), `report`, `asker` (when resolved), and
-`instrukt review show <head>`.
+resolved routing `subject`, whether the identical ask was already logged
+(`repeated`), `report`, `asker` (when resolved), and `instrukt review show
+<head>`.
 
 ### Returning the outcome
 
@@ -459,16 +485,19 @@ And when the reviewer later records a revised verdict for that head, the agent r
   progress otherwise
   (`project/instrukt/spec/feature/runner/procedure-event-delivery`).
 <!-- change:consolidate-review-stores-into-state-db -->
-- Standing review routing is scoped by branch subject
-  (`repository_ref:<project>/refs/heads/<branch>`). For a re-review on a new
-  head, if thread retention has archived the branch's standing reviewer session,
-  standing delivery automatically rolls over to a fresh successor session.
+- For a re-review naming `--prior-report`, `instrukt review start` preserves
+  the continuing reviewer across branch changes or renames by targeting the
+  active standing `commit-reviewer` responsibility subject holding the earlier
+  verdict's recording session; if thread retention has archived that session or
+  it was not a standing reviewer of the project, the ask falls back to
+  `repository_ref:<project>/refs/heads/<branch>` so a fresh standing reviewer
+  handles the revised head.
 - For a dispute on an unchanged head, `Review state` admission fails closed
   before emitting `runner.review_requested` unless the standing verdict's
-  recording session is still the active, present session of the branch's
-  standing `commit-reviewer` responsibility (verified via `read_state`), naming
-  a revised head as the door so no unrecordable dispute ever starts a fresh
-  reviewer.
+  recording session is still the active, present session of a standing
+  `commit-reviewer` responsibility for this project (verified via `read_state`),
+  naming a revised head as the door so no unrecordable dispute ever starts a
+  fresh reviewer.
 - Because `runner.review_recorded` appends atomically in the same
   `state/instrukt.db` transaction as the verdict version, recording and event
   emission never diverge on crash.

@@ -439,9 +439,11 @@ owning design snippet or decision record is declared.
   (`project/instrukt/spec/feature/runner/requested-review`).
 <!-- change:consolidate-review-stores-into-state-db -->
 - **Work → runner (requested review)** — customer-supplier. Work answers
-  whether a commit's head verdict stands here or was handed off, and which
-  pinned base it admits the commit's verdict against; the runner consults this
-  when `instrukt review start` admits an ask
+  whether a commit's head verdict stands here (with its current version number
+  and recording session) or was handed off, which pinned base it admits the
+  commit's verdict against, and which commit's standing verdict has a version
+  matching a prior report's digest (`commit_with_report`); the runner consults
+  this when `instrukt review start` admits and routes an ask
   (`project/instrukt/spec/feature/runner/requested-review`). Work persists
   verdicts in `state/instrukt.db` and appends `runner.review_recorded` to
   `events` in the same transaction.
