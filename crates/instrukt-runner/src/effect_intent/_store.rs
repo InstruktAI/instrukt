@@ -31,102 +31,20 @@ pub const DEFAULT_HISTORY_RETENTION: SignedDuration = SignedDuration::from_hours
 /// pruning call.
 pub const DEFAULT_PRUNE_BATCH: usize = 500;
 
-const V1: &str = r#"
-CREATE TABLE external_effect_intents (
-    system                TEXT NOT NULL,
-    target                TEXT NOT NULL,
-    kind                  TEXT NOT NULL,
-    idempotency_key       TEXT NOT NULL,
-    state                 TEXT NOT NULL CHECK (state IN ('pending', 'settled')),
-    reconciliation_marker TEXT NOT NULL,
-    target_surface        TEXT NOT NULL,
-    scope_key             TEXT,
-    metadata              TEXT,
-    attempt_count         INTEGER NOT NULL CHECK (attempt_count >= 1),
-    created_at            TEXT NOT NULL,
-    last_attempt_at       TEXT NOT NULL,
-    last_error            TEXT,
-    settlement_source     TEXT CHECK (settlement_source IS NULL OR settlement_source IN ('direct', 'reconciled')),
-    external_id           TEXT,
-    receipt_metadata      TEXT,
-    settled_at            TEXT,
-    PRIMARY KEY (system, target, kind, idempotency_key),
-    CHECK (
-        (state = 'pending'
-            AND settlement_source IS NULL
-            AND external_id IS NULL
-            AND receipt_metadata IS NULL
-            AND settled_at IS NULL)
-        OR
-        (state = 'settled'
-            AND settlement_source IS NOT NULL
-            AND settled_at IS NOT NULL
-            AND last_error IS NULL)
-    )
-);
-CREATE INDEX external_effect_intents_pending
-    ON external_effect_intents (system, target, kind, created_at)
-    WHERE state = 'pending';
-CREATE INDEX external_effect_intents_scope
-    ON external_effect_intents (system, scope_key)
-    WHERE scope_key IS NOT NULL;
-
-CREATE TABLE external_effect_history (
-    id                    INTEGER PRIMARY KEY,
-    system                TEXT NOT NULL,
-    target                TEXT NOT NULL,
-    kind                  TEXT NOT NULL,
-    idempotency_key       TEXT NOT NULL,
-    reconciliation_marker TEXT NOT NULL,
-    target_surface        TEXT NOT NULL,
-    scope_key             TEXT,
-    metadata              TEXT,
-    attempt_count         INTEGER NOT NULL CHECK (attempt_count >= 1),
-    created_at            TEXT NOT NULL,
-    last_attempt_at       TEXT NOT NULL,
-    last_error            TEXT,
-    outcome               TEXT NOT NULL CHECK (outcome IN ('settled', 'cancelled')),
-    settlement_source     TEXT CHECK (settlement_source IS NULL OR settlement_source IN ('direct', 'reconciled')),
-    external_id           TEXT,
-    receipt_metadata      TEXT,
-    settled_at            TEXT,
-    cancel_reason         TEXT,
-    retired_at            TEXT NOT NULL,
-    retired_at_ms         INTEGER NOT NULL,
-    CHECK (
-        (outcome = 'settled'
-            AND settlement_source IS NOT NULL
-            AND settled_at IS NOT NULL
-            AND cancel_reason IS NULL)
-        OR
-        (outcome = 'cancelled'
-            AND settlement_source IS NULL
-            AND external_id IS NULL
-            AND receipt_metadata IS NULL
-            AND settled_at IS NULL
-            AND cancel_reason IS NOT NULL)
-    )
-);
-CREATE INDEX external_effect_history_retired_at
-    ON external_effect_history (retired_at_ms, id);
-CREATE INDEX external_effect_history_key
-    ON external_effect_history (system, target, kind, idempotency_key, id);
-"#;
-
 const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(1),
-    create: V1,
+    create: include_str!("schema-v1.sql"),
     migrations: &[],
 };
 
-const ACTIVE_COLUMNS: &str = "system, target, kind, idempotency_key, state, \
+const ACTIVE_COLUMNS: &str = "system, target, kind, idempotency_key, \
     reconciliation_marker, target_surface, scope_key, metadata, attempt_count, \
-    created_at, last_attempt_at, last_error, settlement_source, external_id, \
-    receipt_metadata, settled_at";
+    created_at, last_attempt_at, last_error, state, settlement_source, \
+    external_id, receipt_metadata, settled_at";
 
-const HISTORY_COLUMNS: &str = "id, system, target, kind, idempotency_key, \
+const HISTORY_COLUMNS: &str = "system, target, kind, idempotency_key, \
     reconciliation_marker, target_surface, scope_key, metadata, attempt_count, \
-    created_at, last_attempt_at, last_error, outcome, settlement_source, \
+    created_at, last_attempt_at, last_error, id, outcome, settlement_source, \
     external_id, receipt_metadata, settled_at, cancel_reason, retired_at";
 
 /// Store descriptor for `state/effect-intents.db` under
@@ -150,12 +68,11 @@ fn sqlite_err(path: &Path) -> impl Fn(rusqlite::Error) -> EffectIntentError + '_
     }
 }
 
-struct RawActiveRow {
+struct RawCore {
     system: String,
     target: String,
     kind: String,
     idempotency_key: String,
-    state: String,
     reconciliation_marker: String,
     target_surface: String,
     scope_key: Option<String>,
@@ -164,6 +81,72 @@ struct RawActiveRow {
     created_at: String,
     last_attempt_at: String,
     last_error: Option<String>,
+}
+
+struct DecodedCore {
+    key: EffectKey,
+    reconciliation_marker: String,
+    target_surface: String,
+    scope_key: Option<String>,
+    metadata: Option<String>,
+    attempt_count: u32,
+    created_at: Timestamp,
+    last_attempt_at: Timestamp,
+    last_error: Option<String>,
+}
+
+impl RawCore {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            system: row.get(0)?,
+            target: row.get(1)?,
+            kind: row.get(2)?,
+            idempotency_key: row.get(3)?,
+            reconciliation_marker: row.get(4)?,
+            target_surface: row.get(5)?,
+            scope_key: row.get(6)?,
+            metadata: row.get(7)?,
+            attempt_count: row.get(8)?,
+            created_at: row.get(9)?,
+            last_attempt_at: row.get(10)?,
+            last_error: row.get(11)?,
+        })
+    }
+
+    fn decode(self) -> Result<DecodedCore, EffectIntentError> {
+        let key = EffectKey::new(
+            &self.system,
+            &self.target,
+            &self.kind,
+            &self.idempotency_key,
+        )
+        .map_err(|err| EffectIntentError::CorruptRecord(err.to_string()))?;
+        let attempt_count = u32::try_from(self.attempt_count)
+            .ok()
+            .filter(|&count| count >= 1)
+            .ok_or_else(|| {
+                EffectIntentError::CorruptRecord(format!(
+                    "invalid attempt_count `{}`",
+                    self.attempt_count
+                ))
+            })?;
+        Ok(DecodedCore {
+            key,
+            reconciliation_marker: self.reconciliation_marker,
+            target_surface: self.target_surface,
+            scope_key: self.scope_key,
+            metadata: self.metadata,
+            attempt_count,
+            created_at: decode_timestamp("created_at", &self.created_at)?,
+            last_attempt_at: decode_timestamp("last_attempt_at", &self.last_attempt_at)?,
+            last_error: self.last_error,
+        })
+    }
+}
+
+struct RawActiveRow {
+    core: RawCore,
+    state: String,
     settlement_source: Option<String>,
     external_id: Option<String>,
     receipt_metadata: Option<String>,
@@ -173,19 +156,8 @@ struct RawActiveRow {
 impl RawActiveRow {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            system: row.get(0)?,
-            target: row.get(1)?,
-            kind: row.get(2)?,
-            idempotency_key: row.get(3)?,
-            state: row.get(4)?,
-            reconciliation_marker: row.get(5)?,
-            target_surface: row.get(6)?,
-            scope_key: row.get(7)?,
-            metadata: row.get(8)?,
-            attempt_count: row.get(9)?,
-            created_at: row.get(10)?,
-            last_attempt_at: row.get(11)?,
-            last_error: row.get(12)?,
+            core: RawCore::from_row(row)?,
+            state: row.get(12)?,
             settlement_source: row.get(13)?,
             external_id: row.get(14)?,
             receipt_metadata: row.get(15)?,
@@ -194,54 +166,34 @@ impl RawActiveRow {
     }
 
     fn into_domain(self) -> Result<EffectIntent, EffectIntentError> {
-        let key = EffectKey::new(
-            &self.system,
-            &self.target,
-            &self.kind,
-            &self.idempotency_key,
-        )
-        .map_err(|err| EffectIntentError::CorruptRecord(err.to_string()))?;
-        let attempt_count = decode_attempt_count(self.attempt_count)?;
-        let created_at = decode_timestamp("created_at", &self.created_at)?;
-        let last_attempt_at = decode_timestamp("last_attempt_at", &self.last_attempt_at)?;
-
+        let core = self.core.decode()?;
         match self.state.as_str() {
             "pending" => Ok(EffectIntent::Pending(PendingIntent {
-                key,
-                reconciliation_marker: self.reconciliation_marker,
-                target_surface: self.target_surface,
-                scope_key: self.scope_key,
-                metadata: self.metadata,
-                attempt_count,
-                created_at,
-                last_attempt_at,
-                last_error: self.last_error,
+                key: core.key,
+                reconciliation_marker: core.reconciliation_marker,
+                target_surface: core.target_surface,
+                scope_key: core.scope_key,
+                metadata: core.metadata,
+                attempt_count: core.attempt_count,
+                created_at: core.created_at,
+                last_attempt_at: core.last_attempt_at,
+                last_error: core.last_error,
             })),
             "settled" => {
-                let source = self
-                    .settlement_source
-                    .as_deref()
-                    .and_then(SettlementSource::parse)
-                    .ok_or_else(|| {
-                        EffectIntentError::CorruptRecord(format!(
-                            "settled intent {key} has invalid settlement_source"
-                        ))
-                    })?;
-                let settled_at_raw = self.settled_at.as_deref().ok_or_else(|| {
-                    EffectIntentError::CorruptRecord(format!(
-                        "settled intent {key} is missing settled_at"
-                    ))
-                })?;
-                let settled_at = decode_timestamp("settled_at", settled_at_raw)?;
+                let (source, settled_at) = decode_settlement_fields(
+                    &core.key,
+                    self.settlement_source.as_deref(),
+                    self.settled_at.as_deref(),
+                )?;
                 Ok(EffectIntent::Settled(SettledIntent {
-                    key,
-                    reconciliation_marker: self.reconciliation_marker,
-                    target_surface: self.target_surface,
-                    scope_key: self.scope_key,
-                    metadata: self.metadata,
-                    attempt_count,
-                    created_at,
-                    last_attempt_at,
+                    key: core.key,
+                    reconciliation_marker: core.reconciliation_marker,
+                    target_surface: core.target_surface,
+                    scope_key: core.scope_key,
+                    metadata: core.metadata,
+                    attempt_count: core.attempt_count,
+                    created_at: core.created_at,
+                    last_attempt_at: core.last_attempt_at,
                     source,
                     external_id: self.external_id,
                     receipt_metadata: self.receipt_metadata,
@@ -249,26 +201,16 @@ impl RawActiveRow {
                 }))
             }
             other => Err(EffectIntentError::CorruptRecord(format!(
-                "unknown active intent state `{other}` for {key}"
+                "unknown active intent state `{other}` for {}",
+                core.key
             ))),
         }
     }
 }
 
 struct RawHistoryRow {
+    core: RawCore,
     id: i64,
-    system: String,
-    target: String,
-    kind: String,
-    idempotency_key: String,
-    reconciliation_marker: String,
-    target_surface: String,
-    scope_key: Option<String>,
-    metadata: Option<String>,
-    attempt_count: i64,
-    created_at: String,
-    last_attempt_at: String,
-    last_error: Option<String>,
     outcome: String,
     settlement_source: Option<String>,
     external_id: Option<String>,
@@ -281,19 +223,8 @@ struct RawHistoryRow {
 impl RawHistoryRow {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            id: row.get(0)?,
-            system: row.get(1)?,
-            target: row.get(2)?,
-            kind: row.get(3)?,
-            idempotency_key: row.get(4)?,
-            reconciliation_marker: row.get(5)?,
-            target_surface: row.get(6)?,
-            scope_key: row.get(7)?,
-            metadata: row.get(8)?,
-            attempt_count: row.get(9)?,
-            created_at: row.get(10)?,
-            last_attempt_at: row.get(11)?,
-            last_error: row.get(12)?,
+            core: RawCore::from_row(row)?,
+            id: row.get(12)?,
             outcome: row.get(13)?,
             settlement_source: row.get(14)?,
             external_id: row.get(15)?,
@@ -305,37 +236,15 @@ impl RawHistoryRow {
     }
 
     fn into_domain(self) -> Result<RetiredIntent, EffectIntentError> {
-        let key = EffectKey::new(
-            &self.system,
-            &self.target,
-            &self.kind,
-            &self.idempotency_key,
-        )
-        .map_err(|err| EffectIntentError::CorruptRecord(err.to_string()))?;
-        let attempt_count = decode_attempt_count(self.attempt_count)?;
-        let created_at = decode_timestamp("created_at", &self.created_at)?;
-        let last_attempt_at = decode_timestamp("last_attempt_at", &self.last_attempt_at)?;
+        let core = self.core.decode()?;
         let retired_at = decode_timestamp("retired_at", &self.retired_at)?;
-
         let outcome = match self.outcome.as_str() {
             "settled" => {
-                let source = self
-                    .settlement_source
-                    .as_deref()
-                    .and_then(SettlementSource::parse)
-                    .ok_or_else(|| {
-                        EffectIntentError::CorruptRecord(format!(
-                            "retired settled intent {} ({key}) has invalid settlement_source",
-                            self.id
-                        ))
-                    })?;
-                let settled_at_raw = self.settled_at.as_deref().ok_or_else(|| {
-                    EffectIntentError::CorruptRecord(format!(
-                        "retired settled intent {} ({key}) is missing settled_at",
-                        self.id
-                    ))
-                })?;
-                let settled_at = decode_timestamp("settled_at", settled_at_raw)?;
+                let (source, settled_at) = decode_settlement_fields(
+                    &core.key,
+                    self.settlement_source.as_deref(),
+                    self.settled_at.as_deref(),
+                )?;
                 RetiredOutcome::Settled {
                     source,
                     external_id: self.external_id,
@@ -346,42 +255,52 @@ impl RawHistoryRow {
             "cancelled" => {
                 let reason = self.cancel_reason.ok_or_else(|| {
                     EffectIntentError::CorruptRecord(format!(
-                        "retired cancelled intent {} ({key}) is missing cancel_reason",
-                        self.id
+                        "retired cancelled intent {} ({}) is missing cancel_reason",
+                        self.id, core.key
                     ))
                 })?;
                 RetiredOutcome::Cancelled { reason }
             }
             other => {
                 return Err(EffectIntentError::CorruptRecord(format!(
-                    "unknown retired outcome `{other}` for {} ({key})",
-                    self.id
+                    "unknown retired outcome `{other}` for {} ({})",
+                    self.id, core.key
                 )));
             }
         };
-
         Ok(RetiredIntent {
             id: self.id,
-            key,
-            reconciliation_marker: self.reconciliation_marker,
-            target_surface: self.target_surface,
-            scope_key: self.scope_key,
-            metadata: self.metadata,
-            attempt_count,
-            created_at,
-            last_attempt_at,
-            last_error: self.last_error,
+            key: core.key,
+            reconciliation_marker: core.reconciliation_marker,
+            target_surface: core.target_surface,
+            scope_key: core.scope_key,
+            metadata: core.metadata,
+            attempt_count: core.attempt_count,
+            created_at: core.created_at,
+            last_attempt_at: core.last_attempt_at,
+            last_error: core.last_error,
             outcome,
             retired_at,
         })
     }
 }
 
-fn decode_attempt_count(raw: i64) -> Result<u32, EffectIntentError> {
-    u32::try_from(raw)
-        .ok()
-        .filter(|&count| count >= 1)
-        .ok_or_else(|| EffectIntentError::CorruptRecord(format!("invalid attempt_count `{raw}`")))
+fn decode_settlement_fields(
+    key: &EffectKey,
+    source_raw: Option<&str>,
+    settled_at_raw: Option<&str>,
+) -> Result<(SettlementSource, Timestamp), EffectIntentError> {
+    let source = source_raw
+        .and_then(SettlementSource::parse)
+        .ok_or_else(|| {
+            EffectIntentError::CorruptRecord(format!(
+                "settled intent {key} has invalid settlement_source"
+            ))
+        })?;
+    let settled_at_text = settled_at_raw.ok_or_else(|| {
+        EffectIntentError::CorruptRecord(format!("settled intent {key} is missing settled_at"))
+    })?;
+    Ok((source, decode_timestamp("settled_at", settled_at_text)?))
 }
 
 fn decode_timestamp(field: &'static str, raw: &str) -> Result<Timestamp, EffectIntentError> {
@@ -413,6 +332,85 @@ fn load_active(
         .optional()
         .map_err(sqlite_err(path))?;
     raw.map(RawActiveRow::into_domain).transpose()
+}
+
+fn expect_pending(
+    conn: &Connection,
+    path: &Path,
+    key: &EffectKey,
+) -> Result<PendingIntent, EffectIntentError> {
+    match load_active(conn, path, key)? {
+        None => Err(EffectIntentError::NotFound { key: key.clone() }),
+        Some(EffectIntent::Settled(settled)) => Err(EffectIntentError::AlreadySettled {
+            key: key.clone(),
+            external_id: settled.external_id,
+        }),
+        Some(EffectIntent::Pending(pending)) => Ok(pending),
+    }
+}
+
+fn insert_history_row(
+    tx: &rusqlite::Transaction<'_>,
+    path: &Path,
+    core: &DecodedCore,
+    outcome: &RetiredOutcome,
+    retired_at: Timestamp,
+) -> Result<i64, EffectIntentError> {
+    let (outcome_str, settlement_source, external_id, receipt_metadata, settled_at, cancel_reason) =
+        match outcome {
+            RetiredOutcome::Settled {
+                source,
+                external_id,
+                receipt_metadata,
+                settled_at,
+            } => (
+                "settled",
+                Some(source.as_str()),
+                external_id.as_deref(),
+                receipt_metadata.as_deref(),
+                Some(settled_at.to_string()),
+                None,
+            ),
+            RetiredOutcome::Cancelled { reason } => {
+                ("cancelled", None, None, None, None, Some(reason.as_str()))
+            }
+        };
+    tx.execute(
+        "INSERT INTO external_effect_history (
+            system, target, kind, idempotency_key,
+            reconciliation_marker, target_surface, scope_key, metadata,
+            attempt_count, created_at, last_attempt_at, last_error,
+            outcome, settlement_source, external_id, receipt_metadata,
+            settled_at, cancel_reason, retired_at, retired_at_ms
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
+         )",
+        params![
+            core.key.system(),
+            core.key.target(),
+            core.key.kind(),
+            core.key.idempotency_key(),
+            core.reconciliation_marker,
+            core.target_surface,
+            core.scope_key,
+            core.metadata,
+            i64::from(core.attempt_count),
+            core.created_at.to_string(),
+            core.last_attempt_at.to_string(),
+            core.last_error,
+            outcome_str,
+            settlement_source,
+            external_id,
+            receipt_metadata,
+            settled_at,
+            cancel_reason,
+            retired_at.to_string(),
+            retired_at.as_millisecond(),
+        ],
+    )
+    .map_err(sqlite_err(path))?;
+    Ok(tx.last_insert_rowid())
 }
 
 /// Exclusive write handle to `state/effect-intents.db` under
@@ -459,10 +457,8 @@ impl EffectIntentStore {
                     attempt_count, created_at, last_attempt_at, last_error,
                     settlement_source, external_id, receipt_metadata, settled_at
                  ) VALUES (
-                    ?1, ?2, ?3, ?4, 'pending',
-                    ?5, ?6, ?7, ?8,
-                    1, ?9, ?9, NULL,
-                    NULL, NULL, NULL, NULL
+                    ?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8,
+                    1, ?9, ?9, NULL, NULL, NULL, NULL, NULL
                  )",
                 params![
                     intent.key().system(),
@@ -507,7 +503,6 @@ impl EffectIntentStore {
                     "attempt_count overflow for external-effect intent {key}"
                 ))
             })?;
-            let now_str = now.to_string();
             tx.execute(
                 "UPDATE external_effect_intents
                  SET attempt_count = ?1, last_attempt_at = ?2, last_error = NULL
@@ -515,7 +510,7 @@ impl EffectIntentStore {
                    AND state = 'pending'",
                 params![
                     i64::from(next_attempt),
-                    now_str,
+                    now.to_string(),
                     key.system(),
                     key.target(),
                     key.kind(),
@@ -542,7 +537,6 @@ impl EffectIntentStore {
         let path = self.db.path().to_path_buf();
         self.db.write(|tx| {
             let mut pending = expect_pending(tx, &path, key)?;
-            let now_str = now.to_string();
             tx.execute(
                 "UPDATE external_effect_intents
                  SET last_error = ?1, last_attempt_at = ?2
@@ -550,7 +544,7 @@ impl EffectIntentStore {
                    AND state = 'pending'",
                 params![
                     reason,
-                    now_str,
+                    now.to_string(),
                     key.system(),
                     key.target(),
                     key.kind(),
@@ -575,22 +569,17 @@ impl EffectIntentStore {
         let path = self.db.path().to_path_buf();
         self.db.write(|tx| {
             let pending = expect_pending(tx, &path, key)?;
-            let now_str = now.to_string();
             tx.execute(
                 "UPDATE external_effect_intents
-                 SET state = 'settled',
-                     last_error = NULL,
-                     settlement_source = ?1,
-                     external_id = ?2,
-                     receipt_metadata = ?3,
-                     settled_at = ?4
+                 SET state = 'settled', last_error = NULL, settlement_source = ?1,
+                     external_id = ?2, receipt_metadata = ?3, settled_at = ?4
                  WHERE system = ?5 AND target = ?6 AND kind = ?7 AND idempotency_key = ?8
                    AND state = 'pending'",
                 params![
                     settlement.source().as_str(),
                     settlement.external_id(),
                     settlement.receipt_metadata(),
-                    now_str,
+                    now.to_string(),
                     key.system(),
                     key.target(),
                     key.kind(),
@@ -628,8 +617,6 @@ impl EffectIntentStore {
         let path = self.db.path().to_path_buf();
         self.db.write(|tx| {
             let pending = expect_pending(tx, &path, key)?;
-            let now_str = now.to_string();
-            let now_ms = now.as_millisecond();
             tx.execute(
                 "DELETE FROM external_effect_intents
                  WHERE system = ?1 AND target = ?2 AND kind = ?3 AND idempotency_key = ?4
@@ -642,42 +629,7 @@ impl EffectIntentStore {
                 ],
             )
             .map_err(sqlite_err(&path))?;
-            tx.execute(
-                "INSERT INTO external_effect_history (
-                    system, target, kind, idempotency_key,
-                    reconciliation_marker, target_surface, scope_key, metadata,
-                    attempt_count, created_at, last_attempt_at, last_error,
-                    outcome, settlement_source, external_id, receipt_metadata,
-                    settled_at, cancel_reason, retired_at, retired_at_ms
-                 ) VALUES (
-                    ?1, ?2, ?3, ?4,
-                    ?5, ?6, ?7, ?8,
-                    ?9, ?10, ?11, ?12,
-                    'cancelled', NULL, NULL, NULL,
-                    NULL, ?13, ?14, ?15
-                 )",
-                params![
-                    pending.key.system(),
-                    pending.key.target(),
-                    pending.key.kind(),
-                    pending.key.idempotency_key(),
-                    pending.reconciliation_marker,
-                    pending.target_surface,
-                    pending.scope_key,
-                    pending.metadata,
-                    i64::from(pending.attempt_count),
-                    pending.created_at.to_string(),
-                    pending.last_attempt_at.to_string(),
-                    pending.last_error,
-                    reason,
-                    now_str,
-                    now_ms,
-                ],
-            )
-            .map_err(sqlite_err(&path))?;
-            let id = tx.last_insert_rowid();
-            Ok(RetiredIntent {
-                id,
+            let core = DecodedCore {
                 key: pending.key,
                 reconciliation_marker: pending.reconciliation_marker,
                 target_surface: pending.target_surface,
@@ -687,7 +639,21 @@ impl EffectIntentStore {
                 created_at: pending.created_at,
                 last_attempt_at: pending.last_attempt_at,
                 last_error: pending.last_error,
-                outcome: RetiredOutcome::Cancelled { reason },
+            };
+            let outcome = RetiredOutcome::Cancelled { reason };
+            let id = insert_history_row(tx, &path, &core, &outcome, now)?;
+            Ok(RetiredIntent {
+                id,
+                key: core.key,
+                reconciliation_marker: core.reconciliation_marker,
+                target_surface: core.target_surface,
+                scope_key: core.scope_key,
+                metadata: core.metadata,
+                attempt_count: core.attempt_count,
+                created_at: core.created_at,
+                last_attempt_at: core.last_attempt_at,
+                last_error: core.last_error,
+                outcome,
                 retired_at: now,
             })
         })
@@ -710,8 +676,6 @@ impl EffectIntentStore {
                 }
                 Some(EffectIntent::Settled(settled)) => settled,
             };
-            let now_str = now.to_string();
-            let now_ms = now.as_millisecond();
             tx.execute(
                 "DELETE FROM external_effect_intents
                  WHERE system = ?1 AND target = ?2 AND kind = ?3 AND idempotency_key = ?4
@@ -724,44 +688,7 @@ impl EffectIntentStore {
                 ],
             )
             .map_err(sqlite_err(&path))?;
-            tx.execute(
-                "INSERT INTO external_effect_history (
-                    system, target, kind, idempotency_key,
-                    reconciliation_marker, target_surface, scope_key, metadata,
-                    attempt_count, created_at, last_attempt_at, last_error,
-                    outcome, settlement_source, external_id, receipt_metadata,
-                    settled_at, cancel_reason, retired_at, retired_at_ms
-                 ) VALUES (
-                    ?1, ?2, ?3, ?4,
-                    ?5, ?6, ?7, ?8,
-                    ?9, ?10, ?11, NULL,
-                    'settled', ?12, ?13, ?14,
-                    ?15, NULL, ?16, ?17
-                 )",
-                params![
-                    settled.key.system(),
-                    settled.key.target(),
-                    settled.key.kind(),
-                    settled.key.idempotency_key(),
-                    settled.reconciliation_marker,
-                    settled.target_surface,
-                    settled.scope_key,
-                    settled.metadata,
-                    i64::from(settled.attempt_count),
-                    settled.created_at.to_string(),
-                    settled.last_attempt_at.to_string(),
-                    settled.source.as_str(),
-                    settled.external_id,
-                    settled.receipt_metadata,
-                    settled.settled_at.to_string(),
-                    now_str,
-                    now_ms,
-                ],
-            )
-            .map_err(sqlite_err(&path))?;
-            let id = tx.last_insert_rowid();
-            Ok(RetiredIntent {
-                id,
+            let core = DecodedCore {
                 key: settled.key,
                 reconciliation_marker: settled.reconciliation_marker,
                 target_surface: settled.target_surface,
@@ -771,12 +698,26 @@ impl EffectIntentStore {
                 created_at: settled.created_at,
                 last_attempt_at: settled.last_attempt_at,
                 last_error: None,
-                outcome: RetiredOutcome::Settled {
-                    source: settled.source,
-                    external_id: settled.external_id,
-                    receipt_metadata: settled.receipt_metadata,
-                    settled_at: settled.settled_at,
-                },
+            };
+            let outcome = RetiredOutcome::Settled {
+                source: settled.source,
+                external_id: settled.external_id,
+                receipt_metadata: settled.receipt_metadata,
+                settled_at: settled.settled_at,
+            };
+            let id = insert_history_row(tx, &path, &core, &outcome, now)?;
+            Ok(RetiredIntent {
+                id,
+                key: core.key,
+                reconciliation_marker: core.reconciliation_marker,
+                target_surface: core.target_surface,
+                scope_key: core.scope_key,
+                metadata: core.metadata,
+                attempt_count: core.attempt_count,
+                created_at: core.created_at,
+                last_attempt_at: core.last_attempt_at,
+                last_error: None,
+                outcome,
                 retired_at: now,
             })
         })
@@ -859,35 +800,18 @@ impl EffectIntentStore {
         let cutoff_ms = retired_before.as_millisecond();
         let limit_sql = i64::try_from(limit).unwrap_or(i64::MAX);
         self.db.write(|tx| {
-            let deleted = tx
-                .execute(
-                    "DELETE FROM external_effect_history
-                     WHERE id IN (
-                         SELECT id FROM external_effect_history
-                         WHERE retired_at_ms <= ?1
-                         ORDER BY retired_at_ms ASC, id ASC
-                         LIMIT ?2
-                     )",
-                    params![cutoff_ms, limit_sql],
-                )
-                .map_err(sqlite_err(&path))?;
-            Ok(deleted)
+            tx.execute(
+                "DELETE FROM external_effect_history
+                 WHERE id IN (
+                     SELECT id FROM external_effect_history
+                     WHERE retired_at_ms <= ?1
+                     ORDER BY retired_at_ms ASC, id ASC
+                     LIMIT ?2
+                 )",
+                params![cutoff_ms, limit_sql],
+            )
+            .map_err(sqlite_err(&path))
         })
-    }
-}
-
-fn expect_pending(
-    conn: &Connection,
-    path: &Path,
-    key: &EffectKey,
-) -> Result<PendingIntent, EffectIntentError> {
-    match load_active(conn, path, key)? {
-        None => Err(EffectIntentError::NotFound { key: key.clone() }),
-        Some(EffectIntent::Settled(settled)) => Err(EffectIntentError::AlreadySettled {
-            key: key.clone(),
-            external_id: settled.external_id,
-        }),
-        Some(EffectIntent::Pending(pending)) => Ok(pending),
     }
 }
 
@@ -908,19 +832,16 @@ pub fn list_pending(
     home: &Home,
     filter: &PendingFilter<'_>,
 ) -> Result<Vec<PendingIntent>, EffectIntentError> {
-    if let Some(system) = filter.system {
-        validate_token("system", system, MAX_IDENTIFIER_LEN)?;
+    for (field, value) in [
+        ("system", filter.system),
+        ("target", filter.target),
+        ("kind", filter.kind),
+        ("scope_key", filter.scope_key),
+    ] {
+        if let Some(value) = value {
+            validate_token(field, value, MAX_IDENTIFIER_LEN)?;
+        }
     }
-    if let Some(target) = filter.target {
-        validate_token("target", target, MAX_IDENTIFIER_LEN)?;
-    }
-    if let Some(kind) = filter.kind {
-        validate_token("kind", kind, MAX_IDENTIFIER_LEN)?;
-    }
-    if let Some(scope_key) = filter.scope_key {
-        validate_token("scope_key", scope_key, MAX_IDENTIFIER_LEN)?;
-    }
-
     let descriptor = store(home);
     let Some(conn) = descriptor.read(home.opening().store_access())? else {
         return Ok(Vec::new());
@@ -944,8 +865,7 @@ pub fn list_pending(
 
     let mut out = Vec::new();
     for row in rows {
-        let intent = row.map_err(sqlite_err(&descriptor.file))?.into_domain()?;
-        match intent {
+        match row.map_err(sqlite_err(&descriptor.file))?.into_domain()? {
             EffectIntent::Pending(pending) => out.push(pending),
             EffectIntent::Settled(settled) => {
                 return Err(EffectIntentError::CorruptRecord(format!(
@@ -997,22 +917,17 @@ pub fn list_history(
     home: &Home,
     filter: &HistoryFilter<'_>,
 ) -> Result<Vec<RetiredIntent>, EffectIntentError> {
-    if let Some(system) = filter.system {
-        validate_token("system", system, MAX_IDENTIFIER_LEN)?;
+    for (field, value) in [
+        ("system", filter.system),
+        ("target", filter.target),
+        ("kind", filter.kind),
+        ("idempotency_key", filter.idempotency_key),
+        ("scope_key", filter.scope_key),
+    ] {
+        if let Some(value) = value {
+            validate_token(field, value, MAX_IDENTIFIER_LEN)?;
+        }
     }
-    if let Some(target) = filter.target {
-        validate_token("target", target, MAX_IDENTIFIER_LEN)?;
-    }
-    if let Some(kind) = filter.kind {
-        validate_token("kind", kind, MAX_IDENTIFIER_LEN)?;
-    }
-    if let Some(idempotency_key) = filter.idempotency_key {
-        validate_token("idempotency_key", idempotency_key, MAX_IDENTIFIER_LEN)?;
-    }
-    if let Some(scope_key) = filter.scope_key {
-        validate_token("scope_key", scope_key, MAX_IDENTIFIER_LEN)?;
-    }
-
     let descriptor = store(home);
     let Some(conn) = descriptor.read(home.opening().store_access())? else {
         return Ok(Vec::new());
