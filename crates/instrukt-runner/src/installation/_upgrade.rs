@@ -133,6 +133,7 @@ fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
         crate::thread_retention::store(home),
         crate::requested_review::store(home),
         crate::review::observation_store(home),
+        crate::effect_intent::store(home),
     ]
     .into_iter()
     .chain(module_stores.iter().cloned())
