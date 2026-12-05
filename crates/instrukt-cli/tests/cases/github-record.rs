@@ -3898,4 +3898,77 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "gr18-recovered-after-503-delivered",
         redact_delivered_mention(&latest_delivered_mention())
     );
+
+    // (4) Prior comments authored by instrukt's own configured Apps (`instruktai[bot]`,
+    // `instruktai-author[bot]`, `instruktai-reviewer[bot]`) pass directly into context without
+    // invoking safety screening — even under real GitHub GraphQL `Bot` logins without `[bot]`
+    // and while the screening endpoint is returning `503`.
+    project.rt.consume("s1");
+    stub.set_mode(StubScreeningMode::ServiceUnavailable);
+    let screening_before_own_apps = stub.request_count();
+    let mentions_before_own_apps: i64 = db
+        .query_row(
+            "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention'",
+            [&native_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        issue_num,
+        "instruktai[bot]",
+        "NONE",
+        "Project App automated status note.",
+    );
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        issue_num,
+        "instruktai-author[bot]",
+        "NONE",
+        "Author App prior reply to collaborator.",
+    );
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        issue_num,
+        "instruktai-reviewer[bot]",
+        "NONE",
+        "Reviewer App prior review summary.",
+    );
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        issue_num,
+        "alice",
+        "OWNER",
+        "Collaborator follow-up note.",
+    );
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        issue_num,
+        "alice",
+        "OWNER",
+        "@instruktai-author Confirm you received all own-App context despite screening 503.",
+    );
+    project.tick_at("2026-11-06T10:03:00Z");
+
+    assert_eq!(
+        stub.request_count(),
+        screening_before_own_apps,
+        "own configured App and collaborator context must never invoke safety screening"
+    );
+    let mentions_after_own_apps: i64 = db
+        .query_row(
+            "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention'",
+            [&native_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mentions_after_own_apps,
+        mentions_before_own_apps + 1,
+        "mention with only own-App and collaborator context must not stall on screening 503"
+    );
+    insta::assert_snapshot!(
+        "gr18-own-configured-apps-bypass-screening-delivered",
+        redact_delivered_mention(&latest_delivered_mention())
+    );
 }

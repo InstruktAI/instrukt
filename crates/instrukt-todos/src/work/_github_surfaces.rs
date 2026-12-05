@@ -651,8 +651,13 @@ fn parse_graphql_actor(
         .as_str()
         .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
         || is_bot_login(login);
+    let canonical_login = if is_bot && !is_bot_login(login) {
+        format!("{login}[bot]")
+    } else {
+        login.to_owned()
+    };
     Ok(CommentWriter {
-        login: login.to_owned(),
+        login: canonical_login,
         is_bot,
     })
 }
@@ -831,5 +836,36 @@ mod tests {
         )
         .unwrap();
         assert!(bot.is_bot);
+        assert_eq!(bot.login, "renovate[bot]");
+    }
+
+    #[test]
+    fn graphql_actor_canonicalizes_bot_logins_without_conflating_users() {
+        let unsuffixed_bot = parse_graphql_actor(
+            "IC_2",
+            "author",
+            &json!({"__typename": "Bot", "login": "instruktai"}),
+        )
+        .unwrap();
+        assert!(unsuffixed_bot.is_bot);
+        assert_eq!(unsuffixed_bot.login, "instruktai[bot]");
+
+        let suffixed_bot = parse_graphql_actor(
+            "IC_2",
+            "author",
+            &json!({"__typename": "Bot", "login": "instruktai-author[bot]"}),
+        )
+        .unwrap();
+        assert!(suffixed_bot.is_bot);
+        assert_eq!(suffixed_bot.login, "instruktai-author[bot]");
+
+        let same_name_user = parse_graphql_actor(
+            "IC_2",
+            "author",
+            &json!({"__typename": "User", "login": "instruktai"}),
+        )
+        .unwrap();
+        assert!(!same_name_user.is_bot);
+        assert_eq!(same_name_user.login, "instruktai");
     }
 }

@@ -859,6 +859,9 @@ fn ensure_roles(
     cache: &mut BTreeMap<String, CollaboratorRole>,
 ) -> Result<(), GitHubError> {
     for writer in writers {
+        if writer.is_bot {
+            continue;
+        }
         let lower = writer.login.to_ascii_lowercase();
         if cache.contains_key(&lower) {
             continue;
