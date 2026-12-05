@@ -286,7 +286,7 @@ fn a_test_whose_temporary_directory_lies_under_a_fenced_location_runs() {
         &[
             (
                 "docs/general/index.yaml",
-                "expanded:\n  - general/policy/care\n".to_owned(),
+                "compression: off\nexpanded:\n  - general/policy/care\n".to_owned(),
             ),
             ("docs/general/policy/care.md", care),
         ],
@@ -431,7 +431,7 @@ fn republication(env: &mut TestEnv) -> Republication {
         &[
             (
                 "docs/general/index.yaml",
-                "expanded:\n  - general/policy/care\n".to_owned(),
+                "compression: off\nexpanded:\n  - general/policy/care\n".to_owned(),
             ),
             ("docs/general/policy/care.md", care("First.\n")),
         ],

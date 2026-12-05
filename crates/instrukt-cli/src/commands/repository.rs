@@ -779,7 +779,7 @@ fn commit(args: CommitArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         &ctx.home,
         &ctx.cwd,
         &crate::wiring::environment(ctx)?,
-        &core_wiring(ctx)?,
+        &crate::wiring::commit_wiring(ctx)?,
         &request,
     ) {
         Ok(sha) => {

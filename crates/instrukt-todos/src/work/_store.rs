@@ -682,6 +682,7 @@ impl Store {
         self.write(|tx, path, project| match load_own(tx, path, project, id)? {
             Some(live) if expired(&live) => {
                 delete_in(tx, path, id)?;
+                super::_mentions_db::clear_surface_etags_in_tx(tx, project, id.as_str())?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -865,7 +866,7 @@ impl Store {
                         params![id.as_str()],
                     )
                     .map_err(StateDbError::sqlite(path))?;
-                    forget_etag(tx, path, id)?;
+                    forget_etag(tx, path, project, id)?;
                     Ok(true)
                 }
                 None => Ok(true),
@@ -899,7 +900,7 @@ impl Store {
             // Commands and label actions found while the intent was open
             // were left outstanding; the issue may not change again before
             // the next pull, so that pull reads it unconditionally.
-            forget_etag(tx, path, id)?;
+            forget_etag(tx, path, project, id)?;
             if !live.record.is_live() {
                 return Ok(Completed::NotLive(Box::new(written(tx, path, id)?)));
             }
@@ -909,7 +910,7 @@ impl Store {
             live.record.revision += 1;
             live.reflection.pending = true;
             save_in(tx, path, &live)?;
-            super::_mentions_db::prune_todo_mentions_in_tx(tx, path, id.as_str())?;
+            super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, id.as_str())?;
             fleet_record(
                 tx,
                 path,
@@ -1326,7 +1327,7 @@ fn written(tx: &Connection, path: &Path, id: &TodoId) -> Result<LocalItem, WorkE
 /// reads the issue's commands and actions again rather than being told
 /// nothing changed, and decides them on the committed record.
 fn may_record_inbound(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     path: &Path,
     project: &ProjectSlug,
     decided_on: &TodoRecord,
@@ -1339,21 +1340,26 @@ fn may_record_inbound(
         None => false,
     };
     if !current {
-        forget_etag(tx, path, id)?;
+        forget_etag(tx, path, project, id)?;
     }
     Ok(current)
 }
 
 /// Drops the stored `ETag` of `id`'s issue and its per-surface mention
-/// validators in the same transaction, so its next pull reads them
-/// unconditionally.
-fn forget_etag(tx: &Connection, path: &Path, id: &TodoId) -> Result<(), WorkError> {
+/// validators in Runner's `request_validators` home in the same transaction,
+/// so its next pull reads them unconditionally.
+fn forget_etag(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+    id: &TodoId,
+) -> Result<(), WorkError> {
     tx.execute(
         "UPDATE reflections SET etag = NULL WHERE todo_id = ?1",
         params![id.as_str()],
     )
     .map_err(StateDbError::sqlite(path))?;
-    super::_mentions_db::clear_surface_etags_in_tx(tx, path, id.as_str())?;
+    super::_mentions_db::clear_surface_etags_in_tx(tx, project, id.as_str())?;
     Ok(())
 }
 
@@ -2621,59 +2627,60 @@ mod tests {
         );
 
         // Verify transactional `forget_etag`, `complete_withdrawal` pruning, and `delete_if`
-        // `ON DELETE CASCADE` across all 4 consolidated mention tables in `state/instrukt.db`.
+        // `ON DELETE CASCADE` + `request_validators` cleanup in `state/instrukt.db`.
         let todo_id = updated.record.id.clone();
+        let validator_key =
+            crate::work::_mentions_db::mention_validator_key(todo_id.as_str(), "issue_comments", 9);
         let seed_mentions = |store: &Store| {
             store
-                .write(|tx, path, _| {
+                .write(|tx, path, project| {
                     tx.execute(
                         "UPDATE reflections SET etag = '\"ref-etag\"' WHERE todo_id = ?1",
                         params![todo_id.as_str()],
                     )
                     .map_err(StateDbError::sqlite(path))?;
-                    tx.execute_batch(&format!(
-                        "INSERT OR REPLACE INTO github_mention_surfaces
-                            (todo_id, surface_kind, target_number, etag, since_ts, updated_at)
-                         VALUES ('{todo_id}', 'issue_comments', 9, '\"surf-etag\"', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
-                         INSERT OR REPLACE INTO github_mentions_seen
-                            (todo_id, comment_key, target_number, thread_key, outcome, comment_created_at, recorded_at)
-                         VALUES ('{todo_id}', 'issue-comment:777', 9, 'issue:9', 'handed_over', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
-                         INSERT OR REPLACE INTO github_mention_cursors
-                            (todo_id, thread_key, last_comment_key, last_comment_at, updated_at)
-                         VALUES ('{todo_id}', 'issue:9', 'issue-comment:777', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
-                         INSERT OR REPLACE INTO github_mention_dedupe
-                            (todo_id, kind, target_number, dedupe_key, recorded_at)
-                         VALUES ('{todo_id}', 'collaborators_only', 9, 'outsider', '2026-11-01T00:01:00Z');"
-                    ))
+                    tx.execute(
+                        "INSERT OR REPLACE INTO github_mention_cursors
+                            (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
+                         VALUES (?1, 'surface:issue_comments', 9, 'issue-comment:777', '2026-11-01T00:01:00Z')",
+                        params![todo_id.as_str()],
+                    )
                     .map_err(StateDbError::sqlite(path))?;
+                    instrukt_runner::validators::RequestValidators::put_etag_in_tx(
+                        tx,
+                        project,
+                        &validator_key,
+                        "\"surf-etag\"",
+                    )
+                    .unwrap();
                     Ok(())
                 })
                 .unwrap();
         };
-        let count_all_mentions = || -> i64 {
-            [
-                "github_mention_surfaces",
-                "github_mentions_seen",
-                "github_mention_cursors",
-                "github_mention_dedupe",
-            ]
-            .into_iter()
-            .map(|table| {
-                check
-                    .query_row(
-                        &format!("SELECT count(*) FROM {table} WHERE todo_id = ?1"),
-                        params![todo_id.as_str()],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .unwrap()
-            })
-            .sum()
+        let count_cursors = || -> i64 {
+            check
+                .query_row(
+                    "SELECT count(*) FROM github_mention_cursors WHERE todo_id = ?1",
+                    params![todo_id.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let count_validators = || -> i64 {
+            check
+                .query_row(
+                    "SELECT count(*) FROM request_validators WHERE request = ?1",
+                    params![validator_key.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap()
         };
 
         seed_mentions(&store);
-        assert_eq!(count_all_mentions(), 4);
+        assert_eq!(count_cursors(), 1);
+        assert_eq!(count_validators(), 1);
         store
-            .write(|tx, path, _| forget_etag(tx, path, &todo_id))
+            .write(|tx, path, project| forget_etag(tx, path, project, &todo_id))
             .unwrap();
         let ref_etag: Option<String> = check
             .query_row(
@@ -2682,15 +2689,17 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        let surf_etag: Option<String> = check
-            .query_row(
-                "SELECT etag FROM github_mention_surfaces WHERE todo_id = ?1 AND surface_kind = 'issue_comments'",
-                params![todo_id.as_str()],
-                |r| r.get(0),
-            )
-            .unwrap();
         assert_eq!(ref_etag, None);
-        assert_eq!(surf_etag, None);
+        assert_eq!(
+            count_validators(),
+            0,
+            "forget_etag must clear mentions:<todo_id>:% rows in request_validators"
+        );
+        assert_eq!(
+            count_cursors(),
+            1,
+            "forget_etag must preserve github_mention_cursors"
+        );
 
         let completed = store
             .complete_withdrawal(
@@ -2702,19 +2711,30 @@ mod tests {
             .unwrap();
         assert!(matches!(completed, Completed::Withdrawn(_)));
         assert_eq!(
-            count_all_mentions(),
+            count_cursors(),
             0,
-            "complete_withdrawal must prune all 4 consolidated mention tables atomically"
+            "complete_withdrawal must prune github_mention_cursors atomically"
+        );
+        assert_eq!(
+            count_validators(),
+            0,
+            "complete_withdrawal must prune request_validators atomically"
         );
 
         seed_mentions(&store);
-        assert_eq!(count_all_mentions(), 4);
+        assert_eq!(count_cursors(), 1);
+        assert_eq!(count_validators(), 1);
         let deleted = store.delete_if(&todo_id, |_| true).unwrap();
         assert!(deleted);
         assert_eq!(
-            count_all_mentions(),
+            count_cursors(),
             0,
-            "Store::delete_if must cascade deletion across all 4 consolidated mention tables"
+            "Store::delete_if must cascade deletion of github_mention_cursors"
+        );
+        assert_eq!(
+            count_validators(),
+            0,
+            "Store::delete_if must prune mentions:<todo_id>:% rows in request_validators"
         );
     }
 }

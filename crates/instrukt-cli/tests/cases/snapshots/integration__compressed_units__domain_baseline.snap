@@ -1,9 +1,26 @@
 ---
 source: crates/instrukt-cli/tests/cases/compressed-units.rs
-expression: "format!(\"COMPRESSED\\n{compressed}\\nOFF\\n{prose}\")"
+assertion_line: 321
+expression: "format!(\"COMPRESSED\\n{compressed}\\nDEGRADED\\n{degraded}\\nOFF\\n{prose}\")"
 ---
 COMPRESSED
 # instrukt docs get --domain acme
+
+Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
+
+# Acme
+
+## acme/policy/beta
+
+- MUST do beta
+
+## acme/policy/alpha
+
+- MUST do alpha
+
+DEGRADED
+# instrukt docs get --domain acme
+# WARNING: [TMP]/home/.instrukt/docs/acme/_compressed/policy/beta.md: cannot be read as a unit: it opens with no frontmatter
 
 Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
 

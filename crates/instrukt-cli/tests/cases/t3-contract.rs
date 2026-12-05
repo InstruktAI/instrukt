@@ -122,7 +122,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             &[
                 (
                     "docs/general/index.yaml",
-                    "expanded:\n  - general/policy/contract\n".to_owned(),
+                    "compression: off\nexpanded:\n  - general/policy/contract\n".to_owned(),
                 ),
                 (
                     "docs/general/policy/contract.md",

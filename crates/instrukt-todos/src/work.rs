@@ -71,7 +71,7 @@ pub use _github_surfaces::{
     CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
     ThreadRef,
 };
-pub use _mentions_db::{DedupeKind, MentionOutcome, SeenReceipt, SurfaceValidator, ThreadCursor};
+pub use _mentions_db::MentionCursor;
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,
     TodoId, TodoRecord, TodoRef, Version,

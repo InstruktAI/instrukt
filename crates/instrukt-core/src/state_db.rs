@@ -1022,65 +1022,65 @@ mod tests {
         assert!(has_col("runtime_inputs", "dispatch_command_id"));
         let idx_exists: u64 = conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('stamps_decision_source_key', 'runtime_inputs_dispatch_command')",
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (
+                    'stamps_decision_source_key',
+                    'runtime_inputs_dispatch_command',
+                    'runtime_inputs_github_mention_id'
+                 )",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(idx_exists, 2);
+        assert_eq!(idx_exists, 3);
 
-        // Consolidated `work`-owned mention tables exist with CHECK and ON DELETE CASCADE.
-        let mention_tables: u64 = conn
+        // Exactly one compact `work`-owned cursor table exists with ON DELETE CASCADE,
+        // and the three rejected tables do not exist.
+        let cursor_table: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_mention_cursors'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursor_table, 1);
+        let rejected_tables: u64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
                     'github_mention_surfaces',
                     'github_mentions_seen',
-                    'github_mention_cursors',
                     'github_mention_dedupe'
                  )",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(mention_tables, 4);
+        assert_eq!(rejected_tables, 0);
+        assert!(has_col("github_mention_cursors", "todo_id"));
+        assert!(has_col("github_mention_cursors", "scope_key"));
+        assert!(has_col("github_mention_cursors", "target_number"));
+        assert!(has_col("github_mention_cursors", "last_comment_key"));
+        assert!(has_col("github_mention_cursors", "last_comment_at"));
+        assert!(!has_col("github_mention_cursors", "updated_at"));
 
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         conn.execute_batch(
-            "INSERT INTO github_mention_surfaces (todo_id, surface_kind, target_number, etag, since_ts, updated_at)
-             VALUES ('t1', 'issue_comments', 7, '\"e1\"', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
-             INSERT INTO github_mentions_seen (todo_id, comment_key, target_number, thread_key, outcome, comment_created_at, recorded_at)
-             VALUES ('t1', 'issue-comment:1', 7, 'issue:7', 'handed_over', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
-             INSERT INTO github_mention_cursors (todo_id, thread_key, last_comment_key, last_comment_at, updated_at)
-             VALUES ('t1', 'issue:7', 'issue-comment:1', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
-             INSERT INTO github_mention_dedupe (todo_id, kind, target_number, dedupe_key, recorded_at)
-             VALUES ('t1', 'collaborators_only', 7, 'outsider', '2026-11-01T00:01:00Z');",
+            "INSERT INTO github_mention_cursors (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
+             VALUES
+               ('t1', 'surface:issue_comments', 7, 'issue-comment:1', '2026-11-01T00:01:00Z'),
+               ('t1', 'thread:issue:7', 7, 'issue-comment:1', '2026-11-01T00:01:00Z');",
         )
         .unwrap();
-        assert!(
-            conn.execute(
-                "INSERT INTO github_mention_dedupe (todo_id, kind, target_number, dedupe_key, recorded_at)
-                 VALUES ('t1', 'other', 7, 'outsider', '2026-11-01T00:01:00Z')",
-                [],
-            )
-            .is_err(),
-            "CHECK constraint must reject invalid github_mention_dedupe kind"
-        );
         conn.execute("DELETE FROM todos WHERE id = 't1'", [])
             .unwrap();
-        for table in [
-            "github_mention_surfaces",
-            "github_mentions_seen",
-            "github_mention_cursors",
-            "github_mention_dedupe",
-        ] {
-            let remaining: u64 = conn
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(
-                remaining, 0,
-                "deleting todos row must ON DELETE CASCADE {table}"
-            );
-        }
+        let remaining: u64 = conn
+            .query_row("SELECT count(*) FROM github_mention_cursors", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            remaining, 0,
+            "deleting todos row must ON DELETE CASCADE github_mention_cursors"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
-source_sha256: e63402949d235f5fa8bd14f94d30388162a2c8afc019fd568643a24620fd5397
-model: gpt-6.2-sol
+source_sha256: 8455f8be711a4902fc8ab4bc70e95ae2a323c38f38d8b40edce02b4855df4b8f
+model: antigravity
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
 - MUST execute applicable lanes in `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits` (resolves scope intent basis), `sdlc/procedure/lifecycle/prepare/review-prd` and `sdlc/procedure/lifecycle/prepare/review-architecture` through `sdlc/procedure/lifecycle/review`; `sdlc/procedure/lifecycle/prepare/plan-draft` and `sdlc/procedure/lifecycle/prepare/review-plan` MUST anticipate/pre-satisfy build checks.
@@ -46,7 +46,7 @@ model: gpt-6.2-sol
 - MUST establish existing path for comparable outcome BEFORE reading change reasoning; adopt it, including architecture homes and consumed shared repos (workflows/presets/packages); even all-reused components assembled into parallel mechanism count; reviewed spec/plan/design does not declare divergence; declaration states reason for leaving path; judge source-grounded reason.
 - MUST adopt maintained off-the-shelf SDK/library for external protocol/API client/auth/OAuth/retry/backoff/general machinery (parsing, encoding, scheduling, schema generation, migrations, storage formats) unless grounded ADR (`general/policy/adr-discipline`) proves concrete gap adoption/bridging cannot meet; external grammar/format uses conforming implementation unless declared project-owned subset rejects everything outside | grounded ADR; reviewing against canonical implementation already identifies existing path.
 - Critical = undeclared parallel, including introducing/extending hand-built outside those bounds without grounded outward assessment and required ADR, in plan (incl. `change`/`bug` skipping `architecture`) and build/commit review; no precedent shield from existing hand-built code or local runtime choices.
-- MUST check durable state introduced/relocated/changed against reviewed design and `sdlc/policy/state-storage` + `sdlc/policy/substrate-anchoring`; Critical = undeclared durable state, no persisted home, inside derived store, unwarranted local outbox/pre-effect intent store/shadow mirror/additional database for external handoff.
+- MUST check durable state introduced/relocated/changed against reviewed design and `sdlc/policy/state-storage` + `sdlc/policy/substrate-anchoring`; Critical = undeclared durable state, no persisted home, inside derived store, unwarranted persistence of transient/diagnostic/IPC state (incl. durable request receipts/queues not required by approved intent), unwarranted local outbox/pre-effect intent store/shadow mirror/additional database for external handoff.
 - Critical also = data-layer bypass, backward-compatible branch for owned data, missing forward migration or required old-shape golden fixture.
 - Important minimum = paradigm breach; declared divergence with ungrounded/invalid reason, introduced/worsened path violation, debt on path without deepening/reasoned deferral, copy-pasted parameterizable component, other state-storage breach.
 

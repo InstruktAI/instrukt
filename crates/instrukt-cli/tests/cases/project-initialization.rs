@@ -237,7 +237,7 @@ fn a_hand_written_agents_file_is_kept_aside_and_the_rendering_takes_its_place() 
     // kept copy; the next commit carries it.
     repo.write("docs/project/policy/house.md", MOVED).write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/demo/policy/house\n",
+        "compression: off\nexpanded:\n  - project/demo/policy/house\n",
     );
     std::fs::remove_file(repo.path().join(".instrukt/adopted/AGENTS.md")).unwrap();
     repo.commit("place the house rules");

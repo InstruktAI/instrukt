@@ -384,10 +384,15 @@ This context emits no events.
   slug, runtime choice, role/App references, non-bot agent git authors and the
   blueprint switch. Bot author resolution follows
   `project/instrukt/spec/feature/work/github-apps`, consumed through CLI wiring.
+- **docs** — Customer / Supplier. `instrukt repo commit` invokes docs
+  validation over the staged index whenever staged changes touch `docs/` in an
+  adopted project (`project/instrukt/spec/feature/repository/attributed-commit`).
 - **publication** — Customer / Supplier. Post-hook runs start
   `instrukt sync`; publication decides what it does. Publication supplies the
-  ownership record and published `sdlc` schema that `init` reads, and the
-  editor-schema operation `init` invokes.
+  ownership record and published `sdlc` schema that `init` reads, the
+  editor-schema operation `init` invokes, and the staged compressed-unit
+  inspection and runtime entrypoint budget checks `instrukt repo commit` runs
+  when staged changes touch `docs/`.
 - **blueprint** — Customer / Supplier. With blueprint enabled, hook runs hand
   a push to main or a pull advancing main to blueprint
   (`project/instrukt/spec/feature/blueprint/graph-generation`).

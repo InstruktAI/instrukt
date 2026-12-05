@@ -56,9 +56,9 @@ pub(super) struct ReflectionSession<'w> {
     /// verified during this pass's `pull_inbound`, so `flush_pass` preserves
     /// their remote `on-hold` label rather than overwriting an unverified edit.
     pub(super) defer_on_hold: HashSet<super::_model::TodoId>,
-    /// Surface watermarks held in memory until every waking mention on those
-    /// surfaces is confirmed handed over into `runtime_inputs`.
-    pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceWatermark>,
+    /// Ordered waking-surface state held in memory until runner confirms or
+    /// defers waking mention handovers into `runtime_inputs`.
+    pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceState>,
 }
 
 impl<'w> ReflectionSession<'w> {
@@ -90,18 +90,21 @@ impl<'w> ReflectionSession<'w> {
     ///
     /// Runs in 3 lock-isolated phases (`state/instrukt.db` + direct `octocrab`):
     /// - Phase 1 holds `reflection.lock` (never `state/writer.lock` during I/O)
-    ///   while reading label controls, collecting unseen mention candidates,
-    ///   posting non-waking fixed replies and collaborators-only refusals with
-    ///   same-tick dedupe, and committing Phase 1 receipts in one short local
+    ///   while reading label controls, fetching conditional comment/review
+    ///   surfaces (with pre-sort batched GraphQL `PullRequestReview.updatedAt`),
+    ///   short-circuiting already-enqueued waking typo-edits via `runtime_inputs`,
+    ///   posting non-waking fixed replies and authenticated collaborators-only
+    ///   refusals (`Bot::matches`), and committing waking-safe Phase 1 surface
+    ///   cursors + `request_validators` updates in one short local
     ///   `state/writer.lock` transaction before dropping `reflection.lock`.
     /// - Phase 2 runs stateless safety screening (`is_safe`) with zero locks
     ///   held (neither `reflection.lock` nor `state/writer.lock`).
     /// - Phase 2b & Phase 3 re-acquire `reflection.lock` (still outside
-    ///   `state/writer.lock` during `octocrab` POST), re-check persisted
-    ///   `github_mention_dedupe` and `withdrawal_intents` lock-free (`L-2`),
-    ///   post owed escalation notices directly, commit escalation dedupe
-    ///   receipts in one short local `state/writer.lock` transaction, and
-    ///   return ready waking mentions for runner handover.
+    ///   `state/writer.lock` during `octocrab` reads/POSTs), re-check
+    ///   `withdrawal_intents` and live todo status lock-free, check verified
+    ///   project-App comments on GitHub (`Bot::matches`) before posting owed
+    ///   escalation notices, and return ready waking mentions for runner
+    ///   handover and post-handover cursor/ETag finalization.
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,

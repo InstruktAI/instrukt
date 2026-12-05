@@ -155,7 +155,59 @@ query($id: ID!, $cursor: String) {
 }
 "#;
 
+const PR_REVIEWS_UPDATED_AT_QUERY: &str = r#"
+query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequestReview {
+      id
+      updatedAt
+    }
+  }
+}
+"#;
+
+const PR_REVIEW_NODES_CHUNK: usize = 100;
+
 impl GitHub {
+    /// Batched GraphQL lookup of `PullRequestReview.updatedAt` for every
+    /// review node ID returned by `GET /pulls/{n}/reviews` (`SC-8`, `F-3`).
+    /// Chunks at 100 IDs per request and fails closed if GraphQL fails or
+    /// omits any requested review node or `updatedAt` timestamp.
+    pub fn fetch_pr_review_updated_at(
+        &self,
+        node_ids: &[String],
+    ) -> Result<BTreeMap<String, String>, GitHubError> {
+        let mut out = BTreeMap::new();
+        for chunk in node_ids.chunks(PR_REVIEW_NODES_CHUNK) {
+            let data = self.graphql(PR_REVIEWS_UPDATED_AT_QUERY, &json!({ "ids": chunk }))?;
+            let Some(nodes) = data["nodes"].as_array() else {
+                return Err(GitHubError::Decode {
+                    path: "/graphql".to_owned(),
+                    message: "PullRequestReview nodes response missing array".to_owned(),
+                });
+            };
+            for node in nodes {
+                if let (Some(id), Some(updated_at)) = (
+                    node["id"].as_str().filter(|s| !s.is_empty()),
+                    node["updatedAt"].as_str().filter(|s| !s.is_empty()),
+                ) {
+                    out.insert(id.to_owned(), updated_at.to_owned());
+                }
+            }
+            for requested in chunk {
+                if !out.contains_key(requested) {
+                    return Err(GitHubError::Decode {
+                        path: "/graphql".to_owned(),
+                        message: format!(
+                            "PullRequestReview GraphQL nodes omitted updatedAt for `{requested}`"
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Conditional paginated listing of issue or PR conversation comments.
     pub fn list_issue_comments_conditional(
         &self,

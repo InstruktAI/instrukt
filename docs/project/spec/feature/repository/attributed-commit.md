@@ -68,6 +68,27 @@ configuration entry. The adapter's metadata carries the observation.
   commit leaves nothing committed.
 - Works in any git repository; the project layer is not required.
 
+### Documentation gate
+
+In an adopted project, whenever the staged diff touches any path under `docs/`,
+`instrukt repo commit` runs three mechanical checks in-process against the
+staged index before invoking git:
+
+1. **Documentation validation** (`project/instrukt/spec/feature/docs/snippet-validation`),
+   with `todos`-aware wiring matching publication.
+2. **Compressed-unit inspection** (`project/instrukt/spec/feature/publication/compressed-units`),
+   target-aware when `--todo <slug>` is supplied so pending documentation owned
+   by that slug is evaluated as delivered without false positives.
+3. **Runtime entrypoint budget check** (`project/instrukt/spec/feature/publication/compressed-units`),
+   likewise target-aware when `--todo <slug>` is supplied.
+
+Any validation finding, stale/missing/orphaned/invalid compressed unit, or
+runtime entrypoint byte-cap overrun refuses the commit before git runs, naming
+each failing diagnostic clearly and leaving HEAD and the staged index
+unchanged. Commits whose staged diff touches no path under `docs/` — and
+commits in unadopted repositories — bypass the documentation gate with no extra
+overhead.
+
 ### Review routing
 
 Every commit carries its author's review-routing choice, the either-or of
@@ -151,6 +172,18 @@ When the project sets modules.todos to false and the agent commits on the canoni
 Then the commit succeeds on the canonical branch with normal attribution and review-routing behavior
 When an agent commits on the canonical branch of an unadopted repository even if global modules.todos is true
 Then no integrator restriction blocks the commit
+```
+
+### UC-RC6: Documentation commits fail fast on validation, compressed-unit, or entrypoint-budget defects while non-doc commits skip the gate
+
+```gherkin
+Given an adopted project repository on a non-canonical branch with valid documentation and current compressed units within runtime byte caps
+When an agent stages a change under `docs/` that introduces a documentation validation finding, a stale/missing/orphaned/invalid compressed unit, or an over-cap global runtime entrypoint and runs `instrukt repo commit`
+Then nothing is committed and the refusal reports the actionable validation, unit, or budget diagnostics
+When the agent stages pending documentation and its matching target compressed unit for a recorded todo and runs `instrukt repo commit --todo <slug>`
+Then the target-aware doc gate evaluates the todo's delivered view without false positives and the commit succeeds
+When the agent stages only a non-doc change while an unrelated doc defect exists outside the staged diff
+Then the documentation gate is skipped and the commit succeeds with no doc-gate overhead
 ```
 
 ## Known caveats

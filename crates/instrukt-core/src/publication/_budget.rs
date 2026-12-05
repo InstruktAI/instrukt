@@ -9,12 +9,12 @@ use super::_patch::Contribution;
 use super::_render::{Rendering, Source, UnitText, global_file_text, kept_references};
 use super::_source::{Committed, EntryIndex};
 use super::_units::{self, Decision, Fallback, RepositoryUnits, UnitFinding, UnitFindingKind};
-use super::{CompressionScope, PublicationError};
+use super::{CompressionScope, PublicationError, RepositoryView};
 use crate::config::{CONFIG_FILE_NAME, OfflineDefaults, RootDocument, classify_root};
 use crate::docs::{
     self, Corpus, INDEX_FILE, Lens, Position, PositionIndex, RenderContext, Rendered, Values, View,
 };
-use crate::ids::{DomainName, ProjectSlug, SnippetId};
+use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetEntry {
@@ -96,7 +96,20 @@ fn checkout_finding(path: &str, kind: BudgetFindingKind) -> BudgetFinding {
 }
 
 pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
-    let (view, read_issues) = match Committed::working_tree_confined_docs(root) {
+    check_budget_in_view(RepositoryView::WorkingTree(root), None)
+}
+
+pub fn check_budget_in_view(
+    view: RepositoryView<'_>,
+    target: Option<&TodoSlug>,
+) -> Result<BudgetReport, PublicationError> {
+    let loaded = match view {
+        RepositoryView::WorkingTree(root) => Committed::working_tree_confined_docs(root),
+        RepositoryView::Index { root, index } => {
+            Committed::read_index(root, index).map(|committed| (committed, Vec::new()))
+        }
+    };
+    let (view, read_issues) = match loaded {
         Ok(view) => view,
         Err(error) => {
             return Ok(BudgetReport {
@@ -108,6 +121,7 @@ pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
             });
         }
     };
+    let lens = target.map_or(Lens::Current, Lens::Target);
     let mut found = BTreeSet::new();
     for path in view
         .links()
@@ -173,7 +187,9 @@ pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
         }
     }
     for (position, text) in raw_indexes {
-        for finding in docs::position_index_findings(&corpus, &position, text, &indexes)? {
+        for finding in
+            docs::position_index_findings_in_lens(&corpus, &position, text, &indexes, lens)?
+        {
             found.insert(checkout_finding(
                 &finding.path.display().to_string(),
                 BudgetFindingKind::Structural(finding.to_string()),
@@ -243,8 +259,26 @@ pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
             file: CONFIG_FILE_NAME.to_owned(),
             reason: error.to_string(),
         })?;
+    let snippets = Contribution::of(&owner, &corpus, &held)
+        .snippets
+        .into_iter()
+        .filter_map(|mut entry| {
+            let snippet = corpus.snippet(&entry.id)?;
+            match snippet.view(lens) {
+                View::Retired => None,
+                View::Withheld { .. } => Some(entry),
+                View::Visible { version, .. } => {
+                    let frontmatter = version.frontmatter();
+                    entry.delivered_by.clear();
+                    entry.description = frontmatter.description.clone().unwrap_or_default();
+                    entry.activation_trigger = frontmatter.entry.activation_trigger.clone();
+                    Some(entry)
+                }
+            }
+        })
+        .collect();
     let index = crate::index::GlobalIndex {
-        snippets: Contribution::of(&owner, &corpus, &held).snippets,
+        snippets,
         ..crate::index::GlobalIndex::default()
     };
     let mut report = BudgetReport::default();
@@ -260,6 +294,7 @@ pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
             corpus: &corpus,
             indexes: &indexes,
             values: Values::offline(&defaults),
+            lens,
             runtime: destination.cli,
             units,
             findings: RefCell::new(BTreeSet::new()),
@@ -308,6 +343,7 @@ struct CheckoutGlobal<'a> {
     corpus: &'a Corpus,
     indexes: &'a BTreeMap<DomainName, PositionIndex>,
     values: Values<'a>,
+    lens: Lens<'a>,
     runtime: &'static str,
     units: bool,
     findings: RefCell<BTreeSet<BudgetFinding>>,
@@ -373,7 +409,7 @@ impl Source for CheckoutGlobal<'_> {
             self.note(&path, BudgetFindingKind::Input(error.to_string()));
             return Ok(None);
         }
-        let View::Visible { version, .. } = snippet.view(Lens::Current) else {
+        let View::Visible { version, .. } = snippet.view(self.lens) else {
             self.note(
                 &path,
                 BudgetFindingKind::Rendering(format!("`{id}` is not delivered")),
@@ -389,7 +425,7 @@ impl Source for CheckoutGlobal<'_> {
             project: self.corpus.project(),
         };
         let rendered = version
-            .render(Lens::Current, &cx)
+            .render(self.lens, &cx)
             .map_err(PublicationError::Docs)?;
         self.refusals(&path, &rendered);
         Ok(Some((rendered, path)))
@@ -407,12 +443,7 @@ impl Source for CheckoutGlobal<'_> {
         };
         if !index
             .compression()
-            .in_scope_ids(
-                &Position::of_domain(&domain),
-                index,
-                self.corpus,
-                Lens::Current,
-            )
+            .in_scope_ids(&Position::of_domain(&domain), index, self.corpus, self.lens)
             .contains(id)
         {
             return Ok(UnitText::Prose);
@@ -420,7 +451,7 @@ impl Source for CheckoutGlobal<'_> {
         let Some(snippet) = self.corpus.snippet(id) else {
             return Ok(UnitText::Prose);
         };
-        let View::Visible { version, body } = snippet.view(Lens::Current) else {
+        let View::Visible { version, body } = snippet.view(self.lens) else {
             return Ok(UnitText::Prose);
         };
         let path = snippet.path().display().to_string();
@@ -429,7 +460,7 @@ impl Source for CheckoutGlobal<'_> {
             &path,
             version.body(),
             &body,
-            Lens::Current,
+            self.lens,
             self.corpus.project(),
         );
         match RepositoryUnits::of(self.view).decide(&source) {
@@ -470,5 +501,154 @@ impl Source for CheckoutGlobal<'_> {
     }
     fn missing_domain(&self, _domain: &DomainName, _file: &str) -> Option<PublicationError> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::*;
+    use crate::git;
+    use crate::publication::inspect_units_in_view;
+
+    fn write_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn init_repo(root: &Path) {
+        git::run(root, ["init", "-q"]).unwrap();
+        git::run(root, ["config", "user.name", "Test"]).unwrap();
+        git::run(root, ["config", "user.email", "test@example.com"]).unwrap();
+    }
+
+    fn unit_for(snippet: &str, body: &str) -> String {
+        let prose = docs::split_frontmatter(snippet).1;
+        let digest = _units::source_digest(prose);
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n{body}")
+    }
+
+    #[test]
+    fn index_view_reads_staged_contents_independently_of_working_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+
+        let alpha =
+            "---\ndescription: Alpha.\n---\n# Alpha — Policy\n\n## Rules\n\n- Stay within cap.\n";
+        write_file(root, CONFIG_FILE_NAME, "schema_version: 6\nproject: demo\n");
+        write_file(
+            root,
+            "docs/general/index.yaml",
+            "expanded:\n  - general/policy/alpha\n",
+        );
+        write_file(root, "docs/general/policy/alpha.md", alpha);
+        write_file(
+            root,
+            "docs/_compressed/general/policy/alpha.md",
+            &unit_for(alpha, "- MUST stay within cap.\n"),
+        );
+        git::run(root, ["add", "."]).unwrap();
+
+        // Corrupt working tree with an unstaged edit and huge bloat; staged index stays clean.
+        let huge = format!(
+            "---\ndescription: Alpha.\n---\n# Alpha\n\n{}\n",
+            "x".repeat(30_000)
+        );
+        write_file(root, "docs/general/policy/alpha.md", &huge);
+
+        let working_units = inspect_units_in_view(RepositoryView::WorkingTree(root), None).unwrap();
+        assert_eq!(working_units.stale.len(), 1);
+
+        let staged_units =
+            inspect_units_in_view(RepositoryView::Index { root, index: None }, None).unwrap();
+        assert_eq!(
+            staged_units.outcome(),
+            _units::UnitsOutcome::NothingToCompress
+        );
+
+        let working_budget = check_budget_in_view(RepositoryView::WorkingTree(root), None).unwrap();
+        assert!(!working_budget.passed());
+
+        let staged_budget =
+            check_budget_in_view(RepositoryView::Index { root, index: None }, None).unwrap();
+        assert!(staged_budget.passed(), "{staged_budget:?}");
+    }
+
+    #[test]
+    fn target_lens_includes_planned_listed_and_triggered_entries_and_excludes_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+
+        let todo = TodoSlug::parse("my-todo").unwrap();
+        let alpha = "---\ndescription: Alpha.\n---\n# Alpha — Policy\n\n## Rules\n\n- Base.\n";
+        write_file(root, CONFIG_FILE_NAME, "schema_version: 6\nproject: demo\n");
+        write_file(
+            root,
+            "docs/general/index.yaml",
+            "expanded:\n  - general/policy/alpha\nlisted:\n  - general/policy/planned-listed\n",
+        );
+        write_file(root, "docs/general/policy/alpha.md", alpha);
+        write_file(
+            root,
+            "docs/_compressed/general/policy/alpha.md",
+            &unit_for(alpha, "- Base.\n"),
+        );
+        let long_desc = "L".repeat(200);
+        write_file(
+            root,
+            "docs/general/policy/planned-listed.md",
+            &format!("---\ndescription: {long_desc}\ndelivered_by:\n  - my-todo\n---\n# Planned\n"),
+        );
+        let trig_desc = "T".repeat(180);
+        write_file(
+            root,
+            "docs/general/procedure/planned-trig.md",
+            &format!(
+                "---\ndescription: {trig_desc}\nactivation_trigger: When testing target budget.\ndelivered_by:\n  - my-todo\n---\n# Triggered\n"
+            ),
+        );
+        let retired_desc = "R".repeat(120);
+        write_file(
+            root,
+            "docs/general/procedure/retired-trig.md",
+            &format!(
+                "---\ndescription: {retired_desc}\nactivation_trigger: Old trigger.\n---\n# Old\n"
+            ),
+        );
+        write_file(root, "docs/general/procedure/retired-trig.my-todo.md", "");
+
+        let target_report =
+            check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
+        assert!(target_report.passed(), "{target_report:?}");
+        assert!(!target_report.entrypoints.is_empty());
+
+        // Removing `planned-trig` reduces measured bytes, proving target-delivered procedures are counted.
+        let bytes_with_planned = target_report.entrypoints[0].bytes;
+        fs::remove_file(root.join("docs/general/procedure/planned-trig.md")).unwrap();
+        let target_without_trig =
+            check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
+        assert!(target_without_trig.passed(), "{target_without_trig:?}");
+        assert!(
+            bytes_with_planned > target_without_trig.entrypoints[0].bytes,
+            "expected planned triggered procedure to contribute bytes under Lens::Target"
+        );
+
+        // Removing the retiring companion makes `retired-trig` live again, increasing measured bytes.
+        let bytes_retired = target_without_trig.entrypoints[0].bytes;
+        fs::remove_file(root.join("docs/general/procedure/retired-trig.my-todo.md")).unwrap();
+        let target_unretired =
+            check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
+        assert!(target_unretired.passed(), "{target_unretired:?}");
+        assert!(
+            target_unretired.entrypoints[0].bytes > bytes_retired,
+            "expected retiring companion to reduce measured bytes under Lens::Target"
+        );
     }
 }

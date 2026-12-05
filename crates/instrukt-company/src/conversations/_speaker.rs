@@ -5,10 +5,13 @@ use std::time::Duration;
 use instrukt_core::config::SessionScope;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RoleName, SessionRef};
+use instrukt_core::state_db::StateRead;
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_runner::runtime::{OpeningInput, Presence, RuntimeAdapter, SessionState};
+use instrukt_runner::state::{self, StateError};
 
 use super::_store::COMPANY_OWNED_MESSAGES;
+use super::ConversationError;
 use super::envelopes::{self, Span};
 
 /// Default bounded timeout for live speaker observation calls.
@@ -172,6 +175,65 @@ pub fn conversation_binding(
         role,
         session_scope,
     }))
+}
+
+/// Validate and resolve the target provider conversation for `binding`.
+pub(super) fn validate_target_conversation(
+    home: &Home,
+    binding: &ConversationBinding,
+    requested_conversation: Option<&str>,
+) -> Result<String, ConversationError> {
+    match binding.session_scope {
+        SessionScope::Conversation => {
+            if let Some(requested) = requested_conversation
+                && requested != binding.conversation
+            {
+                return Err(ConversationError::Refused(format!(
+                    "conversation `{requested}` is outside this session's bound conversation `{}`",
+                    binding.conversation
+                )));
+            }
+            Ok(binding.conversation.clone())
+        }
+        SessionScope::Company => {
+            let requested = requested_conversation
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    ConversationError::Refused(
+                        "--conversation is required when the connector uses session_scope: company"
+                            .into(),
+                    )
+                })?;
+            let admitted = match StateRead::open(home).map_err(StateError::from)? {
+                Some(db) => db
+                    .conn()
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM conversation_messages m
+                            WHERE m.company=?1 AND m.connector=?2 AND m.conversation=?3
+                              AND m.admitted_at IS NOT NULL AND m.state <> 'refused'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM connected_conversations cc
+                                  WHERE cc.company=m.company AND cc.connector=m.connector
+                                    AND cc.conversation=m.conversation AND cc.session_scope='conversation'
+                              )
+                        )",
+                        params![binding.company.as_str(), binding.connector, requested],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(state::sql(db.path()))?,
+                None => false,
+            };
+            if !admitted {
+                return Err(ConversationError::Refused(format!(
+                    "conversation `{requested}` has no admitted message for connector `{}` in company `{}`",
+                    binding.connector, binding.company
+                )));
+            }
+            Ok(requested.to_owned())
+        }
+    }
 }
 
 /// Resolved Outcome 1 active addressed turn with its speaker and turn identity.

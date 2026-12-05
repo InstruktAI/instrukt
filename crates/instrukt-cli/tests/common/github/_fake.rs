@@ -629,8 +629,9 @@ impl FakeGitHub {
         id
     }
 
-    /// Edits a native pull-request review body and records `editor` in GraphQL
-    /// `userContentEdits` without advancing `submitted_at` (matching GitHub).
+    /// Edits a native pull-request review body, advances GraphQL
+    /// `PullRequestReview.updatedAt`, and records `editor` in GraphQL
+    /// `userContentEdits` without advancing REST `submitted_at` (matching GitHub).
     pub fn edit_review(
         &self,
         repo: &str,
@@ -640,6 +641,7 @@ impl FakeGitHub {
         body: &str,
     ) {
         let mut state = self.lock();
+        let now = state.now();
         let r = state.repo(repo);
         let review = r
             .issues
@@ -653,6 +655,7 @@ impl FakeGitHub {
             .find(|rev| rev["id"].as_u64() == Some(review_id))
             .unwrap();
         review["body"] = body.into();
+        r.review_updated_at.insert(review_id, now);
         r.comment_edits
             .entry(format!("PRR_{review_id}"))
             .or_default()

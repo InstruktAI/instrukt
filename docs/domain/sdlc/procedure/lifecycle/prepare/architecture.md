@@ -150,11 +150,14 @@ Read:
 Before choosing a mechanism, settle two things from the substrate, as
 `general/principle/grounding` directs:
 
-- **Each piece of state the design needs.** Name who decides it, how often it
-  changes, and where the platform already keeps facts of that kind — a
-  configuration fact, a domain store's record, a runtime coordination value —
-  and place it there. A fact decided by intent and changed by a deliberate act
-  is configuration, whatever component reads it. Durable state the design
+- **Each piece of state the design needs.** First determine whether it earns
+  durable persistence at all under `sdlc/policy/state-storage` — transient,
+  diagnostic, and inter-component IPC state stay ephemeral in memory, logs, or
+  live transport. For durable state, name who decides it, how often it changes,
+  and where the platform already keeps facts of that kind — a configuration
+  fact, a domain store's record, a runtime coordination value — and place it
+  there. A fact decided by intent and changed by a deliberate act is
+  configuration, whatever component reads it. Durable state the design
   introduces, relocates or changes is classified and placed under
   `sdlc/policy/state-storage`.
 - **Each external system the design depends on.** Inventory the primitives it

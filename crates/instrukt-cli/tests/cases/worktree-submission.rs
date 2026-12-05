@@ -71,7 +71,9 @@ fn submission_project() -> anyhow::Result<(Crew, NatsServer)> {
     let nats_yaml = local_nats.declaration(env, None);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n{nats_yaml}"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n{nats_yaml}"
+        ),
     )?;
     crew.project.repo.write(
         "instrukt.yaml",

@@ -138,7 +138,6 @@ pub fn dispatch_project(
             pending_mentions,
         );
         if let Some(pass) = pass.as_mut()
-            && !confirmed.is_empty()
             && let Err(err) = pass.confirm_mention_handovers(&confirmed)
         {
             tracing::warn!(

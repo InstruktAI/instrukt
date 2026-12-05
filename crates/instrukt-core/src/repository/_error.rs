@@ -122,6 +122,14 @@ pub enum RepositoryError {
         path.display()
     )]
     NoProjectSlug { path: PathBuf },
+    #[error(
+        "nothing was committed: staged documentation failed the commit gate ({} issue(s)):\n{}",
+        diagnostics.len(),
+        diagnostics.join("\n")
+    )]
+    DocGate { diagnostics: Vec<String> },
+    #[error(transparent)]
+    Docs(#[from] crate::docs::DocsError),
     #[error(transparent)]
     Publication(#[from] PublicationError),
     #[error(transparent)]

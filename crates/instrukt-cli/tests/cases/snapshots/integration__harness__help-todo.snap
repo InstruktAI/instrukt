@@ -19,6 +19,7 @@ Commands:
   attempt     Reserve a native role assignment, or record no-start/failure evidence
   bind        Bind a reserved assignment to a native session
   stamp       Record an attributed fact bound to evidence
+  reply       Reply on GitHub to a comment or review thread on this todo
   artifacts   List, read, write and diff a todo's artifacts
   work        Record an execution claim and show the todo's ledger
   help        Print this message or the help of the given subcommand(s)

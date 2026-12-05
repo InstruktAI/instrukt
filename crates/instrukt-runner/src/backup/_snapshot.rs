@@ -314,6 +314,7 @@ const EXCLUDED_STATE_FILES: &[&str] = &[
     "backup-state.json",
     "backup-staleness-notified.json",
     "self-update.json",
+    "company-replies.db",
 ];
 
 const INCLUDED_STATE_FILES: &[&str] = &["machine-id", "agents-deployment.json"];

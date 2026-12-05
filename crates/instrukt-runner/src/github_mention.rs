@@ -4,12 +4,13 @@
 //! `general/policy/message-identity-headers`).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{SessionRef, TodoSlug};
-use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::interfaces::{GitHubContextEntry, GitHubContextEnvelope, PendingGitHubMention};
@@ -86,6 +87,77 @@ impl MentionPayload {
 /// Deterministic `runtime_inputs.input_id` for a GitHub mention.
 pub fn input_id(todo_id: &str, comment_key: &str) -> String {
     format!("github-mention:{todo_id}:{comment_key}")
+}
+
+/// Lock-free WAL check whether `(todo_id, comment_key)` was delivered to a
+/// runtime session (`state IN ('accepted', 'entered')`), gating earlier-cited
+/// `--github-comment` admission (`SC-5`, `F-1`).
+pub fn is_mention_handed_over(
+    home: &Home,
+    todo_id: &str,
+    comment_key: &str,
+) -> Result<bool, StateError> {
+    let key = input_id(todo_id, comment_key);
+    let found = RunnerState::new(home).read(|conn, path| {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM runtime_inputs
+                WHERE kind = 'github_mention'
+                  AND input_id = ?1
+                  AND state IN ('accepted', 'entered')
+             )",
+            params![key],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    Ok(found.unwrap_or(false))
+}
+
+/// Lock-free WAL check whether `(todo_id, comment_key)` already has a
+/// non-failed `github_mention` row in `runtime_inputs` (`state != 'failed'`),
+/// deduplicating typo edits and rollover races before waking or screening
+/// (`SC-8`, `F-4`).
+pub fn is_mention_already_enqueued(
+    home: &Home,
+    todo_id: &str,
+    comment_key: &str,
+) -> Result<bool, StateError> {
+    let key = input_id(todo_id, comment_key);
+    let found = RunnerState::new(home).read(|conn, path| {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM runtime_inputs
+                WHERE kind = 'github_mention'
+                  AND input_id = ?1
+                  AND state != 'failed'
+             )",
+            params![key],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    Ok(found.unwrap_or(false))
+}
+
+/// Atomic defense-in-depth variant of [`is_mention_already_enqueued`] inside an
+/// active `state/writer.lock` transaction.
+pub(crate) fn is_mention_already_enqueued_in_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    input_id: &str,
+) -> Result<bool, StateError> {
+    tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM runtime_inputs
+            WHERE kind = 'github_mention'
+              AND input_id = ?1
+              AND state != 'failed'
+         )",
+        params![input_id],
+        |row| row.get::<_, bool>(0),
+    )
+    .map_err(state::sql(path))
 }
 
 /// Confirmed active GitHub-mention turn provenance.
@@ -509,5 +581,56 @@ mod tests {
             input_id(&payload.todo_id, &payload.comment_key),
             "github-mention:11111111111111111111111111111111:issue-comment:101"
         );
+    }
+
+    #[test]
+    fn runtime_input_mention_queries_distinguish_handed_over_from_already_enqueued() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let todo_id = "t1";
+
+        assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:1").unwrap());
+        assert!(!is_mention_already_enqueued(&home, todo_id, "issue-comment:1").unwrap());
+
+        let states = [
+            ("issue-comment:1", "pending"),
+            ("issue-comment:2", "selected"),
+            ("issue-comment:3", "accepted"),
+            ("issue-comment:4", "entered"),
+            ("issue-comment:5", "failed"),
+            ("issue-comment:6", "set_aside"),
+        ];
+        state
+            .write::<_, StateError>(|tx| {
+                let path = state::db_path(tx);
+                for (comment_key, row_state) in states {
+                    tx.execute(
+                        "INSERT INTO runtime_inputs
+                            (runtime, session, input_id, kind, arrived_at, intent, content, state, waiting, watch_run)
+                         VALUES ('t3', 's1', ?1, 'github_mention', '2026-12-05T10:00:00Z', 'asap', '{}', ?2, 0, 0)",
+                        params![input_id(todo_id, comment_key), row_state],
+                    )
+                    .map_err(state::sql(&path))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        // Only `accepted` and `entered` count as handed over for earlier-cited stamps.
+        assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:1").unwrap());
+        assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:2").unwrap());
+        assert!(is_mention_handed_over(&home, todo_id, "issue-comment:3").unwrap());
+        assert!(is_mention_handed_over(&home, todo_id, "issue-comment:4").unwrap());
+        assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:5").unwrap());
+        assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:6").unwrap());
+
+        // Every state except `failed` counts as already enqueued for typo-edit dedup.
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:1").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:2").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:3").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:4").unwrap());
+        assert!(!is_mention_already_enqueued(&home, todo_id, "issue-comment:5").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:6").unwrap());
     }
 }
