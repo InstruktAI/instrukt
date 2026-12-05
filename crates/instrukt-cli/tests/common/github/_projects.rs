@@ -709,7 +709,108 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             json!({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": id}}}}),
         );
     }
+    if query.contains("userContentEdits") {
+        return user_content_edits_graphql(state, vars);
+    }
     graphql_error("the fake GitHub does not serve this document")
+}
+
+fn user_content_edits_graphql(state: &State, vars: &Value) -> Reply {
+    let Some(node_id) = vars["id"].as_str() else {
+        return Reply::ok(json!({"data": {"node": Value::Null}}));
+    };
+    let mut found: Option<(String, Vec<Option<String>>, usize)> = None;
+    for repo in state.repos.values() {
+        let page_size = repo.comment_edits_page_size.unwrap_or(100).max(1);
+        let edits = repo.comment_edits.get(node_id).cloned().unwrap_or_default();
+        if let Some(id) = node_id
+            .strip_prefix("IC_")
+            .and_then(|s| s.parse::<u64>().ok())
+            && let Some(comment) = repo.comments.get(&id)
+        {
+            found = Some((comment.login.clone(), edits, page_size));
+            break;
+        }
+        if let Some(id) = node_id
+            .strip_prefix("PRRC_")
+            .and_then(|s| s.parse::<u64>().ok())
+            && let Some(comment) = repo.pull_comments.get(&id)
+        {
+            found = Some((comment.login.clone(), edits, page_size));
+            break;
+        }
+        if let Some(id) = node_id
+            .strip_prefix("PRR_")
+            .and_then(|s| s.parse::<u64>().ok())
+            && let Some(review) = repo.issues.values().find_map(|issue| {
+                issue
+                    .pull
+                    .as_ref()?
+                    .reviews
+                    .iter()
+                    .find(|r| r["id"].as_u64() == Some(id))
+            })
+            && let Some(login) = review["user"]["login"].as_str()
+        {
+            found = Some((login.to_owned(), edits, page_size));
+            break;
+        }
+    }
+    let Some((author_login, edits, page_size)) = found else {
+        return Reply::ok(json!({"data": {"node": Value::Null}}));
+    };
+    let gql_actor = |login: &str| {
+        let lower = login.to_ascii_lowercase();
+        let has_bot_suffix = lower.ends_with("[bot]");
+        let is_bot = state
+            .accounts
+            .get(login)
+            .is_some_and(|k| k.eq_ignore_ascii_case("Bot"))
+            || has_bot_suffix;
+        // Real GitHub GraphQL returns `Bot` actor logins without the `[bot]` suffix.
+        let gql_login = if is_bot && has_bot_suffix {
+            &login[..login.len() - "[bot]".len()]
+        } else {
+            login
+        };
+        json!({
+            "__typename": if is_bot { "Bot" } else { "User" },
+            "login": gql_login,
+        })
+    };
+    let offset = vars["cursor"]
+        .as_str()
+        .and_then(|c| c.parse::<usize>().ok())
+        .unwrap_or(0);
+    let slice: Vec<&Option<String>> = edits.iter().skip(offset).take(page_size).collect();
+    let next_offset = offset + slice.len();
+    let has_next = next_offset < edits.len();
+    let end_cursor = if slice.is_empty() {
+        Value::Null
+    } else {
+        Value::String(next_offset.to_string())
+    };
+    let nodes: Vec<Value> = slice
+        .into_iter()
+        .map(|editor| match editor {
+            Some(login) => json!({"editor": gql_actor(login)}),
+            None => json!({"editor": Value::Null}),
+        })
+        .collect();
+    Reply::ok(json!({
+        "data": {
+            "node": {
+                "author": gql_actor(&author_login),
+                "userContentEdits": {
+                    "pageInfo": {
+                        "hasNextPage": has_next,
+                        "endCursor": end_cursor,
+                    },
+                    "nodes": nodes,
+                }
+            }
+        }
+    }))
 }
 
 pub(super) fn field_database_id(id: &str) -> u64 {

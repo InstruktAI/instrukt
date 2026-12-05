@@ -16,7 +16,10 @@ use std::collections::HashSet;
 use instrukt_core::config::BoardRef;
 use instrukt_core::git;
 use instrukt_core::github;
-use instrukt_runner::interfaces::{GitHubReach, ProjectRef, ReflectionReport};
+use instrukt_runner::interfaces::{
+    ConfirmedMentionHandover, GitHubReach, MentionStandingMap, PendingGitHubMention, ProjectRef,
+    ReflectionReport,
+};
 use jiff::Timestamp;
 
 use super::_apps::Clock;
@@ -53,6 +56,9 @@ pub(super) struct ReflectionSession<'w> {
     /// verified during this pass's `pull_inbound`, so `flush_pass` preserves
     /// their remote `on-hold` label rather than overwriting an unverified edit.
     pub(super) defer_on_hold: HashSet<super::_model::TodoId>,
+    /// Surface watermarks held in memory until every waking mention on those
+    /// surfaces is confirmed handed over into `runtime_inputs`.
+    pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceWatermark>,
 }
 
 impl<'w> ReflectionSession<'w> {
@@ -74,15 +80,32 @@ impl<'w> ReflectionSession<'w> {
             reflection_busy: None,
             board_setup_failure: None,
             defer_on_hold: HashSet::new(),
+            pending_surface_watermarks: Vec::new(),
         })
     }
 
-    /// Reads people's inbound controls (`hold` label actions, `/instrukt`
-    /// commands, and output-label drift) from the issues of live local todos
-    /// before `pickup`, under `reflection.lock`, and releases the lock before
-    /// returning. Carries any command-wide GitHub failure on `self.remote`
-    /// into the subsequent [`Self::flush_pass`].
-    pub(super) fn pull_inbound(&mut self) -> Result<(), WorkError> {
+    /// Reads people's inbound controls (`on-hold` label actions, output-label
+    /// drift, and `@<author_slug>` mentions across issue and PR surfaces)
+    /// before `pickup`.
+    ///
+    /// Runs in 3 lock-isolated phases (`state/instrukt.db` + direct `octocrab`):
+    /// - Phase 1 holds `reflection.lock` (never `state/writer.lock` during I/O)
+    ///   while reading label controls, collecting unseen mention candidates,
+    ///   posting non-waking fixed replies and collaborators-only refusals with
+    ///   same-tick dedupe, and committing Phase 1 receipts in one short local
+    ///   `state/writer.lock` transaction before dropping `reflection.lock`.
+    /// - Phase 2 runs stateless safety screening (`is_safe`) with zero locks
+    ///   held (neither `reflection.lock` nor `state/writer.lock`).
+    /// - Phase 2b & Phase 3 re-acquire `reflection.lock` (still outside
+    ///   `state/writer.lock` during `octocrab` POST), re-check persisted
+    ///   `github_mention_dedupe` and `withdrawal_intents` lock-free (`L-2`),
+    ///   post owed escalation notices directly, commit escalation dedupe
+    ///   receipts in one short local `state/writer.lock` transaction, and
+    ///   return ready waking mentions for runner handover.
+    pub(super) fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkError> {
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
@@ -95,7 +118,7 @@ impl<'w> ReflectionSession<'w> {
             })
             .collect();
         if live.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let lock = match ReflectionLock::acquire(self.session.home()) {
             Ok(lock) => lock,
@@ -106,19 +129,51 @@ impl<'w> ReflectionSession<'w> {
                     error = %busy,
                     "another reflection holds the reflection lock; skipping inbound pull for this tick"
                 );
-                return Ok(());
+                return Ok(Vec::new());
             }
             Err(error) => return Err(error),
         };
         self.ensure_remote()?;
-        for index in live {
+        for &index in &live {
             if self.down_reason().is_some() {
                 break;
             }
             self.pull_through(&lock, index)?;
         }
+        let phase1 =
+            super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
         drop(lock);
-        Ok(())
+        if phase1.is_empty() {
+            return Ok(Vec::new());
+        }
+        let screened = super::_github_mentions::screen_waking_candidates(
+            self.session.home(),
+            &self.session.work.screening_gate,
+            phase1,
+        )?;
+        let lock = match ReflectionLock::acquire(self.session.home()) {
+            Ok(lock) => lock,
+            Err(WorkError::Fs(busy @ instrukt_core::fsx::FsError::LockTimeout { .. })) => {
+                tracing::warn!(
+                    event = "work_reflection_busy",
+                    project = %self.session.project.slug,
+                    error = %busy,
+                    "another reflection holds the reflection lock after screening; deferring waking mentions to next tick"
+                );
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        let ready = super::_github_mentions::finalize_waking_mentions(self, &lock, screened)?;
+        drop(lock);
+        Ok(ready)
+    }
+
+    pub(super) fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkError> {
+        super::_github_mentions::confirm_mention_handovers(self, confirmed)
     }
 
     /// Reloads local items (picking up `pickup`'s writes), publishes work
@@ -174,7 +229,7 @@ impl<'w> ReflectionSession<'w> {
         Ok(())
     }
 
-    fn down_reason(&self) -> Option<PendingReason> {
+    pub(super) fn down_reason(&self) -> Option<PendingReason> {
         match self.remote.as_ref() {
             Some(Remote::Unavailable(reason)) => Some(reason.clone()),
             Some(Remote::Client {
@@ -312,9 +367,6 @@ impl<'w> ReflectionSession<'w> {
                 && owing.contains(&id)
             {
                 reflected.reflection.board_failure = Some(error.clone());
-            }
-            if let Some(issue) = reflected.reflection.issue {
-                self.post_replies(issue, id.as_str(), &lock)?;
             }
             // The card is written only when owed: a repair of the owned fields
             // owes every card.

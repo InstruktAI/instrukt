@@ -1,0 +1,48 @@
+---
+source: crates/instrukt-cli/tests/cases/approvals.rs
+expression: "redact(&format!(\"direct refusal:\\n{stderr_direct}---\\nchild refusal:\\n{stderr_child}---\\nstamp output:\\n{stamped_stdout}---\\n{gh_show}\"))"
+---
+direct refusal:
+instrukt: cannot record `--by human` or `--carry-from` while the calling session (`t3:<orch-session>`) is executing a GitHub-mention turn; record a GitHub owner's decision with `--github-comment <comment-key>`, or record a local human decision outside GitHub-mention turns
+---
+child refusal:
+instrukt: cannot record `--by human` or `--carry-from` while this todo's bound todo-orchestrator session (`t3:<orch-session>`) is executing a GitHub-mention turn; record a GitHub owner's decision with `--github-comment <comment-key>`, or record a local human decision outside GitHub-mention turns
+---
+stamp output:
+stamped gh-ap1: prd approved by a human — <digest 1>, source https://github.test/acme/demo/issues/1#issuecomment-1016, writers alice — words: @instruktai-author Looks good!  Please approve the PRD.
+reflection: pending: not yet reflected
+---
+gh-ap1 · feature · active
+identity: <id 1>
+record status: active
+created: <time> by Test Developer
+revision: 10
+intent:
+  Approve via GitHub mention.
+reflection: pending: not yet reflected
+issue: #1
+claim: held since <time> by session t3:<orch-session>
+hold: none
+sessions:
+  todo-orchestrator/1: t3:<orch-session>
+    key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+    branch: gh-ap1/work; base: <commit 1>
+    worktree: [TMP]/t3-state/worktrees/<orch-session>
+  planner/1: t3:child-planner-1
+    key: instrukt:todo:demo/<id 1>:planner:1
+    branch: gh-ap1/work; base: <commit 1>
+    worktree: [TMP]/t3-state/worktrees/<orch-session>
+artifacts:
+  input (1 version)
+    <digest 2> by Test Developer at <time>
+  prd (1 version)
+    <digest 1> by Test Developer at <time>
+  prd-review-findings (1 version)
+    <digest 3> by Test Developer at <time>
+stamps:
+  #4 <time> prd_review verdict approve — target <digest 1>, report <digest 3> — by Test Developer, eval <digest 4>
+  #5 <time> prd approved by a human — <digest 1>, source https://github.test/acme/demo/issues/1#issuecomment-1016, writers alice — words: @instruktai-author Looks good!  Please approve the PRD. — by @alice (issue-comment:1016), eval <digest 4>
+workspace:
+  branch: gh-ap1/work
+  worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)
+  head: <commit 1>

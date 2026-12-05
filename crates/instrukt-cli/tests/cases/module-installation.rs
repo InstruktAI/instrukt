@@ -85,7 +85,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
     )
     .unwrap();
     repo.write(
@@ -1112,7 +1112,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
     )
     .unwrap();
     let github = env.with_fake_github();
@@ -2466,7 +2466,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 9 is older than this build's 12; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 48; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 49; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 4; run `instrukt install` to back it up and migrate it",
   "the history extraction-request store ([REQUESTS]): schema version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"

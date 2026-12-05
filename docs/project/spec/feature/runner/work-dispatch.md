@@ -104,6 +104,7 @@ it. The dispatcher records the handoff and retains conversations needed for
 later rounds or human questions. The runtime owns session ending and cleanup;
 which finished threads are archived, and when, is the runner's thread
 retention (`project/instrukt/spec/feature/runner/thread-retention`).
+<!-- planned-change:github-mention-todo-agent -->
 Every tick is the single path that talks to GitHub for the work record: it
 reads inbound human controls from the issues of this computer's live todos
 before pickup and flushes pending work-record reflection after pickup,
@@ -113,6 +114,23 @@ read GitHub, never flush reflection and never acquire the reflection lock.
 Reflection holds that lock across GitHub requests and takes the writer lock
 only briefly for each local commit of what it learned. Lock order is always
 reflection → writer. Local readers take neither lock.
+<!-- change:github-mention-todo-agent -->
+Every tick is the single path that talks to GitHub for work-record reflection:
+it reads inbound human controls (`on-hold` label actions and addressed GitHub
+mentions on reflected issues and pull requests, consulting local `workflow` and
+`runner` standing for fixed-reply state selection and invoking
+`instrukt-screening::is_safe` outside every lock) before pickup, runs pickup,
+enqueues admitted mentions into `runtime_inputs` (waking or rolling over a
+bound orchestrator waiting at `waiting_for_human_approval` when needed) so work
+commits its surface and thread cursors once retained, flushes pending
+work-record reflection after pickup, and delivers queued inputs in the same
+wake. Ordinary `todo` commands never flush reflection and never acquire
+`reflection.lock`; only the orchestrator's explicit GitHub-mention commands
+(`instrukt todo reply` and `instrukt todo stamp --github-comment`) perform
+their own targeted GitHub calls outside both `reflection.lock` and
+`state/writer.lock`. Lock order is always reflection → writer. Local readers
+take neither lock.
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### Enablement and infrastructure
 
@@ -167,12 +185,27 @@ In automatic mode the runner dispatches eligible work: for a todo's lane it
 starts the procedure that declares the flavor's `orchestrator` role (`todo-orchestrator`,
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
+<!-- planned-change:github-mention-todo-agent -->
 In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
 on human approval or a standing `--finalize-ready` handoff are
 suppressed from re-dispatch until approval arrives or a kickback/new build resets
 the handoff. The workflow supplies eligibility and assignment facts; the runner
 does not replace workflow facts with a second state machine. A project executes
 through either instrukt's workflow engine or another engine, never both.
+<!-- change:github-mention-todo-agent -->
+In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
+on human approval (`waiting_for_human_approval`) remain suppressed from
+unmentioned re-dispatch, EXCEPT when an admitted GitHub mention arrives for
+that todo's bound orchestrator: the runner re-claims the todo, reuses or rolls
+over its bound orchestrator through keyed succession, and hands the mention
+over through `runtime_inputs`. Unclaimed todos with a standing
+`--finalize-ready` handoff (`finalize_handoff_pending`) remain suppressed from
+re-dispatch and receive code's fixed finalized reply on mention instead of
+waking an orchestrator. The workflow supplies eligibility and assignment facts;
+the runner does not replace workflow facts with a second state machine. A
+project executes through either instrukt's workflow engine or another engine,
+never both.
+<!-- /planned-change:github-mention-todo-agent -->
 
 Time determines whether an authorized task is due; due status does not replace
 the todo pickup policy. Task timing belongs to
@@ -325,6 +358,20 @@ Given a developer disables the master automatic pickup switch while phase and ki
 When the runner considers eligible preparation and build todos
 Then no todo is picked up automatically in either preparation or build
 ```
+
+<!-- planned:github-mention-todo-agent -->
+### UC-RD7: Wake a bound orchestrator waiting at a human approval gate when an admitted GitHub mention arrives
+
+```gherkin
+Given an active, unheld todo has a bound orchestrator waiting unclaimed at a human approval gate
+When a runner tick observes no GitHub mention for that todo
+Then the runner does not re-dispatch the orchestrator
+When an admitted GitHub mention arrives on that todo's reflected issue or pull request
+Then the runner re-claims the todo, reuses or rolls over its bound orchestrator and hands the mention over through the input log
+But when the todo is finalized awaiting merge and receives a GitHub mention
+Then no orchestrator is woken
+```
+<!-- /planned:github-mention-todo-agent -->
 
 
 ## Known caveats

@@ -665,7 +665,7 @@ mod tests {
 
     fn stamp(seconds: i64, fact: StampFact, fingerprint: &str, model: Option<&str>) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: at(seconds),
             actor: Actor::Session(SessionRef::parse("agent-cli:s1").unwrap()),
@@ -849,6 +849,9 @@ mod tests {
                 target: ContentDigest::new("prd"),
                 carried_from: None,
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             },
             "f1",
             None,

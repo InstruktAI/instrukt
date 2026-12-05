@@ -216,6 +216,24 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     );
     env.run(&outside, ["config", "validate", "--global"])
         .success();
+    // Configure global `llm.screening` so default-on `modules.todos` validates cleanly for the adopted project below.
+    let global_rev = stdout(
+        &env.run(&outside, ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    env.run(
+        &outside,
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            global_rev.trim(),
+            "--yaml",
+            "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+        ],
+    )
+    .success();
 
     // A project is named after its folder.
     let repo = env.git_repo("My Project_v2");

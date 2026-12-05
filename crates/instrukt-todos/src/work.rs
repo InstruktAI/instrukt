@@ -26,9 +26,13 @@ mod _envelope;
 mod _error;
 mod _fleet;
 mod _github;
+mod _github_mentions;
+mod _github_stamp;
+mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
-mod _inbound;
+mod _mentions;
+mod _mentions_db;
 mod _model;
 mod _ops;
 pub(crate) mod _ports;
@@ -62,6 +66,12 @@ pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
 pub use _github::{GitHubError, OperationAppError};
+pub use _github_stamp::{GitHubCommentStampRequest, GitHubDecisionKind, GitHubReplyOutcome};
+pub use _github_surfaces::{
+    CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
+    ThreadRef,
+};
+pub use _mentions_db::{DedupeKind, MentionOutcome, SeenReceipt, SurfaceValidator, ThreadCursor};
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,
     TodoId, TodoRecord, TodoRef, Version,
@@ -81,6 +91,7 @@ pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 /// The work record of this computer.
 pub struct Work {
     github: Arc<GitHubAccess>,
+    pub(crate) screening_gate: instrukt_outside::Gate,
     home: Home,
     env: Env,
     clock: Clock,
@@ -97,11 +108,18 @@ impl Work {
         runtimes: instrukt_runtime::RuntimeRegistry,
     ) -> Self {
         let github = Arc::new(GitHubAccess::new(home.clone()));
+        let gate_clock = Arc::clone(&clock);
+        let screening_gate = instrukt_outside::Gate::new(
+            gate_clock,
+            Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::log(),
+        );
         Self {
             home,
             env,
             clock,
             github,
+            screening_gate,
             runtimes,
         }
     }

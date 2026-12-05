@@ -1,6 +1,57 @@
 # Upgrading instrukt
 
 ## 0.1.0
+### GitHub `@mention` todo collaboration replaces `/instrukt` slash commands
+
+Collaborators with repository write access now talk directly with a todo's
+`todo-orchestrator` on GitHub by mentioning the configured author App handle
+(for example `@instruktai-author`) on the reflected issue, linked pull request,
+pull request review, or inline review thread. The runner hands admitted mentions
+to the orchestrator with bounded thread context (screening outside/external-bot
+context comments through `llm.screening`), and the orchestrator replies as the
+author App via `instrukt todo reply` and records plain-language owner decisions
+via `instrukt todo stamp ... --github-comment <comment-key>`. The legacy
+`/instrukt approve` and `/instrukt request-changes` comment commands are
+retired and apply no decisions.
+
+On each computer where `modules.todos: true` is active, complete these four
+steps in order:
+
+1. **Grant `issues: write` on the configured author GitHub App.** Update the
+   author App (`instruktai-author`, or whichever App is mapped to authoring /
+   `todo-orchestrator`) in GitHub App settings to include **Issues: Read and
+   write** (`issues: write`) alongside `contents: write` and
+   `pull_requests: write`, and accept the updated permissions on every
+   installation. `instrukt todo reply` uses this App to answer on issues and
+   pull-request conversations, and `Operation::Author` requires it.
+2. **Configure global `llm.screening` before upgrading.** Whenever
+   `modules.todos` is on, instrukt requires a valid global `llm.screening`
+   declaration (with `url`, `model`, and optional `api_key: ${NAME}` resolved
+   from `~/.instrukt/secrets.env`) so outside comments in GitHub thread context
+   are screened fail-closed before entering an agent session. Until
+   `llm.screening` is configured and valid, `instrukt config validate` reports
+   `TodosNeedScreening`, `instrukt todo ...` commands refuse, and the runner
+   withholds todo dispatch.
+3. **Install this release and run `instrukt install`.** As with every schema
+   upgrade, `instrukt install` writes an owner-only pre-migration backup under
+   `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
+   forward from schema version 48 to 49 (retiring `inbound_commands` and
+   `reflections.comments_since`, replacing `stamps.source_comment` with
+   `stamps.source_comment_key`, adding `runtime_inputs.dispatch_command_id` and
+   partial index `runtime_inputs_github_mention_id`, and creating the compact
+   `github_mention_cursors` table while reusing `request_validators` for
+   per-surface conditional ETags), and restarts the runner service onto the
+   migrated home.
+4. **Switch GitHub approval workflows from `/instrukt` commands to `@<author_slug>` mentions.**
+   Comment with `@<author_slug>` in plain language on the todo's issue or pull
+   request to ask questions, steer work, approve a waiting PRD or task plan, or
+   request changes. Gate decisions are admitted only when both the triggering
+   mention and the cited comment address `@<author_slug>` in visible text and
+   every writer across their complete GitHub edit history is a non-bot project
+   owner (a repository admin or a listed `github.approvers` collaborator with
+   write access). Existing `/instrukt approve` and `/instrukt request-changes`
+   comments are ignored.
+
 ### Unified company and domain skill publication
 
 This release serves companies from the ordinary company model. Prepare a

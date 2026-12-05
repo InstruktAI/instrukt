@@ -203,6 +203,20 @@ so every shipped role that reads — focused roles and company conversations
 among them — can screen untrusted text before reading it
 (`project/instrukt/spec/domain/screening`).
 
+<!-- planned:github-mention-todo-agent -->
+`instrukt todo reply <slug> --comment <comment-key>` belongs to the Work
+orchestration family as `todo-orchestration` (`Action::TodoOrchestration`),
+addressing the caller's own bound todo (the `orchestrate` bundle carries it;
+focused workers without `orchestrate` are refused it, and work's command
+boundary further restricts posting to an active bound `todo-orchestrator`
+answering a comment on that todo's reflected issue or pull request as the
+author App). `instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <gate> --github-comment <comment-key>`
+uses the existing `stamp` action (`Action::Stamp`), subject to work's
+owner-only GitHub-mention turn and cited-comment admission invariants
+(`project/instrukt/spec/feature/work/approvals`,
+`project/instrukt/spec/feature/work/github-record`).
+<!-- /planned:github-mention-todo-agent -->
+
 ### Caller and object resolution
 
 The selected runtime adapter recognizes the native caller and maps its

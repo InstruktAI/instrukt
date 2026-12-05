@@ -113,9 +113,17 @@ be absent outside that runtime and does not change runtime selection.
   symlink confinement across company settings resolution;
   a company home's `connectors:` map and its validation against the connector
   declarations the binary carries, which the CLI installs once when it starts,
+<!-- planned-change:github-mention-todo-agent -->
   before any configuration is read (a document read without them finds no
   connector kind supported); layer rules; validation of a layer
   document; schema versions and migration; the effective configuration;
+<!-- change:github-mention-todo-agent -->
+  before any configuration is read (a document read without them finds no
+  connector kind supported); layer rules; validation of a layer
+  document (including cross-setting `modules.todos` validation requiring valid
+  global `llm.screening` and resolved optional `api_key` secret); schema
+  versions and migration; the effective configuration;
+<!-- /planned-change:github-mention-todo-agent -->
   revisions and safe patching; interpolation (keeping `backup` secret references
   as stored references and redacting non-reference credentials); validation of
   the runtime choice, agent-action instruction entries and derived caller identity.

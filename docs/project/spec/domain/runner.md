@@ -1899,6 +1899,30 @@ For home backup of living workspaces, workspace supplies the durable
 (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/domain/workspace`).
 
+<!-- planned:github-mention-todo-agent -->
+For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
+local state so reflection and dispatch distinguish non-waking states from
+todos in their orchestrator's hands; runner publishes its conditional-request
+validator contract (`RequestValidators` over `request_validators`, isolating
+the `mentions:%` namespace from CI polling via `request NOT LIKE 'mentions:%'`)
+for work's per-surface mention ETags and lifecycle pruning; work hands
+admitted, HTML-stripped and safety-screened mentions to runner during the tick;
+runner wakes or rolls over a bound orchestrator waiting at
+`waiting_for_human_approval` when needed and delivers each mention alone in its
+own runtime turn through `runtime_inputs` (`kind = 'github_mention'`,
+`[Instrukt GitHub Context]` + `[GitHub Mention]` envelopes under a recorded
+`dispatch_command_id` reused across uncertain-send retries and freshly minted
+with a rotated envelope boundary on interrupted-turn replays or
+previously-rejected command receipts); and runner supplies `instrukt todo stamp`
+with both the active-turn provenance query (`read_state_within` +
+`active_turn.input_id`) and the lock-free handover-existence check
+(`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND
+state IN ('accepted', 'entered')`) for owner-only GitHub gate admission
+(including earlier-cited mentions without a separate receipt table) and
+`Human statement in a session` blocking during GitHub-mention turns
+(`project/instrukt/spec/domain/context-map`).
+<!-- /planned:github-mention-todo-agent -->
+
 For channel-gated self-update, configuration supplies the computer's resolved
 global-only `channel` (`edge` | `stable`, defaulting to `stable`), global
 `github.api_url`, and the shipped `installation-inspector` standing role;

@@ -55,11 +55,22 @@ together. An unknown stamp,
 missing target, unresolved required evidence, missing required attribution or
 invalid resulting state is refused without a partial local stamp.
 
+<!-- planned-change:github-mention-todo-agent -->
 ### Decision attention and completion evidence
 
 Approval and change-request writes create a pending attention record in the
 same transaction. Attention delivery tracks the current claim and retries from
 that pending record. Replaying an applied decision creates no duplicate.
+<!-- change:github-mention-todo-agent -->
+### Decision attention and completion evidence
+
+Local CLI approval writes made outside the todo's orchestrator create a pending
+attention record in the same transaction (`approval_attention`, unchanged in
+shape). GitHub-attributed decisions recorded by the todo's orchestrator via
+`--github-comment` need no attention record because the orchestrator itself
+recorded them; replaying the same `(todo_id, source_comment_key)` is refused
+without duplicating the decision.
+<!-- /planned-change:github-mention-todo-agent -->
 
 A completion stamp releases the caller's open workspace or child attempt in the
 same transaction. A workspace attempt requires the bound worktree and branch
@@ -89,6 +100,10 @@ holder accepts completion or replay of its own bound attempt through
 | `--verification pass\|fail\|blocked\|tier_0_skip\|hotfix_deferred [--follow-up <slug>]` | Exact commit and current `verification-findings` digest. A pass requires an independent session. |
 | `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
+<!-- planned:github-mention-todo-agent -->
+| `--prd-approved\|--task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest, GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
+| `--request-changes <prd\|task> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+<!-- /planned:github-mention-todo-agent -->
 
 Approval and intent-check attribution are specified in
 `project/instrukt/spec/feature/work/approvals`. Reflection and GitHub replay are
