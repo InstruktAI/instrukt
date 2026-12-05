@@ -156,7 +156,23 @@ pub(crate) fn position_index_findings(
     text: &str,
     indexes: &BTreeMap<DomainName, PositionIndex>,
 ) -> Result<Vec<Finding>, DocsError> {
-    let mut snippets = CheckoutSnippets { corpus, indexes };
+    position_index_findings_in_lens(corpus, position, text, indexes, super::Lens::Current)
+}
+
+/// Same as [`position_index_findings`], evaluating pending and retired
+/// membership through `lens`.
+pub(crate) fn position_index_findings_in_lens(
+    corpus: &Corpus,
+    position: &Position,
+    text: &str,
+    indexes: &BTreeMap<DomainName, PositionIndex>,
+    lens: super::Lens<'_>,
+) -> Result<Vec<Finding>, DocsError> {
+    let mut snippets = CheckoutSnippets {
+        corpus,
+        indexes,
+        lens,
+    };
     let mut out = Vec::new();
     Index {
         corpus,
@@ -171,11 +187,17 @@ pub(crate) fn position_index_findings(
 struct CheckoutSnippets<'a> {
     corpus: &'a Corpus,
     indexes: &'a BTreeMap<DomainName, PositionIndex>,
+    lens: super::Lens<'a>,
 }
 
 impl Snippets for CheckoutSnippets<'_> {
     fn pending(&self, id: &SnippetId) -> Option<bool> {
-        self.corpus.snippet(id).map(super::Snippet::is_pending)
+        let snippet = self.corpus.snippet(id)?;
+        match snippet.view(self.lens) {
+            super::View::Visible { .. } => Some(false),
+            super::View::Withheld { .. } => Some(true),
+            super::View::Retired => None,
+        }
     }
 
     fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError> {
@@ -184,12 +206,13 @@ impl Snippets for CheckoutSnippets<'_> {
         let reads = |id: &SnippetId| {
             self.corpus
                 .snippet(id)
-                .map(|snippet| {
-                    super::lens_required_reads(
-                        snippet.current().body(),
-                        super::Lens::Current,
+                .and_then(|snippet| match snippet.view(self.lens) {
+                    super::View::Visible { version, .. } => Some(super::lens_required_reads(
+                        version.body(),
+                        self.lens,
                         self.corpus.project(),
-                    )
+                    )),
+                    super::View::Withheld { .. } | super::View::Retired => None,
                 })
                 .unwrap_or_default()
         };

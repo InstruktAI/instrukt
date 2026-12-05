@@ -640,10 +640,11 @@ pub(super) struct RepositorySources {
     pub by_path: BTreeMap<String, Source>,
 }
 
-/// The sources selected by each position's compression scope in `view`,
+/// The sources selected by each of `positions`' compression scopes in `view`,
 /// read through `lens`; a company's repository is read as every project's.
-pub(super) fn repository_sources(
+fn repository_sources_for(
     view: &Committed,
+    positions: &[Position],
     lens: Lens<'_>,
 ) -> Result<RepositorySources, PublicationError> {
     let root = classify_root(view.file(CONFIG_FILE_NAME));
@@ -652,18 +653,13 @@ pub(super) fn repository_sources(
         _ => None,
     };
     let corpus = Corpus::from_sources(project.clone(), None, view.doc_sources());
-    let (held, _reserved) = super::_tree::held_positions(view);
-    let positions = held
-        .iter()
-        .map(Position::of_domain)
-        .chain(std::iter::once(Position::Project));
     let mut selected = Vec::new();
     for position in positions {
-        if let Some(index) = super::_sync::committed_index(view, &position)? {
+        if let Some(index) = super::_sync::committed_index(view, position)? {
             selected.extend(
                 index
                     .compression()
-                    .in_scope_ids(&position, &index, &corpus, lens),
+                    .in_scope_ids(position, &index, &corpus, lens),
             );
         }
     }
@@ -694,6 +690,22 @@ pub(super) fn repository_sources(
         })
         .collect();
     Ok(RepositorySources { sources, by_path })
+}
+
+/// The sources selected by each position's compression scope in `view`,
+/// read through `lens`; a company's repository is read as every project's.
+#[cfg(test)]
+pub(super) fn repository_sources(
+    view: &Committed,
+    lens: Lens<'_>,
+) -> Result<RepositorySources, PublicationError> {
+    let (held, _reserved) = super::_tree::held_positions(view);
+    let positions: Vec<Position> = held
+        .iter()
+        .map(Position::of_domain)
+        .chain(std::iter::once(Position::Project))
+        .collect();
+    repository_sources_for(view, &positions, lens)
 }
 
 /// What the inspection of a repository's units names
@@ -751,10 +763,45 @@ impl UnitsReport {
     }
 }
 
+/// The unit-storage directory under `docs/_compressed/` for `position`.
+fn position_unit_dir(position: &Position) -> String {
+    match position {
+        Position::General => format!("{PLACE}/general"),
+        Position::Project => format!("{PLACE}/project"),
+        Position::Domain(domain) => format!("{PLACE}/domain/{domain}"),
+    }
+}
+
 /// The inspection of the units of the repository in `view`, its sources
 /// read through `lens`. Reads the view alone and writes nothing.
 pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, PublicationError> {
-    let RepositorySources { sources, by_path } = repository_sources(view, lens)?;
+    let (held, _reserved) = super::_tree::held_positions(view);
+    let positions: Vec<Position> = held
+        .iter()
+        .map(Position::of_domain)
+        .chain(std::iter::once(Position::Project))
+        .collect();
+    inspect_positions(view, &positions, None, lens)
+}
+
+/// The inspection of one `position`'s units in `view`, sharing [`inspect`]'s
+/// exact currency, orphan, link, and reserved-folder rules scoped to `position`.
+#[cfg(test)]
+pub(super) fn inspect_position(
+    view: &Committed,
+    position: &Position,
+    lens: Lens<'_>,
+) -> Result<UnitsReport, PublicationError> {
+    inspect_positions(view, std::slice::from_ref(position), Some(position), lens)
+}
+
+fn inspect_positions(
+    view: &Committed,
+    positions: &[Position],
+    only: Option<&Position>,
+    lens: Lens<'_>,
+) -> Result<UnitsReport, PublicationError> {
+    let RepositorySources { sources, by_path } = repository_sources_for(view, positions, lens)?;
     let units = RepositoryUnits::of(view);
     let mut report = UnitsReport::default();
     let mut findings: BTreeSet<UnitFinding> = BTreeSet::new();
@@ -777,7 +824,16 @@ pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, P
         covered.insert(source.unit_path());
         note(units.decide(source), source, &mut report);
     }
+    let unit_dir = only.map(position_unit_dir);
+    let unit_prefix = unit_dir.as_ref().map(|dir| format!("{dir}/"));
+    let source_dir = only.map(Position::dir);
+    let source_prefix = source_dir.as_ref().map(|dir| format!("{dir}/"));
     for file in units.files() {
+        if let Some(prefix) = unit_prefix.as_deref()
+            && !file.starts_with(prefix)
+        {
+            continue;
+        }
         if covered.contains(&file) {
             continue;
         }
@@ -797,8 +853,22 @@ pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, P
         }
     }
     report.orphaned.sort();
-    findings.extend(units.link_findings());
-    findings.extend(reserved_folders(view));
+    findings.extend(units.link_findings().into_iter().filter(|finding| {
+        let (Some(dir), Some(prefix)) = (unit_dir.as_deref(), unit_prefix.as_deref()) else {
+            return true;
+        };
+        let path = finding.path.as_str();
+        path == PLACE
+            || path == dir
+            || path.starts_with(prefix)
+            || dir.starts_with(&format!("{path}/"))
+    }));
+    findings.extend(reserved_folders(view).into_iter().filter(|finding| {
+        let Some(prefix) = source_prefix.as_deref() else {
+            return true;
+        };
+        finding.path.starts_with(prefix)
+    }));
     report.findings = findings.into_iter().collect();
     let unaffected = |unit: &str| {
         let source = unit
@@ -1255,5 +1325,40 @@ mod tests {
                 kind: UnitFindingKind::ReservedFolder,
             }]
         );
+    }
+
+    #[test]
+    fn inspect_position_scopes_missing_orphaned_and_findings_to_one_position() {
+        let general = policy("Alpha", "Do alpha.");
+        let project = policy("Rule", "Do project rule.");
+        let orphan = unit(&source_digest(&prose(&project)), "- orphan\n");
+        let view = Committed::of(&[
+            (CONFIG_FILE_NAME, LAYER),
+            (
+                "docs/general/index.yaml",
+                "expanded:\n  - general/policy/alpha\n",
+            ),
+            ("docs/general/policy/alpha.md", &general),
+            (
+                "docs/project/index.yaml",
+                "expanded:\n  - project/demo/policy/rule\n",
+            ),
+            ("docs/project/policy/rule.md", &project),
+            ("docs/_compressed/project/policy/orphan.md", &orphan),
+        ]);
+
+        let project_report = inspect_position(&view, &Position::Project, Lens::Current).unwrap();
+        assert_eq!(project_report.missing.len(), 1);
+        assert_eq!(project_report.missing[0].source, "project/demo/policy/rule");
+        assert_eq!(
+            project_report.orphaned,
+            ["docs/_compressed/project/policy/orphan.md"]
+        );
+        assert!(project_report.findings.is_empty());
+
+        let general_report = inspect_position(&view, &Position::General, Lens::Current).unwrap();
+        assert_eq!(general_report.missing.len(), 1);
+        assert_eq!(general_report.missing[0].source, "general/policy/alpha");
+        assert!(general_report.orphaned.is_empty());
     }
 }
