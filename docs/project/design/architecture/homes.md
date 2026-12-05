@@ -73,10 +73,9 @@ A change that needs one of these returns it to its dispatcher as an architecture
 - A fact reaches a standing agent from outside its own thread as an event.
   A fact for a todo's orchestrator reaches it as an event when `modules.events`
   carries it, or through the runner's pickup and input log for `modules.todos`-local
-  inputs (an admitted GitHub mention or the runner's one recovery input), using
-  the runner's external-effect intent home (`state/effect-intents.db`) for
-  bounded external writes and adding no feature-owned queue, retry schedule, or
-  pre-effect intent table.
+  inputs (an admitted GitHub mention or the runner's one recovery input),
+  posting GitHub replies directly through the GitHub SDK without a local
+  outbox, pre-effect intent table, feature-owned queue, or retry schedule.
 <!-- /planned-change:github-mention-todo-agent -->
 - The orchestrator and its workers use the runtime. Events do not carry what
   the runtime already carries inside a todo.
