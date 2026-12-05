@@ -393,6 +393,7 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
     let (worktree, head) = project.worktree("demo-feature", "feature", "one.txt");
     let base = project.repo.git(["merge-base", &head, "main"]);
     let report = project.report("one.md", None);
+    let commits = [(head.as_str(), "HEAD"), (base.as_str(), "BASE")];
 
     project
         .ask(&worktree, "feature", &head, &report, &[])
@@ -415,7 +416,8 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
         1,
         "first recorded verdict is delivered to the asking session"
     );
-    let first_envelopes = delivered_envelopes(&project.rt.input_log("developer-agent"));
+    let first_message = project.rt.sent("developer-agent", 0);
+    let first_envelopes = delivered_envelopes(&first_message);
     assert_eq!(first_envelopes.len(), 1);
     assert_eq!(first_envelopes[0]["type"], Event::REVIEW_RECORDED);
     assert_eq!(first_envelopes[0]["data"]["head"], head);
@@ -425,6 +427,14 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
         HeadVerdictValue::NeedsWork.as_str()
     );
     assert_eq!(first_envelopes[0]["data"]["version"], 1);
+    let first_id = first_envelopes[0]["id"].as_str().unwrap().to_owned();
+    insta::assert_snapshot!(
+        "requested-review-outcome-initial",
+        redact_ids(
+            &project.redact(&first_message, &commits, &["s2"]),
+            &[(&first_id, "[EVENT-1]")],
+        )
+    );
 
     project.rt.consume("developer-agent");
     project
@@ -441,14 +451,23 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
         2,
         "revised verdict version is delivered to the asking session"
     );
-    let second_envelopes = delivered_envelopes(&project.rt.input_log("developer-agent"));
-    assert_eq!(second_envelopes.len(), 2);
-    assert_eq!(second_envelopes[1]["type"], Event::REVIEW_RECORDED);
+    let second_message = project.rt.sent("developer-agent", 1);
+    let second_envelopes = delivered_envelopes(&second_message);
+    assert_eq!(second_envelopes.len(), 1);
+    assert_eq!(second_envelopes[0]["type"], Event::REVIEW_RECORDED);
     assert_eq!(
-        second_envelopes[1]["data"]["verdict"],
+        second_envelopes[0]["data"]["verdict"],
         HeadVerdictValue::Approve.as_str()
     );
-    assert_eq!(second_envelopes[1]["data"]["version"], 2);
+    assert_eq!(second_envelopes[0]["data"]["version"], 2);
+    let second_id = second_envelopes[0]["id"].as_str().unwrap().to_owned();
+    insta::assert_snapshot!(
+        "requested-review-outcome-revised",
+        redact_ids(
+            &project.redact(&second_message, &commits, &["s2"]),
+            &[(&second_id, "[EVENT-2]")],
+        )
+    );
 
     // Archive the asking session before a third verdict version: delivery sets the
     // unowned session-addressed event aside and surfaces it in `events status` under `set_aside`.
