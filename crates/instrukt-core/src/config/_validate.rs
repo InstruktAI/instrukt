@@ -10,7 +10,7 @@ use super::_effective::effective_value;
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_features::{Feature, availability};
 use super::_interpolate::{Interpolator, Mode, join, key_text};
-use super::_layer::{Layer, read_project_usable, read_usable};
+use super::_layer::{Layer, read_usable};
 use super::_module::Module;
 use super::_runtime::{RuntimeDeclaration, resolve_runtime};
 use super::_schema::{self, DEFAULT_GITHUB_API_URL, KeyFinding, LayerKind};
@@ -107,6 +107,9 @@ fn findings_in_scope(
     }
     if let Layer::Project(root) = layer {
         found.extend(code_on_github(root, value, global.as_ref())?);
+        if todos_on(value, global.as_ref())? {
+            found.extend(super::_llm::todos_screening_finding(home, global.as_ref()));
+        }
         found.extend(super::_review::findings(
             home,
             root,
@@ -123,14 +126,23 @@ fn findings_in_scope(
             &super::SecretSource::Machine,
         ));
     }
-    if layer.kind() == LayerKind::Global
-        && let Some(backup) = value
+    if layer.kind() == LayerKind::Global {
+        let backup = value
             .get(super::_backup::BACKUP_KEY)
-            .filter(|v| !v.is_null())
-    {
-        let machine_secrets =
-            super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine);
-        super::_backup::check_secrets(backup, &machine_secrets, &mut found);
+            .filter(|v| !v.is_null());
+        let llm = value
+            .get(super::_llm::LLM_KEY)
+            .filter(|v| !v.is_null() && super::_llm::needs_secret_snapshot(v));
+        if backup.is_some() || llm.is_some() {
+            let machine_secrets =
+                super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine);
+            if let Some(backup) = backup {
+                super::_backup::check_secrets(backup, &machine_secrets, &mut found);
+            }
+            if let Some(llm) = llm {
+                super::_llm::check_secrets(llm, &machine_secrets, &mut found);
+            }
+        }
     }
     if layer.kind() == LayerKind::Global
         && let Some(ingress) = value.get("ingress")
@@ -187,42 +199,33 @@ fn findings_in_scope(
     if layer.kind() != LayerKind::Company {
         workflow_capabilities(home, &effective, &mut found);
     }
-    if other_projects
-        && layer.kind() == LayerKind::Global
-        && effective
-            .get("modules")
-            .and_then(|m| m.get("todos"))
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
-        let projects: Vec<Option<Value>> = match given.projects {
-            Some(projects) => projects.iter().map(|(_, value)| value.clone()).collect(),
-            None => {
-                let records =
-                    crate::publication::PublishedRecord::load_all(home).map_err(|error| {
-                        ConfigError::InvalidValue {
-                            key: "modules.todos".into(),
-                            message: error.to_string(),
-                        }
-                    })?;
-                records
-                    .into_iter()
-                    .filter(|p| p.checkout.is_dir())
-                    .map(|p| read_project_usable(home, &p.checkout, Some(value)))
-                    .collect::<Result<_, _>>()?
+    if layer.kind() == LayerKind::Global {
+        let global_todos_on = effective_todos_on(&effective);
+        let mut any_project_todos = false;
+        if other_projects {
+            let projects: Vec<Option<Value>> = match given.projects {
+                Some(projects) => projects.iter().map(|(_, value)| value.clone()).collect(),
+                None => super::_llm::published_project_layers(home, value, global_todos_on)?,
+            };
+            for project_value in projects {
+                let selected = effective_value(Some(value), project_value.as_ref())?;
+                if effective_todos_on(&selected) {
+                    any_project_todos = true;
+                }
+                // The default flow was checked above; project-specific selections join admission too.
+                if global_todos_on
+                    && selected
+                        .get("workflow")
+                        .and_then(|w| w.get("domain"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|domain| domain != "sdlc")
+                {
+                    workflow_capabilities(home, &selected, &mut found);
+                }
             }
-        };
-        for project_value in projects {
-            let selected = effective_value(Some(value), project_value.as_ref())?;
-            // The default flow was checked above; project-specific selections join admission too.
-            if selected
-                .get("workflow")
-                .and_then(|w| w.get("domain"))
-                .and_then(Value::as_str)
-                .is_some_and(|domain| domain != "sdlc")
-            {
-                workflow_capabilities(home, &selected, &mut found);
-            }
+        }
+        if global_todos_on || any_project_todos {
+            found.extend(super::_llm::todos_screening_finding(home, Some(value)));
         }
     }
     Ok(found
@@ -369,14 +372,19 @@ pub(crate) fn company_identity(
     }
 }
 
-/// Whether `modules.todos` is on in the configuration project layer
-/// `value` takes part in, judged with the machine's `global` layer.
-pub(crate) fn todos_on(value: &Value, global: Option<&Value>) -> Result<bool, ConfigError> {
-    Ok(effective_value(global, Some(value))?
+/// Whether `modules.todos` is on in an already-computed effective value.
+pub(crate) fn effective_todos_on(effective: &Value) -> bool {
+    effective
         .get("modules")
         .and_then(|m| m.get(Module::Todos.key()))
         .and_then(Value::as_bool)
-        .unwrap_or(false))
+        .unwrap_or(false)
+}
+
+/// Whether `modules.todos` is on in the configuration project layer
+/// `value` takes part in, judged with the machine's `global` layer.
+pub(crate) fn todos_on(value: &Value, global: Option<&Value>) -> Result<bool, ConfigError> {
+    Ok(effective_todos_on(&effective_value(global, Some(value))?))
 }
 
 /// Todos on in the effective configuration of the project rooted at
@@ -1171,5 +1179,72 @@ connectors:
             keys.contains(&"connectors.second.role"),
             "expected unknown role finding at connectors.second.role, got {keys:?}"
         );
+    }
+
+    #[test]
+    fn todos_need_screening_validates_secret_and_refused_findings_matrix() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+        )
+        .unwrap();
+
+        // Enabling global modules.todos without llm.screening is refused.
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        let err = super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str("modules: {todos: true}\n").unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
+
+        // Pre-existing global todos without llm.screening still allows unrelated patch (`ticks`).
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{todos: true}}\n"
+            ),
+        )
+        .unwrap();
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str("ticks: 'on'\n").unwrap(),
+        )
+        .unwrap();
+
+        // Configuring valid llm.screening with resolved secret passes validation.
+        super::super::set_secret(&home, "TEST_SCR", "secret-val").unwrap();
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str(
+                "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: m\n    api_key: '${TEST_SCR}'\n",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(validate(&home, &Layer::Global).unwrap().is_empty());
+
+        // Removing llm.screening while modules.todos is on is refused.
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        let err = super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str("llm: null\n").unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
     }
 }

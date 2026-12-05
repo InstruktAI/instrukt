@@ -486,6 +486,11 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if !enabled {
         bail!("the todos module is off; switch it on with `modules.todos: true` in instrukt.yaml");
     }
+    if let Some(finding) = config::validate_todos_screening(&ctx.home, root.as_deref())
+        .context("cannot validate screening configuration for todos")?
+    {
+        bail!("{}: {}", finding.key, finding.message);
+    }
     let command = match args.command {
         TodoCommand::Flow(command) => return todo_flow::run(command, ctx),
         command => command,

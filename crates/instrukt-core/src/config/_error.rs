@@ -58,6 +58,9 @@ pub enum FindingKind {
     ReferenceCycle,
     /// `modules.todos` is on for a project whose code is not on GitHub.
     TodosNeedGitHub,
+    /// `modules.todos` is on while global `llm.screening` is absent, invalid,
+    /// or missing its API key secret.
+    TodosNeedScreening,
     /// `modules.events` is on while the machine declares no `nats`, the
     /// event transport.
     EventsNeedTransport,
@@ -87,6 +90,7 @@ impl FindingKind {
             Self::UnresolvedReference => "unresolved_reference",
             Self::ReferenceCycle => "reference_cycle",
             Self::TodosNeedGitHub => "todos_need_github",
+            Self::TodosNeedScreening => "todos_need_screening",
             Self::EventsNeedTransport => "events_need_transport",
             Self::LeavesTheComputer => "leaves_the_computer",
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",

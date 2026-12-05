@@ -32,7 +32,11 @@ exec python3 scripts/with-runtime-homes.py sh -eu -c '
     "$binary" config init --global >/dev/null
     revision=$("$binary" config get --global --revision)
     "$binary" config patch --global --revision "$revision" --yaml "runner: {runtime: t3}
-nats: {}"
+nats: {}
+llm:
+  screening:
+    url: http://127.0.0.1:1/v1
+    model: local-check"
     cd "$repository"
     "$binary" config validate
 ' check-config "$instrukt"

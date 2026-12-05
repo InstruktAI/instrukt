@@ -85,7 +85,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
     )
     .unwrap();
     repo.write(
@@ -1112,7 +1112,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
     )
     .unwrap();
     let github = env.with_fake_github();

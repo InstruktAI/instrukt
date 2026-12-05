@@ -131,10 +131,15 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
     } else {
         String::new()
     };
+    let llm = if !extra.contains("llm:") {
+        "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+    } else {
+        ""
+    };
     std::fs::write(
         file,
         format!(
-            "schema_version: 12\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{nats}{extra}"
+            "schema_version: 12\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{nats}{llm}{extra}"
         ),
     )
     .unwrap();
