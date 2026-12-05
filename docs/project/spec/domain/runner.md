@@ -125,9 +125,10 @@ and stamps; workflow owns authorization and derived workflow state.
 : An independent review of an exact committed worktree head that an authoring
   session asks for with `instrukt review start`, naming coordinates only; the
   runner admits the coordinates and emits `runner.review_requested` on the
-  branch subject (`repository_ref:<project>/refs/heads/<branch>`), activating
-  the standing `commit-reviewer`, and delivers `runner.review_recorded` via
-  NATS back to the asking session
+  branch subject (or the continuing standing reviewer's existing responsibility
+  subject when tracing a prior report or disputing a standing verdict),
+  activating the standing `commit-reviewer`, and delivers
+  `runner.review_recorded` via NATS back to the asking session
   (`project/instrukt/spec/feature/runner/requested-review`).
 
 **Author ask**
@@ -1635,7 +1636,7 @@ spine:
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.review_requested` | `instrukt review start` admits coordinates for a one-off worktree review, re-review, or dispute | Project, kind (`review`, `re_review`, `dispute`), worktree, branch, head, base, report, optional `prior_report`, optional `disposition`, sources, optional asker | Project, head, kind, canonical coordinates digest | Standing `commit-reviewer` (`sdlc/procedure/lifecycle/work/review-commits`) keyed by subject `repository_ref:<project>/refs/heads/<branch>` |
+| `runner.review_requested` | `instrukt review start` admits coordinates for a one-off worktree review, re-review, or dispute | Project, kind (`review`, `re_review`, `dispute`), worktree, branch, head, base, report, optional `prior_report`, optional `disposition`, sources, optional asker, optional `routing_subject`, optional `challenged_version`, optional `prior_report_digest`, optional `disposition_digest` | Project, head, kind, canonical coordinates, challenged verdict version, and prior-report / disposition digests | Standing `commit-reviewer` (`sdlc/procedure/lifecycle/work/review-commits`) keyed by subject (`repository_ref:<project>/refs/heads/<branch>`, or the continuing reviewer's existing standing responsibility subject across branch changes) |
 | `runner.review_recorded` | `instrukt review record` commits a verdict version into `state/instrukt.db` (appended in the same transaction) | Project, head, base, verdict, version, report digest, reviewer, recorded timestamp | Project, head, version, report digest | Retained NATS `review-delivery` consumer (delivering to asking sessions) and any subscribed standing procedure |
 | `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
 <!-- /planned:consolidate-review-stores-into-state-db -->

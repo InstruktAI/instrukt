@@ -202,9 +202,9 @@ uses the runner's NATS event spine and published runner contracts:
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer (with its recording session) or was handed off, and the pinned base work admits the commit's verdict against; consulted when `instrukt review start` admits an ask |
+| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer (with its current version number and recording session) or was handed off, the pinned base work admits the commit's verdict against, and which commit's standing verdict has a version matching a prior report's digest (`commit_with_report`); consulted when `instrukt review start` admits and routes an ask |
 | runner → work | Customer / Supplier | Runner's published `EventLog` contract (used by `instrukt review record` to append `runner.review_recorded` inside its `state/instrukt.db` transaction) and Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
-| runner → reviewer / asking session | Published language | `runner.review_requested` activates the branch's standing `commit-reviewer`, `runner.review_recorded` notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
+| runner → reviewer / asking session | Published language | `runner.review_requested` activates the standing `commit-reviewer` (preserving the earlier verdict's continuing reviewer across branch changes on re-review and dispute), `runner.review_recorded` notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 

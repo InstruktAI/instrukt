@@ -859,7 +859,13 @@ delivery bookkeeping, not review evidence.
 <!-- change:consolidate-review-stores-into-state-db -->
 **`review_asks`** — dropped by version 49; author asks travel through the event
 log and NATS JetStream as `runner.review_decision_needed`
-(`project/instrukt/spec/feature/runner/pull-request-review`).
+(`project/instrukt/spec/feature/runner/pull-request-review`). Before deleting
+retired `review_ask` and `verdict` rows from `runtime_inputs`, version 49
+migrates any pre-v49 mixed delivery group whose leader (`input_id = group_id`)
+is a retired row so its earliest surviving member (`event`, `approval`, or
+`recovery`) inherits the group's `selected_content`, `waiting` slot,
+`retry_blocked` flag, acceptance/entry evidence, and `group_id` without
+violating `runtime_input_waiting` or stranding surviving active inputs.
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
 **MCP sign-in tables** — what signing in to a company's MCP servers keeps,
 under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
