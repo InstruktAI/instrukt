@@ -122,7 +122,7 @@ mentions on reflected issues and pull requests, consulting local `workflow` and
 `instrukt-screening::is_safe` outside every lock) before pickup, runs pickup,
 enqueues admitted mentions into `runtime_inputs` (waking or rolling over a
 bound orchestrator waiting at `waiting_for_human_approval` when needed) so work
-commits its handover receipt and context cursor once retained, flushes pending
+commits its surface and thread cursors once retained, flushes pending
 work-record reflection after pickup, and delivers queued inputs in the same
 wake. Ordinary `todo` commands never flush reflection and never acquire
 `reflection.lock`; only the orchestrator's explicit GitHub-mention commands
