@@ -43,7 +43,6 @@ changes this map in the same delivery.
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Company conversations: connector intake, the relay and the explicit reply outbox. | `project/instrukt/spec/feature/company/conversations` |
-| A durable record of intent before an external effect other than starting a session | The runner's external-effect intent store (`state/effect-intents.db` under `state/effect-intents.lock`): deterministic pre-effect intent with reconciliation metadata, explicit direct or reconciled settlement, and active deduplication receipts kept separate from retired history. | `project/instrukt/spec/feature/runner/external-effect-intent` |
 
 ### No home yet
 
@@ -76,6 +75,8 @@ A change that needs one of these returns it to its dispatcher as an architecture
   there. Damage is met by the write that runs into it, and a check for
   it belongs at the runner service's start and on a slow schedule in
   the home for running something at a time.
+- External handoffs go directly through the third-party service's SDK, CLI,
+  or broker without local pre-effect intent stores (`sdlc/policy/state-storage`).
 
 ## Primary flows
 
