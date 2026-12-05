@@ -117,6 +117,20 @@ alongside `state/history.db` and `state/instrukt.db` to this upgrade boundary
 so all three cold-maintenance stores participate uniformly in lock-free
 `instrukt install --check` inspection, backup-first migration and behind-schema
 refusal (`project/instrukt/spec/domain/runner`).
+<!-- planned:consolidate-review-stores-into-state-db -->
+
+The upgrade boundary also detects legacy satellite review stores left by an
+earlier release (`state/review.db`, `state/review-publication.db`,
+`state/review-observation.db`, `state/requested-review.db`, and their `.lock`
+files): `instrukt install --check` reports them as pending migration findings,
+and `instrukt install` (or `instrukt backup restore`) backs them up into
+`<home>/backups/pre-migrate-<time>/`, migrates `state/instrukt.db` to its
+current schema, imports authoritative verdicts, exemptions, and derived
+approvals (including withdrawals) from `state/review.db` and
+`state/review-publication.db` into `state/instrukt.db` in one atomic
+transaction, and deletes the four retired database files, sidecars, and `.lock`
+files.
+<!-- /planned:consolidate-review-stores-into-state-db -->
 
 ### Runtime projects of execution roots
 
@@ -158,7 +172,11 @@ one rule whatever the root is:
 | `instrukt install [--module todos\|events\|history\|blueprint\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. |
 | `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
 | `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, undeliverable requested-review verdict notices with their count and the most recent ones, receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
+<!-- change:consolidate-review-stores-into-state-db -->
+| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither an enabled valid source nor `ingress.url` set with events enabled. |
 

@@ -34,7 +34,11 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 | Standing agents (`modules.events`) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
 | Todo pickup (`modules.todos`) | Keyed `start`, `send`, `read_state`, `caller_identity`, and the workspace capabilities declared by the workflow's typed `requires` (`project/instrukt/spec/feature/workflow/workflow-definition`). |
 | Recurring tasks (within `modules.todos`) | Keyed `start`, `read_state`, and start/recovery evidence. |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | Requested review | Keyed `start` in the candidate's worktree (attaching a linked worktree as an existing worktree of the project's registered checkout, or in the registered checkout when the candidate lives there), idempotent `dispatch_send`, and `read_state` reporting whether a turn is in progress (`project/instrukt/spec/feature/runner/requested-review`). |
+<!-- change:consolidate-review-stores-into-state-db -->
+| Requested review | Uses the standing-agent event path (`modules.events`) for `runner.review_requested` and native `send` for `runner.review_recorded` delivery (`project/instrukt/spec/feature/runner/requested-review`). |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 | History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
 | Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
 | Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
@@ -87,10 +91,16 @@ optional task `occurrence: <RFC 3339>`, and supplied briefing text. The runner
 binds procedure parameters before dispatch. User text travels as separate
 process arguments or standard input, never as executable shell text.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 For subscribed procedures, the opening input establishes the assignment before
 its separately identified event data. All instrukt-owned delivery kinds —
 `event`, `approval`, `verdict` (requested-review verdict), `review_ask`
 (author ask), and runner-owned `recovery` — share the one session-wide waiting
+<!-- change:consolidate-review-stores-into-state-db -->
+For subscribed procedures, the opening input establishes the assignment before
+its separately identified event data. All instrukt-owned delivery kinds —
+`event`, `approval`, and runner-owned `recovery` — share the one session-wide waiting
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 slot, delivery intents, delivery-log composition, and input consumption
 observation owned by
 `project/instrukt/spec/feature/runner/procedure-event-delivery`. Native agent
@@ -113,6 +123,7 @@ captured request without recomputing it.
 | Runner-owned todo orchestrator | `instrukt:todo:<encoded-project>/<todo-id>:<encoded-role>:<attempt>` |
 | Native child assignment | The same role-attempt semantic key supplied to native delegation and retained by work; not an adapter-discovery key. |
 | Task occurrence | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | Requested reviewer | `instrukt:review:<encoded-project>:<head>` |
 | Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
 | Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
@@ -120,6 +131,11 @@ captured request without recomputing it.
 
 A requested reviewer keeps the key of the head it was started for when an ask
 for a later head wakes it (Keyed wake).
+<!-- change:consolidate-review-stores-into-state-db -->
+| Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
+| Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
+| Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 For standing keys, the canonical home token is `project:<slug>`,
 `company:<name>`, or `platform`; a person token retains its kind and cannot
@@ -148,11 +164,18 @@ identity before creation; none spans runtime I/O. Native delegated children
 retain the work-owned reservation and native delegation path without acquiring
 a second launcher. Elapsed time never changes the generation.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 Every start freezes a readable title without an object-key suffix: `<role> ·
 <todo-slug>` for todo roles, procedure name and optional typed subject for
 standing procedures, `task · <task-slug>` for tasks, `review · <branch> @
 <first 12 characters of the head>` for requested reviewers, `run ·
 <procedure-name>` for ad-hoc runs, and company-formatted titles for
+<!-- change:consolidate-review-stores-into-state-db -->
+Every start freezes a readable title without an object-key suffix: `<role> ·
+<todo-slug>` for todo roles, procedure name and optional typed subject for
+standing procedures, `task · <task-slug>` for tasks, `run ·
+<procedure-name>` for ad-hoc runs, and company-formatted titles for
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 conversations (`project/instrukt/spec/feature/company/conversations`). Titles
 are presentation only; existing native titles are never rewritten by startup or
 migration.
@@ -176,10 +199,17 @@ After resumption the agent verifies its actual workspace before continuing.
 Replacing a closed or misplaced standing thread remains the existing succession
 operation; it is distinct from moving the same open conversation.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 Every placement runs in the checkout's own runtime project. Whenever the runner
 adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
 event, approval, recovery, verdict-notice, author-ask, and conversation input
 alike, for every binding kind — it compares the
+<!-- change:consolidate-review-stores-into-state-db -->
+Every placement runs in the checkout's own runtime project. Whenever the runner
+adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
+event, approval, recovery, and conversation input
+alike, for every binding kind — it compares the
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 session's native project against the live runtime project rooted at the exact
 execution checkout through a read-only lookup (`execution_root` in `check`
 mode; comparison never registers a project). The binding's recorded project is
@@ -214,6 +244,7 @@ send failures retain their target and never establish terminal presence.
 Corrupt or contradictory binding or project evidence fails visibly without
 arbitrary adoption.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 ### Keyed wake
 
 A keyed wake sends input to a session an instrukt start key binds, addressed by
@@ -237,6 +268,8 @@ and keyed-wakes that session with coordinates only. A head with no reviewer of
 record has no reviewer to wake. The requested-review caller wakes only a
 reviewer of record under a requested-reviewer key of the asking project
 (`project/instrukt/spec/feature/runner/requested-review`).
+<!-- change:consolidate-review-stores-into-state-db -->
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 ### Runner quota marking and fallback policy
 

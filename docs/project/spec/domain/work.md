@@ -424,6 +424,7 @@ owning design snippet or decision record is declared.
   them when it admits a head verdict.
 
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 - **Work → runner (requested review)** — customer-supplier. Work answers
   whether a commit's head verdict stands here, with the session that recorded
   its current version, or was handed off, with the export that handed it off,
@@ -436,6 +437,15 @@ owning design snippet or decision record is declared.
   `instrukt review record` has recorded a version, work hands that version to
   the runner's verdict-notice queuing
   (`project/instrukt/spec/feature/runner/requested-review`).
+<!-- change:consolidate-review-stores-into-state-db -->
+- **Work → runner (requested review)** — customer-supplier. Work answers
+  whether a commit's head verdict stands here or was handed off, and which
+  pinned base it admits the commit's verdict against; the runner consults this
+  when `instrukt review start` admits an ask
+  (`project/instrukt/spec/feature/runner/requested-review`). Work persists
+  verdicts in `state/instrukt.db` and appends `runner.review_recorded` to
+  `events` in the same transaction.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 - **Work → runner (knowledge proposals)** — customer-supplier. Through its
   GitHub boundary work answers the readiness of the proposal pull-request
   credential and whether any pull request has a commit as its head, and opens
