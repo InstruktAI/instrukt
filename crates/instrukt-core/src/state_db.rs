@@ -1021,6 +1021,217 @@ mod tests {
     }
 
     #[test]
+    fn version_49_migrates_mixed_runtime_input_group_leadership_without_stranding() {
+        let mut conn = at_version_46("");
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);
+             -- Session s-selected: retired review_ask leads a selected waiting batch with two surviving rows.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked
+             ) VALUES
+                 ('t3', 's-selected', 'in-ask-1', 'asap', 'ask', 'selected', 'review_ask', '2026-01-01T00:00:00Z',
+                  'in-ask-1', 'combined selected body', 1, 1),
+                 ('t3', 's-selected', 'in-ev-1', 'asap', 'event 1', 'selected', 'event', '2026-01-01T00:00:01Z',
+                  'in-ask-1', NULL, 0, 0),
+                 ('t3', 's-selected', 'in-app-1', 'asap', 'approval 1', 'selected', 'approval', '2026-01-01T00:00:02Z',
+                  'in-ask-1', NULL, 0, 0);
+             -- Session s-accepted: retired verdict leads an accepted waiting batch with acceptance evidence.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked, accepted_at, evidence_source, evidence_at
+             ) VALUES
+                 ('t3', 's-accepted', 'in-verdict-1', 'asap', 'verdict', 'accepted', 'verdict', '2026-01-01T00:01:00Z',
+                  'in-verdict-1', 'combined accepted body', 1, 0, '2026-01-01T00:01:05Z', 't3 adapter acceptance', '2026-01-01T00:01:05Z'),
+                 ('t3', 's-accepted', 'in-ev-2', 'asap', 'event 2', 'accepted', 'event', '2026-01-01T00:01:01Z',
+                  'in-verdict-1', NULL, 0, 0, NULL, NULL, NULL);
+             -- Session s-entered: retired review_ask leads an entered watched run batch.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, entered_run, replayed_run, watch_run
+             ) VALUES
+                 ('t3', 's-entered', 'in-ask-2', 'asap', 'ask 2', 'entered', 'review_ask', '2026-01-01T00:02:00Z',
+                  'in-ask-2', 'combined entered body', 0, 'run-42', 'run-41', 1),
+                 ('t3', 's-entered', 'in-rec-1', 'asap', 'recovery 1', 'entered', 'recovery', '2026-01-01T00:02:01Z',
+                  'in-ask-2', NULL, 0, NULL, NULL, 0);
+             -- Session s-dangling: surviving accepted row whose group_id already pointed to a missing leader.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked
+             ) VALUES
+                 ('t3', 's-dangling', 'in-ev-3', 'asap', 'event 3', 'accepted', 'event', '2026-01-01T00:03:00Z',
+                  'in-missing-leader', NULL, 0, 1);
+             -- Session s-pure-retired: retired-only batch disappears cleanly.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting
+             ) VALUES
+                 ('t3', 's-pure-retired', 'in-ask-only', 'asap', 'ask only', 'accepted', 'review_ask', '2026-01-01T00:04:00Z',
+                  'in-ask-only', 'only ask', 1);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 49);
+
+        let retired_left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_left, 0);
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct InputRow {
+            input_id: String,
+            state: String,
+            group_id: Option<String>,
+            selected_content: Option<String>,
+            waiting: i64,
+            retry_blocked: i64,
+            accepted_at: Option<String>,
+            evidence_source: Option<String>,
+            evidence_at: Option<String>,
+            entered_run: Option<String>,
+            replayed_run: Option<String>,
+            watch_run: i64,
+        }
+        let read_session = |session: &str| -> Vec<InputRow> {
+            conn.prepare(
+                "SELECT input_id, state, group_id, selected_content, waiting, retry_blocked,
+                        accepted_at, evidence_source, evidence_at, entered_run, replayed_run, watch_run
+                 FROM runtime_inputs WHERE session = ?1 ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([session], |row| {
+                Ok(InputRow {
+                    input_id: row.get(0)?,
+                    state: row.get(1)?,
+                    group_id: row.get(2)?,
+                    selected_content: row.get(3)?,
+                    waiting: row.get(4)?,
+                    retry_blocked: row.get(5)?,
+                    accepted_at: row.get(6)?,
+                    evidence_source: row.get(7)?,
+                    evidence_at: row.get(8)?,
+                    entered_run: row.get(9)?,
+                    replayed_run: row.get(10)?,
+                    watch_run: row.get(11)?,
+                })
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+
+        // s-selected: in-ev-1 became leader; in-app-1 kept its own input_id and points to in-ev-1.
+        assert_eq!(
+            read_session("s-selected"),
+            vec![
+                InputRow {
+                    input_id: "in-ev-1".to_owned(),
+                    state: "selected".to_owned(),
+                    group_id: Some("in-ev-1".to_owned()),
+                    selected_content: Some("combined selected body".to_owned()),
+                    waiting: 1,
+                    retry_blocked: 1,
+                    accepted_at: None,
+                    evidence_source: None,
+                    evidence_at: None,
+                    entered_run: None,
+                    replayed_run: None,
+                    watch_run: 1,
+                },
+                InputRow {
+                    input_id: "in-app-1".to_owned(),
+                    state: "selected".to_owned(),
+                    group_id: Some("in-ev-1".to_owned()),
+                    selected_content: None,
+                    waiting: 0,
+                    retry_blocked: 0,
+                    accepted_at: None,
+                    evidence_source: None,
+                    evidence_at: None,
+                    entered_run: None,
+                    replayed_run: None,
+                    watch_run: 1,
+                },
+            ]
+        );
+
+        // s-accepted: in-ev-2 inherited waiting=1, selected_content, and acceptance evidence.
+        assert_eq!(
+            read_session("s-accepted"),
+            vec![InputRow {
+                input_id: "in-ev-2".to_owned(),
+                state: "accepted".to_owned(),
+                group_id: Some("in-ev-2".to_owned()),
+                selected_content: Some("combined accepted body".to_owned()),
+                waiting: 1,
+                retry_blocked: 0,
+                accepted_at: Some("2026-01-01T00:01:05Z".to_owned()),
+                evidence_source: Some("t3 adapter acceptance".to_owned()),
+                evidence_at: Some("2026-01-01T00:01:05Z".to_owned()),
+                entered_run: None,
+                replayed_run: None,
+                watch_run: 1,
+            }]
+        );
+
+        // s-entered: in-rec-1 inherited selected_content, entered_run, replayed_run, and watch_run=1.
+        assert_eq!(
+            read_session("s-entered"),
+            vec![InputRow {
+                input_id: "in-rec-1".to_owned(),
+                state: "entered".to_owned(),
+                group_id: Some("in-rec-1".to_owned()),
+                selected_content: Some("combined entered body".to_owned()),
+                waiting: 0,
+                retry_blocked: 0,
+                accepted_at: None,
+                evidence_source: None,
+                evidence_at: None,
+                entered_run: Some("run-42".to_owned()),
+                replayed_run: Some("run-41".to_owned()),
+                watch_run: 1,
+            }]
+        );
+
+        // s-dangling: defensive sweep reset the orphaned active row to pending.
+        assert_eq!(
+            read_session("s-dangling"),
+            vec![InputRow {
+                input_id: "in-ev-3".to_owned(),
+                state: "pending".to_owned(),
+                group_id: None,
+                selected_content: None,
+                waiting: 0,
+                retry_blocked: 0,
+                accepted_at: None,
+                evidence_source: None,
+                evidence_at: None,
+                entered_run: None,
+                replayed_run: None,
+                watch_run: 1,
+            }]
+        );
+
+        // s-pure-retired: gone.
+        assert!(read_session("s-pure-retired").is_empty());
+    }
+
+    #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", schema_version() + 1)

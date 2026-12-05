@@ -2407,7 +2407,11 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let db_file = seed(
         "instrukt.db",
         &format!(
-            "{}\nPRAGMA user_version = 45;",
+            "{}\n\
+             INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at, group_id, selected_content, waiting, accepted_at, evidence_source, evidence_at, entered_run, watch_run)\n\
+             VALUES ('t3', 'mi17-mixed', 'in-mi17-ask', 'asap', 'legacy ask', 'entered', 'review_ask', '2026-12-01T09:00:00Z', 'in-mi17-ask', 'mixed batch body', 0, '2026-12-01T09:00:05Z', 't3 adapter acceptance', '2026-12-01T09:00:05Z', 'run-mi17', 0),\n\
+                    ('t3', 'mi17-mixed', 'in-mi17-event', 'asap', 'surviving event', 'entered', 'event', '2026-12-01T09:00:01Z', 'in-mi17-ask', NULL, 0, NULL, NULL, NULL, NULL, 0);\n\
+             PRAGMA user_version = 45;",
             include_str!("../../../instrukt-core/src/state_db/schema-v45.sql")
         ),
     );
@@ -2658,6 +2662,33 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             )
             .unwrap();
         assert_eq!(imported_derived, "sha256:d1");
+        let retired_inputs: u64 = migrated_db
+            .query_row(
+                "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_inputs, 0);
+        let promoted_survivor: (Option<String>, Option<String>, Option<String>, Option<String>) =
+            migrated_db
+                .query_row(
+                    "SELECT group_id, selected_content, accepted_at, entered_run
+                     FROM runtime_inputs
+                     WHERE runtime = 't3' AND session = 'mi17-mixed' AND input_id = 'in-mi17-event'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+        assert_eq!(
+            promoted_survivor,
+            (
+                Some("in-mi17-event".to_owned()),
+                Some("mixed batch body".to_owned()),
+                Some("2026-12-01T09:00:05Z".to_owned()),
+                Some("run-mi17".to_owned()),
+            )
+        );
     }
     let current = instrukt_core::state_db::schema_version();
     assert_eq!(
