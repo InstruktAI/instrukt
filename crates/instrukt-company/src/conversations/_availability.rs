@@ -6,7 +6,6 @@ use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
 use std::collections::BTreeSet;
 
-use super::_relay::Accepted;
 use super::_store::{Conversation, Stage};
 use super::_turn_status::{TurnStatusIdentity, read_turn_status};
 use super::ConversationError;
@@ -97,13 +96,7 @@ fn read_unfinished(
              WHERE m.company=?1 AND m.connector=?2 AND m.send_unknown_at IS NULL
                AND ((m.state=?3 AND m.sender_name IS NOT NULL)
                     OR m.state IN (?4,?5)
-                    OR (m.state=?6 AND m.superseded_at IS NULL)
-                    OR (m.state=?7 AND EXISTS(
-                        SELECT 1 FROM conversation_answers x
-                        WHERE x.company=m.company AND x.connector=m.connector AND x.conversation=m.conversation
-                          AND (x.source_message=m.message OR (x.source_message IS NULL AND x.turn=m.turn))
-                          AND x.posted_at IS NULL
-                    )))
+                    OR (m.state=?6 AND m.superseded_at IS NULL))
              ORDER BY m.written_us, m.message",
         )
         .map_err(state::sql(path))?;
@@ -115,8 +108,7 @@ fn read_unfinished(
                 Stage::Received.as_str(),
                 Stage::Pending.as_str(),
                 Stage::Sent.as_str(),
-                Stage::Failed.as_str(),
-                Stage::Answered.as_str()
+                Stage::Failed.as_str()
             ],
             |r| {
                 Ok((
@@ -266,37 +258,19 @@ pub fn notice_step(
     company: &ProjectSlug,
     connector: &str,
     notice: &Notice,
-    accepted: &Accepted,
     now: Timestamp,
 ) -> Result<NoticeStep, ConversationError> {
-    let accepted_turns = accepted.turns(company, connector, &notice.conversation);
     RunnerState::new(home).write::<_, ConversationError>(|tx| {
         let path = state::db_path(tx);
-        let overdue = read_unfinished(None, tx, &path, company, connector)?.into_iter().any(|message| {
-            message.conversation == notice.conversation
-                && message.sender == notice.sender
-                && message.since.is_some_and(|since| since + NOTICE_AFTER <= now)
-        });
-        if !overdue { return Ok(NoticeStep::Cancelled); }
-        for turn in accepted_turns {
-            let answered = tx.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM conversation_messages m
-                    WHERE m.company=?1 AND m.connector=?2 AND m.conversation=?3 AND m.sender=?4
-                      AND (
-                          m.turn=?5
-                          OR EXISTS(
-                              SELECT 1 FROM conversation_answers x
-                              WHERE x.company=m.company AND x.connector=m.connector
-                                AND x.conversation=m.conversation AND x.turn=?5
-                                AND x.source_message=m.message
-                          )
-                      )
-                 )",
-                params![company.as_str(), connector, notice.conversation, notice.sender, turn],
-                |row| row.get::<_, bool>(0),
-            ).map_err(state::sql(&path))?;
-            if answered { return Ok(NoticeStep::Cancelled); }
+        let overdue = read_unfinished(None, tx, &path, company, connector)?
+            .into_iter()
+            .any(|message| {
+                message.conversation == notice.conversation
+                    && message.sender == notice.sender
+                    && message.since.is_some_and(|since| since + NOTICE_AFTER <= now)
+            });
+        if !overdue {
+            return Ok(NoticeStep::Cancelled);
         }
         let changed = tx.execute(
             "INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at,attempted_at)
@@ -305,7 +279,11 @@ pub fn notice_step(
              WHERE conversation_refusals.attempted_at IS NULL",
             params![company.as_str(), connector, notice.conversation, notice.sender, now.to_string()],
         ).map_err(state::sql(&path))?;
-        Ok(if changed == 0 { NoticeStep::Cancelled } else { NoticeStep::Post })
+        Ok(if changed == 0 {
+            NoticeStep::Cancelled
+        } else {
+            NoticeStep::Post
+        })
     })
 }
 

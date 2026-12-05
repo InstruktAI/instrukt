@@ -2426,6 +2426,16 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         "thread-retention.db",
         "CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);PRAGMA user_version=1;",
     );
+    // Legacy retired company-replies outbox files from an earlier release.
+    let retired_regular = [
+        state.join("company-replies.db"),
+        state.join("company-replies.db-wal"),
+        state.join("company-replies.db-shm"),
+        state.join("company-replies.lock"),
+    ];
+    for file in &retired_regular {
+        std::fs::write(file, b"legacy-outbox").unwrap();
+    }
     let global = c.env.instrukt_home().join("instrukt.yaml");
     let older_global =
         "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {history: true}\n"
@@ -2470,6 +2480,13 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         vec![45, 2, 1, 1]
     );
     assert!(!backups.exists());
+    for file in &retired_regular {
+        assert!(
+            file.exists(),
+            "install --check must not delete retired file {}",
+            file.display()
+        );
+    }
 
     // Before `instrukt install`, history commands refuse directing to
     // `instrukt install` without writing receipts or sidecars.
@@ -2593,6 +2610,46 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let migrated = serde_json::json!({"state": current, "global_layer": GLOBAL_SCHEMA_VERSION});
     assert!(!launched.is_empty());
     assert_eq!(launched, vec![migrated; launched.len()]);
+    for file in &retired_regular {
+        assert!(
+            !file.exists(),
+            "install must remove retired regular file {}",
+            file.display()
+        );
+    }
+    assert!(db_file.exists());
+
+    // On an already-current home, legacy company-replies files leave status
+    // commands and `install --check` clean, while `install` removes regular
+    // retired files and refuses to unlink symlinks.
+    let outside_target = c.env.path("retired-symlink-target.txt");
+    std::fs::write(&outside_target, b"keep-target").unwrap();
+    let legacy_db = state.join("company-replies.db");
+    let legacy_lock = state.join("company-replies.lock");
+    let legacy_symlink = state.join("company-replies.db-journal");
+    std::fs::write(&legacy_db, b"legacy-outbox").unwrap();
+    std::fs::write(&legacy_lock, b"").unwrap();
+    std::os::unix::fs::symlink(&outside_target, &legacy_symlink).unwrap();
+
+    c.env.run(&home, ["status"]).success();
+    c.env.run(&home, ["events", "status"]).success();
+    c.env.run(&home, ["install", "--check"]).success();
+    assert!(legacy_db.exists());
+    assert!(legacy_lock.exists());
+    assert!(std::fs::symlink_metadata(&legacy_symlink).is_ok());
+
+    c.env.run(&home, ["install"]).success();
+    assert!(!legacy_db.exists());
+    assert!(!legacy_lock.exists());
+    assert!(db_file.exists());
+    assert!(
+        std::fs::symlink_metadata(&legacy_symlink)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep-target");
+    std::fs::remove_file(&legacy_symlink).unwrap();
 
     // Reachable v1 proof of `state/thread-retention.db` registration in the
     // upgrade boundary: a newer schema is reported by `--check` without writes.

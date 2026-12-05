@@ -245,6 +245,15 @@ pub(crate) fn migrate_restored(
     migrate(home, module_stores, now)
 }
 
+/// Retired company explicit-reply outbox files removed at the upgrade boundary.
+const RETIRED_COMPANY_REPLIES_FILES: &[&str] = &[
+    "company-replies.db",
+    "company-replies.db-wal",
+    "company-replies.db-shm",
+    "company-replies.db-journal",
+    "company-replies.lock",
+];
+
 fn migrate(
     home: &Home,
     module_stores: &[Store],
@@ -255,7 +264,11 @@ fn migrate(
         return Err(error.into());
     }
     if pending.is_empty() {
-        return Ok(Upgraded::default());
+        let notices = cleanup_retired_company_replies(home);
+        return Ok(Upgraded {
+            migrated: false,
+            notices,
+        });
     }
     let backup = back_up(home, now, &pending)?;
     let mut notices = vec![format!(
@@ -278,10 +291,72 @@ fn migrate(
         });
     }
     notices.extend(completed);
+    notices.extend(cleanup_retired_company_replies(home));
     Ok(Upgraded {
         migrated: true,
         notices,
     })
+}
+
+/// Remove retired `state/company-replies.db*` and `state/company-replies.lock`
+/// regular files left behind by earlier releases. Refuses symlinks and
+/// directories without failing installation.
+fn cleanup_retired_company_replies(home: &Home) -> Vec<String> {
+    let state_dir = home.state_dir();
+    let mut notices = Vec::new();
+    for name in RETIRED_COMPANY_REPLIES_FILES {
+        let path = state_dir.join(name);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(
+                    event = "retired_company_replies_skipped",
+                    path = %path.display(),
+                    reason = %error,
+                    "cannot inspect retired company-replies file; leaving it untouched"
+                );
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            let reason = if meta.file_type().is_symlink() {
+                "path is a symbolic link"
+            } else {
+                "path is not a regular file"
+            };
+            tracing::warn!(
+                event = "retired_company_replies_skipped",
+                path = %path.display(),
+                reason,
+                "refusing to remove non-regular retired company-replies path"
+            );
+            continue;
+        }
+        match fsx::remove_file(&path) {
+            Ok(()) => {
+                tracing::info!(
+                    event = "retired_company_replies_removed",
+                    path = %path.display(),
+                    "removed retired company-replies outbox file"
+                );
+                notices.push(format!(
+                    "removed retired company replies file {}",
+                    path.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "retired_company_replies_skipped",
+                    path = %path.display(),
+                    reason = %error,
+                    "cannot remove retired company-replies file; leaving it untouched"
+                );
+            }
+        }
+    }
+    notices
 }
 
 fn migrate_each(
@@ -536,5 +611,62 @@ mod tests {
         ] {
             assert!(files.contains(&f), "missing {}", f.display());
         }
+    }
+
+    #[test]
+    fn upgrade_removes_retired_company_replies_regular_files_and_skips_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_target = outside.path().join("do-not-delete");
+        std::fs::write(&outside_target, b"keep").unwrap();
+
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = home.state_dir();
+        std::fs::create_dir_all(&state).unwrap();
+
+        let regular_names = [
+            "company-replies.db",
+            "company-replies.db-wal",
+            "company-replies.db-shm",
+            "company-replies.lock",
+        ];
+        for name in regular_names {
+            std::fs::write(state.join(name), b"legacy").unwrap();
+        }
+        let symlink_path = state.join("company-replies.db-journal");
+        symlink(&outside_target, &symlink_path).unwrap();
+        let unrelated = state.join("keep-me.txt");
+        std::fs::write(&unrelated, b"unrelated").unwrap();
+
+        // Read-only inspection (`install --check`) reports no pending findings and writes nothing.
+        let pending = inspect(&home, &[], false).unwrap();
+        assert!(pending.is_empty());
+        assert!(pending.refused.is_empty());
+        for name in regular_names {
+            assert!(
+                state.join(name).exists(),
+                "{name} should remain after inspect"
+            );
+        }
+        assert!(std::fs::symlink_metadata(&symlink_path).is_ok());
+
+        // `migrate` unlinks regular retired files while leaving symlinks and unrelated files untouched.
+        let now: Timestamp = "2026-12-05T15:00:00Z".parse().unwrap();
+        let upgraded = migrate(&home, &[], now).unwrap();
+        assert!(!upgraded.migrated);
+        assert_eq!(upgraded.notices.len(), regular_names.len());
+        for name in regular_names {
+            assert!(!state.join(name).exists(), "{name} should be removed");
+        }
+        assert!(
+            std::fs::symlink_metadata(&symlink_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
     }
 }
