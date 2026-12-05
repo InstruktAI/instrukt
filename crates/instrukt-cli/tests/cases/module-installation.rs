@@ -250,6 +250,50 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
     env.run(env.home(), ["install", "--module", "todos"])
         .success();
     assert_eq!(env.nats_readers(), (None, None));
+    // Ensure machine-id exists so reader inspection runs against the live,
+    // unprovisioned NATS server before `install` provisions streams/readers.
+    let machine_id_path = env.instrukt_home().join("state/machine-id");
+    if !machine_id_path.exists() {
+        std::fs::create_dir_all(machine_id_path.parent().unwrap()).unwrap();
+        std::fs::write(&machine_id_path, "0011223344556677\n").unwrap();
+    }
+    let machine_id = std::fs::read_to_string(&machine_id_path)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let redact_machine = |value: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(
+            &serde_json::to_string(value)
+                .unwrap()
+                .replace(&machine_id, "<MACHINE_ID>"),
+        )
+        .unwrap()
+    };
+    let unprovisioned = json(&env, &["events", "status", "--json"]);
+    insta::assert_json_snapshot!(
+        "events-status-transport-unprovisioned",
+        redact_machine(&unprovisioned["transport"])
+    );
+    insta::assert_json_snapshot!(
+        "events-status-findings-unprovisioned",
+        redact_machine(&unprovisioned["findings"])
+    );
+    insta::assert_json_snapshot!(
+        "events-status-infra-findings-unprovisioned",
+        redact_machine(&unprovisioned["infrastructure"]["findings"])
+    );
+    let check_unprovisioned = env
+        .run(
+            env.home(),
+            ["install", "--check", "--module", "events", "--json"],
+        )
+        .failure();
+    let check_unprovisioned_json: serde_json::Value =
+        serde_json::from_slice(&check_unprovisioned.get_output().stdout).unwrap();
+    assert_eq!(
+        check_unprovisioned_json["findings"],
+        unprovisioned["infrastructure"]["findings"]
+    );
     env.run(env.home(), ["install"]).success();
     let before = env.nats_readers();
     assert!(before.0.is_some() && before.1.is_some(), "readers prepared");
@@ -261,7 +305,52 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
   "events"
 ]
 "#);
-    assert_eq!(status["transport"][0]["reachable"], true);
+    insta::assert_json_snapshot!(
+        "events-status-transport-provisioned",
+        redact_machine(&status["transport"])
+    );
+    assert!(status["findings"].as_array().unwrap().is_empty());
+}
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI6
+#[test]
+fn unreachable_local_endpoint_reports_once_and_identifies_each_local_consumer() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let _repo = project(&env, "events", "{events: true}");
+    let mut local = common::nats::NatsServer::new();
+    let cluster = common::nats::NatsServer::new();
+    let declaration = local.declaration(&env, Some(&cluster));
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.run(env.home(), ["install"]).success();
+    let machine_id = std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    local.stop();
+
+    let status = json(&env, &["events", "status", "--json"]);
+    let transport: serde_json::Value = serde_json::from_str(
+        &serde_json::to_string(&status["transport"])
+            .unwrap()
+            .replace(&machine_id, "<MACHINE_ID>"),
+    )
+    .unwrap();
+    insta::assert_json_snapshot!("events-status-transport-local-unreachable", transport);
+    // The stopped local endpoint produces one endpoint finding, not one per
+    // local consumer; the healthy cluster endpoint produces none.
+    assert_eq!(
+        status["findings"].as_array().unwrap().len(),
+        1,
+        "unreachable local endpoint finding must not duplicate per local consumer: {:?}",
+        status["findings"]
+    );
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI6
 #[test]
