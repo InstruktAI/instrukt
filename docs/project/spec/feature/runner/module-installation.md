@@ -118,6 +118,13 @@ so all three cold-maintenance stores participate uniformly in lock-free
 `instrukt install --check` inspection, backup-first migration and behind-schema
 refusal (`project/instrukt/spec/domain/runner`).
 
+<!-- planned:external-effect-intent-home -->
+Runner likewise declares `state/effect-intents.db` to this upgrade boundary so
+the external-effect intent store participates uniformly in lock-free
+`instrukt install --check` inspection, backup-first migration, and behind-schema
+refusal (`project/instrukt/spec/feature/runner/external-effect-intent`).
+<!-- /planned:external-effect-intent-home -->
+
 ### Runtime projects of execution roots
 
 A session starts in its execution root only where the selected runtime holds a
