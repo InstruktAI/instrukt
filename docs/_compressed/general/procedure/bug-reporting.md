@@ -1,0 +1,28 @@
+---
+source_sha256: 453d2e24ea7c6574af853e235a2e5ac49cab65eec5b5fb492f947402e7646593
+model: gpt-6.2-sol
+---
+- scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
+- MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript; `sdlc/concept/defect-evidence`) | dangerous path if filer's contract admits it (`sdlc/policy/todo-creation-discipline`); otherwise observation in session only, no filing.
+## Steps
+1. Bug or wish
+- MUST name broken current contract (snippet | declared surface outcome); failure alone proves occurrence not wrongness; absent contrary contract file change only if behavior wanted, otherwise nothing.
+2. Report or fix in context
+- MUST if procedure routes outside-job observations to governing session, report there and stop; it decides/files (`sdlc/policy/todo-creation-discipline`).
+- MUST otherwise fix documentation-only or bounded code repair of about five minutes at once in short-lived one-off worktree, file nothing (`sdlc/policy/todo-creation-discipline`, Fix bounded findings in context); company agent never repair authority, always report.
+3. Open front door
+- MUST run `instrukt bugs report '<description>'` (files nothing), answer printed questions against named sources: fix in context or file, bug or change, validity, evidence, duplication, ordering, owning project.
+- MUST read `instrukt todo list --project <slug>`, `instrukt bugs list --project <slug>`, `instrukt bugs suppressions --project <slug>` in owning project; already reported, being fixed or known issue -> add occurrence to existing work | nothing.
+- MUST route to in-flight work owning defect or on which defect depends instead of new filing.
+- MUST name owning project on this computer with `--project <slug>`; symptom resolved by observing project's configuration matching instrukt default belongs to observing project.
+4. File
+- MUST only after every question faced run printed approved form with `--approved` and owning project; observations and addresses first, causal account separate with unknowns | cause not established.
+5. Carry on
+- MUST return to own work; report authorizes neither out-of-assignment repair nor system-changing workaround.
+6. Keep report out of served conversation
+- MUST tell served person only their-world consequence in plain words ("I can't do that part right now."); defect, report and instrukt internals belong to operator.
+## Outputs
+- outcome = one filed bug in owning project | occurrence added to existing work | observation handed to governing session | nothing filed with reason in session.
+## Recovery
+- MUST if front door refuses project, name one listed by refusal | file nothing if none owns defect.
+- MUST if front door fails, keep occurrence and refusal in session, carry on; failure itself occurrence for operator.
