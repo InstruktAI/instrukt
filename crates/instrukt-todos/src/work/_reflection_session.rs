@@ -84,19 +84,24 @@ impl<'w> ReflectionSession<'w> {
         })
     }
 
-    pub(super) fn repository(&self) -> &str {
-        &self.repository
-    }
-
     /// Reads people's inbound controls (`on-hold` label actions, output-label
     /// drift, and `@<author_slug>` mentions across issue and PR surfaces)
     /// before `pickup`.
     ///
-    /// Runs in 3 lock-isolated phases: Phase 1 holds `reflection.lock` while
-    /// reading label controls and collecting unseen mention candidates, then
-    /// drops `reflection.lock`; Phase 2 runs safety screening and
-    /// `EffectIntentStore`-backed bounded project-App writes with zero locks
-    /// held; Phase 3 returns ready mentions for runner handover.
+    /// Runs in 3 lock-isolated phases (`state/instrukt.db` + direct `octocrab`):
+    /// - Phase 1 holds `reflection.lock` (never `state/writer.lock` during I/O)
+    ///   while reading label controls, collecting unseen mention candidates,
+    ///   posting non-waking fixed replies and collaborators-only refusals with
+    ///   same-tick dedupe, and committing Phase 1 receipts in one short local
+    ///   `state/writer.lock` transaction before dropping `reflection.lock`.
+    /// - Phase 2 runs stateless safety screening (`is_safe`) with zero locks
+    ///   held (neither `reflection.lock` nor `state/writer.lock`).
+    /// - Phase 2b & Phase 3 re-acquire `reflection.lock` (still outside
+    ///   `state/writer.lock` during `octocrab` POST), re-check persisted
+    ///   `github_mention_dedupe` and `withdrawal_intents` lock-free (`L-2`),
+    ///   post owed escalation notices directly, commit escalation dedupe
+    ///   receipts in one short local `state/writer.lock` transaction, and
+    ///   return ready waking mentions for runner handover.
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
@@ -135,9 +140,33 @@ impl<'w> ReflectionSession<'w> {
             }
             self.pull_through(&lock, index)?;
         }
-        let phase1 = super::_github_mentions::collect_mention_candidates(self, &live, standing)?;
+        let phase1 =
+            super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
         drop(lock);
-        super::_github_mentions::process_mention_candidates(self, phase1)
+        if phase1.is_empty() {
+            return Ok(Vec::new());
+        }
+        let screened = super::_github_mentions::screen_waking_candidates(
+            self.session.home(),
+            &self.session.work.screening_gate,
+            phase1,
+        )?;
+        let lock = match ReflectionLock::acquire(self.session.home()) {
+            Ok(lock) => lock,
+            Err(WorkError::Fs(busy @ instrukt_core::fsx::FsError::LockTimeout { .. })) => {
+                tracing::warn!(
+                    event = "work_reflection_busy",
+                    project = %self.session.project.slug,
+                    error = %busy,
+                    "another reflection holds the reflection lock after screening; deferring waking mentions to next tick"
+                );
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        let ready = super::_github_mentions::finalize_waking_mentions(self, &lock, screened)?;
+        drop(lock);
+        Ok(ready)
     }
 
     pub(super) fn confirm_mention_handovers(

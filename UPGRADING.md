@@ -37,10 +37,11 @@ steps in order:
    `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
    forward from schema version 48 to 49 (retiring `inbound_commands` and
    `reflections.comments_since`, replacing `stamps.source_comment` with
-   `stamps.source_comment_key`, and adding `runtime_inputs.dispatch_command_id`),
-   prepares the write-isolated `state/github-mentions.db` store alongside
-   `state/effect-intents.db`, and restarts the runner service onto the migrated
-   home.
+   `stamps.source_comment_key`, adding `runtime_inputs.dispatch_command_id`,
+   and creating the four consolidated mention bookkeeping tables
+   `github_mention_surfaces`, `github_mentions_seen`, `github_mention_cursors`,
+   and `github_mention_dedupe`), and restarts the runner service onto the
+   migrated home.
 4. **Switch GitHub approval workflows from `/instrukt` commands to `@<author_slug>` mentions.**
    Comment with `@<author_slug>` in plain language on the todo's issue or pull
    request to ask questions, steer work, approve a waiting PRD or task plan, or

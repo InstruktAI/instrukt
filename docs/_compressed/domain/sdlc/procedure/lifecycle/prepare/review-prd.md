@@ -1,0 +1,37 @@
+---
+source_sha256: 48ed9a5c7a45542375ff75768d6db2be747f619d69431b9567980e12697743a3
+model: gpt-6.2-sol
+---
+- goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
+- preconditions = `feature` todo, drafted `prd`, not entered human approval, independent dispatch from drafting context.
+## 1. Ground
+- MUST discover artifacts; read `input`, drafted `prd`, relevant `log`/deferral material; load relevant product/domain snippets.
+- MUST use `input` as behavioral scope basis (`sdlc/policy/todo-creation-discipline`); concrete contradiction/unresolved human-owned choice -> publishable finding, conversation content stays in runtime per same policy, `todo-orchestrator` returns to origin (`general/policy/human-contract`).
+- NEVER treat intent fidelity as factual/quantitative soundness or exemption from principles (`general/policy/human-contract`, `general/policy/grounding`, `general/policy/conflict-resolution`).
+- MUST verify checkable premises against substrate, reject self-inflicted failure modes left under Risks (`sdlc/policy/preparation-artifact-quality`); distinguish current observable behavior, credible intended state, implementation detail, prior art, assumptions.
+## 2. Re-run shaping from evidence, not draft answers
+- MUST ask what outcome work authorized to change; what product outcome/constraints authority supports; against current system/credible intended state what must change for better target to survive; how world observably differs on achievement.
+## 3. Product contract
+- MUST ensure explicit authorized horizon consistent with source intent.
+- MUST every consequential product/business detail be carried by input; if another reasonable realization satisfies input while omitting/varying detail, unspecified -> cannot enter as decided scope; stated rationale (incl follows from outcome) never substitutes for authority.
+- MUST each consequential inclusion carried by input and each exclusion justify belonging here on inspectable premise/named assumption.
+- MUST present slice coherent for project scale/phase; future concern only if constrains today's choice or meaningful deferral trigger.
+- MUST observable outcomes complete, mechanism-free; human-owned judgments visible, never invented/hidden.
+## 4. Compare independent shaping with PRD
+- MUST treat plausible omission as finding only when existing authority entails it; desirable addition requiring new product/business judgment = open human decision, not missing requirement.
+- MUST adjacent context deficiency -> dependency | separately scoped proposal | human-owned boundary decision, never requirement to absorb adjacent behavior.
+- NEVER demand discarded-idea ledger or reconstruct drafting transcript; retained choices justify themselves, independent re-derivation covers omissions.
+## 5. Separation
+- MUST write findings citing violated preparation contract and what intake must reconsider; never rewrite PRD, decide product intent or convert evidence to requirements.
+## 6. Approval carry
+- MUST when prior approval binds earlier digest (`approved_digest` in `instrukt todo show {slug}`) judge carry under `sdlc/procedure/lifecycle/overview`; compare `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>`.
+- MUST in `## Approval carry` state each change's carry ground or why returns to human, conclude `carries` | `returns to the approval gate`; uncertain change returns; carry preserves attribution/evidence; human-owned decisions return to human; judgment not finding or verdict input.
+## 7. Report and stamp
+- MUST write complete `prd-review-findings` every pass incl clean, all review sections/verdict, approval carry conclusion whenever earlier approval exists; apply finding validity, citation, severity and arithmetic of `sdlc/procedure/lifecycle/review`.
+- MUST stamp `needs_work` | `approve` for `prd_review`, binding current PRD + report digests; `todo-orchestrator` reads updated factual ledger, routes `needs_work` to `intaker`, presents current approved PRD for human approval.
+- NEVER edit PRD/downstream artifacts; semantic outcome not ritual; recommendations never product authority.
+## Recovery
+- MUST insufficient source intent -> record unresolved human-owned decision, never invent; authorized outcome omitted/contradicted = finding under shared validity rules; optional proposal needing fresh judgment = open decision not finding; shared verdict arithmetic.
+- MUST desirable omission in another bounded context/needs boundary redraw -> record ownership, not current PRD requirement.
+- MUST mechanism-prescribing PRD -> intake for outcome-shaped rewrite, never solve mechanism in review.
+- MUST unavailable relevant product/domain truth -> report grounding blocker, never approve from general knowledge alone.

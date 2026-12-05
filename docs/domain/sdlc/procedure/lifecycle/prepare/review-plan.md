@@ -12,7 +12,9 @@ parameters:
 
 ## Required reads
 
-- [sdlc/procedure/lifecycle/work/review-build](../work/review-build.md)
+- [sdlc/procedure/lifecycle/review](../review.md)
+- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
 
 ## Goal
 
@@ -219,7 +221,7 @@ policy:
   each context's local change. Missing ownership is Important; shared,
   wrong-context, host-derived, or current-placement-derived ownership is
   Critical under `sdlc/policy/domain-ownership`.
-- Where the project opts into tests, each task that binds a scenario names its
+- Unless the project opts out under `sdlc/policy/testing`, each task that binds a scenario names its
   scenario-bound test. A missing binding is Important.
 - Every prescribed act is executable by the role and phase receiving it, from
   the environment that role runs in. A task that schedules an act its assigned
@@ -352,8 +354,8 @@ execution gate. For each deliverable-producing lane, identify the artifact and
 its producing phase; name a plan task only when work produces it. The key ones
 to pre-satisfy:
 
-- **Tests**: name the governing project testing contract. Where the project
-  opts into tests, name the task and scenario-bound test it delivers.
+- **Tests**: name the governing project testing contract. Unless the project
+  opts out under `sdlc/policy/testing`, name the task and scenario-bound test it delivers.
 - **Security**: name the validation point, the auth check, and the task that
   adds them.
 - **Documentation (hard gate)**: name the prepare-authored pending snippet and

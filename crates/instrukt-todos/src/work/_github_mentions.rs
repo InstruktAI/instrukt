@@ -1,5 +1,6 @@
 //! Lock-free 3-phase GitHub mention observation, context assembly, stateless
-//! safety screening, and `EffectIntentStore`-backed bounded project-App writes
+//! safety screening, direct `octocrab` project-App writes, and consolidated
+//! `state/instrukt.db` bookkeeping
 //! (`project/instrukt/spec/feature/work/github-record`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,16 +10,11 @@ use instrukt_core::config::{LlmAdmission, inspect_global_screening};
 use instrukt_core::home::Home;
 use instrukt_core::ids::TodoSlug;
 use instrukt_outside::CallerWait;
-use instrukt_runner::effect_intent::{
-    BeginOutcome, DEFAULT_HISTORY_RETENTION, DEFAULT_PRUNE_BATCH, EffectIntentStore, EffectKey,
-    NewEffectIntent, Settlement,
-};
 use instrukt_runner::interfaces::{
     ConfirmedMentionHandover, GitHubContextEntry, GitHubContextEnvelope, MentionStanding,
     MentionStandingMap, PendingGitHubMention,
 };
 use instrukt_screening::{SafeOutcome, is_safe};
-use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::_error::WorkError;
@@ -29,22 +25,17 @@ use super::_github_surfaces::{
 };
 use super::_mentions::{
     ContextTrust, NonWakingReason, RawContextComment, SelectedContextWindow, StructuralHolderChild,
-    WriterClass, classify_context_trust, classify_writers, collaborators_only_marker,
-    fixed_reply_marker, format_collaborators_only_reply, format_non_waking_reply,
-    format_screening_escalation_notice, mentions_handle, screening_escalation_marker,
+    WriterClass, classify_context_trust, classify_writers, format_collaborators_only_reply,
+    format_non_waking_reply, format_screening_escalation_notice, mentions_handle,
     select_context_window, strip_html_comments,
 };
-use super::_mentions_store::{
-    MentionOutcome, MentionsStore, SeenReceipt, SurfaceKey, SurfaceValidator,
+use super::_mentions_db::{
+    self, DedupeKind, DedupeReceipt, HandoverConfirmation, MentionOutcome, SeenReceipt,
+    SurfaceUpdate, SurfaceValidator, ThreadCursor,
 };
 use super::_reflection_session::{ReflectionSession, Remote};
-use super::_store::LocalItem;
+use super::_store::{LocalItem, ReflectionLock};
 use crate::evidence::TodoStatus;
-
-const EFFECT_SYSTEM: &str = "github";
-const KIND_FIXED_REPLY: &str = "work.github_mention_fixed_reply";
-const KIND_COLLABORATORS_ONLY: &str = "work.github_collaborators_only_refusal";
-const KIND_SCREENING_ESCALATION: &str = "work.github_screening_escalation";
 
 /// A surface watermark update held in memory until every waking mention on
 /// that surface is confirmed handed over into `runtime_inputs`.
@@ -77,30 +68,13 @@ enum ReplyDestination {
     },
 }
 
-struct BoundedProjectWrite {
-    key: EffectKey,
-    scope_key: String,
-    reconciliation_marker: String,
-    target_surface: String,
-    body: String,
-    destination: ReplyDestination,
-}
-
-enum CandidateAction {
-    Wake { context: SelectedContextWindow },
-    FixedReply { reason: NonWakingReason },
-    CollaboratorsOnly,
-    IgnoredBot,
-}
-
-struct CollectedCandidate {
+struct WakingCandidate {
     todo_id: String,
     todo_slug: TodoSlug,
     target_label: String,
     surface_kind: &'static str,
     target_number: u64,
     thread_key: String,
-    top_level_comment_id: Option<u64>,
     comment_key: String,
     comment_url: String,
     author_login: String,
@@ -108,12 +82,109 @@ struct CollectedCandidate {
     owners_only: bool,
     comment_created_at: String,
     stripped_body: String,
-    action: CandidateAction,
+    context: SelectedContextWindow,
 }
 
+/// Output of Phase 1 carried into lock-free Phase 2 screening.
 pub(super) struct Phase1Batch {
-    candidates: Vec<CollectedCandidate>,
-    surfaces: Vec<SurfaceSnapshot>,
+    waking_candidates: Vec<WakingCandidate>,
+    waking_surfaces: Vec<SurfaceSnapshot>,
+}
+
+impl Phase1Batch {
+    pub(super) fn is_empty(&self) -> bool {
+        self.waking_candidates.is_empty() && self.waking_surfaces.is_empty()
+    }
+}
+
+struct ScreenedWakingCandidate {
+    candidate: WakingCandidate,
+    envelope: Option<GitHubContextEnvelope>,
+    flagged_escalations: Vec<(String, String, String)>,
+}
+
+/// Output of lock-free Phase 2 screening carried into Phase 2b / Phase 3.
+pub(super) struct ScreenedBatch {
+    candidates: Vec<ScreenedWakingCandidate>,
+    waking_surfaces: Vec<SurfaceSnapshot>,
+    held_surfaces: BTreeSet<(String, &'static str, u64)>,
+}
+
+/// Per-tick in-memory deduplication sets preventing duplicate posts within one
+/// tick batch before receipts are committed to `state/instrukt.db`.
+#[derive(Debug, Default)]
+struct BatchDedupe {
+    seen_in_tick: BTreeSet<(String, String)>,
+    collab_only_in_tick: BTreeSet<(String, u64, String)>,
+    escalated_in_tick: BTreeSet<(String, u64, String)>,
+}
+
+impl BatchDedupe {
+    fn is_seen(&self, todo_id: &str, comment_key: &str) -> bool {
+        self.seen_in_tick
+            .contains(&(todo_id.to_owned(), comment_key.to_owned()))
+    }
+
+    fn mark_seen(&mut self, todo_id: &str, comment_key: &str) {
+        self.seen_in_tick
+            .insert((todo_id.to_owned(), comment_key.to_owned()));
+    }
+
+    fn needs_collaborators_only_post(
+        &self,
+        persisted_exists: bool,
+        todo_id: &str,
+        target_number: u64,
+        author_login: &str,
+    ) -> bool {
+        !persisted_exists
+            && !self.collab_only_in_tick.contains(&(
+                todo_id.to_owned(),
+                target_number,
+                author_login.to_ascii_lowercase(),
+            ))
+    }
+
+    fn mark_collaborators_only_posted(
+        &mut self,
+        todo_id: &str,
+        target_number: u64,
+        author_login: &str,
+    ) {
+        self.collab_only_in_tick.insert((
+            todo_id.to_owned(),
+            target_number,
+            author_login.to_ascii_lowercase(),
+        ));
+    }
+
+    fn needs_escalation_post(
+        &self,
+        persisted_exists: bool,
+        todo_id: &str,
+        target_number: u64,
+        flagged_comment_key: &str,
+    ) -> bool {
+        !persisted_exists
+            && !self.escalated_in_tick.contains(&(
+                todo_id.to_owned(),
+                target_number,
+                flagged_comment_key.to_owned(),
+            ))
+    }
+
+    fn mark_escalation_posted(
+        &mut self,
+        todo_id: &str,
+        target_number: u64,
+        flagged_comment_key: &str,
+    ) {
+        self.escalated_in_tick.insert((
+            todo_id.to_owned(),
+            target_number,
+            flagged_comment_key.to_owned(),
+        ));
+    }
 }
 
 struct RawSurfaceItem {
@@ -130,18 +201,21 @@ struct RawSurfaceItem {
     updated_at: String,
 }
 
-/// Phase 1: collects unseen mention candidates, verifies writers and
-/// collaborator roles, classifies standing, and fetches on-demand thread
-/// context. Caller drops `reflection.lock` immediately after this returns so
-/// Phase 2 runs with zero locks held.
-pub(super) fn collect_mention_candidates(
+/// Phase 1 (holding `reflection.lock`, never `state/writer.lock` across
+/// network I/O): reads per-surface comments/reviews conditionally, classifies
+/// writers and standing, directly posts non-waking fixed replies (`SC-9`) and
+/// once-per-person collaborators-only refusals (`SC-3`) with same-tick dedupe,
+/// commits Phase 1 receipts in one short local `state/writer.lock` transaction
+/// before returning, and hands waking candidates to lock-free Phase 2.
+pub(super) fn collect_and_handle_phase1(
     pass: &mut ReflectionSession<'_>,
+    _lock: &ReflectionLock,
     live_indices: &[usize],
     standing: &MentionStandingMap,
 ) -> Result<Phase1Batch, WorkError> {
     let mut batch = Phase1Batch {
-        candidates: Vec::new(),
-        surfaces: Vec::new(),
+        waking_candidates: Vec::new(),
+        waking_surfaces: Vec::new(),
     };
     if pass.down_reason().is_some() {
         return Ok(batch);
@@ -168,9 +242,13 @@ pub(super) fn collect_mention_candidates(
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let mentions_store = MentionsStore::new(pass.session.home().clone());
-    let project = pass.session.project.slug.as_str().to_owned();
+    let home = pass.session.home().clone();
+    let now = pass.session.now;
     let mut role_cache: BTreeMap<String, CollaboratorRole> = BTreeMap::new();
+    let mut dedupe = BatchDedupe::default();
+    let mut phase1_seen: Vec<SeenReceipt> = Vec::new();
+    let mut phase1_dedupes: Vec<DedupeReceipt> = Vec::new();
+    let mut phase1_surfaces: Vec<SurfaceUpdate> = Vec::new();
 
     for &index in live_indices {
         if pass.down_reason().is_some() {
@@ -181,18 +259,13 @@ pub(super) fn collect_mention_candidates(
         }
         let item = pass.session.items[index].clone();
         let todo_id = item.record.id.as_str().to_owned();
-        if pass
-            .session
-            .store
-            .withdrawal_intent(&item.record.id)?
-            .is_some()
-        {
+        if _mentions_db::has_withdrawal_intent(&home, &todo_id)? {
             continue;
         }
         let Some(issue) = item.reflection.issue else {
             continue;
         };
-        let seen_keys = mentions_store.all_seen_keys(&project, &todo_id)?;
+        let seen_keys = _mentions_db::all_seen_keys(&home, &todo_id)?;
         let mut targets: Vec<(&'static str, u64)> = vec![("issue_comments", issue.number)];
         if let Some(pr) = item.reflection.pull {
             targets.push(("pr_issue_comments", pr));
@@ -203,15 +276,9 @@ pub(super) fn collect_mention_candidates(
             if pass.down_reason().is_some() {
                 break;
             }
-            let surface_key = SurfaceKey {
-                project: &project,
-                todo_id: &todo_id,
-                surface_kind,
-                target_number,
-            };
-            let current_validator = mentions_store
-                .surface_validator(surface_key)?
-                .unwrap_or_default();
+            let current_validator =
+                _mentions_db::surface_validator(&home, &todo_id, surface_kind, target_number)?
+                    .unwrap_or_default();
             let fetched = {
                 let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
                     break;
@@ -241,7 +308,7 @@ pub(super) fn collect_mention_candidates(
                     break;
                 }
                 let comment_key = raw.key.to_string();
-                if seen_keys.contains(&comment_key) {
+                if seen_keys.contains(&comment_key) || dedupe.is_seen(&todo_id, &comment_key) {
                     continue;
                 }
                 if configured_app_logins
@@ -254,275 +321,347 @@ pub(super) fn collect_mention_candidates(
                 if !mentions_handle(&stripped_body, &author_slug) {
                     continue;
                 }
-                let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
-                    snapshot.held_back = true;
-                    break;
+                let writers = {
+                    let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
+                        snapshot.held_back = true;
+                        break;
+                    };
+                    match gh.fetch_comment_writers(&raw.node_id) {
+                        Ok(writers) => writers,
+                        Err(GitHubError::IncompleteOrDeletedEditor { .. }) => Vec::new(),
+                        Err(err) => {
+                            pass.note(err);
+                            snapshot.held_back = true;
+                            break;
+                        }
+                    }
                 };
-                let writers = match gh.fetch_comment_writers(&raw.node_id) {
-                    Ok(writers) => writers,
-                    Err(GitHubError::IncompleteOrDeletedEditor { .. }) => Vec::new(),
-                    Err(err) => {
+                {
+                    let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
+                        snapshot.held_back = true;
+                        break;
+                    };
+                    if let Err(err) = ensure_roles(gh, &writers, &mut role_cache) {
                         pass.note(err);
                         snapshot.held_back = true;
                         break;
                     }
-                };
-                if let Err(err) = ensure_roles(gh, &writers, &mut role_cache) {
-                    pass.note(err);
-                    snapshot.held_back = true;
-                    break;
                 }
-                let class = classify_writers(&writers, &role_cache, &configured_approvers);
-                let (action, owners_only) = match class {
-                    WriterClass::Bot => (CandidateAction::IgnoredBot, false),
-                    WriterClass::NonCollaborator => (CandidateAction::CollaboratorsOnly, false),
+                match classify_writers(&writers, &role_cache, &configured_approvers) {
+                    WriterClass::Bot => {
+                        dedupe.mark_seen(&todo_id, &comment_key);
+                        phase1_seen.push(SeenReceipt {
+                            todo_id: todo_id.clone(),
+                            comment_key,
+                            target_number,
+                            thread_key: raw.thread_key,
+                            comment_created_at: raw.created_at,
+                            outcome: MentionOutcome::IgnoredBot,
+                            now,
+                        });
+                    }
+                    WriterClass::NonCollaborator => {
+                        let author_lower = raw.author_login.to_ascii_lowercase();
+                        let persisted = _mentions_db::dedupe_exists(
+                            &home,
+                            &todo_id,
+                            DedupeKind::CollaboratorsOnly,
+                            target_number,
+                            &author_lower,
+                        )?;
+                        let posted = if dedupe.needs_collaborators_only_post(
+                            persisted,
+                            &todo_id,
+                            target_number,
+                            &raw.author_login,
+                        ) {
+                            let body = format_collaborators_only_reply(&raw.author_login);
+                            let dest = ReplyDestination::IssueComment { target_number };
+                            if post_project_reply(pass, &dest, &body) {
+                                dedupe.mark_collaborators_only_posted(
+                                    &todo_id,
+                                    target_number,
+                                    &raw.author_login,
+                                );
+                                phase1_dedupes.push(DedupeReceipt {
+                                    todo_id: todo_id.clone(),
+                                    kind: DedupeKind::CollaboratorsOnly,
+                                    target_number,
+                                    dedupe_key: author_lower,
+                                    now,
+                                });
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        };
+                        if posted {
+                            dedupe.mark_seen(&todo_id, &comment_key);
+                            phase1_seen.push(SeenReceipt {
+                                todo_id: todo_id.clone(),
+                                comment_key,
+                                target_number,
+                                thread_key: raw.thread_key,
+                                comment_created_at: raw.created_at,
+                                outcome: MentionOutcome::CollaboratorsOnly,
+                                now,
+                            });
+                        } else {
+                            snapshot.held_back = true;
+                        }
+                    }
                     WriterClass::TrustedCollaborator { owners_only } => {
                         match classify_todo_standing(&item, &pass.session.items, standing) {
                             StandingDecision::Wake => {
-                                let cursor = mentions_store.thread_cursor(
-                                    &project,
-                                    &todo_id,
-                                    &raw.thread_key,
-                                )?;
-                                match assemble_thread_context(
-                                    gh,
-                                    &raw,
-                                    cursor.as_ref(),
-                                    &configured_app_logins,
-                                    &mut role_cache,
-                                ) {
-                                    Ok(context) => (CandidateAction::Wake { context }, owners_only),
-                                    Err(err) => {
-                                        pass.note(err);
+                                let cursor =
+                                    _mentions_db::thread_cursor(&home, &todo_id, &raw.thread_key)?;
+                                let context = {
+                                    let Some(Remote::Client { gh, down: None }) =
+                                        pass.remote.as_ref()
+                                    else {
                                         snapshot.held_back = true;
                                         break;
+                                    };
+                                    match assemble_thread_context(
+                                        gh,
+                                        &raw,
+                                        cursor.as_ref(),
+                                        &configured_app_logins,
+                                        &mut role_cache,
+                                    ) {
+                                        Ok(context) => context,
+                                        Err(err) => {
+                                            pass.note(err);
+                                            snapshot.held_back = true;
+                                            break;
+                                        }
                                     }
-                                }
+                                };
+                                let writer_logins: Vec<String> = if writers.is_empty() {
+                                    vec![raw.author_login.clone()]
+                                } else {
+                                    writers.iter().map(|w| w.login.clone()).collect()
+                                };
+                                dedupe.mark_seen(&todo_id, &comment_key);
+                                snapshot.pending_waking.insert(comment_key.clone());
+                                batch.waking_candidates.push(WakingCandidate {
+                                    todo_id: todo_id.clone(),
+                                    todo_slug: item.record.slug.clone(),
+                                    target_label: raw.target_label,
+                                    surface_kind,
+                                    target_number,
+                                    thread_key: raw.thread_key,
+                                    comment_key,
+                                    comment_url: raw.html_url,
+                                    author_login: raw.author_login,
+                                    writers: writer_logins,
+                                    owners_only,
+                                    comment_created_at: raw.created_at,
+                                    stripped_body,
+                                    context,
+                                });
                             }
                             StandingDecision::FixedReply(reason) => {
-                                (CandidateAction::FixedReply { reason }, owners_only)
+                                let dest = match raw.top_level_comment_id {
+                                    Some(top_level_comment_id) => {
+                                        ReplyDestination::PrReviewCommentReply {
+                                            pr_number: target_number,
+                                            top_level_comment_id,
+                                        }
+                                    }
+                                    None => ReplyDestination::IssueComment { target_number },
+                                };
+                                let body = format_non_waking_reply(&item.record.slug, &reason);
+                                if post_project_reply(pass, &dest, &body) {
+                                    dedupe.mark_seen(&todo_id, &comment_key);
+                                    phase1_seen.push(SeenReceipt {
+                                        todo_id: todo_id.clone(),
+                                        comment_key,
+                                        target_number,
+                                        thread_key: raw.thread_key,
+                                        comment_created_at: raw.created_at,
+                                        outcome: MentionOutcome::FixedReply,
+                                        now,
+                                    });
+                                } else {
+                                    snapshot.held_back = true;
+                                }
                             }
                             StandingDecision::Defer => {
                                 snapshot.held_back = true;
-                                continue;
                             }
                         }
                     }
-                };
-                let writer_logins: Vec<String> = if writers.is_empty() {
-                    vec![raw.author_login.clone()]
-                } else {
-                    writers.iter().map(|w| w.login.clone()).collect()
-                };
-                batch.candidates.push(CollectedCandidate {
-                    todo_id: todo_id.clone(),
-                    todo_slug: item.record.slug.clone(),
-                    target_label: raw.target_label,
-                    surface_kind,
-                    target_number,
-                    thread_key: raw.thread_key,
-                    top_level_comment_id: raw.top_level_comment_id,
-                    comment_key,
-                    comment_url: raw.html_url,
-                    author_login: raw.author_login,
-                    writers: writer_logins,
-                    owners_only,
-                    comment_created_at: raw.created_at,
-                    stripped_body,
-                    action,
-                });
+                }
             }
-            batch.surfaces.push(snapshot);
+            if !snapshot.incomplete && !snapshot.held_back {
+                if snapshot.pending_waking.is_empty() {
+                    phase1_surfaces.push(SurfaceUpdate {
+                        todo_id: snapshot.todo_id,
+                        surface_kind: snapshot.surface_kind.to_owned(),
+                        target_number: snapshot.target_number,
+                        validator: snapshot.validator,
+                        now,
+                    });
+                } else {
+                    batch.waking_surfaces.push(snapshot);
+                }
+            }
         }
     }
 
+    _mentions_db::commit_phase1_receipts(&home, &phase1_seen, &phase1_dedupes, &phase1_surfaces)?;
     Ok(batch)
 }
 
-/// Phase 2 (zero locks held across network/LLM I/O): runs stateless safety
-/// screening on `Outside` context comments, executes `EffectIntentStore`
-/// bounded project-App writes (fixed replies, collaborators-only refusals,
-/// escalation notices), advances watermarks for surfaces with zero pending
-/// waking mentions, and returns ready `PendingGitHubMention` items.
-pub(super) fn process_mention_candidates(
-    pass: &mut ReflectionSession<'_>,
-    mut batch: Phase1Batch,
-) -> Result<Vec<PendingGitHubMention>, WorkError> {
-    if batch.candidates.is_empty() && batch.surfaces.is_empty() {
-        return Ok(Vec::new());
-    }
-    let home = pass.session.home().clone();
-    let project = pass.session.project.slug.as_str().to_owned();
-    let repository = pass.repository().to_owned();
-    let now = pass.session.now;
-    let mentions_store = MentionsStore::new(home.clone());
-    let screening_gate = pass.session.work.screening_gate.clone();
-    let screening_admission = inspect_global_screening(&home)?;
-    let project_app_login = match pass.remote.as_ref() {
-        Some(Remote::Client { gh, down: None }) => gh.bot().ok().map(|b| b.login),
-        _ => None,
-    };
-
-    let mut ready: Vec<PendingGitHubMention> = Vec::new();
+/// Phase 2 (zero locks held — neither `reflection.lock` nor `state/writer.lock`):
+/// runs stateless safety screening (`is_safe`) on `Outside` context comments
+/// for every waking candidate collected in Phase 1.
+pub(super) fn screen_waking_candidates(
+    home: &Home,
+    screening_gate: &instrukt_outside::Gate,
+    batch: Phase1Batch,
+) -> Result<ScreenedBatch, WorkError> {
+    let screening_admission = inspect_global_screening(home)?;
+    let mut candidates = Vec::new();
     let mut held_surfaces: BTreeSet<(String, &'static str, u64)> = BTreeSet::new();
 
-    for candidate in batch.candidates {
+    for candidate in batch.waking_candidates {
         let surface_id = (
             candidate.todo_id.clone(),
             candidate.surface_kind,
             candidate.target_number,
         );
-        match candidate.action {
-            CandidateAction::IgnoredBot => {
-                mentions_store.record_seen_outcome(
-                    SeenReceipt {
-                        project: &project,
-                        todo_id: &candidate.todo_id,
-                        comment_key: &candidate.comment_key,
-                        target_number: candidate.target_number,
-                        thread_key: &candidate.thread_key,
-                        comment_created_at: &candidate.comment_created_at,
-                        now,
-                    },
-                    MentionOutcome::IgnoredBot,
-                )?;
+        match screen_context_window(
+            &screening_admission,
+            screening_gate,
+            &candidate.context,
+            &candidate.todo_slug,
+        ) {
+            ScreenWindowResult::Held => {
+                held_surfaces.insert(surface_id);
             }
-            CandidateAction::CollaboratorsOnly => {
-                let write = build_collaborators_only_write(
-                    &repository,
-                    &project,
-                    &candidate.todo_id,
-                    candidate.target_number,
-                    &candidate.author_login,
-                )?;
-                let posted = execute_bounded_project_write(
-                    pass,
-                    &home,
-                    &write,
-                    project_app_login.as_deref(),
-                    now,
-                )?;
-                if posted {
-                    mentions_store.record_seen_outcome(
-                        SeenReceipt {
-                            project: &project,
-                            todo_id: &candidate.todo_id,
-                            comment_key: &candidate.comment_key,
-                            target_number: candidate.target_number,
-                            thread_key: &candidate.thread_key,
-                            comment_created_at: &candidate.comment_created_at,
-                            now,
-                        },
-                        MentionOutcome::CollaboratorsOnly,
-                    )?;
-                } else {
-                    held_surfaces.insert(surface_id);
-                }
-            }
-            CandidateAction::FixedReply { reason } => {
-                let write = build_fixed_reply_write(FixedReplyTarget {
-                    repository: &repository,
-                    project: &project,
-                    todo_id: &candidate.todo_id,
-                    todo_slug: &candidate.todo_slug,
-                    comment_key: &candidate.comment_key,
-                    target_number: candidate.target_number,
-                    top_level_comment_id: candidate.top_level_comment_id,
-                    reason: &reason,
-                })?;
-                let posted = execute_bounded_project_write(
-                    pass,
-                    &home,
-                    &write,
-                    project_app_login.as_deref(),
-                    now,
-                )?;
-                if posted {
-                    mentions_store.record_seen_outcome(
-                        SeenReceipt {
-                            project: &project,
-                            todo_id: &candidate.todo_id,
-                            comment_key: &candidate.comment_key,
-                            target_number: candidate.target_number,
-                            thread_key: &candidate.thread_key,
-                            comment_created_at: &candidate.comment_created_at,
-                            now,
-                        },
-                        MentionOutcome::FixedReply,
-                    )?;
-                } else {
-                    held_surfaces.insert(surface_id);
-                }
-            }
-            CandidateAction::Wake { context } => {
-                match screen_context_window(
-                    &screening_admission,
-                    &screening_gate,
-                    &context,
-                    &candidate.todo_slug,
-                ) {
-                    ScreenWindowResult::Held => {
-                        held_surfaces.insert(surface_id);
-                    }
-                    ScreenWindowResult::Ready {
-                        envelope,
-                        flagged_escalations,
-                    } => {
-                        let mut all_escalated = true;
-                        for (flagged_key, flagged_url, flagged_author) in flagged_escalations {
-                            let write = build_escalation_write(EscalationTarget {
-                                repository: &repository,
-                                project: &project,
-                                todo_id: &candidate.todo_id,
-                                target_number: candidate.target_number,
-                                flagged_comment_key: &flagged_key,
-                                flagged_comment_url: &flagged_url,
-                                flagged_author_login: &flagged_author,
-                            })?;
-                            if !execute_bounded_project_write(
-                                pass,
-                                &home,
-                                &write,
-                                project_app_login.as_deref(),
-                                now,
-                            )? {
-                                all_escalated = false;
-                            }
-                        }
-                        if !all_escalated {
-                            held_surfaces.insert(surface_id);
-                            continue;
-                        }
-                        if let Some(surface) = batch.surfaces.iter_mut().find(|s| {
-                            s.todo_id == candidate.todo_id
-                                && s.surface_kind == candidate.surface_kind
-                                && s.target_number == candidate.target_number
-                        }) {
-                            surface.pending_waking.insert(candidate.comment_key.clone());
-                        }
-                        ready.push(PendingGitHubMention {
-                            todo_id: candidate.todo_id,
-                            todo_slug: candidate.todo_slug,
-                            target_label: candidate.target_label,
-                            comment_key: candidate.comment_key,
-                            comment_url: candidate.comment_url,
-                            author_login: candidate.author_login,
-                            writers: candidate.writers,
-                            owners_only: candidate.owners_only,
-                            comment_created_at: candidate.comment_created_at,
-                            stripped_body: candidate.stripped_body,
-                            context: envelope,
-                            thread_key: candidate.thread_key,
-                            target_number: candidate.target_number,
-                            surface_kind: candidate.surface_kind.to_owned(),
-                        });
-                    }
-                }
+            ScreenWindowResult::Ready {
+                envelope,
+                flagged_escalations,
+            } => {
+                candidates.push(ScreenedWakingCandidate {
+                    candidate,
+                    envelope,
+                    flagged_escalations,
+                });
             }
         }
     }
 
-    for surface in batch.surfaces {
+    Ok(ScreenedBatch {
+        candidates,
+        waking_surfaces: batch.waking_surfaces,
+        held_surfaces,
+    })
+}
+
+/// Phase 2b & Phase 3 (holding re-acquired `reflection.lock`, never
+/// `state/writer.lock` during `octocrab` POST): re-checks persisted
+/// `github_mention_dedupe` and `withdrawal_intents` lock-free (`L-2`),
+/// deduplicates escalations within the batch, posts owed escalation notices
+/// directly, commits Phase 2b escalation dedupe receipts in one short local
+/// `state/writer.lock` transaction, and returns ready `PendingGitHubMention`
+/// items for runner handover.
+pub(super) fn finalize_waking_mentions(
+    pass: &mut ReflectionSession<'_>,
+    _lock: &ReflectionLock,
+    screened: ScreenedBatch,
+) -> Result<Vec<PendingGitHubMention>, WorkError> {
+    let home = pass.session.home().clone();
+    let now = pass.session.now;
+    let mut dedupe = BatchDedupe::default();
+    let mut phase2b_dedupes: Vec<DedupeReceipt> = Vec::new();
+    let mut held_surfaces = screened.held_surfaces;
+    let mut ready: Vec<PendingGitHubMention> = Vec::new();
+    let mut ready_keys: BTreeSet<(String, &'static str, u64, String)> = BTreeSet::new();
+
+    for item in screened.candidates {
+        let candidate = item.candidate;
+        let surface_id = (
+            candidate.todo_id.clone(),
+            candidate.surface_kind,
+            candidate.target_number,
+        );
+        if !_mentions_db::todo_accepts_waking_mention(&home, &candidate.todo_id)? {
+            held_surfaces.insert(surface_id);
+            continue;
+        }
+        let mut all_escalated = true;
+        for (flagged_key, flagged_url, flagged_author) in item.flagged_escalations {
+            let persisted = _mentions_db::dedupe_exists(
+                &home,
+                &candidate.todo_id,
+                DedupeKind::ScreeningEscalation,
+                candidate.target_number,
+                &flagged_key,
+            )?;
+            if dedupe.needs_escalation_post(
+                persisted,
+                &candidate.todo_id,
+                candidate.target_number,
+                &flagged_key,
+            ) {
+                let body = format_screening_escalation_notice(&flagged_url, &flagged_author);
+                let dest = ReplyDestination::IssueComment {
+                    target_number: candidate.target_number,
+                };
+                if post_project_reply(pass, &dest, &body) {
+                    dedupe.mark_escalation_posted(
+                        &candidate.todo_id,
+                        candidate.target_number,
+                        &flagged_key,
+                    );
+                    phase2b_dedupes.push(DedupeReceipt {
+                        todo_id: candidate.todo_id.clone(),
+                        kind: DedupeKind::ScreeningEscalation,
+                        target_number: candidate.target_number,
+                        dedupe_key: flagged_key,
+                        now,
+                    });
+                } else {
+                    all_escalated = false;
+                }
+            }
+        }
+        if !all_escalated {
+            held_surfaces.insert(surface_id);
+            continue;
+        }
+        ready_keys.insert((
+            candidate.todo_id.clone(),
+            candidate.surface_kind,
+            candidate.target_number,
+            candidate.comment_key.clone(),
+        ));
+        ready.push(PendingGitHubMention {
+            todo_id: candidate.todo_id,
+            todo_slug: candidate.todo_slug,
+            target_label: candidate.target_label,
+            comment_key: candidate.comment_key,
+            comment_url: candidate.comment_url,
+            author_login: candidate.author_login,
+            writers: candidate.writers,
+            owners_only: candidate.owners_only,
+            comment_created_at: candidate.comment_created_at,
+            stripped_body: candidate.stripped_body,
+            context: item.envelope,
+            thread_key: candidate.thread_key,
+            target_number: candidate.target_number,
+            surface_kind: candidate.surface_kind.to_owned(),
+        });
+    }
+
+    _mentions_db::commit_dedupe_receipts(&home, &phase2b_dedupes)?;
+
+    for mut surface in screened.waking_surfaces {
         let surface_id = (
             surface.todo_id.clone(),
             surface.surface_kind,
@@ -531,18 +670,15 @@ pub(super) fn process_mention_candidates(
         if surface.incomplete || surface.held_back || held_surfaces.contains(&surface_id) {
             continue;
         }
-        if surface.pending_waking.is_empty() {
-            mentions_store.update_surface_validator(
-                SurfaceKey {
-                    project: &project,
-                    todo_id: &surface.todo_id,
-                    surface_kind: surface.surface_kind,
-                    target_number: surface.target_number,
-                },
-                &surface.validator,
-                now,
-            )?;
-        } else {
+        surface.pending_waking.retain(|key| {
+            ready_keys.contains(&(
+                surface.todo_id.clone(),
+                surface.surface_kind,
+                surface.target_number,
+                key.clone(),
+            ))
+        });
+        if !surface.pending_waking.is_empty() {
             pass.pending_surface_watermarks
                 .push(PendingSurfaceWatermark {
                     todo_id: surface.todo_id,
@@ -557,10 +693,11 @@ pub(super) fn process_mention_candidates(
     Ok(ready)
 }
 
-/// Phase 3: called strictly AFTER runner commits `runtime_inputs` for handed-over
-/// mentions (`F2-2`). Records `github_mentions_seen` (`handed_over`), advances
-/// `github_mention_cursors`, and advances any surface watermark whose waking
-/// mentions are all confirmed.
+/// Called strictly AFTER runner commits `runtime_inputs` for waking mentions.
+/// Atomically records `github_mentions_seen` (`handed_over`), advances
+/// `github_mention_cursors`, and advances any waking surface watermark whose
+/// waking mentions are all confirmed in one short local `state/writer.lock`
+/// transaction.
 pub(super) fn confirm_mention_handovers(
     pass: &mut ReflectionSession<'_>,
     confirmed: &[ConfirmedMentionHandover],
@@ -569,20 +706,18 @@ pub(super) fn confirm_mention_handovers(
         return Ok(());
     }
     let home = pass.session.home().clone();
-    let project = pass.session.project.slug.as_str().to_owned();
     let now = pass.session.now;
-    let mentions_store = MentionsStore::new(home);
+    let mut handovers = Vec::with_capacity(confirmed.len());
 
     for handover in confirmed {
-        mentions_store.record_handed_over_and_cursor(SeenReceipt {
-            project: &project,
-            todo_id: &handover.todo_id,
-            comment_key: &handover.comment_key,
+        handovers.push(HandoverConfirmation {
+            todo_id: handover.todo_id.clone(),
+            comment_key: handover.comment_key.clone(),
             target_number: handover.target_number,
-            thread_key: &handover.thread_key,
-            comment_created_at: &handover.comment_created_at,
+            thread_key: handover.thread_key.clone(),
+            comment_created_at: handover.comment_created_at.clone(),
             now,
-        })?;
+        });
         for pending in &mut pass.pending_surface_watermarks {
             if pending.todo_id == handover.todo_id
                 && pending.surface_kind == handover.surface_kind
@@ -594,78 +729,54 @@ pub(super) fn confirm_mention_handovers(
     }
 
     let mut remaining = Vec::new();
+    let mut completed_surfaces = Vec::new();
     for pending in std::mem::take(&mut pass.pending_surface_watermarks) {
         if pending.pending_comment_keys.is_empty() {
-            mentions_store.update_surface_validator(
-                SurfaceKey {
-                    project: &project,
-                    todo_id: &pending.todo_id,
-                    surface_kind: &pending.surface_kind,
-                    target_number: pending.target_number,
-                },
-                &pending.validator,
+            completed_surfaces.push(SurfaceUpdate {
+                todo_id: pending.todo_id,
+                surface_kind: pending.surface_kind,
+                target_number: pending.target_number,
+                validator: pending.validator,
                 now,
-            )?;
+            });
         } else {
             remaining.push(pending);
         }
     }
     pass.pending_surface_watermarks = remaining;
-    Ok(())
+
+    _mentions_db::confirm_handovers(&home, &handovers, &completed_surfaces)
 }
 
-/// Idempotent split-store cleanup executed outside `writer.lock` when a todo
-/// reaches `delivered` or is withdrawn/purged (`F2-2`).
-pub(super) fn cleanup_retired_todo(home: &Home, project: &str, todo_id: &str, now: Timestamp) {
-    let scope_key = format!("{project}:{todo_id}");
-    if home.effect_intents_db_file().exists() {
-        match EffectIntentStore::open(home) {
-            Ok(mut store) => {
-                if let Err(err) = store.retire_scope(EFFECT_SYSTEM, &scope_key, now) {
-                    tracing::warn!(
-                        event = "effect_intent_retire_scope_failed",
-                        scope_key = %scope_key,
-                        error = %err,
-                        "failed to retire external-effect intents for retired todo"
-                    );
-                }
-                if let Ok(cutoff) = now.checked_sub(DEFAULT_HISTORY_RETENTION) {
-                    let _ = store.prune_history(cutoff, DEFAULT_PRUNE_BATCH);
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    event = "effect_intent_store_open_failed",
-                    scope_key = %scope_key,
-                    error = %err,
-                    "failed to open effect-intents store during todo cleanup"
-                );
-            }
+fn post_project_reply(
+    pass: &mut ReflectionSession<'_>,
+    destination: &ReplyDestination,
+    body: &str,
+) -> bool {
+    if pass.down_reason().is_some() {
+        return false;
+    }
+    let posted = {
+        let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
+            return false;
+        };
+        match destination {
+            ReplyDestination::IssueComment { target_number } => gh.post(
+                &format!("/issues/{target_number}/comments"),
+                &json!({ "body": body }),
+            ),
+            ReplyDestination::PrReviewCommentReply {
+                pr_number,
+                top_level_comment_id,
+            } => gh.post_pr_review_comment_reply(*pr_number, *top_level_comment_id, body),
         }
-    }
-    if let Err(err) = MentionsStore::new(home.clone()).prune_todo(project, todo_id) {
-        tracing::warn!(
-            event = "github_mentions_prune_failed",
-            project,
-            todo_id,
-            error = %err,
-            "failed to prune github-mentions store for retired todo"
-        );
-    }
-}
-
-/// Clears cached surface `ETag`s in `state/github-mentions.db` outside
-/// `writer.lock` when a withdrawal intent is abandoned or a todo is reactivated
-/// (`F2-2`).
-pub(super) fn clear_mention_etags(home: &Home, project: &str, todo_id: &str, now: Timestamp) {
-    if let Err(err) = MentionsStore::new(home.clone()).clear_surface_etags(project, todo_id, now) {
-        tracing::warn!(
-            event = "github_mentions_clear_etags_failed",
-            project,
-            todo_id,
-            error = %err,
-            "failed to clear cached github-mentions surface ETags"
-        );
+    };
+    match posted {
+        Ok(_) => true,
+        Err(err) => {
+            pass.note(err);
+            false
+        }
     }
 }
 
@@ -902,7 +1013,7 @@ fn ensure_roles(
 fn assemble_thread_context(
     gh: &GitHub,
     trigger: &RawSurfaceItem,
-    cursor: Option<&super::_mentions_store::ThreadCursor>,
+    cursor: Option<&ThreadCursor>,
     configured_app_logins: &[String],
     role_cache: &mut BTreeMap<String, CollaboratorRole>,
 ) -> Result<SelectedContextWindow, GitHubError> {
@@ -1101,280 +1212,28 @@ fn screen_context_window(
     }
 }
 
-struct EscalationTarget<'a> {
-    repository: &'a str,
-    project: &'a str,
-    todo_id: &'a str,
-    target_number: u64,
-    flagged_comment_key: &'a str,
-    flagged_comment_url: &'a str,
-    flagged_author_login: &'a str,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-struct FixedReplyTarget<'a> {
-    repository: &'a str,
-    project: &'a str,
-    todo_id: &'a str,
-    todo_slug: &'a TodoSlug,
-    comment_key: &'a str,
-    target_number: u64,
-    top_level_comment_id: Option<u64>,
-    reason: &'a NonWakingReason,
-}
+    #[test]
+    fn batch_dedupe_suppresses_same_tick_repeat_refusals_and_escalations_per_target() {
+        let mut dedupe = BatchDedupe::default();
 
-fn effect_err(err: instrukt_runner::effect_intent::EffectIntentError) -> WorkError {
-    WorkError::refused(format!("external-effect intent store failed: {err}"))
-}
+        // Two mentions from the same non-collaborator (different case) on issue #1 in one tick:
+        // only the first posts; PR #2 still receives its own refusal (F2-1).
+        assert!(dedupe.needs_collaborators_only_post(false, "t1", 1, "Outsider"));
+        dedupe.mark_collaborators_only_posted("t1", 1, "Outsider");
+        assert!(!dedupe.needs_collaborators_only_post(false, "t1", 1, "outsider"));
+        assert!(dedupe.needs_collaborators_only_post(false, "t1", 2, "outsider"));
+        assert!(!dedupe.needs_collaborators_only_post(true, "t1", 2, "outsider"));
 
-fn build_collaborators_only_write(
-    repository: &str,
-    project: &str,
-    todo_id: &str,
-    target_number: u64,
-    author_login: &str,
-) -> Result<BoundedProjectWrite, WorkError> {
-    let target = format!("{repository}#{target_number}");
-    let idempotency_key = author_login.to_ascii_lowercase();
-    let key = EffectKey::new(
-        EFFECT_SYSTEM,
-        &target,
-        KIND_COLLABORATORS_ONLY,
-        &idempotency_key,
-    )
-    .map_err(effect_err)?;
-    Ok(BoundedProjectWrite {
-        key,
-        scope_key: format!("{project}:{todo_id}"),
-        reconciliation_marker: collaborators_only_marker(author_login),
-        target_surface: format!("issue-comments:{repository}#{target_number}"),
-        body: format_collaborators_only_reply(author_login),
-        destination: ReplyDestination::IssueComment { target_number },
-    })
-}
-
-fn build_fixed_reply_write(target: FixedReplyTarget<'_>) -> Result<BoundedProjectWrite, WorkError> {
-    let effect_target = format!("{}#{}", target.repository, target.target_number);
-    let key = EffectKey::new(
-        EFFECT_SYSTEM,
-        &effect_target,
-        KIND_FIXED_REPLY,
-        target.comment_key,
-    )
-    .map_err(effect_err)?;
-    let (target_surface, destination) = match target.top_level_comment_id {
-        Some(top_level_comment_id) => (
-            format!(
-                "pr-review-thread:{}#{}:{top_level_comment_id}",
-                target.repository, target.target_number
-            ),
-            ReplyDestination::PrReviewCommentReply {
-                pr_number: target.target_number,
-                top_level_comment_id,
-            },
-        ),
-        None => (
-            format!(
-                "issue-comments:{}#{}",
-                target.repository, target.target_number
-            ),
-            ReplyDestination::IssueComment {
-                target_number: target.target_number,
-            },
-        ),
-    };
-    Ok(BoundedProjectWrite {
-        key,
-        scope_key: format!("{}:{}", target.project, target.todo_id),
-        reconciliation_marker: fixed_reply_marker(target.comment_key),
-        target_surface,
-        body: format_non_waking_reply(target.todo_slug, target.comment_key, target.reason),
-        destination,
-    })
-}
-
-fn build_escalation_write(target: EscalationTarget<'_>) -> Result<BoundedProjectWrite, WorkError> {
-    let effect_target = format!("{}#{}", target.repository, target.target_number);
-    let key = EffectKey::new(
-        EFFECT_SYSTEM,
-        &effect_target,
-        KIND_SCREENING_ESCALATION,
-        target.flagged_comment_key,
-    )
-    .map_err(effect_err)?;
-    Ok(BoundedProjectWrite {
-        key,
-        scope_key: format!("{}:{}", target.project, target.todo_id),
-        reconciliation_marker: screening_escalation_marker(target.flagged_comment_key),
-        target_surface: format!(
-            "issue-comments:{}#{}",
-            target.repository, target.target_number
-        ),
-        body: format_screening_escalation_notice(
-            target.flagged_comment_key,
-            target.flagged_comment_url,
-            target.flagged_author_login,
-        ),
-        destination: ReplyDestination::IssueComment {
-            target_number: target.target_number,
-        },
-    })
-}
-
-/// Executes one bounded project-App write through `EffectIntentStore` without
-/// ever holding `effect-intents.lock` across GitHub I/O. Returns `Ok(true)`
-/// when the effect is settled (already settled, reconciled, or freshly posted),
-/// `Ok(false)` when a transient GitHub failure left the intent pending for the
-/// next tick.
-fn execute_bounded_project_write(
-    pass: &mut ReflectionSession<'_>,
-    home: &Home,
-    write: &BoundedProjectWrite,
-    project_app_login: Option<&str>,
-    now: Timestamp,
-) -> Result<bool, WorkError> {
-    let intent = NewEffectIntent::new(
-        write.key.clone(),
-        &write.reconciliation_marker,
-        &write.target_surface,
-    )
-    .map_err(effect_err)?
-    .with_scope_key(&write.scope_key)
-    .map_err(effect_err)?;
-
-    let outcome = {
-        let mut store = EffectIntentStore::open(home).map_err(effect_err)?;
-        store.begin(&intent, now).map_err(effect_err)?
-    };
-
-    match outcome {
-        BeginOutcome::AlreadySettled(_) => Ok(true),
-        BeginOutcome::AlreadyPending(pending) => {
-            if pass.down_reason().is_some() {
-                return Ok(false);
-            }
-            let Some(app_login) = project_app_login else {
-                return Ok(false);
-            };
-            let existing_id = {
-                let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
-                    return Ok(false);
-                };
-                reconcile_on_surface(
-                    gh,
-                    &write.destination,
-                    app_login,
-                    &pending.reconciliation_marker,
-                )
-            };
-            match existing_id {
-                Ok(Some(external_id)) => {
-                    let mut store = EffectIntentStore::open(home).map_err(effect_err)?;
-                    let settlement =
-                        Settlement::reconciled(Some(&external_id), None).map_err(effect_err)?;
-                    store
-                        .settle(&write.key, &settlement, now)
-                        .map_err(effect_err)?;
-                    Ok(true)
-                }
-                Ok(None) => {
-                    {
-                        let mut store = EffectIntentStore::open(home).map_err(effect_err)?;
-                        store.record_retry(&write.key, now).map_err(effect_err)?;
-                    }
-                    post_and_settle(pass, home, write, now)
-                }
-                Err(err) => {
-                    let summary = err.to_string();
-                    pass.note(err);
-                    let mut store = EffectIntentStore::open(home).map_err(effect_err)?;
-                    let _ = store.record_failure(&write.key, &summary, now);
-                    Ok(false)
-                }
-            }
-        }
-        BeginOutcome::Recorded(_) => post_and_settle(pass, home, write, now),
+        // Two collaborator mentions flagging the same outside comment in one tick:
+        // only the first posts an escalation notice.
+        assert!(dedupe.needs_escalation_post(false, "t1", 1, "issue-comment:55"));
+        dedupe.mark_escalation_posted("t1", 1, "issue-comment:55");
+        assert!(!dedupe.needs_escalation_post(false, "t1", 1, "issue-comment:55"));
+        assert!(dedupe.needs_escalation_post(false, "t1", 1, "issue-comment:56"));
+        assert!(!dedupe.needs_escalation_post(true, "t1", 1, "issue-comment:56"));
     }
-}
-
-fn post_and_settle(
-    pass: &mut ReflectionSession<'_>,
-    home: &Home,
-    write: &BoundedProjectWrite,
-    now: Timestamp,
-) -> Result<bool, WorkError> {
-    if pass.down_reason().is_some() {
-        return Ok(false);
-    }
-    let posted = {
-        let Some(Remote::Client { gh, down: None }) = pass.remote.as_ref() else {
-            return Ok(false);
-        };
-        match &write.destination {
-            ReplyDestination::IssueComment { target_number } => gh.post(
-                &format!("/issues/{target_number}/comments"),
-                &json!({ "body": write.body }),
-            ),
-            ReplyDestination::PrReviewCommentReply {
-                pr_number,
-                top_level_comment_id,
-            } => gh.post_pr_review_comment_reply(*pr_number, *top_level_comment_id, &write.body),
-        }
-    };
-    match posted {
-        Ok(value) => {
-            let external_id = value["id"].as_u64().map(|id| id.to_string());
-            let mut store = EffectIntentStore::open(home).map_err(effect_err)?;
-            let settlement =
-                Settlement::direct(external_id.as_deref(), None).map_err(effect_err)?;
-            store
-                .settle(&write.key, &settlement, now)
-                .map_err(effect_err)?;
-            Ok(true)
-        }
-        Err(err) => {
-            let summary = err.to_string();
-            pass.note(err);
-            let mut store = EffectIntentStore::open(home).map_err(effect_err)?;
-            let _ = store.record_failure(&write.key, &summary, now);
-            Ok(false)
-        }
-    }
-}
-
-fn reconcile_on_surface(
-    gh: &GitHub,
-    destination: &ReplyDestination,
-    project_app_login: &str,
-    marker: &str,
-) -> Result<Option<String>, GitHubError> {
-    let comments = match destination {
-        ReplyDestination::IssueComment { target_number } => {
-            gh.list(&format!("/issues/{target_number}/comments"))?
-        }
-        ReplyDestination::PrReviewCommentReply {
-            pr_number,
-            top_level_comment_id,
-        } => {
-            let all = gh.list(&format!("/pulls/{pr_number}/comments"))?;
-            all.into_iter()
-                .filter(|c| c["in_reply_to_id"].as_u64() == Some(*top_level_comment_id))
-                .collect()
-        }
-    };
-    for comment in comments {
-        let author_matches = comment["user"]["login"]
-            .as_str()
-            .is_some_and(|login| login.eq_ignore_ascii_case(project_app_login));
-        let marker_matches = comment["body"]
-            .as_str()
-            .is_some_and(|body| body.contains(marker));
-        if author_matches && marker_matches {
-            let id = comment["id"]
-                .as_u64()
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "reconciled".to_owned());
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
 }

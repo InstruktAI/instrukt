@@ -881,28 +881,33 @@ fn merge_issue_labels(
 }
 
 pub(crate) fn output_label(label: &str) -> bool {
-    matches!(
-        label,
-        "instrukt:todo"
-            | "kind:feature"
-            | "kind:change"
-            | "kind:bug"
-            | "kind:task"
-            | "status:active"
-            | "status:iceboxed"
-            | "status:structural_holder"
-            | "status:delivered"
-            | "status:removed"
-            | "on-hold"
-    ) || label == TODO_LABEL
+    label == TODO_LABEL
+        || label == "instrukt:todo"
+        || label == "on-hold"
+        || label.strip_prefix("kind:").is_some_and(|k| {
+            instrukt_runner::interfaces::TodoKind::ALL
+                .iter()
+                .any(|kind| kind.as_str() == k)
+        })
+        || label.strip_prefix("status:").is_some_and(|s| {
+            _envelope::ALL_STATUSES
+                .iter()
+                .any(|&status| _envelope::status_name(status) == s)
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use instrukt_core::ids::{ProjectSlug, TodoSlug};
+    use instrukt_runner::interfaces::{CatchUp, TodoKind};
+
+    use crate::evidence::{Actor, HoldRecord, HoldSource};
+
     use super::{
         KeptRefusal, RefusedTarget, refused_before, request_identity, review_body, walk_ends,
     };
-    use serde_json::json;
 
     #[test]
     fn a_request_is_identified_by_what_it_sends_and_the_head_it_concerns() {
@@ -994,5 +999,108 @@ mod tests {
         let overwritten = super::merge_issue_labels(local_unheld, &remote_snapshot, false);
         assert!(!overwritten.contains(&"on-hold".to_owned()));
         assert!(overwritten.contains(&"team-owned".to_owned()));
+    }
+
+    #[test]
+    fn every_emitted_issue_label_is_classified_as_output() {
+        let sample_hold = HoldRecord {
+            source: HoldSource::Manual,
+            reason: "waiting".into(),
+            by: Actor::Person { name: "dev".into() },
+            at: jiff::Timestamp::UNIX_EPOCH,
+        };
+        for kind in TodoKind::ALL {
+            for status in super::_envelope::ALL_STATUSES {
+                for held in [false, true] {
+                    let record = super::TodoRecord {
+                        schema: super::super::_model::SCHEMA,
+                        id: super::super::_model::TodoId::parse(&"11".repeat(16)).unwrap(),
+                        project: ProjectSlug::parse("demo").unwrap(),
+                        slug: TodoSlug::parse("item").unwrap(),
+                        prior_slugs: Vec::new(),
+                        kind,
+                        status,
+                        created: jiff::Timestamp::UNIX_EPOCH,
+                        created_by: Actor::Person { name: "dev".into() },
+                        human_involved: None,
+                        revision: 1,
+                        sequence: 1,
+                        artifacts: Vec::new(),
+                        stamps: Vec::new(),
+                        claim: None,
+                        bindings: Vec::new(),
+                        hold: held.then(|| sample_hold.clone()),
+                        hold_history: Vec::new(),
+                        label_actions: Vec::new(),
+                        after: Vec::new(),
+                        group: None,
+                        schedule: None,
+                        catch_up: CatchUp::Once,
+                        agent: None,
+                        branch: None,
+                        delivery: None,
+                        removal: None,
+                    };
+                    for label in super::_envelope::issue(&record).labels {
+                        assert!(
+                            super::output_label(&label),
+                            "emitted label `{label}` for ({kind:?}, {status:?}, held={held}) must be an output label"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!super::output_label("team-owned"));
+    }
+
+    #[test]
+    fn merge_issue_labels_does_not_duplicate_holder_status_label_on_re_reflection() {
+        let remote_holder = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:bug"},
+                {"name": "status:holder"},
+                {"name": "team-owned"}
+            ]
+        });
+        let re_reflected = super::merge_issue_labels(
+            vec![
+                "instrukt".to_owned(),
+                "kind:bug".to_owned(),
+                "status:holder".to_owned(),
+            ],
+            &remote_holder,
+            false,
+        );
+        assert_eq!(
+            re_reflected,
+            vec!["instrukt", "kind:bug", "status:holder", "team-owned"]
+        );
+    }
+
+    #[test]
+    fn merge_issue_labels_removes_holder_status_label_when_withdrawn_while_keeping_collaborator_labels()
+     {
+        let remote_holder = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:bug"},
+                {"name": "status:holder"},
+                {"name": "team-owned"}
+            ]
+        });
+        let withdrawn = super::merge_issue_labels(
+            vec![
+                "instrukt".to_owned(),
+                "kind:bug".to_owned(),
+                "status:removed".to_owned(),
+            ],
+            &remote_holder,
+            false,
+        );
+        assert_eq!(
+            withdrawn,
+            vec!["instrukt", "kind:bug", "status:removed", "team-owned"]
+        );
     }
 }

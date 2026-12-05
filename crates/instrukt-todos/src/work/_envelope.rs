@@ -203,6 +203,16 @@ fn open_gates(record: &TodoRecord) -> Vec<(&'static str, crate::evidence::Conten
     open
 }
 
+/// Every `TodoStatus` variant, paired with [`status_name`] so output-label
+/// classification derives from the same names [`issue`] emits.
+pub(crate) const ALL_STATUSES: [TodoStatus; 5] = [
+    TodoStatus::Active,
+    TodoStatus::Iceboxed,
+    TodoStatus::StructuralHolder,
+    TodoStatus::Delivered,
+    TodoStatus::Removed,
+];
+
 pub(crate) fn status_name(status: TodoStatus) -> &'static str {
     match status {
         TodoStatus::Active => "active",

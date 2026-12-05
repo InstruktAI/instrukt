@@ -247,10 +247,12 @@ rule is the consumer-side backstop for when it leaks through anyway — and it i
 the stronger of the two, because the consumer is the party standing in front of
 the code.
 
-Any mechanism named in an upstream artifact — a function, module, event, CLI
-verb, schema field, or sequence of calls in an `input`, `prd`, or `architecture`
-— is a **hypothesis to verify against the codebase, never a directive to
-execute**. The author consuming it owns the HOW.
+Any mechanism named in an upstream intent artifact (`input` or `prd`), or any
+unreviewed mechanism suggestion, is a **hypothesis to verify against the
+codebase, never a directive to execute** (whereas independently reviewed
+`architecture` decisions bind downstream planning and implementation under
+*Implementation honors reviewed design* below). The author consuming an intent
+artifact owns the HOW.
 
 - **Treat every named mechanism as a grounding lead, not a settled decision.**
   Open the code it points at and confirm the mechanism actually does what the
@@ -527,8 +529,8 @@ plan's documentation reflection.
 Plans anticipate what delivery review will check. The PRD owns observable
 outcomes; architecture owns the technical reconciliation needed to preserve
 them; the plan names the task that delivers each outcome and architectural
-constraint. A plan task without a concrete deliverable is incomplete. Where a
-project opts into tests, the plan names the scenario-bound test the task binds
+constraint. A plan task without a concrete deliverable is incomplete. Unless the project opts out under
+`sdlc/policy/testing`, the plan names the scenario-bound test the task binds
 under that project's testing contract. Preparation prescribes no log records or
 runtime evidence for a delivery. The PRD remains mechanism-free and carries no
 DoD-implications block.
@@ -630,7 +632,7 @@ docs/project/spec/feature/workflow/todo-rename#scenario-rename-conflict`. The ta
   shows what was done once; it authorizes nothing. A task step a precedent
   suggests is checked against the contract that governs that act before the
   plan adopts it, and a step no contract supports is dropped.
-- Where the project opts into tests, each task that binds a scenario names the
+- Unless the project opts out under `sdlc/policy/testing`, each task that binds a scenario names the
   specific scenario-bound test. Do not name logger/config/native-shape/private-
   helper/wiring assertions as deliverables.
 - Tasks trace to the approved intent artifact, architecture, or feature-spec

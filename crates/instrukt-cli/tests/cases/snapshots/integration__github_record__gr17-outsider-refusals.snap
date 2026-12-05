@@ -4,10 +4,6 @@ expression: "format!(\"issue:\\n{}\\n---\\npr:\\n{}\", issue_refusal_bodies.join
 ---
 issue:
 @outsider This agent answers project collaborators with write access only.
-
-<!-- instrukt:collaborators-only:outsider -->
 ---
 pr:
 @outsider This agent answers project collaborators with write access only.
-
-<!-- instrukt:collaborators-only:outsider -->

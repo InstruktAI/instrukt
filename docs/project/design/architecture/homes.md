@@ -48,11 +48,10 @@ changes this map in the same delivery.
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
-| Keeping durable state | One owning context per store. The stores are listed in the overview, under "The home" and "Review gate". | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping durable state | Two-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions) and optional `state/history.db` for searchable history indexing; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
-| Talking with a company member | Company conversations: connector intake, the relay and the explicit reply outbox. | `project/instrukt/spec/feature/company/conversations` |
-| A durable record of intent before an external effect other than starting a session | The runner's external-effect intent store (`state/effect-intents.db` under `state/effect-intents.lock`): deterministic pre-effect intent with reconciliation metadata, explicit direct or reconciled settlement, and active deduplication receipts kept separate from retired history. | `project/instrukt/spec/feature/runner/external-effect-intent` |
+| Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
 
 ### No home yet
 
@@ -94,6 +93,16 @@ A change that needs one of these returns it to its dispatcher as an architecture
   there. Damage is met by the write that runs into it, and a check for
   it belongs at the runner service's start and on a slow schedule in
   the home for running something at a time.
+- External handoffs go directly through the third-party service's SDK, CLI,
+  or broker without local pre-effect intent stores (`sdlc/policy/state-storage`).
+- Local SQLite storage stays within the two-store ceiling (`state/instrukt.db`
+  for authoritative operational state and optional `state/history.db` for
+  searchable history indexing); no feature introduces a dedicated SQLite
+  database or lock file per concern.
+- NATS JetStream is the single messaging spine for reactive `instrukt-runner`
+  features: external connectors translate protocol traffic to and from internal
+  NATS events without maintaining feature-local queues, retry loops, or
+  pre-effect outboxes.
 
 ## Primary flows
 
@@ -140,3 +149,11 @@ listed here is reported to the dispatcher.
 | A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
 | A computer that holds no review evidence for an eligible head reads the reviewer bot's own publications for that commit from GitHub each round, with unconditional requests. | `project/instrukt/spec/feature/work/github-apps` (Verdict publication) |
 | Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
+| Outbound company replies persist to a dedicated `state/company-replies.db` outbox before connector posting, and connector offline gap scans persist to a dedicated `state/connector-read-back.sqlite` database. | `project/instrukt/spec/feature/company/conversations`, `project/instrukt/design/architecture/overview` |
+| Review verdicts, publications, observations, and review requests occupy four separate satellite SQLite stores (`state/review.db`, `state/review-publication.db`, `state/review-observation.db`, `state/requested-review.db`). | `project/instrukt/spec/feature/runner/requested-review`, `project/instrukt/spec/feature/runner/pull-request-review`, `project/instrukt/design/architecture/overview` |
+| Thread retention's last pass outcome (`state/thread-retention.db`), foreground history extraction requests (`state/history-requests.db`), and per-company knowledge proposals (`knowledge-proposals.db`) occupy dedicated satellite SQLite stores outside `state/instrukt.db` and `state/history.db`. | `project/instrukt/spec/feature/runner/thread-retention`, `project/instrukt/spec/feature/runner/history`, `project/instrukt/design/architecture/overview` |
+
+## See Also
+
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+- `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`

@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Testing doctrine: test authorship is opt-in and no test is authored in a project that has not declared otherwise; where a project does opt in, tests bind feature-spec scenarios authored upstream under authorized intent, functional + smoke are the levels, coverage is measured against the scenario inventory, files mirror the spec, and drift is caught by the spec → test → code change process. Language specifics live in the per-language testing policy.'
+description: 'Testing doctrine: SDLC delivery tests are on by default (opt-out only by explicit project ruling); tests bind feature-spec scenarios authored upstream under authorized intent, functional + smoke are the levels, coverage is measured against the scenario inventory, files mirror the spec, and drift is caught by the spec → test → code change process. Language specifics live in the per-language testing policy.'
 visibility: 'public'
 ---
 
@@ -8,36 +8,29 @@ visibility: 'public'
 
 ## Rules
 
-### Test authorship is opt-in
+### Test authorship applies to SDLC delivery by default
 
-**No test is authored in a project that has not declared otherwise.** Absent a
-declaration, agents do not author, demand, or reward tests in that project, and
-the project's ordinary build review and post-activation operations still apply.
+**Test authorship applies by default to every SDLC delivery that adds or
+changes scenario-bound software behavior.** Every mandate below governs by
+default unless the project explicitly opts out through a project-scope ruling
+(`general/policy/conflict-resolution`) — declaring either no new tests (frozen
+corpus) or no test corpus at all.
 
-A project that keeps or grows a test corpus declares that in a project-scope
-ruling, per `general/policy/conflict-resolution`. The declaration states which
-it is: existing tests are kept and run but none are added, or new tests are
-authored under the mandates in the rest of this policy. Every mandate below
-governs only a project whose ruling opts into authorship — the binding rules,
-levels, file organization, coverage measurement, and assertion craft — and is
-inert elsewhere.
+One-off scripts and work outside the SDLC lifecycle that carry no feature-spec
+scenarios owe no scenario-bound tests: rule 1 binds tests strictly to
+feature-spec scenarios rather than inventing assertions for ad-hoc code.
 
-Holding a corpus is not a declaration. A brownfield project's existing tests are
-kept, frozen, or removed by a recorded decision.
+**Removing an obsolete test whose scenario was retired is always permitted.**
 
-**Removing a test is always permitted; authoring one is what the default
-forbids.**
-
-The default, and any project ruling under it, reaches checks where the agent
-that wrote the code also wrote down what the correct result is. Post-activation
-operational inspection follows the integration procedure and creates no
-per-change proof obligation. The build smoke and downstream live behavioral
-verification (`sdlc/policy/live-verification`) required by the Definition of
-Done are delivery checks, not test authorship. A committed
-screenshot-regression harness with baselines captured from the rendered system
-and approved outside the authoring session may survive a test ban. Baselines
-are updated only with approval from outside the authoring session; an agent
-never blesses a diff its own change produced.
+A project ruling that opts out of test authorship applies to agent-authored
+tests (including old-shape golden-fixture tests under schema evolution, without
+suspending forward migration itself). Build smoke, live behavioral verification
+(`sdlc/policy/live-verification`), and post-activation operational inspection
+remain required delivery checks even in a project that opts out of test
+authorship. A committed screenshot-regression harness with baselines captured
+from the rendered system and approved outside the authoring session may also
+survive a test opt-out; baselines are updated only with approval from outside
+the authoring session.
 
 ### What a test is
 
@@ -239,13 +232,12 @@ never blesses a diff its own change produced.
 
 ## Rationale
 
-- Authorship is opt-in because a change is verified only against a standard that
-  originated outside the session that produced it
-  (`general/principle/verification-independence`). An agent authoring its own test
-  supplies both the work and the standard, so a green run demonstrates agreement
-  rather than correctness. The asymmetry between removing and adding follows from
-  the same point: deletion withdraws a claim, while authoring without an external
-  standard manufactures assurance that was never earned.
+- Verification independence (`general/principle/verification-independence`) is
+  preserved by upstream role separation — scenarios are authored and reviewed
+  under authorized intent before the builder binds them — so SDLC deliveries
+  carry scenario-bound tests by default while ad-hoc scripts outside the SDLC
+  lifecycle carry no scenario-bound test burden. Explicit project opt-out
+  remains available for repositories that intentionally keep no test corpus.
 - Agents reliably honor a specified contract but reliably produce poor tests and poor coherence
   across a codebase. So tests exist to preserve coherence and yield a measurable, un-gameable
   coverage signal against the authorized contract — not to catch bugs the agent would not have made.

@@ -161,7 +161,6 @@ pub fn module_stores(
     home: &instrukt_core::home::Home,
 ) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
     let mut stores = instrukt_todos::work::review::stores(home);
-    stores.push(instrukt_todos::work::mentions_store(home));
     stores.extend(instrukt_company::proposals::stores(home)?);
     stores.push(instrukt_company::conversations::replies_store(home));
     Ok(stores)

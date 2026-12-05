@@ -16,7 +16,7 @@ Choose the correct semantic assertion for emitted string content, route its impl
 
 ## Preconditions
 
-- The project has opted into test authorship under the generic testing policy.
+- The project has not opted out of test authorship under `sdlc/policy/testing`.
 - The assertion observes behavior at a public boundary.
 - The applicable language testing and snapshot guidance is loaded.
 

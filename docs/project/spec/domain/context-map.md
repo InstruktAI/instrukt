@@ -301,14 +301,6 @@ Machine channel-gated self-update adds these crossings; their contracts are
 | distribution → runner | Published language | Two-channel GitHub Releases asset contract (`stable` immutable SemVer tags and rolling `edge` prerelease with per-target archives and `SHA256SUMS`) and verified binary identity (`instrukt --version`) (`project/instrukt/spec/domain/distribution`, `project/instrukt/spec/feature/distribution/release-installer`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free self-update standing query (`SelfUpdateStanding`: channel, active release, held breaking release, update and assessment standing, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
-Durable pre-effect intent for bounded external effects (other than starting a
-session) adds one crossing; its contract is
-`project/instrukt/spec/feature/runner/external-effect-intent`.
-
-| Supplier → customer | Relationship | Contract crossing the boundary |
-| --- | --- | --- |
-| runner → work, company | Customer / Supplier | Published pre-effect intent contract over `state/effect-intents.db`: recording durable pending intent with reconciliation metadata before external writes, direct or reconciled settlement, cancellation of confirmed non-effects, lock-free active-receipt and pending-intent reads, explicit scope/entry retirement, and bounded history pruning (`project/instrukt/spec/feature/runner/external-effect-intent`) |
-
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator
@@ -398,6 +390,8 @@ or event.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling` — two-store SQLite ceiling (`state/instrukt.db` + optional `state/history.db`), enforcing single-writer ownership logically inside `state/instrukt.db` rather than per-concern SQLite files.
+- `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner` — NATS JetStream as the single messaging spine for reactive `instrukt-runner` features, with external connectors as thin protocol adapters.
 ## Ubiquitous language
 
 Context and module identities and relationship labels are defined in

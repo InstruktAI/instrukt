@@ -15,7 +15,5 @@ maintainer: @instruktai-author Please confirm list depth scope.
 outsider: @instruktai-author Can you add YAML too?
 ---
 instruktai[bot]: @outsider This agent answers project collaborators with write access only.
-
-<!-- instrukt:collaborators-only:outsider -->
 ---
 instruktai-author[bot]: Confirmed — scoped to nested lists only.

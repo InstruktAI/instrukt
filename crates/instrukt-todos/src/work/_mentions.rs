@@ -10,7 +10,7 @@ use instrukt_runner::interfaces::TodoKind;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::_github_surfaces::{CollaboratorRole, CommentWriter};
-use super::_mentions_store::ThreadCursor;
+use super::_mentions_db::ThreadCursor;
 
 /// Maximum number of prior comments included in a `[Instrukt GitHub Context]`
 /// envelope.
@@ -503,35 +503,11 @@ pub fn select_context_window(
     }
 }
 
-/// Deterministic reconciliation marker embedded in a fixed non-waking reply.
-pub fn fixed_reply_marker(comment_key: &str) -> String {
-    format!("<!-- instrukt:mention-reply:{comment_key} -->")
-}
-
-/// Deterministic reconciliation marker embedded in a collaborators-only
-/// refusal reply.
-pub fn collaborators_only_marker(author_login: &str) -> String {
-    format!(
-        "<!-- instrukt:collaborators-only:{} -->",
-        author_login.to_ascii_lowercase()
-    )
-}
-
-/// Deterministic reconciliation marker embedded in a safety-screening
-/// escalation notice.
-pub fn screening_escalation_marker(flagged_comment_key: &str) -> String {
-    format!("<!-- instrukt:screening-escalation:{flagged_comment_key} -->")
-}
-
 /// Deterministic fixed reply posted by code as the project App when a
 /// write-access collaborator mentions a todo's agent in a non-waking state
 /// (`SC-9`).
-pub fn format_non_waking_reply(
-    slug: &TodoSlug,
-    comment_key: &str,
-    reason: &NonWakingReason,
-) -> String {
-    let status_line = match reason {
+pub fn format_non_waking_reply(slug: &TodoSlug, reason: &NonWakingReason) -> String {
+    match reason {
         NonWakingReason::Held { reason: Some(why) } if !why.trim().is_empty() => format!(
             "Todo `{slug}` is currently on hold ({why}), so its agent was not woken. Remove the `on-hold` label or release the hold to resume."
         ),
@@ -576,17 +552,13 @@ pub fn format_non_waking_reply(
         NonWakingReason::Finalized => format!(
             "Todo `{slug}` is finalized and awaiting integration, so its agent was not woken."
         ),
-    };
-    format!("{status_line}\n\n{}", fixed_reply_marker(comment_key))
+    }
 }
 
 /// Deterministic fixed reply posted once per person per issue/PR as the
 /// project App when a non-collaborator mentions the todo's agent (`SC-3`).
 pub fn format_collaborators_only_reply(author_login: &str) -> String {
-    format!(
-        "@{author_login} This agent answers project collaborators with write access only.\n\n{}",
-        collaborators_only_marker(author_login)
-    )
+    format!("@{author_login} This agent answers project collaborators with write access only.")
 }
 
 /// Deterministic factual escalation notice posted once per flagged outside
@@ -594,13 +566,11 @@ pub fn format_collaborators_only_reply(author_login: &str) -> String {
 /// HTML link and author login — never raw comment text and never raw model
 /// `reason`.
 pub fn format_screening_escalation_notice(
-    flagged_comment_key: &str,
     flagged_comment_url: &str,
     flagged_author_login: &str,
 ) -> String {
     format!(
-        "Safety screening withheld an outside comment by @{flagged_author_login} from agent context: {flagged_comment_url}\n\n{}",
-        screening_escalation_marker(flagged_comment_key)
+        "Safety screening withheld an outside comment by @{flagged_author_login} from agent context: {flagged_comment_url}"
     )
 }
 
@@ -987,5 +957,36 @@ mod tests {
             ),
             ContextTrust::Outside
         );
+    }
+
+    #[test]
+    fn formatted_project_app_replies_contain_zero_html_comments() {
+        let slug = TodoSlug::parse("demo-todo").unwrap();
+        let child = TodoSlug::parse("demo-child").unwrap();
+        let samples = [
+            format_non_waking_reply(&slug, &NonWakingReason::Iceboxed),
+            format_non_waking_reply(
+                &slug,
+                &NonWakingReason::StructuralHolder {
+                    children: vec![StructuralHolderChild {
+                        slug: child,
+                        issue_number: Some(7),
+                    }],
+                },
+            ),
+            format_collaborators_only_reply("outsider"),
+            format_screening_escalation_notice(
+                "https://github.test/acme/demo/issues/1#issuecomment-99",
+                "outsider",
+            ),
+        ];
+        for sample in &samples {
+            assert!(!sample.is_empty());
+            assert_eq!(
+                strip_html_comments(sample).len(),
+                sample.len(),
+                "project-App replies and notices must carry zero embedded HTML reconciliation markers"
+            );
+        }
     }
 }

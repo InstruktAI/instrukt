@@ -1,0 +1,21 @@
+---
+source_sha256: 87b7f511068da23421a6282fb8dbc58e325f4893fae83d4915071a753c99ca85
+model: gpt-6.2-sol
+---
+- Blueprint = generated structural map of repository's own source for one pushed remote-main revision: symbols (functions/classes/modules), dependency edges (calls/imports/inheritance/uses), per-language parsing; agents consult for blast radius instead of grep/re-reading (`sdlc/procedure/blast-radius-discovery`).
+- contract = minimal node-link graph each adapter produces: nodes `id`, `source_file`; links `source`, `target`, `relation`.
+- adapter = converts engine output to contract; one ships whose engine output already matches; either configuration layer (`blueprint.engine`) MAY name command writing contract JSON instead.
+- blast-radius (affected set) = dependents (callers/importers/subclasses/tests) of intended symbol/file change by reverse dependency traversal; structural input to plan change surface.
+- blind spot = coupling not visible as source edge: dynamic dispatch, registry/string-keyed wiring, config-driven behavior, reflection, all cross-language boundaries (Python/Rust/TypeScript FFI/IPC/process); MUST name explicitly and read manually.
+- generation artifact = revision SHA under `~/.instrukt/state/blueprint/<project>/`, outside repo, shared across worktrees; consumers read latest complete, pin one generation while reading; failed/interrupted extraction never replaces complete generation (`sdlc/policy/code-quality-practices`).
+- thin/empty answer = low confidence, never proof of no dependents.
+- MUST generate for every remote-main revision machine obtains by push (pre-push) or pull advancing main (post-merge/post-rewrite), never local commits, CI or CI results; automation only, never agents; user installs engine, missing engine names what to install, instrukt installs nothing.
+- `pre-push` hook on push to `main` = records pushed SHA, starts detached generation, push never waits; one generation per project at a time, newer SHA supersedes queued older; extract committed revision only, exclude uncommitted files/branch-only work; linked-worktree commit/merge does not change Blueprint; no public generation verb.
+- MUST agents use `instrukt blueprint` namespace only, never engine directly; requires `blueprint` module on.
+- `instrukt blueprint affected <changed-files>` = files -> nodes -> reverse dependency traversal -> union of dependents from latest generation; names SHA and failed generation newer than answering graph.
+- `instrukt blueprint status` = last generation outcome.
+- `instrukt blueprint path <A> <B>` = reachability over contract links.
+- `instrukt blueprint query` and `instrukt blueprint explain` = engine-specific, offered only if configured adapter engine supports them (shipped one does); otherwise say unsupported.
+- with `blueprint` module on, `instrukt specs trace <spec_id> <UC-id>` = tests binding use case and code reached in latest generation; `instrukt specs trace --file <a> [--file <b> ...]` = tests reaching one/several files and use cases they bind, grouped by spec folder (bounded context in sdlc layout -> business blast radius).
+- trace link = evidence not proof (test also reaches helpers); use-case ids only in specs/test bindings, never production code.
+- MUST consume latest generation as-is, never check freshness; every answer names revision; query reports nonexistent/unreadable latest generation, agent states gap and explores manually; unsupported languages/blind spots also manual; failure visibility per `sdlc/principle/design-fundamentals`.

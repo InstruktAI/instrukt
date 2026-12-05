@@ -3,5 +3,3 @@ source: crates/instrukt-cli/tests/cases/github-record.rs
 expression: "bot_after_first.join(\"\\n---\\n\")"
 ---
 Safety screening withheld an outside comment by @outsider1 from agent context: https://github.test/acme/demo/issues/1#issuecomment-1016
-
-<!-- instrukt:screening-escalation:issue-comment:1016 -->

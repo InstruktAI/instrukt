@@ -32,7 +32,7 @@ mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
 mod _mentions;
-mod _mentions_store;
+mod _mentions_db;
 mod _model;
 mod _ops;
 pub(crate) mod _ports;
@@ -71,10 +71,7 @@ pub use _github_surfaces::{
     CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
     ThreadRef,
 };
-pub use _mentions_store::{
-    MentionOutcome, MentionsStore, SeenMention, SeenReceipt, SurfaceKey, SurfaceValidator,
-    ThreadCursor, store as mentions_store,
-};
+pub use _mentions_db::{DedupeKind, MentionOutcome, SeenReceipt, SurfaceValidator, ThreadCursor};
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,
     TodoId, TodoRecord, TodoRef, Version,
