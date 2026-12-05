@@ -24,9 +24,8 @@ current, holds them to the structural rules of the rendering they enter,
 renders with them and reports their state. It never calls a model, writes a
 unit's text or judges whether the text means what its source means
 (`general/principle/intelligence-boundaries`). Producing a unit is an agent's
-work: an authoring agent in its change, or the post-merge automation a
-repository composes from its shared workflows
-(`project/instrukt/policy/shared-workflows`).
+work: the authoring agent renews stale or missing units in its change under
+`general/procedure/compressed-unit-authoring`.
 
 ## Canonical fields
 
