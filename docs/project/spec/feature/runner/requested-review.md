@@ -16,6 +16,7 @@ reviewer, so the reviewer's mandate is its procedure
 when instrukt asks for a pull request's review
 (`project/instrukt/spec/feature/runner/pull-request-review`).
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 The loop closes both ways. A revised head goes to the reviewer that recorded
 the earlier head's verdict, which reviews its own findings' closure without a
 cold start, and the verdict comes back to the session that asked without that
@@ -25,6 +26,19 @@ A requested review is not a review request. A review request is the runner's
 fact `runner.review_needed`, emitted on instrukt's own initiative and answered
 by a standing reviewer; a requested review emits no event, and the runner
 holds no review request for it.
+<!-- change:consolidate-review-stores-into-state-db -->
+The loop closes both ways through the runner's shared NATS event spine
+(`project/instrukt/design/architecture/homes`). `instrukt review start` admits
+the coordinates, appends `runner.review_requested` (subject
+`repository_ref:<project>/refs/heads/<branch>`) to `state/instrukt.db`'s event
+log, and announces it to NATS immediately. `procedure-activation` routes it to
+the project's standing `commit-reviewer` responsibility for that branch so
+re-reviews and disputes reach the same reviewer session (rolling over to a
+fresh session if archived). When `instrukt review record` commits a verdict
+version to `state/instrukt.db`, it appends `runner.review_recorded` in the same
+transaction, and the runner's NATS review-delivery consumer hands the event to
+every session that requested review of that head.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 ## Canonical fields
 
@@ -75,7 +89,11 @@ from work and derives none of its own.
 | --- | --- | --- |
 | Review | No prior report, no disposition file | None stands here, and none was handed off. |
 | Re-review of a revised head | The prior report, no disposition file | None stands here, and none was handed off. |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here, and its current version was recorded by a requested reviewer of the project (Reaching the reviewer). |
+<!-- change:consolidate-review-stores-into-state-db -->
+| Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here on this computer. |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 The head's verdict here is the head verdict work records for this computer: one
 that stands here with the session that recorded its current version, one an
@@ -101,13 +119,19 @@ asked for.
 | Range | The head is a commit of the repository that shares history with the project's canonical branch, and the named base is the pinned base. | The pinned base, or that the head shares no history with the canonical branch. |
 | Review state | The head's verdict on this computer is as its kind of ask requires (Kinds of ask), read from work (`project/instrukt/spec/feature/work/github-apps`). | The verdict that stands, the session that recorded its current version and `instrukt review show`; for a verdict handed off, the export and its door (`project/instrukt/spec/feature/work/github-apps`). |
 | Request | The commit has no live review request: none is queued, selected or handed over (`project/instrukt/spec/feature/runner/pull-request-review`). | The request with its standing, and the session that holds it once it was handed over. The door is that request's review, seen with `instrukt review show`. |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | Outstanding | No ask of the head is outstanding, and the requested reviewer the ask reaches has no turn in progress (Reaching the reviewer). The same ask repeated while it is outstanding is not refused: it returns that ask. | The outstanding ask or the turn in progress, and its reviewer session. |
 | Runtime | The selected runtime starts a session under a fixed key (attaching an existing linked worktree when the candidate lives in one), sends it input under a fixed command identity whose acceptance it reports afterwards, and reports whether the session has a turn in progress (`project/instrukt/spec/feature/runtime/adapter`, `project/instrukt/spec/feature/runner/session-continuity`). | The runtime and the capability it lacks. |
 | Delivery | When the caller resolves to a session, a runner wake-up serves this computer: the shared minute wake-up is registered or scheduled by the operator, or the owned runner service is running `instrukt run` (`project/instrukt/spec/feature/runner/module-installation`). A caller that resolves to no session is owed no notice and needs none. | What wake-up inspection reports instead, and its door: `instrukt install` when the shared minute wake-up registration is missing or broken or a demanded runner service is unmet; when neither the shared minute wake-up nor the runner service has demand, enabling the todos or events module of a project on this computer and then `instrukt install` (`project/instrukt/spec/feature/runner/module-installation`). |
 | Procedure | `sdlc/procedure/lifecycle/work/review-commits` is active in the project's published set and declares the `commit-reviewer` role. | The procedure and what the published set shows instead. |
+<!-- change:consolidate-review-stores-into-state-db -->
+| Events | The project enables `modules.events` so `runner.review_requested` and `runner.review_recorded` are delivered by the runner's NATS event spine. | That events are disabled and the door to enable `modules.events`. |
+| Procedure | `sdlc/procedure/lifecycle/work/review-commits` is active in the project's published set, declares the `commit-reviewer` role, and subscribes to `runner.review_requested`. | The procedure and what the published set shows instead. |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 A refused ask starts no reviewer, sends nothing and records nothing.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 ### The reviewer's assignment
 
 instrukt renders the assignment from the admitted coordinates in one fixed
@@ -307,6 +331,59 @@ The runner keeps each admitted ask in a store of its own.
 | Notices | Queued by the runner, once work hands it a recorded version (`project/instrukt/spec/feature/work/github-apps`), into its input deliveries to the sessions that asked, in the state database (`project/instrukt/spec/feature/work/state-database`). This store records nothing of them. |
 | Scope | One computer: the requested reviewer runs on this computer's runtime. Moving review evidence between computers moves no ask (`project/instrukt/spec/feature/work/github-apps`). |
 | Lifecycle | A head's asks are current while the canonical branch does not contain the head, and history once it does, as the head's review evidence is. History is retired after the retention period of review evidence history (`project/instrukt/spec/feature/work/github-apps`), inside `instrukt review start`. |
+<!-- change:consolidate-review-stores-into-state-db -->
+### Event delivery and standing reviewer routing
+
+An admitted `instrukt review start` appends `runner.review_requested` to
+`state/instrukt.db`'s `events` table and announces it immediately to local NATS
+(`project/instrukt/spec/feature/runner/event-transport`). No separate
+requested-review database or lock file exists.
+
+| Part | Value |
+| --- | --- |
+| Subject | `repository_ref:<project>/refs/heads/<branch>` |
+| Data | `project`, `kind` (`review`, `re_review`, or `dispute`), `worktree`, `branch`, `head`, `base`, `report`, optional `prior_report`, optional `disposition`, `sources`, and optional `asker`. |
+| Occurrence identity | Deterministic digest of `runner.review_requested`, `project`, `head`, `kind`, and canonical coordinates so repeating the same ask deduplicates via the event log and NATS JetStream without starting a second review. |
+
+`procedure-activation` routes `runner.review_requested` to
+`sdlc/procedure/lifecycle/work/review-commits` under role `commit-reviewer`
+(`subscription_identity: subject`), executing in the project's registered
+checkout where the shared `.git` object database holds `base..head`. Standard
+standing delivery (`project/instrukt/spec/feature/runner/procedure-event-delivery`)
+starts the branch's standing reviewer session on the first ask, delivers
+subsequent re-reviews and disputes on that branch to the same reviewer session
+through `runtime_inputs`, and rolls over automatically to a fresh successor
+session if that reviewer was archived or deleted (`gone`).
+
+### Beside automatic review requests
+
+`instrukt review start` refuses an ask while the commit has a live automatic
+`runner.review_needed` request
+(`project/instrukt/spec/feature/runner/pull-request-review`). Work admits the
+reviewer's verdict under the same head-verdict rules as any other review
+(`project/instrukt/spec/feature/work/github-apps`).
+
+### What the requester receives
+
+An admitted ask returns immediately after recording and announcing
+`runner.review_requested`. The reply names the event ID, `head`, `base`, `kind`,
+subject (`repository_ref:<project>/refs/heads/<branch>`), whether the identical
+ask was already logged (`repeated`), `report`, `asker` (when resolved), and
+`instrukt review show <head>`.
+
+### Returning the outcome
+
+When `instrukt review record` commits a verdict version to `state/instrukt.db`,
+it appends `runner.review_recorded` to `events` in the same transaction and
+announces it to local NATS. The runner's retained NATS `review-delivery`
+consumer handles `runner.review_recorded`, resolves each distinct `(asker,
+report)` from logged `runner.review_requested` events for `(project, head)`,
+and queues the `runner.review_recorded` event envelope (with fixed report path
+and `instrukt review show <head>` facts) into `runtime_inputs` (`kind: event`)
+for each asking session. If an asking session is archived or deleted (`gone`)
+before delivery, its ungrouped session-addressed input is set aside with that
+cause and surfaces in `instrukt events status` under `set_aside`.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 ## Use cases
 
@@ -363,6 +440,7 @@ And when the reviewer later records a revised verdict for that head, the agent r
 - A commit that becomes owed under automatic review while its requested
   reviewer works is reviewed twice; the verdict recorded first settles it
   (`project/instrukt/spec/feature/work/github-apps`).
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 - A dispute reaches only the requested reviewer that recorded the verdict.
   Once that session is archived or deleted, or when the verdict was recorded
   by a reviewer started by other means, a dispute is refused and a revised
@@ -380,6 +458,21 @@ And when the reviewer later records a revised verdict for that head, the agent r
   that session's next turn when it is idle and waits behind its turn in
   progress otherwise
   (`project/instrukt/spec/feature/runner/procedure-event-delivery`).
+<!-- change:consolidate-review-stores-into-state-db -->
+- Standing review routing is scoped by branch subject
+  (`repository_ref:<project>/refs/heads/<branch>`). Once thread retention has
+  archived a branch's standing reviewer session, a successor session starts
+  fresh; for a dispute on an unchanged head whose original recording session
+  was archived, a revised head is required because only the original recording
+  session can revise an existing head verdict.
+- Because `runner.review_recorded` appends atomically in the same
+  `state/instrukt.db` transaction as the verdict version, recording and event
+  emission never diverge on crash.
+- A `runner.review_recorded` event reaches the asking session through
+  `runtime_inputs` (`kind: event`), which opens that session's next turn when
+  idle and waits behind its turn in progress otherwise
+  (`project/instrukt/spec/feature/runner/procedure-event-delivery`).
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 ## See Also
 

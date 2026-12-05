@@ -187,6 +187,7 @@ their answers pool.
 | work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 A requested review (`project/instrukt/spec/feature/runner/requested-review`)
 adds two crossings and is no part of the review gate: it emits no event and the
 runner holds no review request for it.
@@ -195,6 +196,15 @@ runner holds no review request for it.
 | --- | --- | --- |
 | work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer, with the session that recorded its current version, or was handed off, with the export that handed it off; the pinned base work admits the commit's verdict against; and, for that project, which commit's standing verdict has a version with a given report digest; consulted when a requested review is admitted |
 | runner → work | Customer / Supplier | The requested-review verdict-notice queuing, called by `instrukt review record` once its evidence write has closed, with the recorded version |
+<!-- change:consolidate-review-stores-into-state-db -->
+A requested review (`project/instrukt/spec/feature/runner/requested-review`)
+uses the runner's NATS event spine and adds one read crossing:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer or was handed off, and the pinned base work admits the commit's verdict against; consulted when `instrukt review start` admits an ask |
+| runner → reviewer / asking session | Published language | `runner.review_requested` activates the branch's standing `commit-reviewer`, `runner.review_recorded` (appended atomically by `instrukt review record`) notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 
 Worktree reclamation adds these crossings; its contract is

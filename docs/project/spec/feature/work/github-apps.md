@@ -207,6 +207,7 @@ history.
 A head verdict's versions are numbered from one in the order they are
 recorded, and `instrukt review show` names each by its number.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 The session that recorded the current version of a commit's verdict that
 stands here is that commit's reviewer of record. Work answers it with the
 commit's verdict, and `instrukt review show` names it. Work also answers, for a
@@ -223,6 +224,17 @@ the runner, which queues the verdict notices of that head's requested reviews
 and delivers them on its own wake-ups
 (`project/instrukt/spec/feature/runner/requested-review`). The recording waits
 only for that queuing, never for a delivery, and is not undone when it fails. A
+<!-- change:consolidate-review-stores-into-state-db -->
+The session that recorded the current version of a commit's verdict that
+stands here is that commit's reviewer of record. Work answers it with the
+commit's verdict, and `instrukt review show` names it. A verdict this computer
+handed off or set aside has no reviewer of record here. Inside the same
+`state/instrukt.db` transaction that records a verdict version,
+`instrukt review record` appends `runner.review_recorded` to `events` and
+announces it to local NATS after commit so the runner's NATS event spine
+delivers it to asking sessions and subscribed procedures without a separate
+verdict-notice writer (`project/instrukt/spec/feature/runner/requested-review`). A
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 revision whose verdict equals the current one is admitted on the same terms as
 one that changes it (Admission of review evidence, Settlement). A reviewer
 records each dispute it judges as a revision
@@ -393,6 +405,7 @@ every other alike. One that becomes eligible at that head later is owed it
 then, and so is one that was closed or made a draft before its review was
 written and is eligible at the same head again.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 An unavailable GitHub leaves a publication outstanding with its cause, and the
 next tick retries it. A destination GitHub refuses, such as a pull request
 closed before its review was written, is recorded as refused with its cause and
@@ -402,6 +415,23 @@ destination is owed again.
 A computer that holds no evidence for an eligible head recognises the verdict
 the reviewer bot published last for that commit. It reads the reviewer bot's
 own publications for exactly that commit, each verified by the bot's identity.
+<!-- change:consolidate-review-stores-into-state-db -->
+Publication and recognition operate directly through `octocrab` using
+conditional HTTP requests (`If-None-Match`) backed by `state/instrukt.db`'s
+`request_validators` table (so unchanged commits and pull requests return `304
+Not Modified` at zero rate quota), writing missing pull-request reviews and
+commit statuses directly without a local pre-effect publication mirror
+(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and retry
+on the next tick; permanent 4xx refusals on one destination log a warning and
+proceed to other destinations. Rare crash-window duplicates between GitHub
+accepting a write and the process crashing are tolerated.
+
+A computer that holds no evidence for an eligible head recognises the verdict
+the reviewer bot published last for that commit via those same conditional
+`octocrab` reads, returning recognised commits in memory for that pass so
+observation asks no review for them without persisting a separate local
+recognition mirror.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 | Read | Counts when |
 | --- | --- |
@@ -454,6 +484,7 @@ revision. What it writes repeats the reviewer bot's own latest publication and
 judges nothing. A status or a review that does not count recognises nothing,
 and a head with none that counts is owed its review.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 ### Review evidence storage
 
 | Store | Holds | Written by | Write-isolation unit |
@@ -517,6 +548,40 @@ Both stores belong to one computer. GitHub carries the two publications and no
 evidence, so review evidence reaches another computer through an export and an
 import of the evidence store and through nothing else. A transfer runs one
 way: from the computer that writes the file to the one that imports it.
+<!-- change:consolidate-review-stores-into-state-db -->
+### Review evidence storage
+
+All authoritative local review evidence lives in `state/instrukt.db` under
+`state/writer.lock` using short WAL transactions (never held across Git, GitHub
+or runtime I/O), and readers take no lock
+(`project/instrukt/spec/feature/work/state-database`,
+`sdlc/policy/state-storage`):
+
+| Tables in `state/instrukt.db` | Holds |
+| --- | --- |
+| `review_settlements`, `review_versions` | Head verdicts recorded on or imported to this computer, each with its versions, reports, moments, and standing (`stands`, `handed_off`, or `set_aside`). |
+| `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
+| `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
+
+No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
+exist. Conditional ETag validators for GitHub publication and recognition reads
+live in `state/instrukt.db`'s `request_validators` table and are pruned alongside
+retired evidence history.
+
+Evidence is current for as long as it can still admit something: a standing
+head verdict while the canonical branch does not contain the commit; an
+exemption while the canonical branch does not contain the commit and a branch
+still reaches it; a derived approval while its candidate is the integration
+head and it was not withdrawn. Everything else is history (replaced versions,
+withdrawn derived approvals, handed-off or set-aside verdicts, merged-commit
+evidence, unreachable exemptions) and is retired after the retention period.
+
+### Evidence when the serving computer changes
+
+Review evidence belongs to one computer's `state/instrukt.db`. GitHub carries
+the two publications and no evidence, so review evidence reaches another
+computer through `instrukt review export` and `instrukt review import` alone.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 | Command | Contract |
 | --- | --- |

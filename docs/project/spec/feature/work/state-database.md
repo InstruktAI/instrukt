@@ -34,6 +34,7 @@ meaning and the writes of the conversation tables.
   (`state/history.db`), publication state, the global index, eval
   fingerprints, hook outcomes and the machine id. Their owners' contracts
   place them.
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 - **Review evidence stays outside it too:** head verdicts and exemptions live
   in `state/review.db`, and derived approvals and publication records in
   `state/review-publication.db`, each under its own lock and never under the
@@ -49,6 +50,15 @@ meaning and the writes of the conversation tables.
   `state/requested-review.lock`, never under the writer lock
   (`project/instrukt/spec/feature/runner/requested-review`, Requested review
   records).
+<!-- change:consolidate-review-stores-into-state-db -->
+- **Review evidence lives inside it:** head verdicts (`review_settlements`,
+  `review_versions`), exemptions (`review_exemptions`), and derived approvals
+  (`review_derived_approvals`) are Work-owned tables in `state/instrukt.db`
+  under `state/writer.lock` in short WAL transactions, and review observation /
+  publication conditional ETag validators share `request_validators`
+  (`project/instrukt/spec/feature/work/github-apps`,
+  `project/instrukt/spec/feature/runner/pull-request-review`).
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 
 
@@ -599,6 +609,30 @@ gives together with a diagnostic, such as for an object store it could not
 read: the command refuses and the row keeps what it recorded, for the
 withdrawal to be run again.
 
+<!-- planned:consolidate-review-stores-into-state-db -->
+**Review evidence tables** (added in version 49, logically owned by Work,
+written in short WAL transactions under `state/writer.lock` with no Git/GitHub
+I/O inside transactions):
+
+- **`review_settlements`** — one head-verdict settlement per `(project,
+  commit_id)` (`id`, `project`, `commit_id`, `standing` in `stands`,
+  `handed_off`, `set_aside`, `cause`, `changed_at`; unique partial index on
+  `(project, commit_id) WHERE standing = 'stands'`).
+- **`review_versions`** — ordered versions of a settlement (`settlement_id` FK
+  with `ON DELETE CASCADE`, `number`, `verdict`, `name` digest, `report`,
+  `reviewer`, `entered_by`, `base`, `base_on_canonical`, `request`,
+  `unattributed`, `moment`, `recorded_at`, `recorded_on`; primary key
+  `(settlement_id, number)`, indexed on `name`).
+- **`review_exemptions`** — per-commit no-review exemptions (`project`,
+  `commit_id`, `basis`, `declared_by`, `names_session`, `recorded_at`,
+  `recorded_on`; primary key `(project, commit_id)`).
+- **`review_derived_approvals`** — integration-candidate derived approvals and
+  withdrawals, unifying local tick derivations and imported derived approvals
+  (`project`, `candidate`, `canonical`, `coverage`, `name`, `moment`,
+  `recorded_at`, `withdrawn_at`, `uncovered`, `imported`; primary key
+  `(project, candidate)`).
+
+<!-- /planned:consolidate-review-stores-into-state-db -->
 ### Runner tables
 
 Owned by the runner and written through its interface, in the same
@@ -718,6 +752,7 @@ activation waits on an unresolved manual reservation; it never adopts its unknow
 session or initiates a competing generation. These record-only reservations
 are distinct from instrukt-owned `runtime_starts`.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 **`runtime_inputs`** — durable inputs to a native target session, shared across
 procedure events, approvals, requested-review verdict notices, author asks and
 runner-owned recovery inputs. Key:
@@ -747,6 +782,37 @@ session was archived, deleted or succeeded before sending is retired after
 retained count and up to `SET_ASIDE_STATUS_LIMIT` recent findings, for
 set-aside inputs and for closed verdict notices alike. Wake requests coalesce
 per target.
+<!-- change:consolidate-review-stores-into-state-db -->
+**`runtime_inputs`** — durable inputs to a native target session, shared across
+procedure events (including NATS-delivered `runner.review_recorded` and
+`runner.review_decision_needed` events), approvals, and runner-owned recovery
+inputs. Key: `(runtime, session, input_id)`. Retains intent (`asap` or
+`entry`), entry kind (`event`, `approval`, or `recovery`), source and arrival
+timestamps, ordered item references and immutable selected content,
+pending/selected/accepted/entered/failed outcome, native message identity when
+available, acceptance and entry evidence with its runtime source and
+observation time, and last failure. Each item retains its own source identity;
+event entries are always supplied as a bounded ordered batch. One waiting
+accepted message per target is permitted. A selected or uncertain send reserves
+that slot too, so concurrent senders cannot exceed it. New items stay pending;
+verified consumption normally clears the slot. Evidence retains the runtime
+capability, native reference, source and observation time; unknown/unsupported
+evidence leaves the slot occupied, rather than fabricating a transcript or run
+id, until `INPUT_WAIT_BOUND`: then the input is `unconfirmed` (outcome unknown,
+never sent again) and the slot is released. An item larger than the delivery
+limit on its own is `set_aside` and later items proceed. Session-addressed
+`event` inputs with no standing responsibility whose target session is
+confirmed `gone` are closed as `set_aside` with that cause and surface under
+`set_aside` in `instrukt events status`. The runner compacts set-aside payloads
+and mirrored standing envelopes to a digest as soon as it records that
+disposition. Identity and failure metadata suppress replay for seven days
+(`SET_ASIDE_RETENTION`) from the input's arrival or the activation's
+acceptance. On a wake after the bound, the runner settles any dependent
+standing or approval record before retiring the input and its set-aside mirrors
+in the same transaction. An input with an unsettled reference is retained.
+Status reports the retained count and up to `SET_ASIDE_STATUS_LIMIT` recent
+set-aside findings. Wake requests coalesce per target.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 Only-at-entry selection rechecks idleness before handover. Runtime calls run
 outside transactions; the fixed target and selected input commit before send.
 A lost acknowledgement can repeat input and remains distinguishable from
@@ -768,6 +834,7 @@ absent claimant records `no-live-claim`; observation failure stays pending.
 Replayed decision intake reuses the decision and its attention record. These
 rows are local runtime delivery bookkeeping, not reflected approval evidence.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 **`review_asks`** — the runner's record of each ask to a held candidate's
 authoring session (`project/instrukt/spec/feature/runner/pull-request-review`,
 Asking a held candidate's authors). Key: `(project, commit, session)`. Retains
@@ -785,6 +852,11 @@ the project's repository reaches it; in the same transaction its inputs that
 delivery has not selected or that ended failed are removed. A record thus keeps
 at most one failed input, and none once retired. These rows are local runtime
 delivery bookkeeping, not review evidence.
+<!-- change:consolidate-review-stores-into-state-db -->
+**`review_asks`** — dropped by version 49; author asks travel through the event
+log and NATS JetStream as `runner.review_decision_needed`
+(`project/instrukt/spec/feature/runner/pull-request-review`).
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 **MCP sign-in tables** — what signing in to a company's MCP servers keeps,
 under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
 email address in lower case. These tables hold credentials; they are written

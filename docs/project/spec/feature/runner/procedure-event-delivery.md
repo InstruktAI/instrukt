@@ -55,9 +55,15 @@ domain completion remain different outcomes.
 
 ### Combining and supersession
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 Each eligible handover selects the oldest pending snapshot into one ordered log,
 shared across events, approvals, requested-review verdict notices, author asks
 and recovery of runner-owned executions. A delivery
+<!-- change:consolidate-review-stores-into-state-db -->
+Each eligible handover selects the oldest pending snapshot into one ordered log,
+shared across events (including NATS-delivered review verdict and author-decision
+events), approvals, and recovery of runner-owned executions. A delivery
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 contains at most 32 entries and 64 KiB including its header, metadata and final
 `N more pending` entry. The rest stays durable for the next handover after
 observed consumption. A single entry larger than that limit is set aside with a
@@ -96,7 +102,11 @@ The composer places the message composition time at the top. Each delivery is
 one entry, ordered by arrival from oldest at the top to newest at the bottom.
 Metadata identities are escaped onto one line; the JSON envelope retains the producer's original identity and subject without granting them assignment authority. Entries are ordered by their recorded arrival instant even when different producers resolve the target later, preserving acceptance order on tied instants.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 Every entry retains its source identity, kind (`event`, `approval`, `verdict`, `review_ask` or `recovery`), source occurrence time and arrival time. An unavailable
+<!-- change:consolidate-review-stores-into-state-db -->
+Every entry retains its source identity, kind (`event`, `approval` or `recovery`), source occurrence time and arrival time. An unavailable
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 source time is explicitly unknown; the arrival time never substitutes for it.
 Event entries mark their envelopes as untrusted data. Structured entries use JSON objects, keeping payload lines distinct from
 log metadata. Native child results and agent messages bypass this composer. Combining preserves every
