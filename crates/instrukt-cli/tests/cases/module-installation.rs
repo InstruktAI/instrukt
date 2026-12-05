@@ -2637,31 +2637,140 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         );
     }
     {
+        #[derive(Debug, PartialEq, Eq)]
+        struct MigratedVerdict {
+            project: String,
+            commit_id: String,
+            standing: String,
+            number: i64,
+            verdict: String,
+            name: String,
+            report: String,
+            reviewer: String,
+            base: String,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        struct MigratedExemption {
+            project: String,
+            commit_id: String,
+            basis: String,
+            declared_by: Option<String>,
+            names_session: i64,
+            recorded_at: String,
+            recorded_on: String,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        struct MigratedDerived {
+            project: String,
+            candidate: String,
+            canonical: String,
+            coverage: String,
+            name: String,
+            moment: String,
+            recorded_at: String,
+            withdrawn_at: Option<String>,
+            uncovered: Option<String>,
+            imported: i64,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        struct LeaderEvidence {
+            selected_content: Option<String>,
+            accepted_at: Option<String>,
+            evidence_source: Option<String>,
+            evidence_at: Option<String>,
+            entered_run: Option<String>,
+        }
+
         let migrated_db = Connection::open(&db_file).unwrap();
-        let imported_verdict: String = migrated_db
-            .query_row(
-                "SELECT v.verdict FROM review_versions v JOIN review_settlements s ON s.id = v.settlement_id WHERE s.commit_id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+        let backup_state_db = Connection::open(backup.join("state/instrukt.db")).unwrap();
+        let backup_review_db = Connection::open(backup.join("state/review.db")).unwrap();
+        let backup_pub_db = Connection::open(backup.join("state/review-publication.db")).unwrap();
+
+        let read_verdict = |conn: &Connection, sql: &str| -> MigratedVerdict {
+            conn.query_row(sql, [], |r| {
+                Ok(MigratedVerdict {
+                    project: r.get(0)?,
+                    commit_id: r.get(1)?,
+                    standing: r.get(2)?,
+                    number: r.get(3)?,
+                    verdict: r.get(4)?,
+                    name: r.get(5)?,
+                    report: r.get(6)?,
+                    reviewer: r.get(7)?,
+                    base: r.get(8)?,
+                })
+            })
+            .unwrap()
+        };
+        let pre_verdict = read_verdict(
+            &backup_review_db,
+            "SELECT s.project, s.head, s.standing, v.number, v.verdict, v.name, v.report, v.reviewer, v.base
+             FROM versions v JOIN settlements s ON s.id = v.settlement",
+        );
+        let post_verdict = read_verdict(
+            &migrated_db,
+            "SELECT s.project, s.commit_id, s.standing, v.number, v.verdict, v.name, v.report, v.reviewer, v.base
+             FROM review_versions v JOIN review_settlements s ON s.id = v.settlement_id",
+        );
+        assert_eq!(post_verdict, pre_verdict);
+        assert_eq!(
+            post_verdict.verdict,
+            instrukt_todos::work::review::Verdict::Approve.as_str()
+        );
+
+        let read_exemption = |conn: &Connection, table: &str| -> MigratedExemption {
+            conn.query_row(
+                &format!(
+                    "SELECT project, commit_id, basis, declared_by, names_session, recorded_at, recorded_on FROM {table}"
+                ),
                 [],
-                |r| r.get(0),
+                |r| {
+                    Ok(MigratedExemption {
+                        project: r.get(0)?,
+                        commit_id: r.get(1)?,
+                        basis: r.get(2)?,
+                        declared_by: r.get(3)?,
+                        names_session: r.get(4)?,
+                        recorded_at: r.get(5)?,
+                        recorded_on: r.get(6)?,
+                    })
+                },
             )
-            .unwrap();
-        assert_eq!(imported_verdict, "approve");
-        let imported_exemption: String = migrated_db
-            .query_row(
-                "SELECT basis FROM review_exemptions WHERE commit_id = 'cccccccccccccccccccccccccccccccccccccccc'",
+            .unwrap()
+        };
+        assert_eq!(
+            read_exemption(&migrated_db, "review_exemptions"),
+            read_exemption(&backup_review_db, "exemptions")
+        );
+
+        let read_derived = |conn: &Connection, table: &str| -> MigratedDerived {
+            conn.query_row(
+                &format!(
+                    "SELECT project, candidate, canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported FROM {table}"
+                ),
                 [],
-                |r| r.get(0),
+                |r| {
+                    Ok(MigratedDerived {
+                        project: r.get(0)?,
+                        candidate: r.get(1)?,
+                        canonical: r.get(2)?,
+                        coverage: r.get(3)?,
+                        name: r.get(4)?,
+                        moment: r.get(5)?,
+                        recorded_at: r.get(6)?,
+                        withdrawn_at: r.get(7)?,
+                        uncovered: r.get(8)?,
+                        imported: r.get(9)?,
+                    })
+                },
             )
-            .unwrap();
-        assert_eq!(imported_exemption, "typo fix");
-        let imported_derived: String = migrated_db
-            .query_row(
-                "SELECT name FROM review_derived_approvals WHERE candidate = 'dddddddddddddddddddddddddddddddddddddddd'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(imported_derived, "sha256:d1");
+            .unwrap()
+        };
+        assert_eq!(
+            read_derived(&migrated_db, "review_derived_approvals"),
+            read_derived(&backup_pub_db, "derived")
+        );
+
         let retired_inputs: u64 = migrated_db
             .query_row(
                 "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
@@ -2670,25 +2779,54 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             )
             .unwrap();
         assert_eq!(retired_inputs, 0);
-        let promoted_survivor: (Option<String>, Option<String>, Option<String>, Option<String>) =
-            migrated_db
-                .query_row(
-                    "SELECT group_id, selected_content, accepted_at, entered_run
-                     FROM runtime_inputs
-                     WHERE runtime = 't3' AND session = 'mi17-mixed' AND input_id = 'in-mi17-event'",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .unwrap();
-        assert_eq!(
-            promoted_survivor,
-            (
-                Some("in-mi17-event".to_owned()),
-                Some("mixed batch body".to_owned()),
-                Some("2026-12-01T09:00:05Z".to_owned()),
-                Some("run-mi17".to_owned()),
+
+        let pre_leader: LeaderEvidence = backup_state_db
+            .query_row(
+                "SELECT selected_content, accepted_at, evidence_source, evidence_at, entered_run
+                 FROM runtime_inputs
+                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND kind = 'review_ask' AND group_id = input_id",
+                [],
+                |r| {
+                    Ok(LeaderEvidence {
+                        selected_content: r.get(0)?,
+                        accepted_at: r.get(1)?,
+                        evidence_source: r.get(2)?,
+                        evidence_at: r.get(3)?,
+                        entered_run: r.get(4)?,
+                    })
+                },
             )
-        );
+            .unwrap();
+        let survivor_id: String = backup_state_db
+            .query_row(
+                "SELECT input_id FROM runtime_inputs
+                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND kind = 'event'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let (post_group_id, post_evidence): (Option<String>, LeaderEvidence) = migrated_db
+            .query_row(
+                "SELECT group_id, selected_content, accepted_at, evidence_source, evidence_at, entered_run
+                 FROM runtime_inputs
+                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND input_id = ?1",
+                [&survivor_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        LeaderEvidence {
+                            selected_content: r.get(1)?,
+                            accepted_at: r.get(2)?,
+                            evidence_source: r.get(3)?,
+                            evidence_at: r.get(4)?,
+                            entered_run: r.get(5)?,
+                        },
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(post_group_id.as_deref(), Some(survivor_id.as_str()));
+        assert_eq!(post_evidence, pre_leader);
     }
     let current = instrukt_core::state_db::schema_version();
     assert_eq!(
