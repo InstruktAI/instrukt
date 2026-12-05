@@ -5006,7 +5006,10 @@ fn knowledge_repository(
     std::fs::create_dir_all(home.join("docs/project/concept")).unwrap();
     std::fs::write(
         home.join("docs/project/index.yaml"),
-        format!("expanded: [{}]\n", knowledge_id("company.md")),
+        format!(
+            "compression: off\nexpanded: [{}]\n",
+            knowledge_id("company.md")
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -5068,7 +5071,7 @@ fn commit_in_turn(
     )
     .unwrap();
     let index = format!(
-        "expanded: [{}, {}]\n",
+        "compression: off\nexpanded: [{}, {}]\n",
         knowledge_id("company.md"),
         knowledge_id(document)
     );

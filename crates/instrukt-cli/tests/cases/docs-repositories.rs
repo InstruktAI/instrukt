@@ -74,7 +74,7 @@ fn docs_repository(env: &TestEnv, name: &str, domains: &[&str], rule: &str) -> s
             )
             .write(
                 &format!("{}/index.yaml", common::position_dir(domain)),
-                &format!("{description}expanded:\n  - {domain}/policy/rules\n"),
+                &format!("{description}compression: off\nexpanded:\n  - {domain}/policy/rules\n"),
             );
     }
     author.commit("doctrine");
@@ -99,7 +99,7 @@ fn consumer(env: &TestEnv) -> Repo {
     app.write("instrukt.yaml", &layer("app", ""))
         .write(
             "docs/project/index.yaml",
-            "expanded:\n  - project/app/concept/way\n",
+            "compression: off\nexpanded:\n  - project/app/concept/way\n",
         )
         .write(
             "docs/project/concept/way.md",
@@ -190,7 +190,7 @@ fn a_developer_gives_their_computer_its_doctrine() {
         )
         .write(
             "docs/domain/company-base-extra/index.yaml",
-            "description: The company-base-extra doctrine\nskill: false\n\
+            "description: The company-base-extra doctrine\ncompression: off\nskill: false\n\
              expanded: [company-base-extra/policy/rules]\n",
         );
     author.commit("keep release knowledge separate from ordinary doctrine");
