@@ -3,6 +3,7 @@
 //! (`project/instrukt/spec/feature/runner/procedure-event-delivery`,
 //! `general/policy/message-identity-headers`).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use instrukt_core::config::Env;
@@ -22,7 +23,6 @@ pub const PROVENANCE_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// JSON payload stored in `runtime_inputs.content` for `kind = 'github_mention'`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MentionPayload {
-    #[serde(default)]
     pub project: String,
     pub todo_id: String,
     pub todo_slug: String,
@@ -41,7 +41,6 @@ pub struct MentionPayload {
 /// `kind = 'github_mention'`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MentionAssignment {
-    #[serde(default)]
     pub project: String,
     pub todo_id: String,
     pub todo_slug: String,
@@ -97,6 +96,11 @@ pub struct ActiveGitHubMention {
     pub todo_slug: Option<TodoSlug>,
     pub comment_key: String,
     pub owners_only: bool,
+    /// Post-strip body of the triggering mention as delivered to the agent.
+    pub delivered_body: String,
+    /// Post-strip bodies of prior context comments delivered in
+    /// `[Instrukt GitHub Context]`, keyed by canonical `comment_key`.
+    pub delivered_context_bodies: BTreeMap<String, String>,
 }
 
 /// Result of checking whether a runtime session is currently executing a
@@ -315,10 +319,10 @@ pub fn active_turn_provenance(
         return Ok(TurnProvenance::NotGitHubMention);
     };
 
-    let matched: Option<(String, Option<String>)> = state
+    let matched: Option<(String, Option<String>, String)> = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT input_id, assignment FROM runtime_inputs
+                "SELECT input_id, assignment, content FROM runtime_inputs
                  WHERE runtime = ?1 AND session = ?2 AND kind = 'github_mention'
                    AND dispatch_command_id = ?3
                  LIMIT 1",
@@ -327,14 +331,14 @@ pub fn active_turn_provenance(
                     session.id.as_str(),
                     active_input_id
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(state::sql(path))
         })?
         .flatten();
 
-    let Some((recorded_input_id, assignment_json)) = matched else {
+    let Some((recorded_input_id, assignment_json, content_raw)) = matched else {
         return Ok(TurnProvenance::NotGitHubMention);
     };
 
@@ -362,12 +366,42 @@ pub fn active_turn_provenance(
             ),
         });
     }
+    let payload: MentionPayload = match serde_json::from_str(&content_raw) {
+        Ok(payload) => payload,
+        Err(err) => {
+            return Ok(TurnProvenance::UnobservableGitHubMention {
+                reason: format!(
+                    "GitHub-mention row `{recorded_input_id}` has unreadable mention payload: {err}"
+                ),
+            });
+        }
+    };
+    if payload.todo_id != parsed.todo_id || payload.comment_key != parsed.comment_key {
+        return Ok(TurnProvenance::UnobservableGitHubMention {
+            reason: format!(
+                "GitHub-mention row `{recorded_input_id}` payload does not match its assignment metadata"
+            ),
+        });
+    }
+    let mut delivered_context_bodies = BTreeMap::new();
+    if let Some(ctx) = payload.context {
+        for entry in ctx.entries {
+            if let GitHubContextEntry::Comment {
+                comment_key, body, ..
+            } = entry
+            {
+                delivered_context_bodies.insert(comment_key, body);
+            }
+        }
+    }
     Ok(TurnProvenance::ActiveGitHubMention(ActiveGitHubMention {
         input_id: recorded_input_id,
         todo_id: parsed.todo_id,
         todo_slug: TodoSlug::parse(&parsed.todo_slug).ok(),
         comment_key: parsed.comment_key,
         owners_only: parsed.owners_only,
+        delivered_body: payload.stripped_body,
+        delivered_context_bodies,
     }))
 }
 
@@ -461,20 +495,24 @@ mod tests {
         let old_boundary = extract_boundary(&framed)
             .expect("framed envelope must end on a random hex boundary token")
             .to_owned();
-        assert_eq!(framed.matches(&old_boundary).count(), 4);
 
         let rotated = rotate_boundary(&framed).unwrap();
         let new_boundary = extract_boundary(&rotated)
             .expect("rotated envelope must end on a random hex boundary token")
             .to_owned();
         assert_ne!(old_boundary, new_boundary);
-        assert_eq!(rotated.matches(&old_boundary).count(), 0);
-        assert_eq!(rotated.matches(&new_boundary).count(), 4);
+        assert_eq!(
+            rotated.replace(&new_boundary, "<boundary>"),
+            framed.replace(&old_boundary, "<boundary>"),
+        );
 
         let reframed = format_turn_avoiding(&payload, &[&new_boundary]).unwrap();
         let third_boundary = extract_boundary(&reframed).unwrap();
         assert_ne!(third_boundary, new_boundary);
-        assert_eq!(reframed.matches(&new_boundary).count(), 0);
+        assert_eq!(
+            reframed.replace(third_boundary, "<boundary>"),
+            framed.replace(&old_boundary, "<boundary>"),
+        );
         assert_eq!(
             input_id(&payload.todo_id, &payload.comment_key),
             "github-mention:11111111111111111111111111111111:issue-comment:101"

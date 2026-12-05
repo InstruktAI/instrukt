@@ -345,6 +345,11 @@ struct StampArgs {
     /// Optional evidence digest (or prefix) currency guard for `--github-comment`.
     #[arg(long, value_name = "DIGEST", requires = "github_comment")]
     digest: Option<String>,
+    /// Optional SHA-256 digest (or prefix) of the cited GitHub comment's
+    /// current admitted text, confirming re-interpretation after an edit or
+    /// for a comment not delivered in the current turn's context.
+    #[arg(long, value_name = "DIGEST", requires = "github_comment")]
+    comment_digest: Option<String>,
     /// Bind the current `input` version digest as checked, with optional
     /// `--conversation` for observed originating conversation provenance.
     #[arg(long)]
@@ -1021,6 +1026,7 @@ fn github_comment_stamp_request(
             kind: kinds.remove(0),
             comment_key: comment_key.to_owned(),
             digest_prefix: args.digest.clone(),
+            comment_digest_prefix: args.comment_digest.clone(),
         }),
         0 => bail!(
             "`--github-comment` requires `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>`"
