@@ -19,74 +19,16 @@ use super::_model::{TodoRecord, digest_of};
 use super::_store::{IssueRef, KeptRefusal, LocalItem, ReflectionState, RefusedTarget};
 use crate::evidence::{StampFact, TodoStatus};
 
-/// The `/instrukt` command comments not yet answered.
-fn commands(comments: &[Value], seen: &[u64]) -> Vec<Value> {
-    comments
-        .iter()
-        .filter(|c| {
-            c["body"]
-                .as_str()
-                .is_some_and(|b| b.trim_start().starts_with(super::_inbound::COMMAND))
-                && c["id"].as_u64().is_some_and(|id| !seen.contains(&id))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Answers on the todo's issue. A reply already posted — by an author who
-/// can write to the repository or by the configured bot, as its verified
-/// identity — is recognized by its text among the comments updated since
-/// `since`, the command's time (the whole conversation without it), and
-/// not posted twice.
-pub(crate) fn reply(
-    gh: &GitHub,
-    issue: IssueRef,
-    source: u64,
-    since: Option<&str>,
-    text: &str,
-) -> Result<(), GitHubError> {
-    let text = format!("{text}\n\n<!-- instrukt:command-reply:{source} -->");
-    let comments = gh.list(&comments_path(issue, since))?;
-    let bot = gh.bot().ok();
-    if comments.iter().any(|comment| {
-        (has_write_access(comment)
-            || bot
-                .as_ref()
-                .is_some_and(|bot| bot.matches(&comment["user"])))
-            && comment["body"].as_str() == Some(&text)
-    }) {
-        return Ok(());
-    }
-    gh.post(
-        &format!("/issues/{}/comments", issue.number),
-        &json!({ "body": text }),
-    )
-    .map(|_| ())
-}
-
-/// The path of the comments of `issue` updated since `since`, all of them
-/// without it.
-fn comments_path(issue: IssueRef, since: Option<&str>) -> String {
-    match since {
-        Some(since) => format!("/issues/{}/comments?since={}", issue.number, encode(since)),
-        None => format!("/issues/{}/comments", issue.number),
-    }
-}
-
-/// What a read of a changed issue found: the issue, and the comments
-/// updated since the stored position as (identity, update time), in the
-/// order GitHub lists them. Its `/instrukt` commands not yet answered are
-/// `inbound` on the reflection read; its `ETag` is the reflection's
-/// `etag`, kept only once every control read is applied or answered.
+/// What a read of a changed issue found: the issue snapshot whose `ETag` is
+/// kept on `reflection.etag` once every `on-hold` label action and output-label
+/// check has settled.
 pub(crate) struct IssueRead {
     pub issue: Value,
-    pub comments: Vec<(u64, jiff::Timestamp)>,
 }
 
-/// Reads the item's issue for people's controls: a conditional request
-/// (an unchanged issue is not read further, `None`), then the comments
-/// updated since the stored position. A gone issue leaves the item to be
-/// reflected again by the next flush. Nothing read changes the record.
+/// Reads the item's issue metadata for `on-hold` label controls and output-label
+/// drift via a conditional request (`If-None-Match` on `reflection.etag`).
+/// A gone issue leaves the item to be reflected again by the next flush.
 pub(crate) fn read_issue(
     gh: &GitHub,
     reflection: &mut ReflectionState,
@@ -110,29 +52,8 @@ pub(crate) fn read_issue(
         }
         Err(err) => return Err(err),
     };
-    let path = comments_path(issue, reflection.comments_since.as_deref());
-    let listed = gh.list(&path)?;
-    let mut comments = Vec::with_capacity(listed.len());
-    for comment in &listed {
-        let (Some(id), Some(at)) = (
-            comment["id"].as_u64(),
-            comment["updated_at"]
-                .as_str()
-                .and_then(|at| at.parse::<jiff::Timestamp>().ok()),
-        ) else {
-            return Err(GitHubError::Decode {
-                path,
-                message: "a comment without an id or update time".to_owned(),
-            });
-        };
-        comments.push((id, at));
-    }
-    reflection.inbound = commands(&listed, &reflection.commands_seen);
     reflection.etag = etag;
-    Ok(Some(IssueRead {
-        issue: body,
-        comments,
-    }))
+    Ok(Some(IssueRead { issue: body }))
 }
 
 /// The events of `issue` from the stored position on, as (page, event)
@@ -447,17 +368,6 @@ fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
             message: "an issue without number or id".to_owned(),
         }),
     }
-}
-
-/// `author_association` values of authors who can write to the
-/// repository: a command reply already posted by one of them is recognized
-/// as posted. Who may command is decided apart, by `github.approvers` and
-/// GitHub's answer on write access.
-pub(crate) const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
-
-/// Whether the comment's author can write to the repository.
-pub(crate) fn has_write_access(comment: &Value) -> bool {
-    TRUSTED_ASSOCIATIONS.contains(&comment["author_association"].as_str().unwrap_or_default())
 }
 
 /// Uploads every artifact version not yet on GitHub and learns the

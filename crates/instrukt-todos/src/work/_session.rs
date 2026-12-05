@@ -99,6 +99,13 @@ impl<'w> Session<'w> {
     ) -> Result<(Self, String, String), WorkError> {
         let store = Store::new(work.home(), &project.slug);
         let config = Configuration::load(work.home(), Some(&project.root))?;
+        if let Some(finding) =
+            instrukt_core::config::validate_todos_screening(work.home(), Some(&project.root))?
+        {
+            return Err(WorkError::TodosScreeningNotReady {
+                reason: finding.message,
+            });
+        }
         // The address the token is sent to comes from the machine's own
         // layer, never from a repository's.
         let api_url = github::api_url(work.home())?;
@@ -545,9 +552,7 @@ impl<'w> Session<'w> {
         });
         let (rows, docs) = result?;
         for (index, row) in rows {
-            let inbound = std::mem::take(&mut self.items[index].reflection.inbound);
             self.take_row(index, row);
-            self.items[index].reflection.inbound = inbound;
         }
         Ok(docs)
     }
@@ -596,9 +601,7 @@ impl<'w> Session<'w> {
     /// Makes `row`, a change of item `index` this command committed outside
     /// [`Session::commit`], the item and its base, and logs it as `what`.
     pub fn take_written(&mut self, index: usize, row: LocalItem, what: &'static str) {
-        let inbound = std::mem::take(&mut self.items[index].reflection.inbound);
         self.take_row(index, row);
-        self.items[index].reflection.inbound = inbound;
         let item = &self.items[index];
         tracing::info!(
             event = "work_recorded",
@@ -723,13 +726,11 @@ impl<'w> Session<'w> {
         let Some(index) = self.find_id(&row.record.id) else {
             return;
         };
-        let inbound = std::mem::take(&mut self.items[index].reflection.inbound);
         let item = _store::carry(&row, &self.items[index]);
         if item.record == row.record {
             self.bases.insert(row.record.id.clone(), row);
         }
         self.items[index] = item;
-        self.items[index].reflection.inbound = inbound;
     }
 
     /// Where item `index`'s reflection stands, read from the local state

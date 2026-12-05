@@ -44,6 +44,7 @@ pub mod event_log;
 pub mod events;
 pub mod executions;
 pub mod fleet_attention;
+pub mod github_mention;
 pub mod history;
 pub mod install;
 pub mod interfaces;
@@ -64,11 +65,13 @@ pub mod thread_retention;
 pub mod ticks;
 pub mod timing;
 pub mod transport;
+pub mod validators;
 pub mod worktree_submission;
 
 pub mod webhooks;
 
 mod _attention;
+mod _mention_dispatch;
 pub mod inputs;
 
 pub use _attention::deliver_approval_attention;

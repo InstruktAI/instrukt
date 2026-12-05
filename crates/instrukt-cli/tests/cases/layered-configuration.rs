@@ -37,7 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str = "schema_version: 12\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 12\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -985,4 +985,237 @@ fn global_channel_defaults_to_stable_accepts_edge_and_refuses_invalid_or_non_glo
     std::fs::write(&company_file, &company_yaml).unwrap();
     env.run(env.home(), ["config", "validate", "--company", "acme"])
         .failure();
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL15
+#[test]
+fn todos_require_valid_global_llm_screening() {
+    let env = TestEnv::new();
+    let global_file = env.instrukt_home().join("instrukt.yaml");
+    std::fs::create_dir_all(global_file.parent().unwrap()).unwrap();
+
+    // Project with explicit `instrukt.yaml` (`modules.todos` defaults on) + GitHub remote.
+    let repo_with_cfg = env.git_repo("app");
+    repo_with_cfg.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nmodules:\n  todos: true\ngithub:\n  repository: acme/app\n"
+        ),
+    );
+    repo_with_cfg.commit("adopt app");
+    env.run(repo_with_cfg.path(), ["sync"]).success();
+
+    // Published project WITHOUT a project `instrukt.yaml` (`value = None`) that inherits global `modules.todos: true`.
+    let repo_no_cfg = env.git_repo("bare");
+    repo_no_cfg.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: bare\n"),
+    );
+    repo_no_cfg.commit("init bare");
+    env.run(repo_no_cfg.path(), ["sync"]).success();
+    // Remove project instrukt.yaml from checkout so `admit_project` sees `value = None`.
+    std::fs::remove_file(repo_no_cfg.path().join("instrukt.yaml")).unwrap();
+    assert!(!repo_no_cfg.path().join("instrukt.yaml").exists());
+
+    // 1. Global layer enables `modules.todos: true` with NO `llm.screening` (and has `modules.events: true` + `nats`).
+    std::fs::write(
+        &global_file,
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules:\n  todos: true\n  events: true\nnats: {{}}\n"
+        ),
+    )
+    .unwrap();
+
+    // `config validate` (both project and global), `todo list`, and `install --check`
+    // all surface the missing `llm.screening` requirement.
+    let proj_val = env
+        .run(repo_with_cfg.path(), ["config", "validate"])
+        .failure();
+    let proj_out = stdout(&env, &proj_val);
+    let glob_val = env
+        .run(env.home(), ["config", "validate", "--global"])
+        .failure();
+    let glob_out = stdout(&env, &glob_val);
+    let todo_err = stderr(
+        &env,
+        &env.run(repo_with_cfg.path(), ["todo", "list"]).failure(),
+    );
+    let install_check = env.run(env.home(), ["install", "--check"]).failure();
+    let install_out = stdout(&env, &install_check);
+    insta::assert_snapshot!(
+        "todos-require-screening-refusals",
+        format!(
+            "project validate:\n{proj_out}\nglobal validate:\n{glob_out}\ntodo list stderr:\n{todo_err}\ninstall --check:\n{install_out}"
+        )
+    );
+
+    // Admission withholds todos on BOTH projects (including the `value = None` published project)
+    // while leaving unrelated modules (`events`, `history`) admitted.
+    static DECLS: [&instrukt_core::config::RuntimeDeclaration; 1] =
+        [&instrukt_runtime_t3::T3_DECLARATION];
+    instrukt_core::config::install_runtime_declarations(&DECLS);
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let candidate = instrukt_core::config::Admitted::load(&home).unwrap();
+    assert!(candidate.generation.todos_withheld());
+    assert!(
+        candidate.findings.iter().any(|f| {
+            f.key == "modules.todos"
+                && f.kind == instrukt_core::config::FindingKind::TodosNeedScreening
+        }),
+        "expected TodosNeedScreening finding, got: {:?}",
+        candidate.findings
+    );
+    let app_proj = candidate
+        .generation
+        .projects()
+        .iter()
+        .find(|p| p.slug.as_str() == "app")
+        .unwrap();
+    assert!(!app_proj.todos, "app todos must be withheld");
+    assert!(
+        app_proj.events,
+        "app unrelated events module must remain admitted"
+    );
+    let bare_proj = candidate
+        .generation
+        .projects()
+        .iter()
+        .find(|p| p.slug.as_str() == "bare")
+        .unwrap();
+    assert!(
+        !bare_proj.todos,
+        "published project without instrukt.yaml inheriting global modules.todos must have todos withheld"
+    );
+    assert!(
+        bare_proj.events,
+        "bare unrelated events module must remain admitted"
+    );
+
+    // Pre-existing finding does NOT block patching an unrelated global key (`ticks`).
+    let rev = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "ticks: 'on'\n",
+        ],
+    )
+    .success();
+
+    // Patching global `llm.screening` with a missing secret `${MISSING_SCREEN_KEY}` is refused.
+    let rev = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    let miss_secret = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                &rev,
+                "--yaml",
+                "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain-model\n    api_key: '${MISSING_SCREEN_KEY}'\n",
+            ],
+        )
+        .failure();
+    let miss_err = stderr(&env, &miss_secret);
+
+    // Storing the secret and patching `llm.screening` into validity succeeds.
+    env.instrukt(env.home())
+        .args(["secrets", "set", "SCREEN_KEY"])
+        .write_stdin("top-secret-token\n")
+        .assert()
+        .success();
+    let rev = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain-model\n    api_key: '${SCREEN_KEY}'\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    env.run(repo_with_cfg.path(), ["config", "validate"])
+        .success();
+
+    // Removing `llm.screening` while `modules.todos` is on is refused (without leaking secret).
+    let rev = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    let rm_res = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                &rev,
+                "--yaml",
+                "llm: null\n",
+            ],
+        )
+        .failure();
+    let rm_err = stderr(&env, &rm_res);
+
+    // Now test disabling `modules.todos: false` on app and global, then removing `llm.screening` succeeds,
+    // and attempting to re-enable `modules.todos: true` on the project without `llm.screening` is refused.
+    let app_rev = Revision::of(repo_with_cfg.read("instrukt.yaml").as_bytes()).to_string();
+    env.run(
+        repo_with_cfg.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            &app_rev,
+            "--yaml",
+            "modules:\n  todos: false\n",
+        ],
+    )
+    .success();
+    let rev = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "modules:\n  todos: false\nllm: null\n",
+        ],
+    )
+    .success();
+    let app_rev = Revision::of(repo_with_cfg.read("instrukt.yaml").as_bytes()).to_string();
+    let reenable = env
+        .run(
+            repo_with_cfg.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &app_rev,
+                "--yaml",
+                "modules:\n  todos: true\n",
+            ],
+        )
+        .failure();
+    let reenable_err = stderr(&env, &reenable);
+    insta::assert_snapshot!(
+        "todos-require-screening-patch-refusals",
+        format!(
+            "missing secret:\n{miss_err}\nremove screening while todos on:\n{rm_err}\nreenable todos without screening:\n{reenable_err}"
+        )
+    );
 }

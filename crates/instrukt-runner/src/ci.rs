@@ -278,7 +278,10 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
     let loaded = state.read(|conn, path| {
         let sql = state::sql(path);
         let mut statement = conn
-            .prepare("SELECT request, etag, body FROM request_validators WHERE project = ?1")
+            .prepare(
+                "SELECT request, etag, body FROM request_validators
+                 WHERE project = ?1 AND request NOT LIKE 'mentions:%'",
+            )
             .map_err(&sql)?;
         let answers = statement
             .query_map(params![project.as_str()], |row| {
@@ -1139,6 +1142,42 @@ mod tests {
                     head
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn load_validators_ignores_mention_validators() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = instrukt_core::home::Home::at_user_home(dir.path().to_path_buf());
+        let project = ProjectSlug::parse("demo").unwrap();
+        let state = RunnerState::new(&home);
+        let mention_validators = crate::validators::RequestValidators::new(state.clone());
+
+        mention_validators
+            .put_etag(&project, "mentions:todo-1:issue_comments:7", "\"m-etag\"")
+            .unwrap();
+        let mut ci_validators = Validators::default();
+        ci_validators.answers.insert(
+            "/repos/acme/demo/commits/abc/check-runs".into(),
+            Cached {
+                etag: "\"ci-etag\"".into(),
+                body: "{\"check_runs\":[]}".into(),
+            },
+        );
+        save_validators(&state, &project, &ci_validators).unwrap();
+
+        let loaded = load_validators(&state, &project).unwrap();
+        assert_eq!(loaded.answers.len(), 1);
+        assert!(
+            loaded
+                .answers
+                .contains_key("/repos/acme/demo/commits/abc/check-runs")
+        );
+        assert!(
+            !loaded
+                .answers
+                .contains_key("mentions:todo-1:issue_comments:7"),
+            "CI validator reads must ignore mention validators under `mentions:%`"
         );
     }
 }

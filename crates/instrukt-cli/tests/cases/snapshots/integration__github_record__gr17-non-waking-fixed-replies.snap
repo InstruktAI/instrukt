@@ -1,0 +1,25 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "non_waking_sections.join(\"\\n===\\n\")"
+---
+gr17-main:
+@outsider This agent answers project collaborators with write access only.
+Todo `gr17-main` is currently on hold (paused for release), so its agent was not woken. Remove the `on-hold` label or release the hold to resume.
+===
+gr17-icebox:
+Todo `gr17-icebox` is parked in the icebox, so its agent was not woken. Reactivate the todo first.
+===
+gr17-after:
+Todo `gr17-after` is waiting on undelivered prerequisites (gr17-main), so its agent was not woken.
+===
+gr17-task:
+Todo `gr17-task` is an approved scheduled task running on its configured schedule, so its agent was not woken by mention.
+===
+gr17-done:
+Todo `gr17-done` is finalized and awaiting integration, so its agent was not woken.
+===
+gr17-holder:
+Todo `gr17-holder` is a parent group (structural holder) with no agent of its own; continue on its child issues: #<gr17-child-issue> (`gr17-child`), #<gr17-second-child-issue> (`gr17-second-child`).
+===
+gr17-withheld:
+Todo `gr17-withheld` (change) has not been picked up yet because `runner.autostart` withholds automatic pickup, so its agent was not woken.

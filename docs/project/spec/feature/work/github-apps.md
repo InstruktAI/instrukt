@@ -43,8 +43,8 @@ login/account association or runtime permission mode.
 
 | Profile reference | Shipped identity | Responsibility |
 | --- | --- | --- |
-| `project` | `instruktai[bot]` | Issues, their artifacts, bugs and the board; roles without a specific mapping. |
-| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests and bot-authored commits. |
+| `project` | `instruktai[bot]` | Issues, their artifacts, bugs, the board, code's fixed mention replies and safety-screening escalation notices; roles without a specific mapping. |
+| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-orchestrator` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
 | `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles and their native GitHub reviews. |
 
 The shipped role compositions live in the shipped `agents.yaml` defaults under
@@ -67,10 +67,13 @@ carried in a configuration report, repo file or assignment brief.
 
 Setup verifies the App installation reaches the project's repository and has
 the permissions required by the operation: issues/artifacts and board
-maintenance, code/pull-request authoring, or reviews/check observation as
-applicable. Missing installation, permissions or an API capability remains an
-explicit incomplete setup with its repair door. No personal token or `gh`
-login is silently substituted for the selected App.
+maintenance (`Operation::Record`: `issues: write`, `contents: read`,
+`pull_requests: read`), code/pull-request authoring and orchestrator mention
+replies (`Operation::Author`: `contents: write`, `pull_requests: write`,
+`issues: write`), or reviews/check observation as applicable. Missing
+installation, permissions (including missing `issues: write` on the author App)
+or an API capability remains an explicit incomplete setup with its repair door.
+No personal token or `gh` login is silently substituted for the selected App.
 
 ### Installation credentials
 

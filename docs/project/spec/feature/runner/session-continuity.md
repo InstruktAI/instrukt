@@ -352,10 +352,12 @@ them (`project/instrukt/spec/feature/runner/worktree-reclamation`). Failure or
 dirty/in-use state retains the cleanup obligation and its cause while retaining
 session records and review evidence.
 
-### Approval attention and execution observation
+### Approval attention, GitHub-mention wake, and execution observation
 
-Applying an approval or request-changes decision commits its work-record fact
-before attempting attention delivery. If the todo's current execution claim
+Applying a local CLI approval decision outside the todo's orchestrator commits
+its work-record fact before attempting attention delivery (`approval_attention`,
+retaining its existing shape with no new state; retired `/instrukt` reflection
+writes no longer enqueue rows here). If the todo's current execution claim
 names a live orchestrator session, queue the decision, attribution, and bound
 evidence to that session with the as-soon-as-possible intent. A failed liveness
 read or send retains a pending notice with its cause; retry rechecks the
@@ -363,6 +365,23 @@ current claim, and a released or replaced claim never routes a stale notice to
 its former holder. If no live claimant exists, the decision is only a state
 update; approval attention neither starts an orchestrator nor publishes a
 decision event.
+
+An admitted GitHub mention (`project/instrukt/spec/feature/work/github-record`)
+never delivers to a held todo (even when a live session holds the claim). For
+an active, unheld todo in its orchestrator's hands:
+
+- **Live bound orchestrator:** enqueues the mention directly into
+  `runtime_inputs` (`kind = 'github_mention'`) targeting that session.
+- **Bound orchestrator waiting at a human approval gate (`waiting_for_human_approval`,
+  unclaimed):** re-claims the todo as the runner, reuses the bound orchestrator
+  session when alive or rolls it over to a fresh successor in the todo's
+  recorded workspace (`<slug>/work` for repository work; the project checkout
+  without a worktree for `kind: task`) through keyed succession when gone, and
+  enqueues the mention into `runtime_inputs` (`kind = 'github_mention'`).
+- **Active-turn provenance query:** exposes `read_state_within` +
+  `active_turn.input_id` lookup against `runtime_inputs` (`dispatch_command_id`
+  and `entered_run`) for `instrukt todo stamp` so work deterministically
+  distinguishes GitHub-mention turns from local human turns.
 
 Work records retain sessions per todo, role, and attempt. Artifact writers and
 stamps retain `<runtime>:<id>` identity, and a step is complete only with its

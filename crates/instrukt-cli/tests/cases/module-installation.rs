@@ -85,7 +85,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
     )
     .unwrap();
     repo.write(
@@ -136,7 +136,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let _core = project(&env, "core", "{todos: false, events: false}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nmodules: {todos: true, events: false}\n",
+        "schema_version: 12\nmodules: {todos: true, events: false}\nllm: {screening: {url: http://127.0.0.1:1/v1, model: test-screener}}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -217,7 +217,7 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     env.run(env.home(), ["install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nticks: off\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nticks: off\nrunner: {runtime: t3}\nllm: {screening: {url: http://127.0.0.1:1/v1, model: test-screener}}\n",
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -1112,7 +1112,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
     )
     .unwrap();
     let github = env.with_fake_github();
@@ -2493,7 +2493,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 9 is older than this build's 12; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 48; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 49; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the history extraction-request store ([REQUESTS]): retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",
   "the thread-retention store ([RETENTION]): retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",

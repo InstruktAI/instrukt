@@ -1521,7 +1521,7 @@ mod tests {
     ) {
         let sequence = evidence.stamps.len() as u64 + 100;
         evidence.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::VerificationDisposition {
                 disposition,
                 commit: commit.clone(),
@@ -1639,7 +1639,7 @@ mod tests {
             .build();
         // Independent reviewer stamps approve on exact HEAD
         evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildVerdict {
                 verdict: BuildVerdict::Approve,
                 target: head.clone(),
@@ -1713,7 +1713,7 @@ mod tests {
             .claimed()
             .build();
         evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildVerdict {
                 verdict: BuildVerdict::Approve,
                 target: head.clone(),
@@ -1756,7 +1756,7 @@ mod tests {
             .claimed()
             .build();
         evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildVerdict {
                 verdict: BuildVerdict::Approve,
                 target: head.clone(),
@@ -1807,7 +1807,7 @@ mod tests {
             ..Default::default()
         };
         let stamp = |fact: StampFact, seq: u64| crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
             actor: Actor::Session(session("lead")),
@@ -1857,7 +1857,7 @@ mod tests {
 
     fn phase_stamp(fact: StampFact, seq: u64) -> crate::evidence::StampRecord {
         crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
             actor: Actor::Session(session("lead")),
@@ -1888,6 +1888,9 @@ mod tests {
                 target: digest("prd-v1"),
                 carried_from: None,
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             },
             10,
         ));
@@ -1908,6 +1911,9 @@ mod tests {
                 target: digest("prd-v1"),
                 carried_from: None,
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             },
             10,
         ));
@@ -2016,6 +2022,9 @@ mod tests {
                 target: digest("task-plan-v1"),
                 carried_from: None,
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             },
             10,
         ));

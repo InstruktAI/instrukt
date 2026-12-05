@@ -333,9 +333,10 @@ pub struct ModelIdentity {
 /// "Evidence and attribution").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StampRecord {
-    /// GitHub decision occurrence, retained through reflection and reconstruction.
+    /// GitHub decision source comment key (`issue-comment:<id>`,
+    /// `pr-review:<id>`, `pr-review-comment:<id>`), when recorded from GitHub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_comment: Option<u64>,
+    pub source_comment_key: Option<String>,
     pub fact: StampFact,
     pub at: Timestamp,
     pub actor: Actor,
@@ -494,9 +495,9 @@ pub enum StampFact {
         target: CommitSha,
         report: ContentDigest,
     },
-    /// `--prd-approved` / `--task-approved --by human`. A carried
-    /// approval retains its earlier source in the envelope and names the
-    /// target it was carried from.
+    /// `--prd-approved` / `--task-approved --by human` or `--github-comment`.
+    /// A carried approval retains its earlier source in the envelope and names
+    /// the target it was carried from.
     Approval {
         gate: ApprovalGate,
         by: ApprovedBy,
@@ -505,6 +506,12 @@ pub enum StampFact {
         /// An earlier peer approval's reasoning.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
+        /// Visible HTML-comment-stripped words from a GitHub approval comment.
+        decision_words: Option<String>,
+        /// Permalink URL of the GitHub approval comment.
+        source_comment_url: Option<String>,
+        /// Full writer set (author + editors) verified on the GitHub comment.
+        writers: Option<Vec<String>>,
     },
     /// `--intent-checked [--conversation <runtime:id>]`: the `input` version
     /// checked, with an explicitly observed originating conversation when given.
@@ -589,13 +596,17 @@ pub enum StampFact {
         result: TaskResult,
         reason: Option<String>,
     },
-    /// An approver's `/instrukt request-changes <prd|task> <reason>` on the
-    /// todo's issue (`github-record`, "Writer and convergence"): the gate's
-    /// evidence then, when it had any, and the reason.
+    /// An owner's plain-language change request on GitHub
+    /// (`--request-changes <prd|task> --github-comment <comment-key>`): the
+    /// gate's evidence then (when any), the visible comment text as `reason`
+    /// and `decision_words`, and GitHub provenance.
     ChangesRequested {
         gate: ApprovalGate,
         target: Option<ContentDigest>,
         reason: String,
+        decision_words: Option<String>,
+        source_comment_url: Option<String>,
+        writers: Option<Vec<String>>,
     },
     /// Internal stamp recorded atomically when `instrukt` places an automatic
     /// build-entry hold because `runner.autostart.work` is disabled for the
@@ -821,7 +832,7 @@ mod tests {
 
     fn test_stamp(fact: StampFact, sequence: u64) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: Timestamp::from_second(1_800_000_000 + sequence as i64).unwrap(),
             actor: Actor::Person { name: "dev".into() },
