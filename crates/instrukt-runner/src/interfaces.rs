@@ -1400,11 +1400,12 @@ pub trait AutomaticReview: Send + Sync {
     ) -> Result<CandidateFinding, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
-    /// head it holds none of. `eligible` is each eligible pull request with
-    /// its current head, as this pass observed them; `candidate` is the
-    /// active integration candidate, whose derived approval is current.
-    /// `now` is the pass's moment; `clock` is read again when publication's
-    /// credential is issued.
+    /// head it holds none of. Returns the commits recognised in this pass so
+    /// observation asks no review for them without a local recognition mirror.
+    /// `eligible` is each eligible pull request with its current head, as this
+    /// pass observed them; `candidate` is the active integration candidate,
+    /// whose derived approval is current. `now` is the pass's moment; `clock`
+    /// is read again when publication's credential is issued.
     fn publish(
         &self,
         project: &instrukt_core::ids::ProjectSlug,
@@ -1413,7 +1414,7 @@ pub trait AutomaticReview: Send + Sync {
         candidate: Option<&instrukt_core::ids::CommitSha>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<(), String>;
+    ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
     /// The proposal pull-request credential's readiness on `repository`.
     fn proposal_readiness(
         &self,
