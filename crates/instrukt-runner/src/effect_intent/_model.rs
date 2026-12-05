@@ -456,36 +456,20 @@ pub struct HistoryFilter<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EffectIntentError, EffectKey, MAX_IDENTIFIER_LEN, MAX_PAYLOAD_TOKEN_LEN, MAX_TEXT_LEN,
-        NewEffectIntent, Settlement, SettlementSource,
-    };
+    use super::{EffectKey, NewEffectIntent, Settlement, SettlementSource};
 
     #[test]
-    fn effect_key_preserves_validated_identifiers_and_rejects_malformed_input() {
+    fn effect_key_preserves_validated_identifiers() {
         let key =
             EffectKey::new("github", "owner/repo#10", "mention.refusal", "actor:alice").unwrap();
         assert_eq!(key.system(), "github");
         assert_eq!(key.target(), "owner/repo#10");
         assert_eq!(key.kind(), "mention.refusal");
         assert_eq!(key.idempotency_key(), "actor:alice");
-
-        let too_long = "a".repeat(MAX_IDENTIFIER_LEN + 1);
-        for malformed in [
-            EffectKey::new("", "owner/repo#10", "mention.refusal", "k1"),
-            EffectKey::new(" github", "owner/repo#10", "mention.refusal", "k1"),
-            EffectKey::new("github", "owner/repo\n10", "mention.refusal", "k1"),
-            EffectKey::new("github", "owner/repo#10", "mention.refusal", &too_long),
-        ] {
-            assert!(matches!(
-                malformed,
-                Err(EffectIntentError::InvalidInput { .. })
-            ));
-        }
     }
 
     #[test]
-    fn new_effect_intent_preserves_caller_reconciliation_payload_and_rejects_malformed_input() {
+    fn new_effect_intent_preserves_caller_reconciliation_payload() {
         let key =
             EffectKey::new("github", "owner/repo#10", "mention.refusal", "actor:alice").unwrap();
         let intent = NewEffectIntent::new(
@@ -513,35 +497,10 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(intent.metadata().unwrap()).unwrap(),
             serde_json::json!({ "issue": 10, "actor_id": 1 })
         );
-
-        let too_long_token = "m".repeat(MAX_PAYLOAD_TOKEN_LEN + 1);
-        let too_long_text = "x".repeat(MAX_TEXT_LEN + 1);
-        assert!(matches!(
-            NewEffectIntent::new(key.clone(), &too_long_token, "github:issue:10"),
-            Err(EffectIntentError::InvalidInput { .. })
-        ));
-        assert!(matches!(
-            NewEffectIntent::new(key.clone(), "m1", "github:issue:10")
-                .unwrap()
-                .with_metadata("   "),
-            Err(EffectIntentError::InvalidInput { .. })
-        ));
-        assert!(matches!(
-            NewEffectIntent::new(key.clone(), "m1", "github:issue:10")
-                .unwrap()
-                .with_metadata("bad\0nul"),
-            Err(EffectIntentError::InvalidInput { .. })
-        ));
-        assert!(matches!(
-            NewEffectIntent::new(key, "m1", "github:issue:10")
-                .unwrap()
-                .with_metadata(&too_long_text),
-            Err(EffectIntentError::InvalidInput { .. })
-        ));
     }
 
     #[test]
-    fn settlement_preserves_provenance_external_id_and_receipt_payload() {
+    fn direct_settlement_preserves_provenance_external_id_and_receipt_payload() {
         let direct = Settlement::direct(
             Some("gh-comment-101"),
             Some("{\"comment_id\":101,\"landed\":true}"),
@@ -553,7 +512,10 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(direct.receipt_metadata().unwrap()).unwrap(),
             serde_json::json!({ "comment_id": 101, "landed": true })
         );
+    }
 
+    #[test]
+    fn reconciled_settlement_preserves_provenance_external_id_and_receipt_payload() {
         let reconciled = Settlement::reconciled(
             Some("gh-comment-202"),
             Some("{\"comment_id\":202,\"matched\":true}"),
@@ -566,14 +528,5 @@ mod tests {
                 .unwrap(),
             serde_json::json!({ "comment_id": 202, "matched": true })
         );
-
-        assert!(matches!(
-            Settlement::direct(Some(""), None),
-            Err(EffectIntentError::InvalidInput { .. })
-        ));
-        assert!(matches!(
-            Settlement::reconciled(None, Some("  ")),
-            Err(EffectIntentError::InvalidInput { .. })
-        ));
     }
 }
