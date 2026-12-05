@@ -11,7 +11,7 @@ use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transacti
 use instrukt_core::state_db::{Store, StoreDb};
 use jiff::Timestamp;
 
-use super::{Moment, ReviewError, Standing, Verdict, Version, refused};
+use super::{Moment, ReviewError, Standing, Verdict, Version};
 use crate::evidence::ContentDigest;
 
 /// Refuses review reads or writes while an unmigrated legacy `state/review.db`
@@ -20,10 +20,7 @@ use crate::evidence::ContentDigest;
 fn ensure_no_legacy_review_db(home: &Home) -> Result<(), ReviewError> {
     let legacy = home.state_dir().join("review.db");
     match std::fs::symlink_metadata(&legacy) {
-        Ok(_) => Err(refused(format!(
-            "legacy review store {} still exists; run `instrukt install` to back up and migrate it into state/instrukt.db",
-            legacy.display()
-        ))),
+        Ok(_) => Err(ReviewError::LegacyStorePresent(legacy)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(ReviewError::Record(format!(
             "cannot inspect legacy review store {}: {error}",
@@ -724,18 +721,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
-        std::fs::write(home.state_dir().join("review.db"), b"legacy").unwrap();
+        let legacy = home.state_dir().join("review.db");
+        std::fs::write(&legacy, b"legacy").unwrap();
 
-        let read_err = reader(&home).unwrap_err();
-        assert!(
-            matches!(read_err, ReviewError::Refused(ref message) if message.contains("instrukt install")),
-            "{read_err}"
-        );
-        let write_err = open(&home).unwrap_err();
-        assert!(
-            matches!(write_err, ReviewError::Refused(ref message) if message.contains("instrukt install")),
-            "{write_err}"
-        );
+        assert!(matches!(
+            reader(&home),
+            Err(ReviewError::LegacyStorePresent(ref path)) if path == &legacy
+        ));
+        assert!(matches!(
+            open(&home),
+            Err(ReviewError::LegacyStorePresent(ref path)) if path == &legacy
+        ));
     }
 
     #[test]
@@ -799,9 +795,9 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(event_name, "runner.review_recorded");
+        assert_eq!(event_name, instrukt_runner::events::Event::REVIEW_RECORDED);
         assert_eq!(event_head, head);
-        assert_eq!(event_verdict, "approve");
+        assert_eq!(event_verdict, Verdict::Approve.as_str());
         assert_eq!(
             commit_with_report(
                 &home,

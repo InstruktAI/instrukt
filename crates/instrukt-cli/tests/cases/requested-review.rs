@@ -6,6 +6,10 @@
 //! `runner.review_recorded` verdicts to the asking session.
 #![allow(clippy::unwrap_used, reason = "test: a failed step fails the test")]
 
+use instrukt_runner::events::{Event, EventRef, ReferenceKind, RequestedReviewKind};
+use instrukt_runner::interfaces::HeadVerdictValue;
+use instrukt_runner::requested_review::Kind;
+
 use crate::fixtures::reviewed::Reviewed;
 
 #[derive(serde::Deserialize)]
@@ -14,6 +18,15 @@ struct AskJsonReply {
     kind: String,
     subject: String,
     repeated: bool,
+}
+
+fn branch_subject(branch: &str) -> String {
+    EventRef::new(
+        ReferenceKind::RepositoryRef,
+        &format!("demo/refs/heads/{branch}"),
+    )
+    .unwrap()
+    .to_string()
 }
 
 fn stderr(assert: &assert_cmd::assert::Assert) -> String {
@@ -64,8 +77,8 @@ fn committed_work_is_reviewed_from_its_coordinates_alone() {
         .ask(&worktree, "feature", &head, &report, &["--json"])
         .success();
     let reply: AskJsonReply = serde_json::from_str(&stdout(&asked_json)).unwrap();
-    assert_eq!(reply.kind, "review");
-    assert_eq!(reply.subject, "repository_ref:demo/refs/heads/feature");
+    assert_eq!(reply.kind, Kind::Review.as_str());
+    assert_eq!(reply.subject, branch_subject("feature"));
     assert!(reply.repeated, "repeating the identical ask deduplicates");
 
     project.tick();
@@ -89,9 +102,9 @@ fn committed_work_is_reviewed_from_its_coordinates_alone() {
     let opening_envelopes = delivered_envelopes(&project.rt.opening("s1"));
     assert_eq!(opening_envelopes.len(), 1);
     let env = &opening_envelopes[0];
-    assert_eq!(env["type"], "runner.review_requested");
-    assert_eq!(env["subject"], "repository_ref:demo/refs/heads/feature");
-    assert_eq!(env["data"]["kind"], "review");
+    assert_eq!(env["type"], Event::REVIEW_REQUESTED);
+    assert_eq!(env["subject"], branch_subject("feature"));
+    assert_eq!(env["data"]["kind"], RequestedReviewKind::Review.as_str());
     assert_eq!(env["data"]["head"], head);
     assert_eq!(env["data"]["base"], base);
     assert_eq!(env["data"]["report"], report.to_str().unwrap());
@@ -145,7 +158,9 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         .success();
     project.tick();
     let reviewer = project.rt.native_id("s1");
-    project.record(&reviewer, &head, "needs_work").success();
+    project
+        .record(&reviewer, &head, HeadVerdictValue::NeedsWork.as_str())
+        .success();
     project.rt.consume("s1");
     project.rt.set_status("s1", "ended ok");
 
@@ -187,8 +202,11 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     let dispute_envelopes = delivered_envelopes(&project.rt.sent("s1", 1));
     assert_eq!(dispute_envelopes.len(), 1);
     let dispute_env = &dispute_envelopes[0];
-    assert_eq!(dispute_env["type"], "runner.review_requested");
-    assert_eq!(dispute_env["data"]["kind"], "dispute");
+    assert_eq!(dispute_env["type"], Event::REVIEW_REQUESTED);
+    assert_eq!(
+        dispute_env["data"]["kind"],
+        RequestedReviewKind::Dispute.as_str()
+    );
     assert_eq!(dispute_env["data"]["head"], head);
     assert_eq!(dispute_env["data"]["base"], base);
     assert_eq!(dispute_env["data"]["challenged_version"], 1);
@@ -202,7 +220,9 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
 
     // Reviewer records a revised v2 `needs_work` verdict on the unchanged head:
     // disputing v2 at the identical file paths emits a distinct occurrence and reaches s1.
-    project.record(&reviewer, &head, "needs_work").success();
+    project
+        .record(&reviewer, &head, HeadVerdictValue::NeedsWork.as_str())
+        .success();
     let second_dispute = project
         .ask(&worktree, "feature", &head, &disputed, &dispute_args)
         .success();
@@ -242,9 +262,10 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         )
         .success();
     let rereview_reply: AskJsonReply = serde_json::from_str(&stdout(&rereview)).unwrap();
-    assert_eq!(rereview_reply.kind, "re-review");
+    assert_eq!(rereview_reply.kind, Kind::ReReview.as_str());
     assert_eq!(
-        rereview_reply.subject, "repository_ref:demo/refs/heads/feature",
+        rereview_reply.subject,
+        branch_subject("feature"),
         "re-review preserves the continuing reviewer's standing subject across branch rename"
     );
     project.tick();
@@ -256,12 +277,12 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     let rereview_envelopes = delivered_envelopes(&project.rt.sent("s1", 3));
     assert_eq!(rereview_envelopes.len(), 1);
     let rereview_env = &rereview_envelopes[0];
-    assert_eq!(rereview_env["type"], "runner.review_requested");
+    assert_eq!(rereview_env["type"], Event::REVIEW_REQUESTED);
+    assert_eq!(rereview_env["subject"], branch_subject("feature"));
     assert_eq!(
-        rereview_env["subject"],
-        "repository_ref:demo/refs/heads/feature"
+        rereview_env["data"]["kind"],
+        RequestedReviewKind::ReReview.as_str()
     );
-    assert_eq!(rereview_env["data"]["kind"], "re_review");
     assert_eq!(rereview_env["data"]["branch"], "feature-renamed");
     assert_eq!(rereview_env["data"]["head"], fixed);
     assert_eq!(
@@ -284,9 +305,10 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         )
         .success();
     let fresh_reply: AskJsonReply = serde_json::from_str(&stdout(&fresh)).unwrap();
-    assert_eq!(fresh_reply.kind, "re-review");
+    assert_eq!(fresh_reply.kind, Kind::ReReview.as_str());
     assert_eq!(
-        fresh_reply.subject, "repository_ref:demo/refs/heads/feature-renamed",
+        fresh_reply.subject,
+        branch_subject("feature-renamed"),
         "archived continuing reviewer falls back to the current branch subject"
     );
     project.tick();
@@ -298,7 +320,9 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
 
     // Record needs_work on fixed2 by s2, archive s2, and verify dispute refuses fail-closed.
     let reviewer2 = project.rt.native_id("s2");
-    project.record(&reviewer2, &fixed2, "needs_work").success();
+    project
+        .record(&reviewer2, &fixed2, HeadVerdictValue::NeedsWork.as_str())
+        .success();
     project.rt.archive("s2");
     let refused_dispute = project
         .ask(
@@ -378,7 +402,12 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
     let reviewer = project.rt.native_id("s2");
 
     project
-        .record_at(&reviewer, &head, "needs_work", Some("2026-11-27T10:00:00Z"))
+        .record_at(
+            &reviewer,
+            &head,
+            HeadVerdictValue::NeedsWork.as_str(),
+            Some("2026-11-27T10:00:00Z"),
+        )
         .success();
     project.tick_at("2026-11-27T10:01:00Z".parse().unwrap());
     assert_eq!(
@@ -388,15 +417,23 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
     );
     let first_envelopes = delivered_envelopes(&project.rt.input_log("developer-agent"));
     assert_eq!(first_envelopes.len(), 1);
-    assert_eq!(first_envelopes[0]["type"], "runner.review_recorded");
+    assert_eq!(first_envelopes[0]["type"], Event::REVIEW_RECORDED);
     assert_eq!(first_envelopes[0]["data"]["head"], head);
     assert_eq!(first_envelopes[0]["data"]["base"], base);
-    assert_eq!(first_envelopes[0]["data"]["verdict"], "needs_work");
+    assert_eq!(
+        first_envelopes[0]["data"]["verdict"],
+        HeadVerdictValue::NeedsWork.as_str()
+    );
     assert_eq!(first_envelopes[0]["data"]["version"], 1);
 
     project.rt.consume("developer-agent");
     project
-        .record_at(&reviewer, &head, "approve", Some("2026-11-27T10:02:00Z"))
+        .record_at(
+            &reviewer,
+            &head,
+            HeadVerdictValue::Approve.as_str(),
+            Some("2026-11-27T10:02:00Z"),
+        )
         .success();
     project.tick_at("2026-11-27T10:03:00Z".parse().unwrap());
     assert_eq!(
@@ -406,8 +443,11 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
     );
     let second_envelopes = delivered_envelopes(&project.rt.input_log("developer-agent"));
     assert_eq!(second_envelopes.len(), 2);
-    assert_eq!(second_envelopes[1]["type"], "runner.review_recorded");
-    assert_eq!(second_envelopes[1]["data"]["verdict"], "approve");
+    assert_eq!(second_envelopes[1]["type"], Event::REVIEW_RECORDED);
+    assert_eq!(
+        second_envelopes[1]["data"]["verdict"],
+        HeadVerdictValue::Approve.as_str()
+    );
     assert_eq!(second_envelopes[1]["data"]["version"], 2);
 
     // Archive the asking session before a third verdict version: delivery sets the
@@ -415,7 +455,12 @@ fn a_developers_agent_learns_its_reviews_outcome_without_asking() {
     project.rt.consume("developer-agent");
     project.rt.archive("developer-agent");
     project
-        .record_at(&reviewer, &head, "needs_work", Some("2026-11-27T10:04:00Z"))
+        .record_at(
+            &reviewer,
+            &head,
+            HeadVerdictValue::NeedsWork.as_str(),
+            Some("2026-11-27T10:04:00Z"),
+        )
         .success();
     project.tick_at("2026-11-27T10:05:00Z".parse().unwrap());
     let status_out = project
