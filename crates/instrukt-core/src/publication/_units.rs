@@ -491,64 +491,6 @@ pub(super) fn position_place(position: &Position) -> String {
     format!("{PLACE}/{}", dir.strip_prefix("docs/").unwrap_or(&dir))
 }
 
-/// The content findings of the units a sync publishes: every unit below
-/// the place of each of `positions`, and every link at, above or inside
-/// those places. A unit of a snippet the view holds is compared with it
-/// while it is current; any other unit is only read.
-pub(super) fn published_findings(
-    view: &Committed,
-    corpus: &Corpus,
-    positions: &[Position],
-    project: Option<&ProjectSlug>,
-) -> Vec<UnitFinding> {
-    let places: Vec<String> = positions.iter().map(position_place).collect();
-    let within = |path: &str| {
-        places
-            .iter()
-            .any(|place| path == place || path.starts_with(&format!("{place}/")))
-    };
-    let units = RepositoryUnits::of(view);
-    let snippets: BTreeMap<String, &docs::Snippet> = corpus
-        .snippets()
-        .iter()
-        .map(|snippet| (snippet.path().display().to_string(), snippet))
-        .collect();
-    let mut found: BTreeSet<UnitFinding> = units
-        .link_findings()
-        .into_iter()
-        .filter(|finding| within(&finding.path) || finding.path == "docs" || finding.path == PLACE)
-        .collect();
-    for file in units.files().filter(|file| within(file)) {
-        let source_path = format!("docs/{}", &file[PLACE.len() + 1..]);
-        let visible =
-            snippets
-                .get(&source_path)
-                .and_then(|snippet| match snippet.view(Lens::Current) {
-                    View::Visible { version, body } => Some(Source::snippet(
-                        snippet.id(),
-                        &source_path,
-                        version.body(),
-                        &body,
-                        Lens::Current,
-                        project,
-                    )),
-                    View::Withheld { .. } | View::Retired => None,
-                });
-        match (units.read(&source_path), visible) {
-            (Some(read), Some(source)) => {
-                if let Decision::Prose(Fallback::Findings(findings)) = decide(Some(read), &source) {
-                    found.extend(findings);
-                }
-            }
-            (Some(Err(finding)), None) => {
-                found.insert(finding);
-            }
-            _ => {}
-        }
-    }
-    found.into_iter().collect()
-}
-
 /// The units a published position holds in the home: read from
 /// `<position>/_compressed/` alone, never through a symbolic link at, above
 /// or inside it below the home's published tree.
@@ -763,15 +705,6 @@ impl UnitsReport {
     }
 }
 
-/// The unit-storage directory under `docs/_compressed/` for `position`.
-fn position_unit_dir(position: &Position) -> String {
-    match position {
-        Position::General => format!("{PLACE}/general"),
-        Position::Project => format!("{PLACE}/project"),
-        Position::Domain(domain) => format!("{PLACE}/domain/{domain}"),
-    }
-}
-
 /// The inspection of the units of the repository in `view`, its sources
 /// read through `lens`. Reads the view alone and writes nothing.
 pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, PublicationError> {
@@ -786,7 +719,6 @@ pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, P
 
 /// The inspection of one `position`'s units in `view`, sharing [`inspect`]'s
 /// exact currency, orphan, link, and reserved-folder rules scoped to `position`.
-#[cfg(test)]
 pub(super) fn inspect_position(
     view: &Committed,
     position: &Position,
@@ -824,7 +756,7 @@ fn inspect_positions(
         covered.insert(source.unit_path());
         note(units.decide(source), source, &mut report);
     }
-    let unit_dir = only.map(position_unit_dir);
+    let unit_dir = only.map(position_place);
     let unit_prefix = unit_dir.as_ref().map(|dir| format!("{dir}/"));
     let source_dir = only.map(Position::dir);
     let source_prefix = source_dir.as_ref().map(|dir| format!("{dir}/"));
