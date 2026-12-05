@@ -6,6 +6,7 @@
 mod _activation;
 mod _parking;
 mod _reader;
+mod _review_delivery;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,20 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _review_delivery::consumer as review_delivery_consumer;
+
+/// The runner's retained consumers, shared by `instrukt run`/`tick`,
+/// `instrukt install`, and `instrukt events status`.
+pub(crate) fn runner_consumers(
+    home: &instrukt_core::home::Home,
+    state: &RunnerState,
+    wakeup: tokio::sync::mpsc::Sender<()>,
+) -> Result<Vec<Consumer>, crate::events::TypePatternError> {
+    Ok(vec![
+        activation_consumer(home, state, wakeup.clone())?,
+        review_delivery_consumer(state, wakeup)?,
+    ])
+}
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;
 /// How long an attempt may run without an outcome before its message is
 /// offered again.
@@ -321,7 +336,7 @@ fn activation_runtime(
         state.clone(),
         Arc::new(EventTransport::from_config(config)?),
         computer.as_str(),
-        vec![activation_consumer(home, &state, wakeup)?],
+        runner_consumers(home, &state, wakeup)?,
     )?)
 }
 

@@ -1291,7 +1291,7 @@ pub enum CandidateFinding {
 
 /// A head verdict's value as work answers it at the boundary: the runner
 /// cannot name work's own verdict type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadVerdictValue {
     Approve,

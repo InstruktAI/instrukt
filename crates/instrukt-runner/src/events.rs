@@ -90,6 +90,15 @@ acquisition_events! {
     ReviewNeeded, "runner.review_needed", "A commit is owed an independent review: the current head of an eligible pull request, or an integration candidate.", State, Any {
         project: ProjectSlug, pull_request: Option<u64>, head_branch: Option<String>, base_branch: Option<String>, head: CommitSha, base: CommitSha, request: u64
     };
+    ReviewRequested, "runner.review_requested", "An authoring session asked for an independent review of an exact committed worktree head.", Occurrence, RepositoryRef {
+        project: ProjectSlug, kind: RequestedReviewKind, worktree: String, branch: String, head: CommitSha, base: CommitSha, report: String, prior_report: Option<String>, disposition: Option<String>, sources: Vec<String>, asker: Option<SessionRef>
+    };
+    ReviewRecorded, "runner.review_recorded", "Work recorded a head verdict version in the state database.", Occurrence, Commit {
+        project: ProjectSlug, head: CommitSha, base: CommitSha, verdict: crate::interfaces::HeadVerdictValue, version: u64, report_digest: String, reviewer: SessionRef, recorded_at: Timestamp
+    };
+    ReviewDecisionNeeded, "runner.review_decision_needed", "A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review.", Occurrence, Commit {
+        project: ProjectSlug, candidate: CommitSha, commit: CommitSha, session: SessionRef
+    };
     ProposalApproved, "runner.proposal_approved", "An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch.", State, PullRequest {
         project: ProjectSlug, pull_request: u64, head_branch: String, base_branch: String, head: CommitSha, base: CommitSha
     };
@@ -128,6 +137,9 @@ impl Event {
             | Self::DependencyFailing { project, .. }
             | Self::WorkflowFinalized { project, .. }
             | Self::ReviewNeeded { project, .. }
+            | Self::ReviewRequested { project, .. }
+            | Self::ReviewRecorded { project, .. }
+            | Self::ReviewDecisionNeeded { project, .. }
             | Self::CandidateHeld { project, .. }
             | Self::ProposalApproved { project, .. }
             | Self::WorktreeSubmitted { project, .. }
@@ -179,6 +191,67 @@ impl Event {
             }
             Self::ReviewNeeded { head, request, .. } => {
                 return review_request_id(self.project(), head, *request);
+            }
+            Self::ReviewRequested {
+                project,
+                kind,
+                worktree,
+                branch,
+                head,
+                base,
+                report,
+                prior_report,
+                disposition,
+                sources,
+                asker,
+            } => {
+                let canonical = serde_json::json!({
+                    "worktree": worktree,
+                    "branch": branch,
+                    "head": head.as_str(),
+                    "base": base.as_str(),
+                    "report": report,
+                    "prior_report": prior_report,
+                    "disposition": disposition,
+                    "sources": sources,
+                    "asker": asker.as_ref().map(ToString::to_string),
+                })
+                .to_string();
+                return occurrence_id(&[
+                    self.name(),
+                    project.as_str(),
+                    head.as_str(),
+                    kind.as_str(),
+                    &canonical,
+                ]);
+            }
+            Self::ReviewRecorded {
+                project,
+                head,
+                version,
+                report_digest,
+                ..
+            } => {
+                return occurrence_id(&[
+                    self.name(),
+                    project.as_str(),
+                    head.as_str(),
+                    &version.to_string(),
+                    report_digest.as_str(),
+                ]);
+            }
+            Self::ReviewDecisionNeeded {
+                project,
+                commit,
+                session,
+                ..
+            } => {
+                return occurrence_id(&[
+                    self.name(),
+                    project.as_str(),
+                    commit.as_str(),
+                    &session.to_string(),
+                ]);
             }
             Self::ProposalApproved { head, .. } => key.push(head.as_str()),
             Self::WorktreeSubmitted { submission_id, .. } => key.push(submission_id.as_str()),
@@ -265,6 +338,25 @@ pub fn review_request_id(project: &ProjectSlug, head: &CommitSha, request: u64) 
         head.as_str(),
         &request.to_string(),
     ])
+}
+
+/// The kind of requested review carried by `runner.review_requested`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedReviewKind {
+    Review,
+    ReReview,
+    Dispute,
+}
+
+impl RequestedReviewKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::ReReview => "re_review",
+            Self::Dispute => "dispute",
+        }
+    }
 }
 
 /// One uncovered commit of a held candidate, as `runner.candidate_held`
