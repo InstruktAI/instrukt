@@ -40,6 +40,7 @@ pub mod computer_fleet;
 pub mod consumers;
 pub mod control;
 pub mod dispatch;
+pub mod effect_intent;
 pub mod event_log;
 pub mod events;
 pub mod executions;
