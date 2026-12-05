@@ -66,15 +66,43 @@ pub fn run(_args: SyncArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             commit,
             refusal,
         } => {
-            if let Refusal::Findings(findings) = &refusal {
-                for finding in findings {
-                    ctx.out.line(&finding.to_string())?;
+            match &refusal {
+                Refusal::Findings(findings) => {
+                    for finding in findings {
+                        ctx.out.line(&finding.to_string())?;
+                    }
                 }
-            }
-            if let Refusal::Units(findings) = &refusal {
-                for finding in findings {
-                    ctx.out.line(&finding.to_string())?;
+                Refusal::Units(report) => {
+                    for item in &report.stale {
+                        ctx.out.line(&format!(
+                            "stale: {} ({}): renew {} declaring source_sha256 {}",
+                            item.source, item.file, item.unit, item.source_sha256
+                        ))?;
+                    }
+                    for item in &report.missing {
+                        ctx.out.line(&format!(
+                            "missing: {} ({}): write {} declaring source_sha256 {}",
+                            item.source, item.file, item.unit, item.source_sha256
+                        ))?;
+                    }
+                    for unit in &report.orphaned {
+                        ctx.out.line(&format!(
+                            "orphaned: {unit}: its source no longer exists or is outside compression scope; remove it"
+                        ))?;
+                    }
+                    for finding in &report.findings {
+                        ctx.out.line(&finding.to_string())?;
+                    }
                 }
+                Refusal::BudgetOverrun(entries) => {
+                    for entry in entries {
+                        ctx.out.line(&format!(
+                            "{}: {} B / {} B (over budget)",
+                            entry.runtime, entry.bytes, entry.cap
+                        ))?;
+                    }
+                }
+                Refusal::Claim(_) | Refusal::ReservedDomain(_) => {}
             }
             Some(format!("{project} at {commit} is not published: {refusal}"))
         }
@@ -161,9 +189,6 @@ fn global_lines(
             ),
             SyncFinding::FingerprintUnitDegraded { finding } => format!(
                 "notice: {finding}; the eval fingerprint counts it as no unit until it is fixed"
-            ),
-            SyncFinding::UnitInProse { finding } => format!(
-                "notice: {finding}; the global files hold its source in prose until the unit is fixed"
             ),
             SyncFinding::EntryUndigested { id, owner } => format!(
                 "notice: index entry `{id}` of project `{owner}` is kept without its source digest, because its published file cannot be read; it gains one when `{owner}` next syncs"

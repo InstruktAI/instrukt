@@ -281,17 +281,22 @@ pub(super) fn compute(
     for id in &always_on {
         let held = if enabled {
             match resolver.decision(id)? {
-                _units::Decision::Unit(unit) => unit.body.into_bytes(),
-                _units::Decision::Prose(_units::Fallback::Findings(findings)) => {
+                super::_home_units::HomeUnitDecision::Decision(_units::Decision::Unit(unit)) => {
+                    unit.body.into_bytes()
+                }
+                super::_home_units::HomeUnitDecision::Decision(_units::Decision::Prose(
+                    _units::Fallback::Findings(findings),
+                )) => {
                     for finding in findings {
                         tracing::warn!(event = "eval_fingerprint_unit_degraded", unit = %finding.path, finding = finding.kind.code());
                         degraded.push(finding);
                     }
                     NO_UNIT.to_vec()
                 }
-                _units::Decision::Prose(_units::Fallback::Missing | _units::Fallback::Stale(_)) => {
-                    NO_UNIT.to_vec()
-                }
+                super::_home_units::HomeUnitDecision::OutOfScope
+                | super::_home_units::HomeUnitDecision::Decision(_units::Decision::Prose(
+                    _units::Fallback::Missing | _units::Fallback::Stale(_),
+                )) => NO_UNIT.to_vec(),
             }
         } else {
             NO_UNIT.to_vec()

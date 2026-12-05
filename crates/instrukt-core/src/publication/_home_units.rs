@@ -41,6 +41,13 @@ pub(crate) enum DomainUnit {
     Fallback(Vec<UnitFinding>),
 }
 
+/// What home-unit resolution decides for one snippet: either outside
+/// compression scope (render prose cleanly) or an in-scope unit decision.
+pub(super) enum HomeUnitDecision {
+    OutOfScope,
+    Decision(Decision),
+}
+
 pub(crate) struct HomeUnitResolver<'a> {
     home: &'a Home,
     lineage: &'a GlobalIndex,
@@ -114,17 +121,20 @@ impl<'a> HomeUnitResolver<'a> {
             .and_then(|position| position.index.clone()))
     }
 
-    pub(super) fn decision(&self, id: &SnippetId) -> Result<Decision, PublicationError> {
+    pub(super) fn decision(&self, id: &SnippetId) -> Result<HomeUnitDecision, PublicationError> {
         let Some(domain) = id.domain() else {
-            return Ok(Decision::Prose(Fallback::Missing));
+            return Ok(HomeUnitDecision::OutOfScope);
         };
         self.ensure(&domain)?;
         let positions = self.positions.borrow();
-        let Some(position) = positions
-            .get(&domain)
-            .filter(|position| position.selected.contains(id))
-        else {
-            return Ok(Decision::Prose(Fallback::Missing));
+        let Some(position) = positions.get(&domain).filter(|position| {
+            position
+                .index
+                .as_ref()
+                .is_some_and(|index| index.compression() != CompressionScope::Off)
+                && position.selected.contains(id)
+        }) else {
+            return Ok(HomeUnitDecision::OutOfScope);
         };
         let Some(digest) = self
             .lineage
@@ -133,13 +143,13 @@ impl<'a> HomeUnitResolver<'a> {
             .find(|entry| &entry.id == id)
             .and_then(|entry| entry.content_sha256.as_deref())
         else {
-            return Ok(Decision::Prose(Fallback::Missing));
+            return Ok(HomeUnitDecision::OutOfScope);
         };
         let Some(snippet) = position.corpus.snippet(id) else {
-            return Ok(Decision::Prose(Fallback::Missing));
+            return Ok(HomeUnitDecision::OutOfScope);
         };
         let View::Visible { version, body } = snippet.view(Lens::Current) else {
-            return Ok(Decision::Prose(Fallback::Missing));
+            return Ok(HomeUnitDecision::OutOfScope);
         };
         let path = self
             .home
@@ -149,12 +159,12 @@ impl<'a> HomeUnitResolver<'a> {
             .to_string();
         let source = _units::Source::recorded(id, &path, version.body(), &body, None, digest);
         let Some((_, rel)) = id.as_str().split_once('/') else {
-            return Ok(Decision::Prose(Fallback::Missing));
+            return Ok(HomeUnitDecision::OutOfScope);
         };
-        Ok(_units::decide(
+        Ok(HomeUnitDecision::Decision(_units::decide(
             _units::read_home(self.home, &domain, &format!("{rel}.md")),
             &source,
-        ))
+        )))
     }
     pub(crate) fn read(
         &self,
@@ -168,9 +178,16 @@ impl<'a> HomeUnitResolver<'a> {
             return Ok(DomainUnit::Prose);
         }
         Ok(match self.decision(id)? {
-            Decision::Unit(unit) => DomainUnit::Held(_units::frame(id.as_str(), &unit.body)),
-            Decision::Prose(Fallback::Findings(findings)) => DomainUnit::Fallback(findings),
-            Decision::Prose(Fallback::Missing | Fallback::Stale(_)) => DomainUnit::Prose,
+            HomeUnitDecision::OutOfScope => DomainUnit::Prose,
+            HomeUnitDecision::Decision(Decision::Unit(unit)) => {
+                DomainUnit::Held(_units::frame(id.as_str(), &unit.body))
+            }
+            HomeUnitDecision::Decision(Decision::Prose(Fallback::Findings(findings))) => {
+                DomainUnit::Fallback(findings)
+            }
+            HomeUnitDecision::Decision(Decision::Prose(Fallback::Missing | Fallback::Stale(_))) => {
+                DomainUnit::Prose
+            }
         })
     }
 }
