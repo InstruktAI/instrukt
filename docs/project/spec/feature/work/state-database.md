@@ -453,16 +453,17 @@ mention bookkeeping:
   home (`INSTRUKT_HOME`); bounded to active reflected todos and pruned when a
   todo reaches `delivered` or is purged on withdrawal.
 
-Bounded external GitHub writes (fixed mention replies, once-per-person-per-todo
+Bounded external GitHub writes (fixed mention replies, once-per-person-per-issue/PR
 collaborators-only refusals, and once-per-flagged-comment safety-screening
 escalation notices) persist durable pre-effect intent and settled deduplication
 receipts in runner's shared `state/effect-intents.db` under
 `state/effect-intents.lock` (`project/instrukt/spec/feature/runner/external-effect-intent`),
+keyed per reflected issue or pull request (`target = "<owner>/<repo>#<target_number>"`)
 with `scope_key = "<project>:<todo_id>"` retired on todo delivery or withdrawal
-purge. Lock ordering never nests `state/writer.lock` with
-`state/github-mentions.lock` or `state/effect-intents.lock`
-(`reflection.lock` → `github-mentions.lock`; `reflection.lock` →
-`effect-intents.lock`; `reflection.lock` → `writer.lock`).
+purge in an independent, idempotent per-store step. Lock ordering never nests
+`state/writer.lock` with `state/github-mentions.lock` or
+`state/effect-intents.lock` (`reflection.lock` → `github-mentions.lock`;
+`reflection.lock` → `effect-intents.lock`; `reflection.lock` → `writer.lock`).
 <!-- /planned-change:github-mention-todo-agent -->
 
 **`github_label_actions`** — applied inbound hold-label actions. Key:
@@ -509,14 +510,6 @@ the row exists answers no `/instrukt` command and applies no label action it
 finds there: each stays outstanding. An answer to a command, or a label
 action recorded as ignored, is recorded only while the todo's live record is
 still the one it was decided on and no row exists, in the transaction that
-<!-- change:github-mention-todo-agent -->
-still kept while the row exists. A runner reflection read of the issue or pull
-request while the row exists hands over no GitHub mention, posts no fixed reply
-or escalation notice, and applies no label action it finds there: each stays
-outstanding. A mention receipt, fixed-reply receipt, or label action recorded
-as ignored is recorded only while the todo's live record is still the one it
-was decided on and no row exists, in the transaction that
-<!-- /planned-change:github-mention-todo-agent -->
 records it; one decided on a record that changed before it was recorded, such
 as an active record the withdrawal committed over meanwhile, is not recorded
 and stays outstanding. A read position never moves past a command or label
@@ -529,6 +522,46 @@ removes the row and leaves the todo live, or if the todo is later reactivated,
 the dropped `ETag` ensures the runner's next reflection read finds anything
 still outstanding rather than being told nothing changed, even when the issue
 has not changed again since.
+<!-- change:github-mention-todo-agent -->
+still kept while the row exists. A runner reflection read of the issue or pull
+request while the row exists hands over no GitHub mention, starts no fixed
+reply or escalation intent, and applies no label action it finds there: each
+stays outstanding. Writes that belong to `state/instrukt.db` — recording a
+label action (`github_label_actions`) or handing an admitted GitHub mention
+into `runtime_inputs` — verify in the same `state/instrukt.db` transaction that
+the todo's live record is still the one it was decided on and that no
+`withdrawal_intents` row exists; one decided on a record that changed before it
+was recorded, such as an active record the withdrawal committed over meanwhile,
+is not recorded and stays outstanding. Because `state/github-mentions.db` and
+`state/effect-intents.db` use independent, non-nested locks and never share a
+cross-database transaction with `state/instrukt.db`
+(`project/instrukt/design/architecture/homes`), reflection checks `todos` and
+`withdrawal_intents` lock-free before opening an intent in
+`state/effect-intents.db` or updating `state/github-mentions.db`; a handover
+receipt (`github_mentions_seen`, `outcome = 'handed_over'`) and cursor
+(`github_mention_cursors`) are written to `state/github-mentions.db` only after
+`runtime_inputs` commits (with `runtime_inputs`'s deterministic
+`github-mention:<todo_id>:<comment_key>` key making replay idempotent on crash),
+and delivery or withdrawal purge retires `state/effect-intents.db`
+(`retire_scope`) and prunes `state/github-mentions.db` in independent,
+idempotent per-store transactions. Read positions (`events_page`/`events_last`
+in `reflections` and per-surface `since_ts` in `state/github-mentions.db`
+`github_mention_surfaces`) never move past a mention or label action left
+outstanding. Whenever one is left outstanding this way, and when the row is
+removed or a withdrawn todo is reactivated, `reflections.etag` is cleared in
+`state/instrukt.db` and the todo's per-surface `etag` values in
+`state/github-mentions.db` (`github_mention_surfaces`) are cleared under
+`state/github-mentions.lock` (idempotently on removal/reactivation or next
+reflection check). Once the withdrawal commits, the todo is withdrawn and the
+runner stops reading its issue and pull request
+(`project/instrukt/spec/feature/work/github-record`, Reading GitHub), so
+actions or mentions that arrived meanwhile do not change the withdrawn record;
+if a refusal removes the row and leaves the todo live, or if the todo is later
+reactivated, the cleared `reflections.etag` and `github_mention_surfaces.etag`
+validators ensure the runner's next reflection read finds every outstanding
+label action and mention rather than receiving `304 Not Modified`, even when
+the issue or pull request has not changed again since.
+<!-- /planned-change:github-mention-todo-agent -->
 Dispatch admission refuses while the row exists, in the same read that
 confirms the reservation, claim and status. The row is updated as each step
 whose outcome must be recognized

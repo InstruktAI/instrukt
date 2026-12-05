@@ -134,8 +134,11 @@ rules:
   code blocks, 4-space indented code blocks, single- or multi-backtick inline
   code spans, and backslash-escaped text (`\<!--`) is preserved verbatim; inline
   and block HTML comments (including abrupt-closing `<!-->` / `<!--->` and
-  unclosed `<!--` through EOF) are excised cleanly by byte range before mention
-  matching, safety screening, envelope assembly, or retaining decision words.
+  unclosed `<!--` through EOF) are excised cleanly by comment byte span within
+  HTML events (preserving any trailing visible text after `-->` on a CommonMark
+  Type-2 closing line and preserving non-comment raw HTML such as `<details>`)
+  before mention matching, safety screening, envelope assembly, or retaining
+  decision words.
 - **Conforming CommonMark/GFM mention matching**: parses the HTML-stripped body
   with the same conforming CommonMark/GFM parser and matches `@<author_slug>`
   (case-insensitive, with the author App's slug read from configuration via
@@ -165,13 +168,14 @@ rules:
   without delivering unscreened text or dropping the mention; non-transient
   `CallDefect` logs visibly and holds the mention without failing open. Every
   bounded project-App external write — fixed mention replies (`SC-9`),
-  once-per-person-per-todo collaborators-only refusals (`SC-3`), and
+  once-per-person-per-issue/PR collaborators-only refusals (`SC-3`), and
   once-per-flagged-comment safety-screening escalation notices (`SC-10`) — uses
   the runner's shared external-effect intent home (`EffectIntentStore` over
   `state/effect-intents.db` under `state/effect-intents.lock`,
   `project/instrukt/spec/feature/runner/external-effect-intent`):
   1. Before posting, `work` calls `EffectIntentStore::begin` with deterministic
-     `EffectKey` (`system = "github"`, `target = "<project>/<todo_id>"`,
+     `EffectKey` (`system = "github"`, `target = "<owner>/<repo>#<target_number>"`
+     so a todo's reflected issue and linked pull request carry distinct targets,
      owner-qualified `kind` in `work.github_mention_fixed_reply` |
      `work.github_collaborators_only_refusal` |
      `work.github_screening_escalation`, deterministic `idempotency_key`),
@@ -190,7 +194,8 @@ rules:
      tick).
   5. When a todo reaches `delivered` or is purged on withdrawal, `work` calls
      `EffectIntentStore::retire_scope("<project>:<todo_id>")` and prunes the
-     todo's rows from `state/github-mentions.db`.
+     todo's rows from `state/github-mentions.db` in independent, idempotent
+     per-store transactions (re-run safely on reflection if interrupted).
 
 Work-record reflection remains tick-only under `reflection.lock`: ordinary
 `todo` commands never flush reflection and never acquire `reflection.lock`. The
