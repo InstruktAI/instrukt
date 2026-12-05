@@ -101,8 +101,8 @@ holder accepts completion or replay of its own bound attempt through
 | `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
 <!-- planned:github-mention-todo-agent -->
-| `--prd-approved\|--task-approved --github-comment <comment-key> [--digest <prefix>]` | Current gate digest, GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
-| `--request-changes <prd\|task> --github-comment <comment-key>` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+| `--prd-approved\|--task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest, GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
+| `--request-changes <prd\|task> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
 <!-- /planned:github-mention-todo-agent -->
 
 Approval and intent-check attribution are specified in

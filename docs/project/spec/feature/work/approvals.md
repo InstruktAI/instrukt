@@ -86,11 +86,10 @@ Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
 --by human [--session <runtime:id>]` and `instrukt todo stamp <slug>
 --task-approved --by human [--session <runtime:id>]`. GitHub-attributed gate
 decisions are recorded by the todo's orchestrator through
-`instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <prd|task> --github-comment <comment-key>`
-(with optional `--digest <prefix-or-full>` currency guard) instead of by the
-runner's reflection pass. No command records a peer approval, and an approval
-states no reason (a GitHub approval retains the owner's HTML-comment-stripped
-comment words from GitHub, never agent-authored text).
+`instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <prd|task> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
+instead of by the runner's reflection pass. No command records a peer approval,
+and an approval states no reason (a GitHub approval retains the owner's
+HTML-comment-stripped comment words from GitHub, never agent-authored text).
 
 Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 
@@ -118,7 +117,13 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
   addressing the configured author App handle after conforming CommonMark/GFM
   HTML comment stripping, and having only non-bot project owners (repository
   admins or listed `github.approvers`, each with write access) among its author
-  and every GraphQL `userContentEdits` editor. The stamp records
+  and every GraphQL `userContentEdits` editor. When the triggering or cited
+  comment was edited after delivery (or a cited earlier comment was not
+  delivered in this turn's context), code refuses without committing unless
+  `--comment-digest <prefix>` matches the current live admitted text (or
+  combined triggering + cited texts when citing an earlier comment), printing
+  the current admitted text(s) and expected `--comment-digest` so the
+  orchestrator re-reads the current words before recording. The stamp records
   `Actor::GitHub { login }`, `source_comment_key`, `source_comment_url`, all
   `writers`, and the HTML-comment-stripped words read directly from GitHub.
 <!-- /planned-change:github-mention-todo-agent -->
