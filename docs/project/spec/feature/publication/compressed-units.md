@@ -194,6 +194,16 @@ agent files against each runtime's declared vendor instruction-file size cap
   (`project/instrukt/spec/feature/repository/attributed-commit`). Standalone
   `instrukt docs units`, `instrukt docs validate` and `instrukt docs render`
   still do not fail on a global-file runtime budget overrun.
+<!-- planned:fix-ci-docs-units-pre-fold-work-branch -->
+- **Target todo lens.** Given a todo's slug (`--target <slug>`), it evaluates
+  the checkout as that todo will deliver it: each source, position index,
+  listing, and triggered procedure with that todo's pending documentation in
+  the checkout applied (and other todos' pending material withheld), matching
+  `instrukt docs units --target <slug>` and `instrukt repo commit --todo <slug>`.
+  A unit written for a source the todo changes is held compressed there rather
+  than falling back to prose before the delivery folds; read without the slug,
+  the same unit is stale and renders in prose until the fold.
+<!-- /planned:fix-ci-docs-units-pre-fold-work-branch -->
 
 ### Structural rules
 
@@ -350,6 +360,22 @@ When the company's index turns compression off
 And the company's skill is rendered again
 Then every base and company source is held in prose and no legend appears
 ```
+
+<!-- planned:fix-ci-docs-units-pre-fold-work-branch -->
+### UC-CU8: Pre-fold todo work branches pass offline unit and runtime budget checks through the todo's target lens without relaxing canonical enforcement
+
+```gherkin
+Given a fresh clone of a maintainer's repository holding always-on and domain documentation with pending changes for one todo and compressed units written for that todo's delivered prose
+And the always-on selection fits within its declared runtime byte cap when the pending source's compressed unit is held, but exceeds the cap if that source degrades to uncompressed prose
+When the maintainer or their pull-request check inspects units and runtime entrypoint budgets with that todo's target lens (including a pull-request check on that todo's pre-fold work branch)
+Then both unit inspection and the runtime entrypoint budget check write nothing and succeed
+When the same checkout is checked without that todo's target lens, with a different todo's target lens, or on a non-pull-request, integration, or non-todo branch
+Then unit inspection reports the pre-fold units as stale and fails, and the runtime entrypoint budget check degrades the pending source to prose and fails the cap check
+When the todo's own compressed unit becomes stale against its delivered prose or the todo's delivered selection exceeds the declared runtime byte cap
+Then unit inspection and the runtime entrypoint budget check still fail under that todo's target lens
+```
+<!-- /planned:fix-ci-docs-units-pre-fold-work-branch -->
+
 ## Known caveats
 
 - instrukt decides whether a unit is current and structurally admissible,
