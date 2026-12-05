@@ -440,6 +440,7 @@ Knowledge proposals extend this boundary:
   (`project/instrukt/spec/domain/runner`); the review and its evidence
   (runner and work); the candidate (workflow and its integrator).
 - **Published contracts:**
+<!-- planned-change:retire-thread-retention-and-history-request-stores -->
   - The proposal recording operation, which the `post-commit` hook run
     invokes through an interface core declares and the CLI wires. It never
     refuses or fails the commit. A recording that records first computes,
@@ -454,6 +455,26 @@ Knowledge proposals extend this boundary:
     - the store's condition: usable, unreadable, of an older or unknown
       shape, or unwritable.
     They read a snapshot of the store and never migrate or write it.
+<!-- change:retire-thread-retention-and-history-request-stores -->
+  - The proposal recording operation, which the `post-commit` hook run
+    invokes through an interface core declares and the CLI wires. It never
+    refuses or fails the commit. A recording writes the commit's atomic JSON
+    file under `<company>/.instrukt/proposals/<commit_sha>.json` first, then
+    computes which standing commit files the retirement rule retires and
+    unlinks them lock-free.
+  - The proposal lookups, declared by runner, implemented by this context and
+    wired by the CLI, as the conversation assignment lookup is:
+    - whether a head is an admitted proposal;
+    - the unestablished entries whose commit a remote-tracking branch holds,
+      with their causes;
+    - the store's condition: usable, unreadable, legacy database present
+      (directing to `instrukt install`), or unwritable;
+    - upgrade-boundary discovery and migration of a legacy
+      `knowledge-proposals.db` into per-commit JSON files.
+    Read lookups inspect `.instrukt/proposals/*.json` lock-free and never
+    migrate or write the store; an unmigrated legacy `knowledge-proposals.db`
+    or corrupt JSON file fails closed.
+<!-- /planned-change:retire-thread-retention-and-history-request-stores -->
 - **State:**
 
   | Store | Nature | Owner | Loss cost | Medium and write isolation | Scope, bound and retirement |
@@ -461,7 +482,11 @@ Knowledge proposals extend this boundary:
   | `state/company-replies.db` with `state/company-replies.lock` | Authoritative explicit reply and direct outreach outbox (`explicit_replies`, keyed by `(reply_id, piece)` with `company`, `connector`, `conversation`, paired nullable `(turn_message, turn_input_id)` — populated via live `read_state` failing closed on observation error for same-conversation addressed replies, and `NULL` for direct-operator replies, cross-conversation replies under `session_scope: company`, and direct outreach queued under `turn = 'outreach:<id>'` — `text`, and `queued_at`) queued by `instrukt company reply` and `instrukt company message` before relay intake. | This context; written exclusively by synchronous agent-waited `instrukt company reply` and `instrukt company message` commands. | Lost explicit reply or outreach pieces not yet copied into the state database's answer table. | Dedicated SQLite WAL store with owner-only permissions, symlink refusal, and its own advisory lock, isolated from `state/writer.lock`. Background company relay reads lock-free via WAL snapshot and copies un-ingested rows idempotently into the state database; synchronous `instrukt company reply` and `instrukt company message` never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup (`project/instrukt/spec/feature/runner/home-backup`) and carried by single-company export/import via consistent filtered online backup or pre-snapshot drain (`project/instrukt/spec/feature/company/company-containers`). Bounded opportunistic pruning of aged confirmed-posted rows (verified via lock-free WAL read of `conversation_answers`, skipping with a warning on transient read errors) runs in `instrukt company reply` and `instrukt company message` alone so no background writer shares the lock. |
   | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`session`, `input_id`, `company`, `connector`, `conversation`, validated non-empty bounded single-line `text`, and `updated_at`), where `<binding-digest>` is the lowercase hexadecimal SHA-256 of `<company>\0<connector>\0<binding_conversation>`. | This context; single writer is `instrukt company status`. | Low: working indicator degrades to the default calm line. | Bounded single-record atomic JSON file written whole with owner-only permissions, symlink refusal, and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file, ignores entries whose `(session, input_id)` do not match the active turn, and warns and falls back to the default calm line on malformed or unknown-schema JSON. | Per home (`INSTRUKT_HOME`), excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`). Bounded to at most one small file per conversation binding, overwritten in place by later status updates. |
   | Conversation tables in `state/instrukt.db` and connector read-back store (`state/connector-read-back.sqlite`) | Authoritative conversation bindings, addressed-message speaker and live turn correlation, connector posting receipts, and read-back windows (`project/instrukt/spec/feature/work/state-database`). | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost bindings, in-flight turn tracking, and posting receipts; must be preserved. | Shared SQLite WAL state database written by the background company relay under `state/writer.lock` (with read-back state in its own SQLite store). Every synchronous agent-waited caller (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company reply`, `instrukt company status`, `instrukt company targets`, `instrukt company message`) reads lock-free via WAL snapshot and never acquires `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). |
+<!-- planned-change:retire-thread-retention-and-history-request-stores -->
   | `.instrukt/knowledge-proposals.db` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation. | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | A database of its own: several recording processes write it at once, one per committing conversation session, and it is read by commit. Its file is its write-isolation unit. Its only writers are recordings a commit waits on, each holding one short transaction; no background writer shares it. | The company's home, moving with it, its container's exported state included. Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired under the Lifecycle rule above. A store of an older shape is refused by recording and reading, directing to `instrukt install`, which migrates it (`project/instrukt/spec/feature/runner/module-installation`); it is never discarded, and an unreadable one is left as it is, since nothing rebuilds it. |
+<!-- change:retire-thread-retention-and-history-request-stores -->
+  | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves with Tier-2 containers and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
+<!-- /planned-change:retire-thread-retention-and-history-request-stores -->
 
 - **Allowed dependencies:** runtime supplies live `read_state` with structured
   active/recent turn correlation and neutral closed opening-input data for

@@ -112,11 +112,26 @@ older configuration converted in memory and report an older store with the
   and retirement: this home; the operator removes a directory once the upgrade
   it precedes is verified.
 
+<!-- planned-change:retire-thread-retention-and-history-request-stores -->
 Runner declares `state/history-requests.db` and `state/thread-retention.db`
 alongside `state/history.db` and `state/instrukt.db` to this upgrade boundary
 so all three cold-maintenance stores participate uniformly in lock-free
 `instrukt install --check` inspection, backup-first migration and behind-schema
 refusal (`project/instrukt/spec/domain/runner`).
+<!-- change:retire-thread-retention-and-history-request-stores -->
+Runner declares `state/history.db` alongside `state/instrukt.db` to this
+upgrade boundary for lock-free `instrukt install --check` inspection,
+backup-first schema migration and behind-schema refusal
+(`project/instrukt/spec/domain/runner`). When upgrading a home left by an
+earlier release that holds retired `state/thread-retention.db`,
+`state/history-requests.db`, per-company `.instrukt/knowledge-proposals.db`, or
+their sidecars and lock files, `instrukt install --check` reports them as
+pending upgrades naming `instrukt install` without modifying disk, and
+`instrukt install` (and live `instrukt backup restore`) backs up each existing
+SQLite database first, migrates any pending per-company proposal rows into
+lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files, and removes
+the retired database, sidecar and lock files after refusing symlinks.
+<!-- /planned-change:retire-thread-retention-and-history-request-stores -->
 
 ### Runtime projects of execution roots
 
