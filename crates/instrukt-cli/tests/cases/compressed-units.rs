@@ -6,6 +6,8 @@
     reason = "test: a failed step fails the test"
 )]
 
+use std::os::unix::fs::PermissionsExt;
+
 use crate::common;
 use common::{Repo, TestEnv};
 use sha2::{Digest, Sha256};
@@ -54,6 +56,18 @@ fn files_below(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::P
 /// standard output.
 fn units(env: &TestEnv, repo: &Repo, args: &[&str]) -> (Option<i32>, String) {
     let mut all = vec!["docs", "units"];
+    all.extend_from_slice(args);
+    let output = env.instrukt(repo.path()).args(all).output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+    )
+}
+
+/// `instrukt docs budget` with `args` in `repo`, with its exit status and
+/// standard output.
+fn budget(env: &TestEnv, repo: &Repo, args: &[&str]) -> (Option<i32>, String) {
+    let mut all = vec!["docs", "budget"];
     all.extend_from_slice(args);
     let output = env.instrukt(repo.path()).args(all).output().unwrap();
     (
@@ -910,4 +924,215 @@ fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_dec
     repo.write("docs/project/index.yaml", &index("off"));
     env.run(repo.path(), ["docs", "skills"]).success();
     insta::assert_snapshot!("company_skill_in_prose", repo.read("skills/acme/SKILL.md"));
+}
+
+// spec: project/instrukt/spec/feature/publication/compressed-units UC-CU8
+#[test]
+fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_target_lens() {
+    let mut env = TestEnv::new();
+    let home = env.path("no-home");
+    let logs = env.path("no-logs");
+    env.set_env("INSTRUKT_HOME", home.to_str().unwrap())
+        .set_env("INSTRUKT_LOG_DIR", logs.to_str().unwrap());
+
+    let slug = "target-todo";
+    let other_slug = "other-todo";
+    let filler = "Apply the rule clearly.\n".repeat(1200);
+    let wide = policy(
+        "Wide",
+        &format!(
+            "{filler}<!-- planned-change:{slug} -->\nOld rule.\n<!-- change:{slug} -->\nNew rule.\n<!-- /planned-change:{slug} -->"
+        ),
+    );
+    let wide_delivered = policy("Wide", &format!("{filler}New rule."));
+    let guide_base = policy("Guide", "Follow the old guide.");
+    let guide_pending = policy("Guide", "Follow the new guide.");
+
+    let origin = env.git_repo("origin");
+    origin
+        .write("instrukt.yaml", LAYER)
+        .write(
+            "docs/general/index.yaml",
+            "expanded: [general/policy/wide]\n",
+        )
+        .write("docs/general/policy/wide.md", &wide)
+        .write(
+            "docs/_compressed/general/policy/wide.md",
+            &unit(&prose_digest(&wide_delivered), "- MUST apply new rule\n"),
+        )
+        .write(
+            "docs/domain/acme/index.yaml",
+            "description: Acme.\ncompression: baseline\nexpanded: [acme/policy/guide]\n",
+        )
+        .write("docs/domain/acme/policy/guide.md", &guide_base)
+        .write(
+            &format!("docs/domain/acme/policy/guide.{slug}.md"),
+            &guide_pending,
+        )
+        .write(
+            "docs/_compressed/domain/acme/policy/guide.md",
+            &unit(&prose_digest(&guide_pending), "- MUST follow new guide\n"),
+        )
+        .write(
+            "scripts/check-docs-units-and-budget.sh",
+            include_str!("../../../../scripts/check-docs-units-and-budget.sh"),
+        )
+        .write(
+            "scripts/with-runtime-homes.py",
+            include_str!("../../../../scripts/with-runtime-homes.py"),
+        );
+    for script in [
+        "scripts/check-docs-units-and-budget.sh",
+        "scripts/with-runtime-homes.py",
+    ] {
+        std::fs::set_permissions(
+            origin.path().join(script),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    origin.commit("pre-fold pending docs with target-current units");
+
+    let repo = env.clone_repo(origin.path(), "clone");
+    let before = files_below(repo.path());
+
+    // Target-lens CLI checks succeed offline without writing anything.
+    let (code, units_json) = units(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(0), "target units json: {units_json}");
+    let report: serde_json::Value = serde_json::from_str(&units_json).unwrap();
+    assert_eq!(report["outcome"].as_str(), Some("nothing-to-compress"));
+    assert!(report["findings"].as_array().unwrap().is_empty());
+
+    let (code, budget_json) = budget(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(0), "target budget json: {budget_json}");
+    let report: serde_json::Value = serde_json::from_str(&budget_json).unwrap();
+    assert_eq!(report["passed"].as_bool(), Some(true));
+    assert_eq!(
+        report["entrypoints"][0]["over_budget"].as_bool(),
+        Some(false)
+    );
+    assert!(report["findings"].as_array().unwrap().is_empty());
+    assert!(!home.exists());
+    assert!(!logs.exists());
+    assert_eq!(files_below(repo.path()), before);
+
+    // Without --target or with a different todo's target lens, units are stale
+    // and the wide source degrades to prose, failing the runtime budget cap.
+    for extra in [&[][..], &["--target", other_slug][..]] {
+        let mut u_args = extra.to_vec();
+        u_args.push("--json");
+        let (code, json) = units(&env, &repo, &u_args);
+        assert_eq!(code, Some(3), "expected stale units for {extra:?}: {json}");
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let stale: Vec<&str> = report["stale"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["source"].as_str().unwrap())
+            .collect();
+        assert_eq!(stale, ["acme/policy/guide", "general/policy/wide"]);
+
+        let (code, json) = budget(&env, &repo, &u_args);
+        assert_eq!(code, Some(1), "expected over-budget for {extra:?}: {json}");
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(report["passed"].as_bool(), Some(false));
+        assert_eq!(
+            report["entrypoints"][0]["over_budget"].as_bool(),
+            Some(true)
+        );
+    }
+
+    // CI script runs both checks under the target lens strictly on pull_request
+    // runs for valid <slug>/work head refs, without writing anything.
+    let run_script = |event: Option<&str>, head_ref: Option<&str>| -> Option<i32> {
+        let mut cmd = env.command(
+            &repo.path().join("scripts/check-docs-units-and-budget.sh"),
+            repo.path(),
+        );
+        cmd.env("INSTRUKT_CHECK_BIN", env!("CARGO_BIN_EXE_instrukt"))
+            .env_remove("GITHUB_EVENT_NAME")
+            .env_remove("GITHUB_HEAD_REF");
+        if let Some(event) = event {
+            cmd.env("GITHUB_EVENT_NAME", event);
+        }
+        if let Some(head_ref) = head_ref {
+            cmd.env("GITHUB_HEAD_REF", head_ref);
+        }
+        cmd.output().unwrap().status.code()
+    };
+
+    let work_branch = format!("{slug}/work");
+    assert_eq!(
+        run_script(Some("pull_request"), Some(&work_branch)),
+        Some(0)
+    );
+    assert!(!home.exists());
+    assert!(!logs.exists());
+    assert_eq!(files_below(repo.path()), before);
+
+    for (event, head_ref) in [
+        (Some("push"), None),
+        (Some("push"), Some(work_branch.as_str())),
+        (None, Some(work_branch.as_str())),
+        (Some("pull_request"), Some("integrate")),
+        (Some("pull_request"), Some("BadCase/work")),
+        (Some("pull_request"), Some("a/b/work")),
+        (Some("pull_request"), Some("-flag/work")),
+        (Some("pull_request"), Some(".dot/work")),
+        (Some("pull_request"), Some("other-todo/work")),
+    ] {
+        assert_ne!(
+            run_script(event, head_ref),
+            Some(0),
+            "expected non-zero for event={event:?} head_ref={head_ref:?}"
+        );
+    }
+
+    // Stale target-lens unit fails both target CLI and <slug>/work PR script.
+    let guide_changed = policy("Guide", "Follow the revised guide.");
+    repo.write(
+        &format!("docs/domain/acme/policy/guide.{slug}.md"),
+        &guide_changed,
+    );
+    let (code, json) = units(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(3), "expected stale target unit: {json}");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["outcome"].as_str(), Some("work"));
+    assert_eq!(
+        report["stale"][0]["source"].as_str(),
+        Some("acme/policy/guide")
+    );
+    assert_ne!(
+        run_script(Some("pull_request"), Some(&work_branch)),
+        Some(0)
+    );
+
+    // Renewing the unit to an over-budget body still fails both target budget
+    // CLI and the <slug>/work PR script.
+    repo.write(
+        "docs/_compressed/domain/acme/policy/guide.md",
+        &unit(
+            &prose_digest(&guide_changed),
+            "- MUST follow revised guide\n",
+        ),
+    )
+    .write(
+        "docs/_compressed/general/policy/wide.md",
+        &unit(
+            &prose_digest(&wide_delivered),
+            &format!("- MUST apply: {}\n", "x".repeat(25_000)),
+        ),
+    );
+    let (code, json) = budget(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(1), "expected target over-budget: {json}");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["passed"].as_bool(), Some(false));
+    assert_eq!(
+        report["entrypoints"][0]["over_budget"].as_bool(),
+        Some(true)
+    );
+    assert_ne!(
+        run_script(Some("pull_request"), Some(&work_branch)),
+        Some(0)
+    );
 }
