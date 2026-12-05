@@ -1830,12 +1830,68 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         }
     }
 
+    // (4b) F-1: Edit the owner's comment AFTER delivery to the active turn.
+    // Recording without `--comment-digest` must REFUSE without committing and return the
+    // comment's current admitted text + `--comment-digest <prefix>`; a wrong `--comment-digest`
+    // must likewise refuse; re-running with the matching `--comment-digest` succeeds and records
+    // the current admitted words.
+    let edited_approve_body =
+        "@instruktai-author Wait, hold off — actually PRD approved after confirming section 2!";
+    project
+        .github
+        .edit_comment(FLAVOR_REPO, listed_approve_id, edited_approve_body);
+    let stamps_before_edit_refusal = show_json("gr8-todo")["stamps"].clone();
+    let edited_refusal = stamp_as_s1(&[
+        "--prd-approved",
+        "--github-comment",
+        &listed_approve_key,
+        "--digest",
+        &prd_prefix,
+    ])
+    .failure();
+    assert_eq!(
+        show_json("gr8-todo")["stamps"],
+        stamps_before_edit_refusal,
+        "post-delivery edit refusal must commit zero stamps"
+    );
+    assert_ne!(
+        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        "approved"
+    );
+    let stale_comment_digest_refusal = stamp_as_s1(&[
+        "--prd-approved",
+        "--github-comment",
+        &listed_approve_key,
+        "--digest",
+        &prd_prefix,
+        "--comment-digest",
+        "deadbeef0000",
+    ])
+    .failure();
+    assert_eq!(
+        show_json("gr8-todo")["stamps"],
+        stamps_before_edit_refusal,
+        "wrong --comment-digest must commit zero stamps"
+    );
+    insta::assert_snapshot!(
+        "gr8-post-delivery-edit-and-comment-digest-refusals",
+        format!(
+            "edited after delivery:\n{}---\nstale comment digest:\n{}",
+            String::from_utf8_lossy(&edited_refusal.get_output().stderr),
+            String::from_utf8_lossy(&stale_comment_digest_refusal.get_output().stderr),
+        )
+    );
+
+    let edited_digest = instrukt_todos::evidence::ContentDigest::of(edited_approve_body);
+    let edited_comment_prefix = &edited_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
     stamp_as_s1(&[
         "--prd-approved",
         "--github-comment",
         &listed_approve_key,
         "--digest",
         &prd_prefix,
+        "--comment-digest",
+        edited_comment_prefix,
     ])
     .success();
 

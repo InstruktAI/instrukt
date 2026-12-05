@@ -62,6 +62,7 @@ pub struct GitHubCommentStampRequest {
     pub kind: GitHubDecisionKind,
     pub comment_key: String,
     pub digest_prefix: Option<String>,
+    pub comment_digest_prefix: Option<String>,
 }
 
 struct VerifiedOwnerComment {
@@ -237,6 +238,9 @@ impl Work {
         {
             return Err(WorkError::refused("`--digest` must not be empty"));
         }
+        if let Some(prefix) = &request.comment_digest_prefix {
+            validate_hex_prefix("--comment-digest", prefix)?;
+        }
 
         let config = Configuration::load(&self.home, Some(&project.root))?;
         let repository = config.github_repository()?.ok_or_else(|| {
@@ -341,11 +345,33 @@ impl Work {
         let verified_trigger = verify_cx.verify(trigger_key, "triggering")?;
 
         // Part 2: verify cited comment is either the triggering comment or a
-        // previously handed-over mention for this todo, and live-verify it as
-        // owner-only addressed on GitHub.
+        // previously handed-over mention for this todo, live-verify it as
+        // owner-only addressed on GitHub, and verify the interpreting agent
+        // actually observed the current admitted text before selecting this
+        // decision (F-1).
         let verified_cited = if cited_key == trigger_key {
+            let current_body = verified_trigger.stripped_body.trim();
+            if current_body.is_empty() {
+                return Err(WorkError::refused(format!(
+                    "comment `{cited_key_str}` has no visible text after stripping HTML comments"
+                )));
+            }
+            verify_observed_comment_text(
+                &cited_key_str,
+                current_body,
+                Some(active_mention.delivered_body.trim()),
+                request.comment_digest_prefix.as_deref(),
+            )?;
             verified_trigger
         } else {
+            let trigger_body = verified_trigger.stripped_body.trim();
+            if trigger_body != active_mention.delivered_body.trim() {
+                let trigger_digest = comment_text_digest(trigger_body);
+                let trigger_prefix = digest_short_prefix(&trigger_digest);
+                return Err(WorkError::refused(format!(
+                    "triggering comment `{trigger_key}` was edited after delivery (current `--comment-digest {trigger_prefix}`); re-read its current admitted text and decide fresh:\n{trigger_body}"
+                )));
+            }
             let handed_over = MentionsStore::new(self.home.clone()).is_handed_over(
                 project.slug.as_str(),
                 todo_id.as_str(),
@@ -356,7 +382,24 @@ impl Work {
                     "comment `{cited_key_str}` was never handed over as a mention for `{slug}`"
                 )));
             }
-            verify_cx.verify(cited_key, "cited")?
+            let verified_cited = verify_cx.verify(cited_key, "cited")?;
+            let current_body = verified_cited.stripped_body.trim();
+            if current_body.is_empty() {
+                return Err(WorkError::refused(format!(
+                    "comment `{cited_key_str}` has no visible text after stripping HTML comments"
+                )));
+            }
+            let delivered_cited = active_mention
+                .delivered_context_bodies
+                .get(&cited_key_str)
+                .map(|s| s.trim());
+            verify_observed_comment_text(
+                &cited_key_str,
+                current_body,
+                delivered_cited,
+                request.comment_digest_prefix.as_deref(),
+            )?;
+            verified_cited
         };
 
         let author_login = verified_cited.fetched.author_login;
@@ -753,16 +796,68 @@ impl OwnerVerifyContext<'_> {
     }
 }
 
-fn verify_digest_prefix(target: &ContentDigest, given: &str) -> Result<(), WorkError> {
-    let target_full = target.as_str();
-    let target_hex = target_full.strip_prefix("sha256:").unwrap_or(target_full);
+fn comment_text_digest(stripped_body: &str) -> ContentDigest {
+    ContentDigest::of(stripped_body.trim())
+}
+
+fn digest_short_prefix(digest: &ContentDigest) -> &str {
+    let hex = digest
+        .as_str()
+        .strip_prefix("sha256:")
+        .unwrap_or(digest.as_str());
+    &hex[..hex.len().min(12)]
+}
+
+fn validate_hex_prefix<'a>(flag: &str, given: &'a str) -> Result<&'a str, WorkError> {
     let trimmed = given.trim();
     let given_hex = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
     if given_hex.is_empty() || !given_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(WorkError::refused(format!(
-            "invalid `--digest` value `{given}`; expected a SHA-256 hex digest or prefix"
+            "invalid `{flag}` value `{given}`; expected a SHA-256 hex digest or prefix"
         )));
     }
+    Ok(given_hex)
+}
+
+fn verify_observed_comment_text(
+    comment_key: &str,
+    current_body: &str,
+    delivered_body: Option<&str>,
+    comment_digest_prefix: Option<&str>,
+) -> Result<(), WorkError> {
+    let current_digest = comment_text_digest(current_body);
+    let current_prefix = digest_short_prefix(&current_digest);
+    if let Some(given) = comment_digest_prefix {
+        let given_hex = validate_hex_prefix("--comment-digest", given)?;
+        let target_hex = current_digest
+            .as_str()
+            .strip_prefix("sha256:")
+            .unwrap_or(current_digest.as_str());
+        if !target_hex
+            .to_ascii_lowercase()
+            .starts_with(&given_hex.to_ascii_lowercase())
+        {
+            return Err(WorkError::refused(format!(
+                "stale `--comment-digest` `{given}` for `{comment_key}`; current admitted text (`--comment-digest {current_prefix}`):\n{current_body}"
+            )));
+        }
+        return Ok(());
+    }
+    match delivered_body {
+        Some(delivered) if delivered == current_body => Ok(()),
+        Some(_) => Err(WorkError::refused(format!(
+            "comment `{comment_key}` was edited after delivery; re-read its current admitted text and re-run with `--comment-digest {current_prefix}` only if it still states this decision:\n{current_body}"
+        ))),
+        None => Err(WorkError::refused(format!(
+            "comment `{comment_key}` was not delivered in this turn's context; read its current admitted text and re-run with `--comment-digest {current_prefix}` only if it states this decision:\n{current_body}"
+        ))),
+    }
+}
+
+fn verify_digest_prefix(target: &ContentDigest, given: &str) -> Result<(), WorkError> {
+    let target_full = target.as_str();
+    let target_hex = target_full.strip_prefix("sha256:").unwrap_or(target_full);
+    let given_hex = validate_hex_prefix("--digest", given)?;
     if !target_hex
         .to_ascii_lowercase()
         .starts_with(&given_hex.to_ascii_lowercase())

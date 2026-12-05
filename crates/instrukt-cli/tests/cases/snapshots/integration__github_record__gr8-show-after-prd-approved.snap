@@ -28,7 +28,7 @@ artifacts:
 stamps:
   #4 <time> prd_review verdict approve — target <digest 2>, report <digest 3> — by Test Developer, eval <digest 4>
   #5 <time> changes requested on prd: @instruktai-author Please tighten section 2 before approval. — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1028, writers admin_user — by @admin_user (issue-comment:1028), eval <digest 4>
-  #6 <time> prd approved by a human — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1032, writers listed_approver — words: @instruktai-author Actually section 2 is fine, PRD approved! — by @listed_approver (issue-comment:1032), eval <digest 4>
+  #6 <time> prd approved by a human — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1032, writers listed_approver — words: @instruktai-author Wait, hold off — actually PRD approved after confirming section 2! — by @listed_approver (issue-comment:1032), eval <digest 4>
 workspace:
   branch: gr8-todo/work
   worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)

@@ -516,21 +516,16 @@ impl RunnerMentionGate<'_> {
             Ok(candidate) => candidate,
             Err(err) => return StandingCheck::Deferred(format!("configuration unreadable: {err}")),
         };
+        if payload.project.is_empty() {
+            return StandingCheck::Blocked(format!(
+                "GitHub mention for `{}` is missing project identity",
+                payload.todo_slug
+            ));
+        }
         let projects = considered(&candidate.generation);
-        let project = if !payload.project.is_empty() {
-            projects
-                .into_iter()
-                .find(|p| p.project.slug.as_str() == payload.project)
-        } else {
-            projects.into_iter().find(|p| {
-                p.todos
-                    && self
-                        .work
-                        .pickup
-                        .active_unheld_todos(&p.project)
-                        .is_ok_and(|list| list.iter().any(|t| t.id == payload.todo_id))
-            })
-        };
+        let project = projects
+            .into_iter()
+            .find(|p| p.project.slug.as_str() == payload.project);
         let Some(project) = project else {
             return StandingCheck::Blocked(format!(
                 "todo `{}` is not in an active unheld project standing",
