@@ -42,7 +42,7 @@ runtime adapter and consumed as facts by publication.
 | --- | --- | --- | --- |
 | `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
 | `blueprint` | blueprint | on/off | a graph engine adapter |
-| `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter |
+| `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
 | `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only, independently of events |
 | `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
@@ -68,10 +68,9 @@ connector interface and each kind's declaration data), one crate per connector, 
 strictly one way:
 
 - `instrukt-cli` → all workspace crates (the **sole** crate importing
-  `instrukt-runtime-t3`, `instrukt-company`, `instrukt-screening`, or any
-  connector crate)
+  `instrukt-runtime-t3`, `instrukt-company`, or any connector crate)
 - `instrukt-todos` → `instrukt-runner`, `instrukt-runtime`, `instrukt-core`,
-  `instrukt-outside`
+  `instrukt-outside`, `instrukt-screening`
 - `instrukt-company` → `instrukt-runner`, `instrukt-runtime`, `instrukt-core`,
   `instrukt-connector`, `instrukt-outside`
 - `instrukt-screening` → `instrukt-core`, `instrukt-outside`

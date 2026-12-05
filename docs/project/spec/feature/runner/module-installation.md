@@ -202,9 +202,12 @@ Reports name installed, reused, repaired, withdrawn, externally supplied or
 unmet resources, their paths/units and demanding project identities, without
 expanded credentials. A failed prerequisite never produces an overall success.
 Installation and `install --check` also report the configuration findings that
-withhold a responsibility on this computer: event responses switched on without
-a `nats` declaration, and a company connector without its published procedure,
-its secret values or its provider permissions
+withhold a responsibility on this computer: `modules.todos` effectively on
+without a valid global `llm.screening` declaration (including resolved optional
+`api_key` secret in `~/.instrukt/secrets.env`,
+`project/instrukt/spec/feature/configuration/layered-configuration`), event
+responses switched on without a `nats` declaration, and a company connector
+without its published procedure, its secret values or its provider permissions
 (`project/instrukt/spec/feature/configuration/company-homes`).
 
 They report in the same way a project whose declaration of regenerable output

@@ -542,7 +542,9 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         let label = format!("{} `{}`", finding.document.display(), finding.key);
         if matches!(
             finding.kind,
-            FindingKind::EventsNeedTransport | FindingKind::AutomaticReviewNotReady
+            FindingKind::EventsNeedTransport
+                | FindingKind::AutomaticReviewNotReady
+                | FindingKind::TodosNeedScreening
         ) {
             report.finding(label, &finding.message);
         } else if instrukt_core::config::withholds_thread_retention(finding) {

@@ -28,8 +28,12 @@ status of the human approval gates.
 ### Carry and attribution
 
 `--carry-from <stamp-id>` requires a standing preparation approval verdict
-with matching current artifact and findings digests. It retains the original
-approver and approval source.
+with matching current artifact and findings digests, and is refused during a
+GitHub-mention turn (`project/instrukt/spec/feature/work/approvals`). It
+retains the original approver and approval source. GitHub gate approvals and
+change requests are recorded by `todo-orchestrator` through
+`instrukt todo stamp --github-comment` under `work`'s owner-only admission
+rules rather than by the runner's reflection pass.
 
 ### Single workspace
 

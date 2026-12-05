@@ -179,6 +179,7 @@ Here is how a piece of work moves from idea to `main`:
 You can let it run hands-off or step in at any point:
 
 - **Open any thread.** Every orchestrator, builder and reviewer is a live T3 thread — watch it think, or type straight into it to steer.
+- **Collaborate on GitHub by `@mention`.** Mention the configured author GitHub App handle (such as `@instruktai-author`) on a todo's reflected issue, linked pull request, PR review, or inline review thread to ask questions, steer the work, or respond to an approval gate in plain language. Repository admins and listed `github.approvers` with write access can approve or request changes on a waiting PRD or task plan in plain language (the orchestrator records the verified GitHub comment directly, with the author and complete edit history verified live). Add or remove the `on-hold` label on the issue to pause or resume work; mentions from non-collaborators or on non-waking states (held, iceboxed, waiting on prerequisites, withheld by `runner.autostart`, approved scheduled tasks, finalized, or structural holders) receive a fixed project-App reply without waking an agent.
 - **Control when work starts.** Pickup stays manual (`instrukt todo work <slug>`) until you opt in with `runner.autostart.enabled: true` (and you can gate `prep` and `work` independently per kind).
 - **Evolve the process in git.** Want a new review check or a different workflow? Edit the markdown procedure; nothing is hard-coded into the binary.
 

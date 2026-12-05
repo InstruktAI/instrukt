@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 48);
+    assert_eq!(current, 49);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,40 +359,96 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v47 to v48: a pre-v48 reader refuses with
-    // `instrukt install`, and the upgrade boundary creates `worktree_submissions`.
+    // Golden forward migration from v48 to v49: a pre-v49 reader refuses with
+    // `instrukt install`, and the upgrade boundary migrates `stamps.source_comment`
+    // -> `source_comment_key`, drops `inbound_commands` and `comments_since`,
+    // adds `runtime_inputs.dispatch_command_id` + `runtime_inputs_github_mention_id`,
+    // and creates the single `github_mention_cursors` table directly in
+    // `state/instrukt.db` (with zero satellite DBs and zero removed tables).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE worktree_submissions;
-         PRAGMA user_version=47;",
+        "DROP TABLE IF EXISTS github_mention_cursors;
+         DROP INDEX IF EXISTS runtime_inputs_github_mention_id;
+         DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
+         ALTER TABLE runtime_inputs DROP COLUMN dispatch_command_id;
+         ALTER TABLE reflections ADD COLUMN comments_since TEXT;
+         CREATE TABLE inbound_commands (todo_id TEXT NOT NULL, comment_id INTEGER NOT NULL, reply TEXT, reply_pending INTEGER NOT NULL DEFAULT 0, commanded_at TEXT, PRIMARY KEY (todo_id, comment_id));
+         DROP INDEX IF EXISTS stamps_decision_source_key;
+         ALTER TABLE stamps ADD COLUMN source_comment INTEGER;
+         ALTER TABLE stamps DROP COLUMN source_comment_key;
+         CREATE UNIQUE INDEX stamps_decision_source ON stamps(todo_id, source_comment) WHERE source_comment IS NOT NULL;
+         PRAGMA user_version=48;",
     )
     .unwrap();
-    let refused_v47 = project.todo(["list"]).failure();
+    let refused_v48 = project.todo(["list"]).failure();
     insta::assert_snapshot!(
-        shown(&String::from_utf8_lossy(&refused_v47.get_output().stderr)),
-        @"instrukt: the state database at [DB] is at schema version 47, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+        shown(&String::from_utf8_lossy(&refused_v48.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 48, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
     );
     env.upgrade().success();
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        48
+        49
     );
-    db.execute(
-        "INSERT INTO worktree_submissions(project, worktree, submission_id, branch, head, session, submitted_at)
-         VALUES ('demo', '/tmp/migrated-wt', '0123456789abcdef0123456789abcdef', 'fix/migrated', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 't3:migrated', '2030-01-01T00:00:00Z')",
-        [],
-    )
-    .unwrap();
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM worktree_submissions WHERE project = 'demo'",
+            "SELECT count(*) FROM sqlite_master WHERE name = 'inbound_commands'",
             [],
             |row| row.get::<_, u32>(0)
         )
         .unwrap(),
-        1
+        0
+    );
+    let cursors_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_mention_cursors'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cursors_present, 1,
+        "v49 migration must create github_mention_cursors inside state/instrukt.db"
+    );
+    let mention_index_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'runtime_inputs_github_mention_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mention_index_present, 1,
+        "v49 migration must create runtime_inputs_github_mention_id inside state/instrukt.db"
+    );
+    for removed in [
+        "github_mention_surfaces",
+        "github_mentions_seen",
+        "github_mention_dedupe",
+    ] {
+        let present: u32 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [removed],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            present, 0,
+            "v49 migration must not create collapsed table {removed}"
+        );
+    }
+    assert!(
+        !env.instrukt_home()
+            .join("state/github-mentions.db")
+            .exists(),
+        "mention state lives in state/instrukt.db, never a satellite github-mentions.db"
+    );
+    assert!(
+        !env.instrukt_home().join("state/effect-intents.db").exists(),
+        "effect-intents.db must not be created"
     );
 
     // A database from a newer release is reported with the installer

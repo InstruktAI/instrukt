@@ -285,8 +285,14 @@ this context and belongs to the future domain event ledger.
 
 - **configuration → screening — Customer / Supplier:** the global-only
   `llm.screening` admission (`url`, `model`, optional resolved `api_key` from
-  `secrets.env`, optional `timeout`), withheld alone when invalid so other
-  capabilities run unchanged.
+  `secrets.env`, optional `timeout`); when `modules.todos` is effectively on,
+  configuration also withholds `todos` admission while `llm.screening` is
+  absent or invalid (`project/instrukt/spec/feature/configuration/layered-configuration`),
+  while leaving unrelated modules running.
+- **screening → work — Customer / Supplier:** `instrukt-todos` invokes internal
+  `instrukt_screening::is_safe` (outside every lock, via the host-supplied
+  outside gate with `CallerWait::Within(Duration::ZERO)`) per outside GitHub
+  thread context comment (`project/instrukt/spec/feature/work/github-record`).
 - **Configured model endpoint — Anti-corruption layer:** translates the
   configured OpenAI-compatible chat-completions endpoint into capability-free
   calls, bringing every try through the host-supplied outside gate

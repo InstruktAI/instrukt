@@ -90,7 +90,8 @@ pub use _layer::{
 };
 pub use _llm::{
     DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
-    MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, withholds_llm,
+    MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, validate_todos_screening,
+    withholds_llm, withholds_todos,
 };
 pub use _machine::{MachineMigration, PendingDocument, Uninspected, machine_migration};
 pub use _mcp::{

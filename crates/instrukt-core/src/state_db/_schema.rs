@@ -60,6 +60,7 @@ pub(super) const SCHEMA: Schema = Schema {
              );
              CREATE INDEX worktree_submissions_project ON worktree_submissions (project);",
         ),
+        Migration::Step(migrate_v49_github_mentions),
     ],
 };
 
@@ -84,5 +85,70 @@ fn drop_delivery_bookkeeping(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result
     tx.execute_batch(
         "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
          DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;",
+    )
+}
+
+/// Version 49: retire `/instrukt` issue commands (`inbound_commands`,
+/// `reflections.comments_since`, numeric `stamps.source_comment`), backfill
+/// canonical `stamps.source_comment_key`, normalize pre-v49 `approval` and
+/// `changes_requested` `evidence` JSON rows in place, add
+/// `runtime_inputs.dispatch_command_id` + `runtime_inputs_github_mention_id`
+/// for idempotent GitHub-mention delivery and handover lookups, and add the
+/// single compact `work`-owned `github_mention_cursors` table.
+fn migrate_v49_github_mentions(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
+         UPDATE stamps
+            SET source_comment_key = 'issue-comment:' || CAST(source_comment AS TEXT)
+          WHERE source_comment IS NOT NULL;",
+    )?;
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT rowid, evidence FROM stamps WHERE fact IN ('approval', 'changes_requested')",
+        )?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    {
+        let mut update = tx.prepare("UPDATE stamps SET evidence = ?1 WHERE rowid = ?2")?;
+        for (rowid, evidence) in rows {
+            let mut value: serde_json::Value = serde_json::from_str(&evidence).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            if let Some(obj) = value.as_object_mut() {
+                for key in ["decision_words", "source_comment_url", "writers"] {
+                    obj.entry(key).or_insert(serde_json::Value::Null);
+                }
+            }
+            update.execute(rusqlite::params![value.to_string(), rowid])?;
+        }
+    }
+    tx.execute_batch(
+        "DROP INDEX IF EXISTS stamps_decision_source;
+         ALTER TABLE stamps DROP COLUMN source_comment;
+         CREATE UNIQUE INDEX stamps_decision_source_key
+            ON stamps (todo_id, source_comment_key)
+          WHERE source_comment_key IS NOT NULL;
+         DROP TABLE inbound_commands;
+         ALTER TABLE reflections DROP COLUMN comments_since;
+         ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
+         CREATE INDEX runtime_inputs_dispatch_command
+            ON runtime_inputs (runtime, session, dispatch_command_id)
+          WHERE dispatch_command_id IS NOT NULL;
+         CREATE INDEX runtime_inputs_github_mention_id
+            ON runtime_inputs (input_id)
+          WHERE kind = 'github_mention';
+         CREATE TABLE github_mention_cursors (
+             todo_id          TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
+             scope_key        TEXT NOT NULL,
+             target_number    INTEGER NOT NULL,
+             last_comment_key TEXT NOT NULL,
+             last_comment_at  TEXT NOT NULL,
+             PRIMARY KEY (todo_id, scope_key)
+         );",
     )
 }
