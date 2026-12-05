@@ -262,16 +262,12 @@ message starts a thread, up to `context_messages` most recent eligible messages
 before the addressed message (and after the prior addressed message in that
 thread where applicable), including the omission note when the range holds
 more. A message that was refused can still accompany an admitted message. No
-per-message context-read receipt table is persisted in SQLite
+per-message context-read receipt table is kept in durable storage
 (`sdlc/policy/state-storage`). Slack context is read from newest towards
 oldest, stopping once the eligible selection and whether earlier messages were
-left out are known.
-
-Because per-message SQLite context-read receipts are retired, this no longer
-covers out-of-order late-arrival or post-retry/post-restart deduplication of
-individual earlier context messages: an already-seen earlier message within
-`context_messages` may reappear in accompanying context (harmless context
-repetition rather than a duplicate turn).
+left out are known. An already-seen earlier message within `context_messages`
+can reappear in accompanying context across out-of-order arrivals, retries, or
+runner restarts.
 <!-- /planned-change:route-company-inbound-via-nats -->
 
 Each accompanying message carries its speaker, canonical email address
@@ -588,6 +584,7 @@ remain opaque to runner. No new required scope is introduced.
   by canonical email in conversation envelopes; only entries whose provider
   record carries no email address remain distinguished by display name or Slack
   ID alone.
+<!-- planned-change:route-company-inbound-via-nats -->
 - Slack does not promise the order in which it sends messages. A message that
   reaches instrukt after a later-written one of its conversation keeps its own
   turn: before the later one when that has not been delivered yet, after it
@@ -598,6 +595,16 @@ remain opaque to runner. No new required scope is introduced.
   Accompanying messages delivered before their Slack timestamps were kept can
   reappear in context. A Slack message can also reappear after its receipt's
   retention window expires.
+<!-- change:route-company-inbound-via-nats -->
+- Slack does not promise the order in which it sends messages. A message that
+  reaches instrukt after a later-written one of its conversation still gets its
+  own turn, and may also appear in the accompanying context fetched from Slack
+  for the later message.
+- Accompanying context is fetched from Slack up to `context_messages` with no
+  per-message receipt tracking; an earlier message within that window can
+  reappear in accompanying context across retries, out-of-order arrivals, or
+  runner restarts.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ## See Also
 
