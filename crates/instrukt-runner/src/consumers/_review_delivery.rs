@@ -291,6 +291,7 @@ mod tests {
             disposition: None,
             disposition_digest: None,
             challenged_version: None,
+            routing_subject: None,
             sources: Vec::new(),
             asker: Some(asker1.clone()),
         })
@@ -308,6 +309,7 @@ mod tests {
             disposition: Some("/tmp/disp.md".into()),
             disposition_digest: Some("sha256:disp1".into()),
             challenged_version: Some(1),
+            routing_subject: None,
             sources: Vec::new(),
             asker: Some(asker1.clone()),
         })
@@ -325,6 +327,7 @@ mod tests {
             disposition: None,
             disposition_digest: None,
             challenged_version: None,
+            routing_subject: None,
             sources: Vec::new(),
             asker: Some(asker2.clone()),
         })
@@ -458,11 +461,12 @@ mod tests {
             disposition: None,
             disposition_digest: None,
             challenged_version: None,
+            routing_subject: None,
             sources: vec!["sdlc/policy/rust/core".into()],
             asker: Some(SessionRef::parse("t3:author-1").unwrap()),
         };
         let req_env = requested.envelope(&ctx).unwrap();
-        assert_eq!(req_env.event_type, "runner.review_requested");
+        assert_eq!(req_env.event_type, Event::REVIEW_REQUESTED);
         assert_eq!(
             req_env.subject,
             EventRef::new(ReferenceKind::RepositoryRef, "demo/refs/heads/feature/x").unwrap()
@@ -472,6 +476,23 @@ mod tests {
             vec![EventRef::new(ReferenceKind::Session, "t3:author-1").unwrap()]
         );
         assert_eq!(requested.occurrence_id(), requested.clone().occurrence_id());
+
+        let mut rerouted = requested.clone();
+        if let Event::ReviewRequested {
+            routing_subject, ..
+        } = &mut rerouted
+        {
+            *routing_subject = Some("repository_ref:demo/refs/heads/original".into());
+        }
+        assert_eq!(
+            rerouted.envelope(&ctx).unwrap().subject,
+            EventRef::new(ReferenceKind::RepositoryRef, "demo/refs/heads/original").unwrap()
+        );
+        assert_eq!(
+            requested.occurrence_id(),
+            rerouted.occurrence_id(),
+            "routing_subject overrides envelope subject without altering occurrence identity"
+        );
 
         let recorded = Event::ReviewRecorded {
             project: demo.clone(),
@@ -541,6 +562,7 @@ mod tests {
             disposition: Some("/tmp/disp.md".into()),
             disposition_digest: Some("sha256:disp-v1".into()),
             challenged_version: Some(1),
+            routing_subject: None,
             sources: Vec::new(),
             asker: Some(SessionRef::parse("t3:author-1").unwrap()),
         };

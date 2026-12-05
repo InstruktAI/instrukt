@@ -90,8 +90,8 @@ acquisition_events! {
     ReviewNeeded, "runner.review_needed", "A commit is owed an independent review: the current head of an eligible pull request, or an integration candidate.", State, Any {
         project: ProjectSlug, pull_request: Option<u64>, head_branch: Option<String>, base_branch: Option<String>, head: CommitSha, base: CommitSha, request: u64
     };
-    ReviewRequested, "runner.review_requested", "An authoring session asked for an independent review of an exact committed worktree head.", Occurrence, RepositoryRef {
-        project: ProjectSlug, kind: RequestedReviewKind, worktree: String, branch: String, head: CommitSha, base: CommitSha, report: String, prior_report: Option<String>, prior_report_digest: Option<String>, disposition: Option<String>, disposition_digest: Option<String>, challenged_version: Option<u64>, sources: Vec<String>, asker: Option<SessionRef>
+    ReviewRequested, "runner.review_requested", "An authoring session asked for an independent review of an exact committed worktree head.", Occurrence, Any {
+        project: ProjectSlug, kind: RequestedReviewKind, worktree: String, branch: String, head: CommitSha, base: CommitSha, report: String, prior_report: Option<String>, prior_report_digest: Option<String>, disposition: Option<String>, disposition_digest: Option<String>, challenged_version: Option<u64>, routing_subject: Option<String>, sources: Vec<String>, asker: Option<SessionRef>
     };
     ReviewRecorded, "runner.review_recorded", "Work recorded a head verdict version in the state database.", Occurrence, Commit {
         project: ProjectSlug, head: CommitSha, base: CommitSha, verdict: crate::interfaces::HeadVerdictValue, version: u64, report_digest: String, reviewer: SessionRef, recorded_at: Timestamp
@@ -211,6 +211,7 @@ impl Event {
                 challenged_version,
                 sources,
                 asker,
+                routing_subject: _,
             } => {
                 let canonical = serde_json::json!({
                     "worktree": worktree,

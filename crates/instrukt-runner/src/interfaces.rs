@@ -1343,6 +1343,14 @@ pub trait HeadVerdicts: Send + Sync {
         project: &ProjectRef,
         head: &instrukt_core::ids::CommitSha,
     ) -> Result<HeadVerdict, String>;
+
+    /// The commit of `project` whose standing verdict has a version whose
+    /// report digest matches `report`, if any.
+    fn commit_with_report(
+        &self,
+        project: &ProjectRef,
+        report: &str,
+    ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
 }
 
 /// Work's answers the runner asks for automatic review

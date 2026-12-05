@@ -152,25 +152,37 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     let prior = project.report("one-findings.md", Some("# Review\n\nVerdict: needs_work\n"));
     let dispositions = project.report("one-dispositions.md", Some("F1: rejected\n"));
     let disputed = project.report("one-dispute.md", None);
-    project
-        .ask(
-            &worktree,
-            "feature",
-            &head,
-            &disputed,
-            &[
-                "--prior-report",
-                prior.to_str().unwrap(),
-                "--disposition",
-                dispositions.to_str().unwrap(),
-            ],
-        )
+    let dispute_args = [
+        "--prior-report",
+        prior.to_str().unwrap(),
+        "--disposition",
+        dispositions.to_str().unwrap(),
+        "--json",
+    ];
+    let first_dispute = project
+        .ask(&worktree, "feature", &head, &disputed, &dispute_args)
         .success();
+    let first_dispute_reply: AskJsonReply = serde_json::from_str(&stdout(&first_dispute)).unwrap();
+    assert!(!first_dispute_reply.repeated);
+    let duplicate_dispute = project
+        .ask(&worktree, "feature", &head, &disputed, &dispute_args)
+        .success();
+    let duplicate_dispute_reply: AskJsonReply =
+        serde_json::from_str(&stdout(&duplicate_dispute)).unwrap();
+    assert!(
+        duplicate_dispute_reply.repeated,
+        "retrying the identical dispute of v1 deduplicates"
+    );
+    assert_eq!(
+        duplicate_dispute_reply.event_id,
+        first_dispute_reply.event_id
+    );
+
     project.tick();
     assert_eq!(
         (project.rt.started_count(), project.rt.sent_count("s1")),
         (1, 1),
-        "the dispute is delivered to the standing reviewer that recorded the verdict"
+        "the dispute is delivered once to the standing reviewer that recorded the verdict"
     );
     let dispute_envelopes = delivered_envelopes(&project.rt.sent("s1", 1));
     assert_eq!(dispute_envelopes.len(), 1);
@@ -179,6 +191,7 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     assert_eq!(dispute_env["data"]["kind"], "dispute");
     assert_eq!(dispute_env["data"]["head"], head);
     assert_eq!(dispute_env["data"]["base"], base);
+    assert_eq!(dispute_env["data"]["challenged_version"], 1);
     assert_eq!(dispute_env["data"]["prior_report"], prior.to_str().unwrap());
     assert_eq!(
         dispute_env["data"]["disposition"],
@@ -187,11 +200,42 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     project.rt.consume("s1");
     project.rt.set_status("s1", "ended ok");
 
+    // Reviewer records a revised v2 `needs_work` verdict on the unchanged head:
+    // disputing v2 at the identical file paths emits a distinct occurrence and reaches s1.
+    project.record(&reviewer, &head, "needs_work").success();
+    let second_dispute = project
+        .ask(&worktree, "feature", &head, &disputed, &dispute_args)
+        .success();
+    let second_dispute_reply: AskJsonReply =
+        serde_json::from_str(&stdout(&second_dispute)).unwrap();
+    assert!(
+        !second_dispute_reply.repeated,
+        "disputing newly recorded v2 at the same paths must not deduplicate against v1"
+    );
+    assert_ne!(second_dispute_reply.event_id, first_dispute_reply.event_id);
+    project.tick();
+    assert_eq!(
+        (project.rt.started_count(), project.rt.sent_count("s1")),
+        (1, 2),
+        "repeat dispute of v2 is delivered to the same continuing reviewer"
+    );
+    let second_dispute_envelopes = delivered_envelopes(&project.rt.sent("s1", 2));
+    assert_eq!(second_dispute_envelopes.len(), 1);
+    assert_eq!(second_dispute_envelopes[0]["data"]["challenged_version"], 2);
+    project.rt.consume("s1");
+    project.rt.set_status("s1", "ended ok");
+
+    // Rename the branch in the worktree before committing the fix: re-review
+    // naming --prior-report still routes to the continuing reviewer s1 on its
+    // original standing subject rather than starting a fresh reviewer.
+    project
+        .env
+        .git(&worktree, ["branch", "-m", "feature-renamed"]);
     let fixed = project.commit_in(&worktree, "fix.txt");
     let rereview = project
         .ask(
             &worktree,
-            "feature",
+            "feature-renamed",
             &fixed,
             &project.report("fix.md", None),
             &["--prior-report", prior.to_str().unwrap(), "--json"],
@@ -199,17 +243,26 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         .success();
     let rereview_reply: AskJsonReply = serde_json::from_str(&stdout(&rereview)).unwrap();
     assert_eq!(rereview_reply.kind, "re-review");
+    assert_eq!(
+        rereview_reply.subject, "repository_ref:demo/refs/heads/feature",
+        "re-review preserves the continuing reviewer's standing subject across branch rename"
+    );
     project.tick();
     assert_eq!(
         (project.rt.started_count(), project.rt.sent_count("s1")),
-        (1, 2),
-        "the fixing commit is delivered to the branch's standing reviewer"
+        (1, 3),
+        "the fixing commit on the renamed branch is delivered to the continuing reviewer"
     );
-    let rereview_envelopes = delivered_envelopes(&project.rt.sent("s1", 2));
+    let rereview_envelopes = delivered_envelopes(&project.rt.sent("s1", 3));
     assert_eq!(rereview_envelopes.len(), 1);
     let rereview_env = &rereview_envelopes[0];
     assert_eq!(rereview_env["type"], "runner.review_requested");
+    assert_eq!(
+        rereview_env["subject"],
+        "repository_ref:demo/refs/heads/feature"
+    );
     assert_eq!(rereview_env["data"]["kind"], "re_review");
+    assert_eq!(rereview_env["data"]["branch"], "feature-renamed");
     assert_eq!(rereview_env["data"]["head"], fixed);
     assert_eq!(
         rereview_env["data"]["prior_report"],
@@ -224,7 +277,7 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     let fresh = project
         .ask(
             &worktree,
-            "feature",
+            "feature-renamed",
             &fixed2,
             &project.report("fix2.md", None),
             &["--prior-report", prior.to_str().unwrap(), "--json"],
@@ -232,6 +285,10 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         .success();
     let fresh_reply: AskJsonReply = serde_json::from_str(&stdout(&fresh)).unwrap();
     assert_eq!(fresh_reply.kind, "re-review");
+    assert_eq!(
+        fresh_reply.subject, "repository_ref:demo/refs/heads/feature-renamed",
+        "archived continuing reviewer falls back to the current branch subject"
+    );
     project.tick();
     assert_eq!(
         project.rt.started_count(),
@@ -246,7 +303,7 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
     let refused_dispute = project
         .ask(
             &worktree,
-            "feature",
+            "feature-renamed",
             &fixed2,
             &project.report("fix2-dispute.md", None),
             &[
