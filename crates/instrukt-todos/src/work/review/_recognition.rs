@@ -153,7 +153,14 @@ impl Publication<'_> {
             Err(GitHubError::NotFound { .. }) => {
                 if cached.is_some() {
                     let updates = BTreeMap::from([(key.to_owned(), None)]);
-                    let _ = self.validators.save(self.project, &updates);
+                    if let Err(error) = self.validators.save(self.project, &updates) {
+                        tracing::warn!(
+                            event = "review_validator_delete_failed",
+                            project = %self.project,
+                            key,
+                            %error
+                        );
+                    }
                 }
                 Ok(None)
             }
