@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/attributed-commit.rs
+assertion_line: 815
+expression: refused_stderr
+---
+instrukt: nothing was committed: staged documentation failed the commit gate (4 issue(s)): validate: docs/general/policy/side.md: reference-unresolved: general/policy/does-not-exist; units: stale general/policy/care (docs/general/policy/care.md): renew docs/_compressed/general/policy/care.md declaring source_sha256 9e33008922f7a1969d23ed045ed35058ccb0fba26094e67f8e48aa26b68233c9; units: orphaned docs/_compressed/general/policy/orphan.md: its source no longer exists or is outside compression scope; remove it; budget: antigravity: 35306 B / 24000 B (over budget)

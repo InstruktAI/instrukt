@@ -660,3 +660,162 @@ fn canonical_branch_commits_follow_the_projects_todos_switch() {
     assert_eq!(unadopted_sha.trim_end(), unadopted.head());
     assert_ne!(unadopted.head(), unadopted_before);
 }
+
+// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC6
+#[test]
+fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_skip_the_gate() {
+    use sha2::{Digest, Sha256};
+
+    let unit_for = |doc: &str, body: &str| {
+        let prose = doc.split_once("\n---\n").unwrap().1;
+        let digest = hex::encode(Sha256::digest(prose.as_bytes()));
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n{body}")
+    };
+    let policy = |title: &str, rule: &str| {
+        format!(
+            "---\ndescription: About {title}.\n---\n\n# {title} — Policy\n\n## Rules\n\n{rule}\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n"
+        )
+    };
+
+    let mut env = TestEnv::new();
+    configure_machine(&env);
+    env.set_env("T3CODE_THREAD_ID", "thread-9")
+        .set_env("AGENT_EMAIL", "agent@example.test");
+
+    let repo = env.git_repo("demo");
+    let care = policy("Care", "Take care.");
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
+    )
+    .write("README.md", "# demo\n")
+    .write(
+        "docs/general/index.yaml",
+        "expanded:\n  - general/policy/care\n",
+    )
+    .write("docs/general/policy/care.md", &care)
+    .write(
+        "docs/_compressed/general/policy/care.md",
+        &unit_for(&care, "- MUST take care\n"),
+    );
+    repo.commit("initial valid docs");
+    repo.git(["checkout", "--quiet", "-b", "feat/docs-gate"]);
+
+    // 1. Staged doc change introducing validation finding, stale unit, orphaned
+    //    unit, and over-cap entrypoint is refused in one aggregated pass.
+    let head_before = repo.head();
+    let huge = policy("Huge", &"Stay within cap.\n".repeat(2500));
+    let stale_care = policy("Care", "Changed without unit renewal.");
+    let broken_side = "---\ndescription: About Side.\n---\n\n# Side — Policy\n\n## Required reads\n\n- general/policy/does-not-exist\n\n## Rules\n\nKeep side clean.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    repo.write(
+        "docs/general/index.yaml",
+        "expanded:\n  - general/policy/care\n  - general/policy/huge\n",
+    )
+    .write("docs/general/policy/care.md", &stale_care)
+    .write("docs/general/policy/side.md", broken_side)
+    .write("docs/general/policy/huge.md", &huge)
+    .write(
+        "docs/_compressed/general/policy/huge.md",
+        &unit_for(&huge, &"- MUST stay within cap\n".repeat(1500)),
+    )
+    .write(
+        "docs/_compressed/general/policy/orphan.md",
+        &unit_for(&care, "- orphan\n"),
+    );
+    repo.git(["add", "docs"]);
+    let refused = env
+        .run(
+            repo.path(),
+            [
+                "repo",
+                "commit",
+                "--review",
+                "--message",
+                "docs: broken change\n\nShould be refused by the commit gate.",
+            ],
+        )
+        .failure();
+    assert_eq!(repo.head(), head_before, "failed gate must commit nothing");
+    let refused_stderr = stderr(&env, &refused);
+
+    // 2. Staged index is evaluated independently of unstaged working-tree edits,
+    //    and --exempt continues recording exemptions via commit_wiring.
+    repo.git(["reset", "--quiet", "--hard", "HEAD"]);
+    let updated_care = policy("Care", "Take care every day.");
+    repo.write("docs/general/policy/care.md", &updated_care)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &unit_for(&updated_care, "- MUST take care every day\n"),
+        );
+    repo.git(["add", "docs"]);
+    // Corrupt working tree AFTER staging; gate reads the staged index only.
+    repo.write("docs/general/policy/care.md", "broken unstaged edit\n");
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--exempt",
+            "typo fix",
+            "--message",
+            "docs: clarify care\n\nStaged docs and units are valid.",
+        ],
+    )
+    .success();
+    assert_ne!(repo.head(), head_before);
+    repo.git(["checkout", "--quiet", "--", "docs/general/policy/care.md"]);
+
+    // 3. Target-aware --todo <slug> evaluates pending documentation and its
+    //    target compressed unit without false positives.
+    let pending_care = "---\ndescription: About Care.\n---\n\n# Care — Policy\n\n## Rules\n\n<!-- planned-change:doc-wave -->\nTake care every day.\n<!-- change:doc-wave -->\nTake care every single day.\n<!-- /planned-change:doc-wave -->\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let target_body = "\n# Care — Policy\n\n## Rules\n\nTake care every single day.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let target_digest = hex::encode(Sha256::digest(target_body.as_bytes()));
+    let pending_proc = "---\ndescription: Pending procedure.\nactivation_trigger: When doc-wave runs.\ndelivered_by:\n  - doc-wave\n---\n\n# Wave — Procedure\n\n## Goal\n\nRun.\n\n## Preconditions\n\nNone.\n\n## Steps\n\n1. Go.\n\n## Outputs\n\nDone.\n\n## Recovery\n\nRetry.\n";
+    repo.write("docs/general/policy/care.md", pending_care)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &format!("---\nsource_sha256: {target_digest}\nmodel: test-model\n---\n- MUST take care every single day\n"),
+        )
+        .write("docs/general/procedure/wave.md", pending_proc);
+    repo.git(["add", "docs"]);
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--review",
+            "--todo",
+            "doc-wave",
+            "--message",
+            "docs: stage pending doc-wave update\n\nIncludes target-current unit.",
+        ],
+    )
+    .success();
+
+    // 4. Non-doc commits skip the documentation gate even when an unrelated
+    //    doc defect exists outside the staged diff.
+    repo.write(
+        "docs/general/policy/care.md",
+        "broken doc outside staged diff\n",
+    );
+    repo.write("README.md", "# demo updated\n");
+    repo.git(["add", "README.md"]);
+    let head_before_nondoc = repo.head();
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--review",
+            "--message",
+            "chore: update readme\n\nNon-doc commit bypasses the doc gate.",
+        ],
+    )
+    .success();
+    assert_ne!(repo.head(), head_before_nondoc);
+    assert_eq!(commit_paths(&repo), "README.md");
+
+    insta::assert_snapshot!("doc_gate_aggregated_refusal", refused_stderr);
+}

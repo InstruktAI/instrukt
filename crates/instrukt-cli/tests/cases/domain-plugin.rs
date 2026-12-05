@@ -269,3 +269,77 @@ fn a_repository_without_skill_enabled_positions_receives_no_empty_catalog() {
     assert!(!repo.path().join("skills/local").exists());
     assert_eq!(repo.read(HAND_WRITTEN), HAND_WRITTEN_TEXT);
 }
+
+// spec: project/instrukt/spec/feature/publication/domain-plugin UC-DP5
+#[test]
+fn an_operator_publishes_a_domain_skill_with_compressed_baseline_units_and_opt_out() {
+    use sha2::{Digest, Sha256};
+
+    let env = TestEnv::new();
+    let repo = repository(&env);
+    let orders = snippet(Taxonomy::Policy, "Orders", "", "", "");
+    let shipping = snippet(Taxonomy::Policy, "Shipping", "", "", "");
+    let orders_body = orders.split_once("\n---\n").unwrap().1;
+    let orders_digest = hex::encode(Sha256::digest(orders_body.as_bytes()));
+    repo.write(
+        "docs/domain/shop/index.yaml",
+        "description: How the shop takes and fulfils orders.\ncompression: baseline\nexpanded:\n  - shop/policy/orders\n  - shop/policy/shipping\n",
+    )
+    .write("docs/domain/shop/policy/orders.md", &orders)
+    .write("docs/domain/shop/policy/shipping.md", &shipping)
+    .write(
+        "docs/_compressed/domain/shop/policy/orders.md",
+        &format!("---\nsource_sha256: {orders_digest}\nmodel: test-model\n---\n- MUST validate every order -- prevents losses\n"),
+    );
+
+    skills(&env, &repo, &[]).success();
+    let compressed_skill = repo.read("skills/shop/SKILL.md");
+    let orders_ref = repo.read("skills/shop/references/policy/orders.md");
+    assert!(
+        !repo
+            .path()
+            .join("skills/shop/references/policy/shipping.md")
+            .exists(),
+        "prose-held expanded document is not duplicated into references/"
+    );
+
+    // Malformed compressed unit refuses skill rendering without mutating SKILL.md.
+    repo.write(
+        "docs/_compressed/domain/shop/policy/shipping.md",
+        "not a valid unit\n",
+    );
+    let malformed = skills(&env, &repo, &[]).failure();
+    assert_eq!(repo.read("skills/shop/SKILL.md"), compressed_skill);
+    let malformed_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&malformed.get_output().stdout),
+        String::from_utf8_lossy(&malformed.get_output().stderr)
+    );
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/domain/shop/policy/shipping.md"),
+    )
+    .unwrap();
+
+    // Turning compression off renders every expanded document in prose with no notation legend.
+    repo.write(
+        "docs/domain/shop/index.yaml",
+        "description: How the shop takes and fulfils orders.\ncompression: off\nexpanded:\n  - shop/policy/orders\n  - shop/policy/shipping\n",
+    );
+    skills(&env, &repo, &[]).success();
+    let prose_skill = repo.read("skills/shop/SKILL.md");
+    assert!(
+        !repo
+            .path()
+            .join("skills/shop/references/policy/orders.md")
+            .exists(),
+        "turning compression off removes the full-prose reference companion"
+    );
+
+    insta::assert_snapshot!(
+        "domain_skill_compressed_and_opt_out",
+        format!(
+            "COMPRESSED\n{compressed_skill}\nREFERENCE\n{orders_ref}\nMALFORMED\n{malformed_out}\nPROSE\n{prose_skill}"
+        )
+    );
+}

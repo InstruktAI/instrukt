@@ -475,7 +475,7 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     std::fs::write(acme_home.join("docs/project/concept/planning.md"), planning).unwrap();
     std::fs::write(
         acme_home.join("docs/project/index.yaml"),
-        "expanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/planning\n",
+        "compression: off\nexpanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/planning\n",
     )
     .unwrap();
     env.git(&acme_home, ["add", "docs"]);
