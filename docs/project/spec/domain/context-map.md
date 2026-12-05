@@ -72,6 +72,7 @@ Cold dialogue and retention extend the existing relationships. Runtime supplies
 neutral cold-source evidence and guarded purge/reconciliation to runner;
 company supplies dialogue membership and a hosted-home catalog through
 runner-declared, CLI-wired interfaces; work supplies protected native-session
+<!-- planned-change:retire-thread-retention-and-history-request-stores -->
 identities; configuration supplies destructive-retention admission. Runner
 owns history capture, maintenance requests and retention's last pass outcome
 in separate owner-local stores, all declared to runner's backup-first upgrade
@@ -79,6 +80,16 @@ boundary (`project/instrukt/spec/feature/runner/module-installation`), through
 which configuration's machine-owned global retention conversion also runs;
 runtime's own command record is the durable evidence of each retention
 deletion. Their composition is
+<!-- change:retire-thread-retention-and-history-request-stores -->
+identities; configuration supplies destructive-retention admission. Runner
+owns history capture in `state/history.db`, declared to runner's backup-first
+upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`),
+through which configuration's machine-owned global retention conversion also
+runs; explicit history extraction executes synchronously without a request
+store, thread retention keeps pass outcomes ephemeral in memory and structured
+logs without a persisted store, and runtime's own command record is the
+durable evidence of each retention deletion. Their composition is
+<!-- /planned-change:retire-thread-retention-and-history-request-stores -->
 `project/instrukt/design/architecture/overview`; each participant's decisions
 remain in its domain spec under `sdlc/policy/domain-ownership`.
 
