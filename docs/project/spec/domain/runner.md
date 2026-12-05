@@ -1940,8 +1940,9 @@ safety-screened mentions to runner during the tick; runner wakes or rolls over
 a bound orchestrator waiting at `waiting_for_human_approval` when needed and
 delivers each mention alone in its own runtime turn through `runtime_inputs`
 (`kind = 'github_mention'`, `[Instrukt GitHub Context]` + `[GitHub Mention]`
-envelopes under a recorded dispatch command identity preserved across retries
-and interrupt replays); runner supplies `instrukt todo stamp` with the
+envelopes under a recorded `dispatch_command_id` reused across uncertain-send
+retries and freshly minted with a rotated envelope boundary on interrupted-turn
+replays or previously-rejected command receipts); runner supplies `instrukt todo stamp` with the
 active-turn provenance query (`read_state_within` + `active_turn.input_id`)
 for owner-only GitHub gate admission and `Human statement in a session`
 blocking during GitHub-mention turns; and runner's external-effect intent home
