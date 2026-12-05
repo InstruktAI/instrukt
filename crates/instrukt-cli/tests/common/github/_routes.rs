@@ -218,11 +218,44 @@ pub(super) fn route(state: &mut State, method: &str, path: &str, query: &str, bo
             Reply::created(json!({"invitee": actor(invited), "permissions": permission}))
         }
         ("GET", ["collaborators", login, "permission"]) => {
-            let allowed = state.repo(&full).comments.values().any(|c| {
-                c.login == *login
-                    && matches!(c.association.as_str(), "OWNER" | "MEMBER" | "COLLABORATOR")
+            let permission = {
+                let repo = state.repo(&full);
+                if let Some(explicit) = repo.permissions.get(*login) {
+                    explicit.clone()
+                } else if let Some(collab) = repo.collaborators.get(*login) {
+                    match collab.as_str() {
+                        "admin" => "admin",
+                        "push" | "write" | "maintain" => "write",
+                        "none" => "none",
+                        _ => "read",
+                    }
+                    .to_owned()
+                } else {
+                    let mut assoc: Option<&str> = None;
+                    for c in repo.comments.values().filter(|c| c.login == *login) {
+                        assoc = Some(c.association.as_str());
+                    }
+                    for c in repo.pull_comments.values().filter(|c| c.login == *login) {
+                        assoc = Some(c.association.as_str());
+                    }
+                    match assoc {
+                        Some("OWNER") => "admin",
+                        Some("MEMBER" | "COLLABORATOR") => "write",
+                        _ => "read",
+                    }
+                    .to_owned()
+                }
+            };
+            let mut user = actor(login);
+            if let Some(kind) = state.accounts.get(*login) {
+                user["type"] = kind.as_str().into();
+            }
+            user["permissions"] = json!({
+                "admin": permission == "admin",
+                "push": matches!(permission.as_str(), "admin" | "write"),
+                "pull": permission != "none",
             });
-            Reply::ok(json!({"permission":if allowed{"write"}else{"read"}}))
+            Reply::ok(json!({"permission": permission, "user": user}))
         }
         ("GET", ["branches", branch @ ..]) => {
             let branch = branch.join("/");
@@ -437,6 +470,34 @@ pub(super) fn route(state: &mut State, method: &str, path: &str, query: &str, bo
                 issue.pull = Some(pull);
             }
             Reply::created(r.pull_json(&base, &full, n).unwrap_or_default())
+        }
+        ("GET", ["pulls", "comments", id]) => match number(id).and_then(|id| {
+            state
+                .repo(&full)
+                .pull_comments
+                .get(&id)
+                .map(|c| c.json(&base, &full))
+        }) {
+            Some(value) => Reply::ok(value),
+            None => Reply::not_found(),
+        },
+        ("PATCH", ["pulls", "comments", id]) => {
+            let now = state.now();
+            let r = state.repo(&full);
+            let Some(comment) = number(id).and_then(|id| r.pull_comments.get_mut(&id)) else {
+                return Reply::not_found();
+            };
+            if let Some(body) = input["body"].as_str() {
+                comment.body = body.to_owned();
+                comment.updated_at = now;
+            }
+            Reply::ok(comment.json(&base, &full))
+        }
+        ("DELETE", ["pulls", "comments", id]) => {
+            match number(id).and_then(|id| state.repo(&full).pull_comments.remove(&id)) {
+                Some(_) => Reply::no_content(),
+                None => Reply::not_found(),
+            }
         }
         (_, ["pulls", n, tail @ ..]) => {
             let Some(n) = number(n).filter(|n| {
@@ -941,6 +1002,50 @@ fn pull_route(
             }
             Reply::ok(r.pull_json(base, full, n).unwrap_or_default())
         }
+        ("GET", ["comments"]) => {
+            let since = query_param(query, "since").map(decode);
+            let items = state
+                .repo(full)
+                .pull_comments
+                .values()
+                .filter(|c| c.pull == n)
+                .filter(|c| {
+                    since
+                        .as_deref()
+                        .is_none_or(|since| c.updated_at.as_str() >= since)
+                })
+                .map(|c| c.json(base, full))
+                .collect();
+            paginate(base, path, query, items)
+        }
+        ("POST", ["comments", top_id, "replies"]) => {
+            let Some(body) = input["body"].as_str() else {
+                return Reply::invalid("body is required");
+            };
+            let Some(top_id) = top_id.parse::<u64>().ok() else {
+                return Reply::not_found();
+            };
+            let valid_root = state
+                .repo(full)
+                .pull_comments
+                .get(&top_id)
+                .is_some_and(|c| c.pull == n && c.in_reply_to_id.is_none());
+            if !valid_root {
+                return Reply::not_found();
+            }
+            match state.create_pull_comment(full, n, login, CLIENT_ASSOCIATION, body, Some(top_id))
+            {
+                Some(id) => Reply::created(
+                    state
+                        .repo(full)
+                        .pull_comments
+                        .get(&id)
+                        .map(|c| c.json(base, full))
+                        .unwrap_or_default(),
+                ),
+                None => Reply::not_found(),
+            }
+        }
         ("GET", ["reviews"]) => {
             let reviews = state.repo(full).issues[&n]
                 .pull
@@ -983,6 +1088,7 @@ fn pull_route(
             };
             let review = json!({
                 "id": id,
+                "node_id": format!("PRR_{id}"),
                 "user": actor(login),
                 "body": input["body"].as_str().unwrap_or(""),
                 "state": review_state,

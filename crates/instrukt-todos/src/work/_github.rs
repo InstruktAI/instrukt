@@ -11,7 +11,7 @@ use serde_json::Value;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SECONDARY_WAIT_SECONDS: i64 = 60;
-const MAX_PAGES: usize = 500;
+pub(super) const MAX_PAGES: usize = 500;
 
 /// A GitHub request did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -46,6 +46,8 @@ pub enum GitHubError {
     Refused { status: u16, message: String },
     #[error("GitHub's answer to {path} is not readable: {message}")]
     Decode { path: String, message: String },
+    #[error("GitHub edit history for {node_id} cannot be verified: {detail}")]
+    IncompleteOrDeletedEditor { node_id: String, detail: String },
 }
 
 /// Why one todo's operation-selected App cannot serve its operation. Only
@@ -82,7 +84,7 @@ pub(crate) enum Fetched {
 }
 
 /// A client for one repository backed by [`octocrab::Octocrab`].
-pub(crate) struct GitHub {
+pub struct GitHub {
     client: std::cell::RefCell<Option<(String, octocrab::Octocrab)>>,
     api: String,
     repository: String,
@@ -127,7 +129,7 @@ impl GitHub {
         self
     }
 
-    pub fn for_app(
+    pub(crate) fn for_app(
         access: std::sync::Arc<super::GitHubAccess>,
         api: &str,
         repository: &str,
@@ -222,19 +224,7 @@ impl GitHub {
     }
 
     pub fn can_write(&self, login: &str) -> Result<bool, GitHubError> {
-        let path = format!("/collaborators/{login}/permission");
-        let permission = self.read(&path)?;
-        if let Some(push) = permission["user"]["permissions"]["push"].as_bool() {
-            return Ok(push);
-        }
-        match permission["permission"].as_str() {
-            Some("write" | "maintain" | "admin") => Ok(true),
-            Some("read" | "none" | "triage" | "pull") => Ok(false),
-            _ => Err(GitHubError::Decode {
-                path,
-                message: "missing or unrecognized repository permission".into(),
-            }),
-        }
+        Ok(self.collaborator_role(login)?.permission.can_write())
     }
 
     pub fn repository(&self) -> &str {
@@ -242,7 +232,7 @@ impl GitHub {
     }
 
     /// `GET /repos/{repository}{path}`, conditional on `etag`.
-    pub fn get(&self, path: &str, etag: Option<&str>) -> Result<Fetched, GitHubError> {
+    pub(crate) fn get(&self, path: &str, etag: Option<&str>) -> Result<Fetched, GitHubError> {
         let crab = self.octocrab()?;
         let route = self.repo_route(path);
         let headers = etag.and_then(if_none_match_header);
@@ -398,7 +388,12 @@ impl GitHub {
         Ok(value["data"].clone())
     }
 
-    fn call<T, F>(&self, method: &'static str, path: &str, future: F) -> Result<T, GitHubError>
+    pub(super) fn call<T, F>(
+        &self,
+        method: &'static str,
+        path: &str,
+        future: F,
+    ) -> Result<T, GitHubError>
     where
         F: Future<Output = octocrab::Result<T>> + Send,
         T: Send,
@@ -442,11 +437,15 @@ impl GitHub {
         }
     }
 
-    fn repo_route(&self, path: &str) -> String {
+    pub(super) fn api(&self) -> &str {
+        &self.api
+    }
+
+    pub(super) fn repo_route(&self, path: &str) -> String {
         format!("/repos/{}{}", self.repository, path)
     }
 
-    fn octocrab(&self) -> Result<octocrab::Octocrab, GitHubError> {
+    pub(super) fn octocrab(&self) -> Result<octocrab::Octocrab, GitHubError> {
         self.credential()?;
         let token = self.token.borrow().clone();
         if let Some((cached_token, crab)) = self.client.borrow().as_ref()
@@ -465,7 +464,7 @@ impl GitHub {
 /// downgrades (`https://` -> `http://`), scheme-relative URIs (`//host/...`),
 /// and cross-origin URLs so installation tokens are never sent over plaintext
 /// or to another host.
-fn link_admitted(base: &http::Uri, next: &http::Uri) -> bool {
+pub(super) fn link_admitted(base: &http::Uri, next: &http::Uri) -> bool {
     match (next.scheme_str(), next.authority()) {
         (None, None) => next.path().starts_with('/') && !next.path().starts_with("//"),
         (Some(scheme), Some(authority)) => {
@@ -559,7 +558,7 @@ fn build_octocrab(base_uri: &str, token: &str) -> Result<octocrab::Octocrab, Git
         .map_err(|err| GitHubError::Unreachable(err.to_string()))
 }
 
-fn if_none_match_header(value: &str) -> Option<http::HeaderMap> {
+pub(super) fn if_none_match_header(value: &str) -> Option<http::HeaderMap> {
     let mut map = http::HeaderMap::new();
     if let Ok(tag) = octocrab::etag::EntityTag::from_str(value)
         && octocrab::etag::EntityTag::insert_if_none_match_header(&mut map, tag).is_ok()
@@ -573,7 +572,7 @@ fn if_none_match_header(value: &str) -> Option<http::HeaderMap> {
     Some(map)
 }
 
-fn extract_etag<B>(response: &http::Response<B>) -> Option<String> {
+pub(super) fn extract_etag<B>(response: &http::Response<B>) -> Option<String> {
     octocrab::etag::EntityTag::extract_from_response(response)
         .map(|tag| tag.to_string())
         .or_else(|| {
@@ -829,14 +828,14 @@ fn redact(text: &str, token: &str) -> String {
     }
 }
 
-fn decode(path: &str, text: &str) -> Result<Value, GitHubError> {
+pub(super) fn decode(path: &str, text: &str) -> Result<Value, GitHubError> {
     serde_json::from_str(text).map_err(|err| GitHubError::Decode {
         path: path.to_owned(),
         message: err.to_string(),
     })
 }
 
-fn log(status: u16, method: &str, path: &str, started: Instant) {
+pub(super) fn log(status: u16, method: &str, path: &str, started: Instant) {
     tracing::debug!(
         event = "github_request",
         method,
