@@ -313,9 +313,6 @@ impl<'w> ReflectionSession<'w> {
             {
                 reflected.reflection.board_failure = Some(error.clone());
             }
-            if let Some(issue) = reflected.reflection.issue {
-                self.post_replies(issue, id.as_str(), &lock)?;
-            }
             // The card is written only when owed: a repair of the owned fields
             // owes every card.
             let card = match &board {

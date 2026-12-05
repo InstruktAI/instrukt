@@ -353,7 +353,7 @@ mod tests {
 
     fn stamp(seconds: i64, report: &str, fingerprint: &str) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::PreparationVerdict {
                 phase: PreparationReview::PrdReview,
                 verdict: ReviewVerdict::NeedsWork,

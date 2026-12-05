@@ -69,11 +69,6 @@ pub(crate) struct ReflectionState {
     pub board_status: Option<String>,
     /// Why board reflection is still owed; retried on its own.
     pub board_failure: Option<String>,
-    /// Comment ids of inbound `/instrukt` commands already answered.
-    pub commands_seen: Vec<u64>,
-    /// `/instrukt` command comments the last pull found and no command has
-    /// answered yet; never stored.
-    pub inbound: Vec<serde_json::Value>,
     /// Local changes not yet reflected.
     pub pending: bool,
     /// The linked pull request's number.
@@ -85,10 +80,6 @@ pub(crate) struct ReflectionState {
     pub pull_closed: bool,
     /// The last reflection failure that left the item pending.
     pub failure: Option<String>,
-    /// Where the next read of the issue's comments starts: the latest update
-    /// time among the comments read before the first control still
-    /// outstanding (all of them when none is).
-    pub comments_since: Option<String>,
     /// Where the next read of the issue's events starts: the page holding
     /// the last event read before the first control still outstanding (the
     /// last event read when none is), and that event's identity.
@@ -625,64 +616,6 @@ impl Store {
         })
     }
 
-    /// The replies of `todo` still to be posted, as (command comment, the
-    /// command's time when recorded, reply), oldest first.
-    pub fn pending_replies(
-        &self,
-        todo: &str,
-    ) -> Result<Vec<(u64, Option<String>, String)>, WorkError> {
-        self.read(Vec::new(), |conn, path, _| {
-            query(
-                conn,
-                path,
-                "SELECT comment_id,commanded_at,reply FROM inbound_commands WHERE todo_id=?1 AND reply_pending=1 ORDER BY comment_id",
-                todo,
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-        })
-    }
-
-    pub fn reply_sent(&self, todo: &str, comment: u64) -> Result<(), WorkError> {
-        self.write(|tx, path, _| {
-            tx.execute(
-                "UPDATE inbound_commands SET reply_pending=0 WHERE todo_id=?1 AND comment_id=?2",
-                params![todo, comment],
-            )
-            .map_err(StateDbError::sqlite(path))?;
-            Ok(())
-        })
-    }
-
-    /// Records the answered command `comment` of the todo whose record
-    /// `decided_on` the answer was decided on, and its fixed reply, without
-    /// saving the item. `false`, with nothing recorded, while the todo's
-    /// withdrawal is open (`withdrawal_intents`) or once its live record is
-    /// no longer `decided_on`: the command stays outstanding for a pull
-    /// that decides it on the committed record, and the issue's `ETag` is
-    /// dropped so that pull reads the command again ([`may_record_inbound`]).
-    pub fn retain_reply(
-        &self,
-        decided_on: &TodoRecord,
-        comment: u64,
-        commanded_at: Option<&str>,
-        answer: &str,
-    ) -> Result<bool, WorkError> {
-        self.write(|tx, path, project| {
-            if !may_record_inbound(tx, path, project, decided_on)? {
-                return Ok(false);
-            }
-            retain_reply(
-                tx,
-                path,
-                decided_on.id.as_str(),
-                comment,
-                commanded_at,
-                answer,
-            )?;
-            Ok(true)
-        })
-    }
-
     /// Records label action `action` on `issue` of the todo whose record
     /// `decided_on` the action was judged on as ignored. `false`, with
     /// nothing recorded, while the todo's withdrawal is open or once its
@@ -704,12 +637,6 @@ impl Store {
             tx.execute("INSERT INTO github_label_actions(project,issue_number,action_id,todo_id,action,login,at,outcome) VALUES (?1,?2,?3,?4,?5,?6,?7,'ignored') ON CONFLICT DO NOTHING",params![project.as_str(),issue,action,decided_on.id.as_str(),kind,login,at]).map_err(StateDbError::sqlite(path))?;
             Ok(true)
         })
-    }
-
-    /// Drops the stored `ETag` of `id`'s issue: a command its last pull
-    /// found was not recorded, and the next pull reads it again.
-    pub fn forget_etag(&self, id: &TodoId) -> Result<(), WorkError> {
-        self.write(|tx, path, _| forget_etag(tx, path, id))
     }
 
     pub fn label_seen(&self, issue: u64, action: u64) -> Result<bool, WorkError> {
@@ -1320,16 +1247,11 @@ fn learn(record: &mut TodoRecord, from: &TodoRecord) {
     }
 }
 
-/// A local change `mine` rebased on the `live` row: the carrying step,
-/// pending reflection, and every command either has answered.
+/// A local change `mine` rebased on the `live` row: the carrying step and
+/// pending reflection.
 pub(crate) fn rebase_local(live: &LocalItem, mine: &LocalItem) -> LocalItem {
     let mut next = carry(live, mine);
     next.reflection.pending = true;
-    for comment in &mine.reflection.commands_seen {
-        if !next.reflection.commands_seen.contains(comment) {
-            next.reflection.commands_seen.push(*comment);
-        }
-    }
     next
 }
 
@@ -1370,7 +1292,6 @@ pub(crate) fn merge_reflection(
         pending,
         pull,
         reviews,
-        comments_since,
         events_page,
         events_last,
         published_head,
@@ -1379,11 +1300,6 @@ pub(crate) fn merge_reflection(
         pull_closed,
         failure
     );
-    for comment in &from.commands_seen {
-        if !to.commands_seen.contains(comment) {
-            to.commands_seen.push(*comment);
-        }
-    }
     if !live.record.same_as(&loaded.record) {
         to.pending = true;
         to.etag = None;
@@ -1391,32 +1307,15 @@ pub(crate) fn merge_reflection(
     next
 }
 
-/// `item` as its row stores it: commands found on the last pull are never
-/// stored.
+/// `item` as its row stores it.
 pub(crate) fn stored(item: &LocalItem) -> LocalItem {
-    let mut row = item.clone();
-    row.reflection.inbound = Vec::new();
-    row
+    item.clone()
 }
 
 /// The row of `id` as `tx` holds it now, once written.
 fn written(tx: &Connection, path: &Path, id: &TodoId) -> Result<LocalItem, WorkError> {
     load_one(tx, path, id)?
         .ok_or_else(|| invalid(path, format!("todo {id} vanished as it was written")))
-}
-
-/// Retains the reply `answer` to command `comment` of `todo`, created at
-/// `commanded_at` as GitHub gave it, pending until it is posted.
-pub(crate) fn retain_reply(
-    tx: &Connection,
-    path: &Path,
-    todo: &str,
-    comment: u64,
-    commanded_at: Option<&str>,
-    answer: &str,
-) -> Result<(), WorkError> {
-    tx.execute("INSERT INTO inbound_commands(todo_id,comment_id,reply,reply_pending,commanded_at) VALUES (?1,?2,?3,1,?4) ON CONFLICT(todo_id,comment_id) DO UPDATE SET reply=COALESCE(inbound_commands.reply,excluded.reply),reply_pending=CASE WHEN inbound_commands.reply IS NULL THEN 1 ELSE inbound_commands.reply_pending END,commanded_at=COALESCE(inbound_commands.commanded_at,excluded.commanded_at)",params![todo,comment,answer,commanded_at]).map_err(StateDbError::sqlite(path))?;
-    Ok(())
 }
 
 /// Whether an inbound command or label action decided on `decided_on`
@@ -1644,7 +1543,9 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         if matches!(
             stamp.fact,
             StampFact::Approval { .. } | StampFact::ChangesRequested { .. }
-        ) {
+        ) && stamp.source_comment_key.is_none()
+            && !matches!(stamp.actor, Actor::GitHub { .. })
+        {
             let gate = match &stamp.fact {
                 StampFact::Approval { gate, .. } | StampFact::ChangesRequested { gate, .. } => {
                     match gate {
@@ -1654,7 +1555,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
                 }
                 _ => unreachable!(),
             };
-            let content = serde_json::json!({"gate":gate,"decision":stamp.fact,"actor":stamp.actor,"evidence":stamp.fact,"at":stamp.at.to_string(),"source_at":stamp.at.to_string(),"arrived_at":stamp.at.to_string(),"source_comment":stamp.source_comment}).to_string();
+            let content = serde_json::json!({"gate":gate,"decision":stamp.fact,"actor":stamp.actor,"evidence":stamp.fact,"at":stamp.at.to_string(),"source_at":stamp.at.to_string(),"arrived_at":stamp.at.to_string(),"source_comment_key":stamp.source_comment_key}).to_string();
             tx.execute("INSERT INTO approval_attention(todo_id,decision_sequence,content,state) VALUES (?1,?2,?3,'pending') ON CONFLICT DO NOTHING",params![id,stamp.sequence,content]).map_err(&sql)?;
         }
     }
@@ -1670,7 +1571,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         let (fact, evidence) = split_fact(&stamp.fact)?;
         tx.execute(
             "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model, model_version,
-                model_provenance, eval_fingerprint, human_involved, evidence, source_comment)
+                model_provenance, eval_fingerprint, human_involved, evidence, source_comment_key)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
@@ -1685,7 +1586,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
                 stamp.eval_fingerprint,
                 stamp.human_involved,
                 evidence,
-                stamp.source_comment,
+                stamp.source_comment_key,
             ],
         )
         .map_err(&sql)?;
@@ -1721,10 +1622,10 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
     tx.execute(
         "INSERT OR REPLACE INTO reflections (todo_id, issue_number, remote_revision, pending,
             failure, pull_number, issue_id, etag, pull_outstanding, reviews, pull_closed, board,
-            board_item, board_status, board_failure, comments_since, events_page, events_last,
+            board_item, board_status, board_failure, events_page, events_last,
             published_head, publication_outstanding, refusals)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21)",
+            ?18, ?19, ?20)",
         params![
             id,
             f.issue.map(|i| i.number),
@@ -1741,7 +1642,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             f.board_item,
             f.board_status,
             f.board_failure,
-            f.comments_since,
             f.events_page,
             f.events_last,
             f.published_head.as_ref().map(CommitSha::as_str),
@@ -1750,13 +1650,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         ],
     )
     .map_err(&sql)?;
-    for comment in &f.commands_seen {
-        tx.execute(
-            "INSERT OR IGNORE INTO inbound_commands (todo_id, comment_id) VALUES (?1, ?2)",
-            params![id, comment],
-        )
-        .map_err(&sql)?;
-    }
     Ok(())
 }
 
@@ -2179,7 +2072,7 @@ fn load_stamps(conn: &Connection, path: &Path, id: &str) -> Result<Vec<StampReco
         conn,
         path,
         "SELECT sequence, fact, at, actor, role, model, model_version, model_provenance,
-            eval_fingerprint, human_involved, evidence,source_comment
+            eval_fingerprint, human_involved, evidence, source_comment_key
          FROM stamps WHERE todo_id = ?1 ORDER BY rowid",
         id,
         |row| {
@@ -2195,7 +2088,7 @@ fn load_stamps(conn: &Connection, path: &Path, id: &str) -> Result<Vec<StampReco
                 row.get::<_, Option<String>>(8)?,
                 row.get::<_, Option<bool>>(9)?,
                 row.get::<_, String>(10)?,
-                row.get::<_, Option<u64>>(11)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         },
     )?;
@@ -2213,10 +2106,10 @@ fn load_stamps(conn: &Connection, path: &Path, id: &str) -> Result<Vec<StampReco
                 eval_fingerprint,
                 human_involved,
                 evidence,
-                source_comment,
+                source_comment_key,
             )| {
                 Ok(StampRecord {
-                    source_comment,
+                    source_comment_key,
                     fact: join_fact(path, &fact, &evidence)?,
                     at: time(path, &at)?,
                     actor: actor(path, &by)?,
@@ -2257,7 +2150,7 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
         .query_row(
             "SELECT issue_number, remote_revision, pending, failure, pull_number, issue_id, etag,
                 pull_outstanding, reviews, pull_closed, board, board_item, board_status,
-                board_failure, comments_since, events_page, events_last, published_head,
+                board_failure, events_page, events_last, published_head,
                 publication_outstanding, refusals
              FROM reflections WHERE todo_id = ?1",
             params![id],
@@ -2282,24 +2175,21 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
                         board_item: row.get(11)?,
                         board_status: row.get(12)?,
                         board_failure: row.get(13)?,
-                        comments_since: row.get(14)?,
-                        events_page: row.get(15)?,
-                        events_last: row.get(16)?,
+                        events_page: row.get(14)?,
+                        events_last: row.get(15)?,
                         published_head: None,
-                        publication_outstanding: row.get(18)?,
+                        publication_outstanding: row.get(17)?,
                         refusals: Vec::new(),
-                        commands_seen: Vec::new(),
-                        inbound: Vec::new(),
                     },
                     row.get(8)?,
-                    row.get(19)?,
-                    row.get(17)?,
+                    row.get(18)?,
+                    row.get(16)?,
                 ))
             },
         )
         .optional()
         .map_err(&sql)?;
-    let mut reflection = match row {
+    let reflection = match row {
         Some((mut reflection, reviews, refusals, published)) => {
             reflection.reviews = parse_json(path, &reviews)?;
             reflection.refusals = parse_json(path, &refusals)?;
@@ -2310,13 +2200,6 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
         }
         None => ReflectionState::default(),
     };
-    reflection.commands_seen = query(
-        conn,
-        path,
-        "SELECT comment_id FROM inbound_commands WHERE todo_id = ?1 ORDER BY rowid",
-        id,
-        |row| row.get::<_, u64>(0),
-    )?;
     Ok(reflection)
 }
 
@@ -2561,12 +2444,10 @@ mod tests {
         let mut mine = read.clone();
         mine.record.revision = 2;
         mine.record.artifacts[0].versions.push(version(2, "joined"));
-        mine.reflection.commands_seen.push(40);
         let next = rebase_local(&live, &mine);
         assert_eq!(next.record.revision, 2);
         assert_eq!(next.reflection.remote_revision, Some(1));
         assert!(next.reflection.pending);
-        assert_eq!(next.reflection.commands_seen, vec![40]);
         let versions = &next.record.artifacts[0].versions;
         assert_eq!(next.record.artifacts[0].address, Some(7));
         assert_eq!(
@@ -2612,5 +2493,128 @@ mod tests {
             .map(|v| v.remote)
             .collect();
         assert_eq!(remotes, vec![Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn v48_golden_fixture_migrates_deserializes_and_github_stamps_skip_approval_attention() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let db_path = home.state_db_file();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v45.sql"
+        ))
+        .unwrap();
+        conn.execute_batch(
+            "DROP TABLE company_issuers;
+             DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('11111111111111111111111111111111', 'demo', 'migrated', 'feature', 'active',
+                     '2026-11-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 2);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment)
+             VALUES
+               ('11111111111111111111111111111111', 1, 'approval', '2026-11-01T00:01:00Z',
+                '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 555),
+               ('11111111111111111111111111111111', 2, 'changes_requested', '2026-11-01T00:02:00Z',
+                '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Need detail\"}', 556);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed, comments_since)
+             VALUES ('11111111111111111111111111111111', 9, 900, 0, 0, '2026-11-01T00:02:00Z');
+             INSERT INTO inbound_commands (todo_id, comment_id, reply, reply_pending, commanded_at)
+             VALUES ('11111111111111111111111111111111', 555, 'Recorded', 0, '2026-11-01T00:01:00Z');
+             PRAGMA user_version = 48;",
+        )
+        .unwrap();
+        drop(conn);
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(
+            &instrukt_core::state_db::Store::state(&home),
+        )
+        .unwrap();
+
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        let migrated = &items[0];
+        assert_eq!(migrated.record.stamps.len(), 2);
+        assert_eq!(
+            migrated.record.stamps[0].source_comment_key.as_deref(),
+            Some("issue-comment:555")
+        );
+        assert!(matches!(
+            &migrated.record.stamps[0].fact,
+            StampFact::Approval {
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            migrated.record.stamps[1].source_comment_key.as_deref(),
+            Some("issue-comment:556")
+        );
+        assert!(matches!(
+            &migrated.record.stamps[1].fact,
+            StampFact::ChangesRequested {
+                reason,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                ..
+            } if reason == "Need detail"
+        ));
+
+        // Saving a todo carrying a GitHub-attributed decision stamp inserts zero approval_attention rows.
+        let mut updated = migrated.clone();
+        updated.record.revision += 1;
+        let seq = updated.record.next_sequence();
+        updated.record.stamps.push(StampRecord {
+            source_comment_key: Some("issue-comment:777".into()),
+            fact: StampFact::Approval {
+                gate: crate::evidence::ApprovalGate::Prd,
+                by: crate::evidence::ApprovedBy::Human,
+                target: ContentDigest::of("prd-v2"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: Some("Looks good, approved".into()),
+                source_comment_url: Some(
+                    "https://github.com/acme/demo/issues/9#issuecomment-777".into(),
+                ),
+                writers: Some(vec!["alice".into()]),
+            },
+            at: Timestamp::from_second(1_800_000_000).unwrap(),
+            actor: Actor::GitHub {
+                login: "alice".into(),
+            },
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence: seq,
+            model_provenance: ModelProvenance::OutsideSession,
+        });
+        store
+            .write(|tx, path, _| {
+                save_in(tx, path, &updated)?;
+                Ok(())
+            })
+            .unwrap();
+        let check = rusqlite::Connection::open(&db_path).unwrap();
+        let attention_count: i64 = check
+            .query_row("SELECT count(*) FROM approval_attention", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            attention_count, 0,
+            "GitHub-attributed decision stamps must insert zero approval_attention rows"
+        );
     }
 }

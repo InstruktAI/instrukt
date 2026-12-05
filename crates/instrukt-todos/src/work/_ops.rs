@@ -776,7 +776,7 @@ impl Work {
             *grounding = grounding_now(&mut s, index, artifact.as_str(), &content, &prior_owned)?;
         }
         let stamp = StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: s.now,
             role: completion
@@ -869,10 +869,11 @@ impl Work {
         let events = handoff
             .as_ref()
             .map(|(log, events)| (*log, events.as_slice()));
-        let decision = matches!(
+        let decision = (matches!(
             stamp.fact,
             StampFact::Approval { .. } | StampFact::ChangesRequested { .. }
-        )
+        ) && stamp.source_comment_key.is_none()
+            && !matches!(stamp.actor, Actor::GitHub { .. }))
         .then(|| serde_json::to_string(&stamp))
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
@@ -1990,7 +1991,7 @@ pub(super) fn place_work_gate_hold(
     });
     let sequence = record.next_sequence();
     record.stamps.push(StampRecord {
-        source_comment: None,
+        source_comment_key: None,
         fact: StampFact::WorkGateHeld { plan },
         at: meta.now,
         actor: meta.actor.clone(),
@@ -2036,7 +2037,7 @@ pub(super) fn record_work_gate_release_if_held(record: &mut TodoRecord, meta: &W
     let plan = plan.clone();
     let sequence = record.next_sequence();
     record.stamps.push(StampRecord {
-        source_comment: None,
+        source_comment_key: None,
         fact: StampFact::WorkGateReleased { plan },
         at: meta.now,
         actor: meta.actor.clone(),
@@ -2180,7 +2181,7 @@ mod tests {
     fn a_started_implementation_keeps_its_kind() {
         let mut started = record("started", 1, &[]);
         started.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildStarted {
                 base: CommitSha::parse(&"a".repeat(40)).unwrap(),
                 plan: ContentDigest::new("sha256:x"),
@@ -2207,7 +2208,7 @@ mod tests {
         actor: &Actor,
     ) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::DriftReviewed {
                 artifact: ArtifactName::new(artifact),
                 class,
@@ -2326,7 +2327,7 @@ mod tests {
         let old_owned = instrukt_core::ids::SnippetId::parse("project/demo/policy/old").unwrap();
         let cur_owned = instrukt_core::ids::SnippetId::parse("project/demo/policy/cur").unwrap();
         rec.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::DriftReviewed {
                 artifact: ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
                 class: crate::evidence::DriftClass::Cosmetic,
@@ -2560,7 +2561,7 @@ mod tests {
         place_work_gate_hold(&mut kicked, Some(plan.clone()), &meta);
         let seq = kicked.next_sequence();
         kicked.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::Kickback {
                 reason: "replan".into(),
                 input: ContentDigest::of("input"),

@@ -1512,6 +1512,7 @@ fn fact(fact: &StampFact) -> String {
             target,
             carried_from,
             reasoning,
+            ..
         } => format!(
             "{} approved by {} — {target}{}{}",
             match gate {
@@ -1643,6 +1644,7 @@ fn fact(fact: &StampFact) -> String {
             gate,
             target,
             reason,
+            ..
         } => format!(
             "changes requested on {}: {reason}{}",
             match gate {
