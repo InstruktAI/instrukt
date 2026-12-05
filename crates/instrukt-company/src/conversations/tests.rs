@@ -8,7 +8,10 @@ use super::_delivery::{
 };
 use super::_relay::settle_failed_messages;
 use super::_store::{Conversation, Message, Stage};
-use super::_turns::{STANDARD_ERROR_REPLY, UNOBSERVED_SENT_GRACE, reconcile_thread};
+use super::_turns::{
+    EVICTED_WITHOUT_REPLY_CAUSE, RETRY_EXHAUSTED_CAUSE, STANDARD_ERROR_REPLY, TerminalError,
+    UNOBSERVED_GRACE_EXPIRED_CAUSE, UNOBSERVED_SENT_GRACE, reconcile_thread, settle_terminal_error,
+};
 use super::{ConnectionState, ConversationError, SpeakerError, effective_since, split, unfinished};
 use instrukt_core::config::{
     AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS, SessionScope,
@@ -579,7 +582,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
 }
 
 #[test]
-fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_failures() {
+fn retry_exhaustion_identifies_terminal_error_and_settlement_does_not_supersede_earlier_failures() {
     let session: SessionRef = "t3:thread-retry".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
@@ -634,26 +637,66 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
             completed_at: t0 + SignedDuration::from_secs(10),
         },
     });
-    let outcome = reconcile_thread(
-        &state,
-        &c,
-        &thread,
-        4000,
-        t0 + SignedDuration::from_secs(15),
-    )
-    .unwrap();
-    assert_eq!(
-        outcome.terminal_errors,
-        vec![("C1".into(), "m-exhausted".into())]
-    );
+    let outcome =
+        reconcile_thread(&state, &c, &thread, t0 + SignedDuration::from_secs(15)).unwrap();
+    let expected = TerminalError {
+        conversation: "C1".into(),
+        message: "m-exhausted".into(),
+        cause: RETRY_EXHAUSTED_CAUSE,
+    };
+    assert_eq!(outcome.terminal_errors, vec![expected.clone()]);
 
-    // Standard error reply queued with source_message and turn='error:m-exhausted'.
-    let (answer_turn, answer_text, source_msg): (String, String, Option<String>) = state
+    // No pre-effect row is written into conversation_answers before connector posting,
+    // and m-exhausted remains unfinished until post-effect settlement runs.
+    let pre_effect_rows: i64 = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT turn,text,source_message FROM conversation_answers WHERE company='acme' AND connector='slack' AND conversation='C1'",
+                "SELECT count(*) FROM conversation_answers WHERE company='acme' AND connector='slack' AND conversation='C1'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
+            )
+            .map_err(instrukt_runner::state::sql(path))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(pre_effect_rows, 0);
+    assert!(
+        super::unfinished(&home, &c.company, &c.connector)
+            .unwrap()
+            .iter()
+            .any(|message| message.message == "m-exhausted")
+    );
+
+    // Post-effect settlement records the posted receipt, clears unfinished(), and
+    // settle_failed_messages must NOT supersede m-earlier.
+    let parts = vec![STANDARD_ERROR_REPLY.to_owned()];
+    let receipts = vec![instrukt_connector::AnswerReceipt {
+        message_id: Some("1700000001.000200".into()),
+        posted_at: Some(t0 + SignedDuration::from_secs(20)),
+    }];
+    assert!(
+        settle_terminal_error(
+            &state,
+            &c,
+            &expected,
+            &parts,
+            &receipts,
+            t0 + SignedDuration::from_secs(20),
+        )
+        .unwrap()
+    );
+
+    let (answer_turn, answer_text, source_msg, posted_at): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT turn,text,source_message,posted_at FROM conversation_answers WHERE company='acme' AND connector='slack' AND conversation='C1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .map_err(instrukt_runner::state::sql(path))
         })
@@ -662,23 +705,17 @@ fn retry_exhaustion_queues_standard_error_reply_and_does_not_supersede_earlier_f
     assert_eq!(answer_turn, "error:m-exhausted");
     assert_eq!(answer_text, STANDARD_ERROR_REPLY);
     assert_eq!(source_msg.as_deref(), Some("m-exhausted"));
+    assert!(posted_at.is_some());
 
-    assert!(
-        super::unfinished(&home, &c.company, &c.connector)
-            .unwrap()
-            .iter()
-            .any(|message| message.message == "m-exhausted")
-    );
-
-    // Even after posting the terminal error reply, settle_failed_messages must NOT supersede m-earlier.
     state
         .write::<_, instrukt_runner::state::StateError>(|tx| {
-            tx.execute(
-                "UPDATE conversation_answers SET posted_at='2026-11-20T10:01:00Z' WHERE turn='error:m-exhausted'",
-                [],
-            )
-            .unwrap();
-            settle_failed_messages(tx, "acme", "slack", "C1", t0 + SignedDuration::from_secs(60))?;
+            settle_failed_messages(
+                tx,
+                "acme",
+                "slack",
+                "C1",
+                t0 + SignedDuration::from_secs(60),
+            )?;
             Ok(())
         })
         .unwrap();
@@ -756,17 +793,27 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
             },
         });
     }
-    let outcome = reconcile_thread(
-        &state,
-        &c,
-        &thread,
-        4000,
-        t0 + SignedDuration::from_secs(60),
-    )
-    .unwrap();
-    assert_eq!(
-        outcome.terminal_errors,
-        vec![("C1".into(), "m-evict".into())]
+    let outcome =
+        reconcile_thread(&state, &c, &thread, t0 + SignedDuration::from_secs(60)).unwrap();
+    let evict_err = TerminalError {
+        conversation: "C1".into(),
+        message: "m-evict".into(),
+        cause: EVICTED_WITHOUT_REPLY_CAUSE,
+    };
+    assert_eq!(outcome.terminal_errors, vec![evict_err.clone()]);
+    assert!(
+        settle_terminal_error(
+            &state,
+            &c,
+            &evict_err,
+            &[STANDARD_ERROR_REPLY.to_owned()],
+            &[instrukt_connector::AnswerReceipt {
+                message_id: Some("1700000001.000201".into()),
+                posted_at: Some(t0 + SignedDuration::from_secs(60)),
+            }],
+            t0 + SignedDuration::from_secs(60),
+        )
+        .unwrap()
     );
 
     // Unobserved Sent message with empty recent_turns stays in flight before UNOBSERVED_SENT_GRACE
@@ -787,7 +834,6 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
         &state,
         &c,
         &empty_idle,
-        4000,
         t0 + SignedDuration::from_mins(5) + SignedDuration::from_secs(30),
     )
     .unwrap();
@@ -797,11 +843,17 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
         &state,
         &c,
         &empty_idle,
-        4000,
         t0 + SignedDuration::from_mins(5) + UNOBSERVED_SENT_GRACE,
     )
     .unwrap();
-    assert_eq!(after.terminal_errors, vec![("C1".into(), "m-grace".into())]);
+    assert_eq!(
+        after.terminal_errors,
+        vec![TerminalError {
+            conversation: "C1".into(),
+            message: "m-grace".into(),
+            cause: UNOBSERVED_GRACE_EXPIRED_CAUSE,
+        }]
+    );
 }
 
 #[test]
@@ -818,8 +870,8 @@ fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
             [session.to_string()],
         )
         .unwrap();
-        // Answered message m1 with two distinct reply_ids both pointing at source_message='m1':
-        // reply:first is unposted while reply:second (m1.turn) is already posted.
+        // Answered message m1 with a legacy unposted conversation_answers row left
+        // over from before outbox retirement must NOT re-enter unfinished().
         tx.execute(
             "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,state,text,is_direct,turn)
              VALUES ('acme','slack','C1','m1','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','answered','hi',1,'reply:second')",
@@ -845,10 +897,10 @@ fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
     .unwrap();
     drop(db);
 
-    // Lead 5: unfinished() must still include m1 because reply:first (linked via source_message='m1') is unposted.
+    // An answered message does not re-enter unfinished() even if a legacy posted_at IS NULL row exists.
     let acme = ProjectSlug::parse("acme").unwrap();
     let pending = unfinished(&home, &acme, "slack").unwrap();
-    assert!(pending.iter().any(|u| u.message == "m1"));
+    assert!(!pending.iter().any(|u| u.message == "m1"));
 
     // Lead 5: replay branch encountering CommandPreviouslyRejected calls clear_rejected_send and
     // clears in-memory attempted/dispatch_write_at so record_delivery_failure does NOT mark send_unknown.

@@ -10,9 +10,9 @@
 //! acknowledges it), refused (its provider's record shows its sender is not
 //! one of the company's own), pending (its sender admitted and its
 //! accompanying messages captured), sent (accepted by the runtime as its own
-//! turn), failed (its turn failed without a reply), and answered (its turn
-//! finished with an explicit reply or settled terminally with a standard error
-//! reply). Each answer piece stays pending until the connector accepted its post.
+//! turn), failed (its turn failed without a reply), and answered (its explicit
+//! reply or terminal standard error reply was posted directly through the
+//! connector and settled).
 
 mod _availability;
 mod _cold_history;
@@ -20,10 +20,9 @@ mod _delivery;
 mod _delivery_identity;
 mod _envelopes;
 mod _intake;
-mod _outreach;
+mod _outbound;
 mod _ports;
 mod _relay;
-mod _replies_db;
 mod _speaker;
 mod _status;
 mod _store;
@@ -48,13 +47,11 @@ pub use _intake::{
     Intake, Refusal, Unread, admitted, admitted_demand, captured, demand, intake_failed,
     refusal_posted, refusals, refused, retain_with_policy, unread, waiting,
 };
-pub use _outreach::{QueuedOutreach, list_targets, queue_outreach};
-pub use _ports::Ports;
-pub use _relay::{ANSWER_OPERATOR_BOUND, Accepted, relay_state, split};
-pub use _replies_db::store as replies_store;
-pub use _replies_db::{
-    QueuedReply, has_uningested_replies, ingest_explicit_replies, queue_explicit_reply,
+pub use _outbound::{
+    ExplicitReply, PostedOutreach, PostedReply, list_targets, send_explicit_reply, send_outreach,
 };
+pub use _ports::Ports;
+pub use _relay::{ANSWER_OPERATOR_BOUND, relay_state, split};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,

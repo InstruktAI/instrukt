@@ -1,12 +1,12 @@
-//! `instrukt company reply|status|targets|message`: explicit frontstage reply
-//! outbox, active-turn progress updates, reachable target discovery, and direct
+//! `instrukt company reply|status|targets|message`: direct explicit replies,
+//! active-turn progress updates, reachable target discovery, and direct
 //! outreach for company conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
-    list_targets, queue_explicit_reply, queue_outreach, set_turn_status,
+    ExplicitReply, list_targets, send_explicit_reply, send_outreach, set_turn_status,
 };
 use instrukt_core::config::Configuration;
 
@@ -18,8 +18,8 @@ pub struct CompanyArgs {
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
-    /// Queue an explicit reply to a company conversation through the durable
-    /// explicit reply outbox.
+    /// Send an explicit reply directly to a company conversation through its
+    /// connector.
     Reply {
         /// Provider conversation ID to reply to. Optional when the connector
         /// uses `session_scope: conversation` (defaults to the bound
@@ -29,7 +29,7 @@ enum Command {
         /// Reply body. Pass `-` to read the reply from stdin.
         #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
-        /// Emit the queued reply summary as JSON.
+        /// Emit the posted reply summary as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -54,7 +54,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Queue a direct outreach message to a workspace member (`<email>`),
+    /// Send a direct outreach message to a workspace member (`<email>`),
     /// reachable channel (`#<channel>`), or raw conversation ID within the
     /// calling session's bound company and connector.
     Message {
@@ -65,7 +65,7 @@ enum Command {
         /// Outreach message body. Pass `-` to read the message from stdin.
         #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
-        /// Emit the queued outreach summary as JSON.
+        /// Emit the posted outreach summary as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -98,21 +98,24 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 );
             };
             let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
+            let builders = crate::connectors::builders();
             let body = read_text_arg(text)?;
-            let queued = queue_explicit_reply(
-                &ctx.home,
-                &session,
-                adapter.as_ref(),
-                conversation.as_deref(),
-                &body,
-                ctx.clock.now(),
-            )?;
+            let posted = send_explicit_reply(ExplicitReply {
+                home: &ctx.home,
+                caller: &session,
+                adapter: adapter.as_ref(),
+                builders: &builders,
+                env_lookup: &|key| env.get(key).map(str::to_owned),
+                requested_conversation: conversation.as_deref(),
+                text: &body,
+                now: ctx.clock.now(),
+            })?;
             if json {
-                ctx.out.json(&queued)?;
+                ctx.out.json(&posted)?;
             } else {
                 ctx.out.line(&format!(
-                    "Queued reply for {} ({}, {} piece(s), turn {}).",
-                    queued.conversation, queued.connector, queued.pieces, queued.turn
+                    "Posted reply for {} ({}, {} piece(s), turn {}).",
+                    posted.conversation, posted.connector, posted.pieces, posted.turn
                 ))?;
             }
             Ok(ExitCode::SUCCESS)
@@ -198,7 +201,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             };
             let body = read_text_arg(text)?;
             let builders = crate::connectors::builders();
-            let queued = queue_outreach(
+            let posted = send_outreach(
                 &ctx.home,
                 &session,
                 &builders,
@@ -208,11 +211,11 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.clock.now(),
             )?;
             if json {
-                ctx.out.json(&queued)?;
+                ctx.out.json(&posted)?;
             } else {
                 ctx.out.line(&format!(
-                    "Queued message for {} ({}, {} piece(s), turn {}).",
-                    queued.display, queued.connector, queued.pieces, queued.turn
+                    "Posted message for {} ({}, {} piece(s), turn {}).",
+                    posted.display, posted.connector, posted.pieces, posted.turn
                 ))?;
             }
             Ok(ExitCode::SUCCESS)
