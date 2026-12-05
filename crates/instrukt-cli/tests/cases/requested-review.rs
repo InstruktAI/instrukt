@@ -149,7 +149,7 @@ fn committed_work_is_reviewed_from_its_coordinates_alone() {
 // spec: project/instrukt/spec/feature/runner/requested-review UC-RQ2
 #[test]
 fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_them() {
-    let project = Reviewed::new();
+    let mut project = Reviewed::new();
     let (worktree, head) = project.worktree("demo-feature", "feature", "one.txt");
     let base = project.repo.git(["merge-base", &head, "main"]);
     let report = project.report("one.md", None);
@@ -252,6 +252,7 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         .env
         .git(&worktree, ["branch", "-m", "feature-renamed"]);
     let fixed = project.commit_in(&worktree, "fix.txt");
+    project.env.set_env("INSTRUKT_NOW", "2026-11-27T10:00:00Z");
     let rereview = project
         .ask(
             &worktree,
@@ -261,6 +262,7 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
             &["--prior-report", prior.to_str().unwrap(), "--json"],
         )
         .success();
+    project.env.remove_env("INSTRUKT_NOW");
     let rereview_reply: AskJsonReply = serde_json::from_str(&stdout(&rereview)).unwrap();
     assert_eq!(rereview_reply.kind, Kind::ReReview.as_str());
     assert_eq!(
@@ -268,26 +270,23 @@ fn findings_on_an_unchanged_head_are_disputed_with_the_reviewer_that_recorded_th
         branch_subject("feature"),
         "re-review preserves the continuing reviewer's standing subject across branch rename"
     );
-    project.tick();
+    project.tick_at("2026-11-27T10:01:00Z".parse().unwrap());
     assert_eq!(
         (project.rt.started_count(), project.rt.sent_count("s1")),
         (1, 3),
         "the fixing commit on the renamed branch is delivered to the continuing reviewer"
     );
-    let rereview_envelopes = delivered_envelopes(&project.rt.sent("s1", 3));
-    assert_eq!(rereview_envelopes.len(), 1);
-    let rereview_env = &rereview_envelopes[0];
-    assert_eq!(rereview_env["type"], Event::REVIEW_REQUESTED);
-    assert_eq!(rereview_env["subject"], branch_subject("feature"));
-    assert_eq!(
-        rereview_env["data"]["kind"],
-        RequestedReviewKind::ReReview.as_str()
-    );
-    assert_eq!(rereview_env["data"]["branch"], "feature-renamed");
-    assert_eq!(rereview_env["data"]["head"], fixed);
-    assert_eq!(
-        rereview_env["data"]["prior_report"],
-        prior.to_str().unwrap()
+    let rereview_message = project.rt.sent("s1", 3);
+    insta::assert_snapshot!(
+        "requested-review-rereview-renamed-branch",
+        redact_ids(
+            &project.redact(
+                &rereview_message,
+                &[(fixed.as_str(), "FIXED"), (base.as_str(), "BASE")],
+                &[],
+            ),
+            &[(&rereview_reply.event_id, "[EVENT-1]")],
+        )
     );
     project.rt.consume("s1");
     project.rt.set_status("s1", "ended ok");
