@@ -51,7 +51,11 @@ regenerable, ephemeral, and git-governed trees.
 
 | Category | Included |
 | --- | --- |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including the work/runner state database, retained history, review stores, requested-review store, connector read-back store, and any future stores added there). |
+<!-- change:consolidate-review-stores-into-state-db -->
+| Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including `state/instrukt.db`, which holds work, runner, conversation, and review evidence tables, optional `state/history.db`, and any remaining legacy stores present before retirement). |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
 | Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
 | Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). |

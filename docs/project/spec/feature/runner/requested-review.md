@@ -92,7 +92,7 @@ from work and derives none of its own.
 <!-- planned-change:consolidate-review-stores-into-state-db -->
 | Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here, and its current version was recorded by a requested reviewer of the project (Reaching the reviewer). |
 <!-- change:consolidate-review-stores-into-state-db -->
-| Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here on this computer. |
+| Dispute of findings on an unchanged head | The prior report and the disposition file | It stands here, and its recording session is the active, present session of this branch's standing `commit-reviewer` responsibility (`procedure_responsibilities` for `repository_ref:<project>/refs/heads/<branch>`). |
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 The head's verdict here is the head verdict work records for this computer: one
@@ -460,11 +460,15 @@ And when the reviewer later records a revised verdict for that head, the agent r
   (`project/instrukt/spec/feature/runner/procedure-event-delivery`).
 <!-- change:consolidate-review-stores-into-state-db -->
 - Standing review routing is scoped by branch subject
-  (`repository_ref:<project>/refs/heads/<branch>`). Once thread retention has
-  archived a branch's standing reviewer session, a successor session starts
-  fresh; for a dispute on an unchanged head whose original recording session
-  was archived, a revised head is required because only the original recording
-  session can revise an existing head verdict.
+  (`repository_ref:<project>/refs/heads/<branch>`). For a re-review on a new
+  head, if thread retention has archived the branch's standing reviewer session,
+  standing delivery automatically rolls over to a fresh successor session.
+- For a dispute on an unchanged head, `Review state` admission fails closed
+  before emitting `runner.review_requested` unless the standing verdict's
+  recording session is still the active, present session of the branch's
+  standing `commit-reviewer` responsibility (verified via `read_state`), naming
+  a revised head as the door so no unrecordable dispute ever starts a fresh
+  reviewer.
 - Because `runner.review_recorded` appends atomically in the same
   `state/instrukt.db` transaction as the verdict version, recording and event
   emission never diverge on crash.
