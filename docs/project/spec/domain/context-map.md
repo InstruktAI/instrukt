@@ -24,7 +24,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | Context | Owns | Domain spec |
 | --- | --- | --- |
 | docs | Snippet model, validation, index reading and retrieval | `project/instrukt/spec/domain/docs` |
-| configuration | Layered settings, company homes with their own settings and secrets, role classes/scoped bundles/model selection, App declarations, secrets, validation, migration and interpolation | `project/instrukt/spec/domain/configuration` |
+| configuration | Layered settings (including global-only machine release channel), company homes with their own settings and secrets, role classes/scoped bundles/model selection, App declarations, secrets, validation, migration and interpolation | `project/instrukt/spec/domain/configuration` |
 | publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
 | repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
 | specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
@@ -33,7 +33,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
 | work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
-| runner | Runtime dispatch, standing agents, event sources, scheduled ticks, agents' MCP access, per-computer searchable history, and encrypted home backup with guarded restore | `project/instrukt/spec/domain/runner` |
+| runner | Runtime dispatch, standing agents (including checkout-free platform execution), event sources, scheduled ticks, agents' MCP access, per-computer searchable history, encrypted home backup with guarded restore, and channel-gated self-update with breaking-release hold | `project/instrukt/spec/domain/runner` |
 | company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, knowledge proposals, and isolated company hosting on a host | `project/instrukt/spec/domain/company` |
 | screening | Internal capability-free calls to the configured OpenAI-compatible model endpoint (`llm.screening`) and stateless untrusted-text safety screening (`instrukt is-safe`) | `project/instrukt/spec/domain/screening` |
 | distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
@@ -288,6 +288,26 @@ and brings every try through the host-supplied outside gate
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → screening | Customer / Supplier | Admitted global `llm.screening` settings (withheld alone when invalid so other capabilities run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
+Machine channel-gated self-update adds these crossings; their contracts are
+`project/instrukt/spec/feature/runner/self-update`,
+`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/feature/runner/computer-fleet-compatibility`, and
+`project/instrukt/spec/feature/publication/instrukt-status`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Admitted global-only `channel` (`edge` \| `stable`, defaulting to `stable`), global `github.api_url`, and the shipped `installation-inspector` standing role (`project/instrukt/spec/domain/configuration`) |
+| distribution → runner | Published language | Two-channel GitHub Releases asset contract (`stable` immutable SemVer tags and rolling `edge` prerelease with per-target archives and `SHA256SUMS`) and verified binary identity (`instrukt --version`) (`project/instrukt/spec/domain/distribution`, `project/instrukt/spec/feature/distribution/release-installer`) |
+| runner → publication | Customer / Supplier | Local-only, lock-free self-update standing query (`SelfUpdateStanding`: channel, active release, held breaking release, update and assessment standing, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
+
+Durable pre-effect intent for bounded external effects (other than starting a
+session) adds one crossing; its contract is
+`project/instrukt/spec/feature/runner/external-effect-intent`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| runner → work, company | Customer / Supplier | Published pre-effect intent contract over `state/effect-intents.db`: recording durable pending intent with reconciliation metadata before external writes, direct or reconciled settlement, cancellation of confirmed non-effects, lock-free active-receipt and pending-intent reads, explicit scope/entry retirement, and bounded history pruning (`project/instrukt/spec/feature/runner/external-effect-intent`) |
+
 <!-- planned:github-mention-todo-agent -->
 
 GitHub mention routing and safety-screened thread context add these crossings;
@@ -295,15 +315,16 @@ their contracts are `project/instrukt/spec/feature/work/github-record`,
 `project/instrukt/spec/feature/work/approvals`,
 `project/instrukt/spec/feature/configuration/layered-configuration`,
 `project/instrukt/spec/domain/screening`,
-`project/instrukt/spec/feature/runner/work-dispatch`, and
-`project/instrukt/spec/feature/runner/procedure-event-delivery`.
+`project/instrukt/spec/feature/runner/work-dispatch`,
+`project/instrukt/spec/feature/runner/procedure-event-delivery`, and
+`project/instrukt/spec/feature/runner/external-effect-intent`.
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` (including resolved optional `api_key` secret) whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
 | screening → work | Customer / Supplier | Internal stateless per-comment safety screening (`instrukt-screening::is_safe` with `CallerWait::Within(Duration::ZERO)` via the host-supplied outside gate, invoked outside every lock) for outside GitHub thread context comments |
 | workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
-| runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
+| runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions and block `Human statement in a session` / `--carry-from` during GitHub-mention turns; durable pre-effect intent (`EffectIntentStore` over `state/effect-intents.db`) used by work before bounded GitHub writes (fixed mention replies, once-per-person collaborators-only refusals, once-per-flagged-comment safety-screening escalation notices) |
 | work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work committing its handover receipt and thread context cursor once retained |
 <!-- /planned:github-mention-todo-agent -->
 Workflow and runner coordinate integration without making the workflow engine

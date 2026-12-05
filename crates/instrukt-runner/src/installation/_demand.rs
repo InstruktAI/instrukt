@@ -265,7 +265,37 @@ pub(super) fn read(
         demand.history_search = demand.history.clone();
     }
     companies(home, &mut demand, report)?;
+    platform(home, &mut demand, report)?;
     Ok(demand)
+}
+
+/// Global `modules.events` establishes platform-level `events` demand even with
+/// zero adopted projects or company homes enabling `events`, and demands
+/// `Feature::StandingAgents` plus the machine-local `~/.instrukt/platform/`
+/// runtime project unless this computer only receives external facts
+/// (`global.receives_only(home)`).
+fn platform(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Result<()> {
+    let global = Configuration::load_global(home)?;
+    if !global.module_enabled(Module::Events)? {
+        return Ok(());
+    }
+    if demand.events.is_empty() {
+        demand.events.push("platform".into());
+    }
+    if !global.receives_only(home) {
+        let features = [Feature::StandingAgents];
+        if let Some(unavailable) = global.unavailable(&features)? {
+            demand.complete = false;
+            report.finding("platform", unavailable.describe(&features));
+        } else {
+            demand.runtime_projects.push(RuntimeProjectDemand {
+                checkout: home.platform_dir(),
+                label: "platform".into(),
+                module: RuntimeProjectModule::Events,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Company homes follow the machine's global switches: a nonempty valid
@@ -365,4 +395,88 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::config::{
+        GLOBAL_SCHEMA_VERSION, RuntimeDeclaration, install_runtime_declarations,
+    };
+    use instrukt_core::home::Opening;
+
+    static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
+        name: "t3",
+        purges_threads: true,
+        worktree_create: true,
+        worktree_attach: true,
+        cold_text_source: true,
+        link: false,
+        notify: false,
+        unattended_agent_selection: true,
+        native_capabilities: instrukt_core::config::NativeCapabilities {
+            shared_delegation: true,
+            worktree_attach: true,
+            agent_selection: true,
+        },
+        shipped_yaml: "",
+        legacy_history_normalizer: None,
+    };
+    static TEST_RUNTIMES: [&RuntimeDeclaration; 1] = [&TEST_RUNTIME];
+
+    fn setup_home(yaml: &str) -> (tempfile::TempDir, Home) {
+        install_runtime_declarations(&TEST_RUNTIMES);
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Diagnostic);
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(home.global_config(), yaml).unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn checkout_free_global_events_demands_platform_events_and_runtime_project() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, events: true}}\nrunner: {{runtime: t3}}\n"
+        ));
+        let mut report = Report::default();
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(demand.events, vec!["platform"]);
+        assert_eq!(demand.runtime_projects.len(), 1);
+        assert_eq!(demand.runtime_projects[0].checkout, home.platform_dir());
+        assert_eq!(demand.runtime_projects[0].label, "platform");
+        assert_eq!(
+            demand.runtime_projects[0].module,
+            RuntimeProjectModule::Events
+        );
+    }
+
+    #[test]
+    fn receive_only_ingress_excludes_platform_standing_agents_and_runtime_project() {
+        let self_id = "0123456789abcdef";
+        let other_id = "fedcba9876543210";
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, events: true}}\nrunner: {{runtime: t3}}\ningress: {{computer: '{self_id}', reactions: '{other_id}', port: 8787}}\n"
+        ));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        std::fs::write(home.machine_id_file(), format!("{self_id}\n")).unwrap();
+        let mut report = Report::default();
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(demand.events, vec!["platform"]);
+        assert!(demand.runtime_projects.is_empty());
+    }
+
+    #[test]
+    fn core_only_machine_retains_no_demand() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, todos: false, events: false}}\n"
+        ));
+        let mut report = Report::default();
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert!(demand.projects().is_empty());
+        assert!(demand.events.is_empty());
+        assert!(demand.runtime_projects.is_empty());
+    }
 }

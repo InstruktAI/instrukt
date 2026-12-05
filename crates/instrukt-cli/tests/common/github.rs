@@ -60,7 +60,8 @@ mod _serve;
 
 pub use _apps::sync_auth_clock;
 pub use _fake::{
-    CannedResponse, CheckRun, Conclusion, FakeGitHub, IssueSeed, PullSeed, StatusState,
+    CannedResponse, CheckRun, Conclusion, FakeGitHub, IssueSeed, PullSeed, ReleaseAssetSeed,
+    ReleaseSeed, StatusState,
 };
 
 // Public names of the fake before it was split into modules; no current test

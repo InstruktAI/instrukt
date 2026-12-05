@@ -154,6 +154,22 @@ pub(super) fn route(state: &mut State, method: &str, path: &str, query: &str, bo
     if let ("POST", ["orgs", org, "repos"]) = (method, segs.as_slice()) {
         return create_repo(state, org, &input);
     }
+    if let ("GET", ["downloads", owner, name, tag, asset_name]) = (method, segs.as_slice()) {
+        let full = format!("{owner}/{name}");
+        return state
+            .repos
+            .get(&full)
+            .and_then(|repo| repo.releases.get(*tag))
+            .and_then(|release| {
+                release
+                    .assets
+                    .iter()
+                    .find(|asset| asset.name == *asset_name)
+            })
+            .map_or_else(Reply::not_found, |asset| {
+                Reply::raw(asset.bytes.clone(), asset.content_type)
+            });
+    }
     let ["repos", owner, name, rest @ ..] = segs.as_slice() else {
         return Reply::not_found();
     };
@@ -174,6 +190,19 @@ pub(super) fn route(state: &mut State, method: &str, path: &str, query: &str, bo
             Reply::ok(json!({"id":id,"app_id":id,"permissions":state.installation_permissions(id)}))
         }
         ("GET", []) => Reply::ok(state.repo(&full).json()),
+        ("GET", ["releases"]) => {
+            let items = state
+                .repo(&full)
+                .releases
+                .values()
+                .map(|release| release.json(&base, &full))
+                .collect();
+            paginate(&base, path, query, items)
+        }
+        ("GET", ["releases", "tags", tag]) => match state.repo(&full).releases.get(*tag) {
+            Some(release) => Reply::ok(release.json(&base, &full)),
+            None => Reply::not_found(),
+        },
         ("PATCH", []) => {
             if let Some(branch) = input["default_branch"].as_str() {
                 state.repo(&full).default_branch = branch.to_owned();

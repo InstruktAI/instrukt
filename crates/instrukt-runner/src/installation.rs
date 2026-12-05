@@ -234,6 +234,10 @@ pub struct Request<'a> {
     /// a registered runner service then restarts onto it, whichever module
     /// the install names.
     pub migrated: bool,
+    /// Invoked from `instrukt run --service` during in-service self-update:
+    /// converge units without stopping the active runner service (which exits
+    /// cleanly afterward so the service manager restarts onto the new binary).
+    pub defer_runner_restart: bool,
 }
 
 /// The upgrade boundary of an existing home: backs up, then migrates,
@@ -461,8 +465,22 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
     } else {
         ExecutionRootMode::Ensure
     };
+    let platform_dir = request.home.platform_dir();
     for (root, _, labels) in roots {
         let name = format!("runtime project {}", root.display());
+        if root == platform_dir
+            && let Err(cause) = crate::standing::prepare_platform_dir(request.home, request.check)
+        {
+            report.finding(&name, &cause);
+            report.resource(
+                ResourceKind::RuntimeProject,
+                Disposition::Unmet,
+                vec![root],
+                &labels,
+                cause,
+            );
+            continue;
+        }
         let (disposition, detail) = match adapter.execution_root(&root, mode) {
             Ok(status) => match status.project_id {
                 Some(project) if status.created => (

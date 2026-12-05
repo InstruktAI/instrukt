@@ -51,6 +51,10 @@ pub const BUILD: BuildIdentity = if cfg!(instrukt_release_build) {
     BuildIdentity::Development
 };
 
+/// This binary's compiled release version identity: workspace SemVer on stable
+/// builds, or `<version>+edge.<sha12>` when compiled with `INSTRUKT_EDGE_SHA`.
+pub const BUILD_VERSION: &str = env!("INSTRUKT_BUILD_VERSION");
+
 /// The installer command printed when stored state requires a newer release.
 pub const INSTALLER_COMMAND: &str =
     "curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh";

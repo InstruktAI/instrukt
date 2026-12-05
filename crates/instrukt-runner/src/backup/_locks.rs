@@ -33,8 +33,10 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "review-publication.lock",
     "review-observation.lock",
     "requested-review.lock",
+    "effect-intents.lock",
     "runtime-dispatch.lock",
     "backup.lock",
+    "self-update.lock",
     WORKSPACE_LOCK_FILE_NAME,
 ];
 
@@ -63,6 +65,7 @@ impl LiveHomeLocks {
             home.join("locks").join("installation.lock"),
             state.join("runner.lock"),
             state.join("backup.lock"),
+            state.join("self-update.lock"),
         ];
         self.guards.retain(|(path, _)| kept.contains(path));
     }
@@ -300,6 +303,28 @@ mod tests {
 
         let replies_lock = home.company_replies_lock_file();
         let _held = LockGuard::try_acquire(&replies_lock).unwrap().unwrap();
+
+        let err = acquire_live_home_locks(
+            &home,
+            &resolved_home,
+            &resolved_state,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn refuses_held_self_update_lock_on_live_home_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let resolved_home = home.root().canonicalize().unwrap();
+        let resolved_state = home.state_dir().canonicalize().unwrap();
+
+        let su_lock = home.self_update_lock_file();
+        let _held = LockGuard::try_acquire(&su_lock).unwrap().unwrap();
 
         let err = acquire_live_home_locks(
             &home,

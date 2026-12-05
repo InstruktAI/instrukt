@@ -52,6 +52,8 @@ mod event_consumers;
 mod event_discovery;
 #[path = "cases/event-transport.rs"]
 mod event_transport;
+#[path = "cases/external-effect-intent.rs"]
+mod external_effect_intent;
 #[path = "cases/fleet-attention.rs"]
 mod fleet_attention;
 #[path = "cases/github-apps.rs"]
@@ -120,6 +122,8 @@ mod requested_review;
 mod roles_and_capabilities;
 #[path = "cases/screening.rs"]
 mod screening;
+#[path = "cases/self-update.rs"]
+mod self_update;
 #[path = "cases/session-continuity.rs"]
 mod session_continuity;
 #[path = "cases/single-ingress-webhook-termination.rs"]
