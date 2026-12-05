@@ -60,11 +60,20 @@ meaning and the writes of the conversation tables.
   (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
+<!-- planned-change:retire-company-replies-outbox -->
 - **Company explicit reply outbox and curated turn status stay outside it:**
   explicit reply pieces queued by `instrukt company reply` live in
   `state/company-replies.db` under `state/company-replies.lock`, and curated
   active-turn status files live under `state/company-turn-status/`, each
   isolated from `state/writer.lock` (`project/instrukt/spec/domain/company`).
+<!-- change:retire-company-replies-outbox -->
+- **Company curated turn status stays outside it:** curated active-turn status
+  files written by `instrukt company status` live under
+  `state/company-turn-status/`, isolated from `state/writer.lock`
+  (`project/instrukt/spec/domain/company`). Outbound replies execute directly
+  through the connector without a separate outbox database
+  (`sdlc/policy/state-storage`).
+<!-- /planned-change:retire-company-replies-outbox -->
 
 
 
@@ -1034,7 +1043,11 @@ and `message`, the connector's identity of that message.
 | `send_unknown_at` | When an unresolved send stopped blocking later work at `SEND_RECONCILE_BOUND`. The original frame, attempt boundary and time remain for a late match via bounded recent-turn observation. The row is not dispatched again and produces no further waiting indication or notice. A match clears this field. |
 | `retry_at`, `failed_turns` | The next eligible redelivery time on the operator clock and the failed-turn count used for bounded exponential backoff (`project/instrukt/spec/feature/company/conversations`). Upon retry exhaustion without an explicit reply, the row transitions atomically to `state = 'answered'` with `retry_at = NULL`, `terminal_error_queued_at = <now>`, and retained `failure` cause; rows with `terminal_error_queued_at IS NOT NULL` are never rescheduled. |
 | `observed_run_id`, `turn_started_at` | Live runtime run identity and start timestamp observed via `runtime`'s `read_state` once the turn enters execution; `NULL` before execution starts and retained until the turn settles. |
+<!-- planned-change:retire-company-replies-outbox -->
 | `terminal_error_queued_at` | Operator-clock timestamp when a terminal standard member-facing error reply was queued idempotently into `conversation_answers` (on bounded retry exhaustion or terminal completion without an explicit reply); `NULL` otherwise. |
+<!-- change:retire-company-replies-outbox -->
+| `terminal_error_queued_at` | Operator-clock timestamp when a terminal standard member-facing error reply was posted directly through the connector and settled (on bounded retry exhaustion or terminal completion without an explicit reply); `NULL` otherwise. |
+<!-- /planned-change:retire-company-replies-outbox -->
 | `turn` | The explicit reply or terminal error turn identifier (`error:<message>`) that settled the message; `NULL` until then. |
 | `failure` | Cause of its last failed capture, delivery, or turn. `NULL` once served cleanly; retained on superseded rows and on rows settled via `terminal_error_queued_at` for operator inspection on `instrukt events status`. |
 | `admitted_at` | When its sender was admitted; `NULL` until then, and for a message admitted before it was recorded. |
@@ -1064,6 +1077,7 @@ of pruning. The relay prunes at most 100 expired receipts per pass.
 Migration 25 seeds the IDs of already delivered addressed messages.
 Older accompanying messages have no stored provider IDs to recover.
 
+<!-- planned-change:retire-company-replies-outbox -->
 **`conversation_answers`** — retained ordered answer and direct outreach pieces
 (explicit replies ingested idempotently from `state/company-replies.db` under
 `turn = 'reply:<id>'`, direct outreach ingested idempotently from
@@ -1087,6 +1101,25 @@ time. No local id is invented when the response omits one. Failure remains
 visible until confirmed posting. The normal relay retries unconfirmed pieces in
 order, allowing duplicates when a prior successful effect was not recorded
 before a restart.
+<!-- change:retire-company-replies-outbox -->
+**`conversation_answers`** — retained post-effect posting receipts for ordered
+explicit replies (`turn = 'reply:<id>'`, written by `instrukt company reply`
+strictly after `Connector::answer` accepts every piece) and terminal error
+replies (`turn = 'error:<message>'`, written by the conversation relay strictly
+after `Connector::answer` accepts every piece). Key: the address, `turn` and
+`piece`. Columns: `text`, `admission_position`, `source_message` (nullable link
+to the originating `conversation_messages.message` for same-conversation
+addressed-turn replies and terminal errors; `NULL` for direct-operator explicit
+replies and cross-conversation explicit replies under `session_scope: company`),
+`provider_post_id` (optional opaque id returned by the provider; no local id is
+invented when omitted), `posted_at` (always populated from the provider's
+posting time or the observed response time), and retained legacy columns
+`attempted_at` and `failure` (always `NULL` for newly recorded rows). Direct
+outreach (`instrukt company message`) executes directly through the connector
+and writes no `conversation_answers` rows. Pre-effect outbox rows with
+`posted_at IS NULL` are never created or polled for background retry
+(`sdlc/policy/state-storage`).
+<!-- /planned-change:retire-company-replies-outbox -->
 
 Migration preserves text, order, admission associations, failures and confirmed
 posting times, with an unknown provider id for old confirmed pieces. Old reserved
@@ -1168,12 +1201,22 @@ A message is stored, with its sender's connector identity, before the
 connector acknowledges it to its provider, so admission is taken up again
 after a restart. A message's `refused` state and the reply owed to its sender
 are written in one transaction.
+<!-- planned-change:retire-company-replies-outbox -->
 Ingesting explicit replies (or queueing a terminal error reply) and the
 connector accepting a post are separate boundaries: answer pieces commit in
 `conversation_answers` before connector I/O, and `posted_at` is set only when
 the connector accepted that piece. Recording the final piece's receipt closes
 the originating message's no-work interval in the same transaction. These
 tables hold no credential.
+<!-- change:retire-company-replies-outbox -->
+Outbound explicit replies and terminal error replies execute directly through
+the connector outside any database lock or transaction; strictly after the
+connector accepts all pieces, a short post-effect local transaction records the
+posting receipts in `conversation_answers` (with `posted_at` populated), settles
+the originating message, closes its no-work interval, and supersedes earlier
+failed turns from the same sender where applicable. These tables hold no
+credential.
+<!-- /planned-change:retire-company-replies-outbox -->
 
 **`connector_private_messages`** — the messages a connector posted for one
 person alone, such as a sign-in link

@@ -42,7 +42,11 @@ changes this map in the same delivery.
 | Keeping durable state | One owning context per store. The stores are listed in the overview, under "The home" and "Review gate". | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
+<!-- planned-change:retire-company-replies-outbox -->
 | Talking with a company member | Company conversations: connector intake, the relay and the explicit reply outbox. | `project/instrukt/spec/feature/company/conversations` |
+<!-- change:retire-company-replies-outbox -->
+| Talking with a company member | Company conversations: connector intake, the relay, and direct outbound replies through the connector. | `project/instrukt/spec/feature/company/conversations` |
+<!-- /planned-change:retire-company-replies-outbox -->
 
 ### No home yet
 
