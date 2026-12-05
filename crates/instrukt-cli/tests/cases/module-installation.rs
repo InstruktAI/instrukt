@@ -313,10 +313,12 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI6
 #[test]
-fn unreachable_local_endpoint_reports_once_and_identifies_each_local_consumer() {
+fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let _repo = project(&env, "events", "{events: true}");
+    // The local messaging endpoint is established, then its server goes down
+    // while the cluster endpoint keeps working.
     let mut local = common::nats::NatsServer::new();
     let cluster = common::nats::NatsServer::new();
     let declaration = local.declaration(&env, Some(&cluster));
@@ -334,7 +336,16 @@ fn unreachable_local_endpoint_reports_once_and_identifies_each_local_consumer() 
         .trim()
         .to_owned();
     local.stop();
-
+    let config = std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap();
+    env.run(env.home(), ["install"]).failure();
+    assert_eq!(
+        config,
+        std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap()
+    );
+    assert!(
+        cluster.messages("INSTRUKT_LOCAL").is_empty(),
+        "nothing local moves to the cluster endpoint"
+    );
     let status = json(&env, &["events", "status", "--json"]);
     let transport: serde_json::Value = serde_json::from_str(
         &serde_json::to_string(&status["transport"])
@@ -350,37 +361,6 @@ fn unreachable_local_endpoint_reports_once_and_identifies_each_local_consumer() 
         1,
         "unreachable local endpoint finding must not duplicate per local consumer: {:?}",
         status["findings"]
-    );
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI6
-#[test]
-fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    // The local messaging endpoint is established but its server is down;
-    // the cluster endpoint works.
-    let mut local = common::nats::NatsServer::new();
-    let cluster = common::nats::NatsServer::new();
-    let declaration = local.declaration(&env, Some(&cluster));
-    local.stop();
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    let config = std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap();
-    env.run(env.home(), ["install"]).failure();
-    assert_eq!(
-        config,
-        std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap()
-    );
-    assert!(
-        cluster.messages("INSTRUKT_LOCAL").is_empty(),
-        "nothing local moves to the cluster endpoint"
     );
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI4
