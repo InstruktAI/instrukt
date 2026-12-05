@@ -112,12 +112,15 @@ impl GitHubAccess {
     ) -> Result<Arc<Credential>, AppError> {
         self.with_apps(|apps| apps.issue(repository, role, operation, clock))
     }
+    fn load_identity(&self) -> Result<IdentitySettings, AppError> {
+        let config = Configuration::load_global(&self.home)
+            .map_err(|_| setup("cannot read machine-global configuration"))?;
+        IdentitySettings::read(&config, &self.home)
+    }
     pub(crate) fn review_identities(
         &self,
     ) -> Result<instrukt_runner::interfaces::ReviewIdentities, AppError> {
-        let config = Configuration::load_global(&self.home)
-            .map_err(|_| setup("cannot read machine-global configuration"))?;
-        let identity = IdentitySettings::read(&config, &self.home)?;
+        let identity = self.load_identity()?;
         let reviewer = identity
             .selected(Some(instrukt_core::config::REVIEW_ROLE))
             .bot
@@ -132,14 +135,8 @@ impl GitHubAccess {
             reviewer,
         })
     }
-
-    /// Every verified GitHub App bot identity declared in `github.apps.*`.
-    /// Fails closed when machine configuration or app identities cannot be read
-    /// so reflection never silently drops an app identity.
     pub(super) fn configured_bots(&self) -> Result<Vec<Bot>, AppError> {
-        let config = Configuration::load_global(&self.home)
-            .map_err(|_| setup("cannot read machine-global configuration"))?;
-        let identity = IdentitySettings::read(&config, &self.home)?;
+        let identity = self.load_identity()?;
         let mut bots = Vec::new();
         for app in identity.apps.values() {
             if !bots.contains(&app.bot) {
@@ -147,6 +144,36 @@ impl GitHubAccess {
             }
         }
         Ok(bots)
+    }
+    pub fn author_app_slug(&self, role: Option<&str>) -> Result<String, AppError> {
+        let effective = role.unwrap_or(instrukt_core::config::TODO_ORCHESTRATOR_ROLE);
+        Ok(self.load_identity()?.selected(Some(effective)).slug.clone())
+    }
+    pub fn configured_app_logins(&self) -> Result<Vec<String>, AppError> {
+        let identity = self.load_identity()?;
+        let mut seen = BTreeSet::new();
+        let mut logins = Vec::new();
+        for app in identity.apps.values() {
+            for candidate in [app.bot.login.clone(), format!("{}[bot]", app.slug)] {
+                if seen.insert(candidate.to_ascii_lowercase()) {
+                    logins.push(candidate);
+                }
+            }
+        }
+        Ok(logins)
+    }
+    pub fn author_client(
+        &self,
+        repository: &str,
+        role: Option<&str>,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.role_client(
+            repository,
+            role.unwrap_or(instrukt_core::config::TODO_ORCHESTRATOR_ROLE),
+            Operation::Author,
+            clock,
+        )
     }
     pub(crate) fn review_client(
         &self,
@@ -268,7 +295,11 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
             ("contents", "read"),
             ("pull_requests", "read"),
         ],
-        Operation::Author => &[("contents", "write"), ("pull_requests", "write")],
+        Operation::Author => &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "write"),
+        ],
         Operation::Review => &[("contents", "read"), ("pull_requests", "write")],
         Operation::Board => &[("organization_projects", "write")],
         Operation::Observe => &[

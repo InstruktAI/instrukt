@@ -528,6 +528,162 @@ impl FakeGitHub {
         comment.updated_at = now;
     }
 
+    /// Changes a comment's body out of band and records `editor` (`None` for a
+    /// deleted/null editor) in GraphQL `userContentEdits`.
+    pub fn edit_comment_as(&self, repo: &str, id: u64, editor: Option<&str>, body: &str) {
+        let mut state = self.lock();
+        let now = state.now();
+        let r = state.repo(repo);
+        let comment = r.comments.get_mut(&id).unwrap();
+        comment.body = body.to_owned();
+        comment.updated_at = now;
+        r.comment_edits
+            .entry(format!("IC_{id}"))
+            .or_default()
+            .push(editor.map(str::to_owned));
+    }
+
+    /// Deletes an issue or PR conversation comment out of band.
+    pub fn delete_comment(&self, repo: &str, id: u64) {
+        self.lock().repo(repo).comments.remove(&id);
+    }
+
+    /// Sets explicit repository permission (`admin`, `write`, `read`, `none`)
+    /// returned by `GET /collaborators/{login}/permission`.
+    pub fn set_collaborator_permission(&self, repo: &str, login: &str, permission: &str) -> &Self {
+        self.lock()
+            .repo(repo)
+            .permissions
+            .insert(login.to_owned(), permission.to_owned());
+        self
+    }
+
+    /// Seeds a pull-request inline review comment (top-level or reply) and
+    /// returns its id.
+    pub fn seed_pull_comment(
+        &self,
+        repo: &str,
+        pr: u64,
+        login: &str,
+        association: &str,
+        body: &str,
+        in_reply_to_id: Option<u64>,
+    ) -> u64 {
+        self.lock()
+            .create_pull_comment(repo, pr, login, association, body, in_reply_to_id)
+            .unwrap()
+    }
+
+    /// Edits a pull-request inline review comment and records `editor` in
+    /// GraphQL `userContentEdits`.
+    pub fn edit_pull_comment(&self, repo: &str, id: u64, editor: Option<&str>, body: &str) {
+        let mut state = self.lock();
+        let now = state.now();
+        let r = state.repo(repo);
+        let comment = r.pull_comments.get_mut(&id).unwrap();
+        comment.body = body.to_owned();
+        comment.updated_at = now;
+        r.comment_edits
+            .entry(format!("PRRC_{id}"))
+            .or_default()
+            .push(editor.map(str::to_owned));
+    }
+
+    /// Seeds a native pull-request review out of band and returns its id.
+    pub fn seed_review(
+        &self,
+        repo: &str,
+        pr: u64,
+        login: &str,
+        review_state: &str,
+        body: &str,
+    ) -> u64 {
+        let mut state = self.lock();
+        let id = state.next_id();
+        let now = state.now();
+        let base = state.base.clone();
+        let mut user = super::_model::actor(login);
+        if let Some(kind) = state.accounts.get(login) {
+            user["type"] = kind.as_str().into();
+        }
+        let review = json!({
+            "id": id,
+            "node_id": format!("PRR_{id}"),
+            "user": user,
+            "body": body,
+            "state": review_state,
+            "submitted_at": now,
+            "html_url": format!("https://github.test/{repo}/pull/{pr}#pullrequestreview-{id}"),
+            "pull_request_url": format!("{base}/repos/{repo}/pulls/{pr}"),
+        });
+        state
+            .repo(repo)
+            .issues
+            .get_mut(&pr)
+            .unwrap()
+            .pull
+            .as_mut()
+            .unwrap()
+            .reviews
+            .push(review);
+        id
+    }
+
+    /// Edits a native pull-request review body and records `editor` in GraphQL
+    /// `userContentEdits` without advancing `submitted_at` (matching GitHub).
+    pub fn edit_review(
+        &self,
+        repo: &str,
+        pr: u64,
+        review_id: u64,
+        editor: Option<&str>,
+        body: &str,
+    ) {
+        let mut state = self.lock();
+        let r = state.repo(repo);
+        let review = r
+            .issues
+            .get_mut(&pr)
+            .unwrap()
+            .pull
+            .as_mut()
+            .unwrap()
+            .reviews
+            .iter_mut()
+            .find(|rev| rev["id"].as_u64() == Some(review_id))
+            .unwrap();
+        review["body"] = body.into();
+        r.comment_edits
+            .entry(format!("PRR_{review_id}"))
+            .or_default()
+            .push(editor.map(str::to_owned));
+    }
+
+    /// Replaces the GraphQL `userContentEdits` history for `node_id`.
+    pub fn set_comment_edits(&self, repo: &str, node_id: &str, editors: Vec<Option<String>>) {
+        self.lock()
+            .repo(repo)
+            .comment_edits
+            .insert(node_id.to_owned(), editors);
+    }
+
+    /// Sets the page size used for GraphQL `userContentEdits` pagination.
+    pub fn set_comment_edits_page_size(&self, repo: &str, size: Option<usize>) {
+        self.lock().repo(repo).comment_edits_page_size = size;
+    }
+
+    /// Inline review comments on pull request `pr`, oldest first.
+    pub fn pull_comments(&self, repo: &str, pr: u64) -> Vec<Value> {
+        let mut state = self.lock();
+        let base = state.base.clone();
+        let r = state.repo(repo);
+        r.pull_comments
+            .values()
+            .filter(|c| c.pull == pr)
+            .map(|c| c.json(&base, repo))
+            .collect()
+    }
+
     /// Serves the branches of `repo` from the bare repository at `source`:
     /// what is pushed there is on GitHub.
     pub fn serve_branches_from(&self, repo: &str, source: &std::path::Path) -> &Self {
