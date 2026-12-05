@@ -301,12 +301,10 @@ non-blocking lock registered in live-home restore's fixed lock set beside
 | --- | --- | --- |
 | `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command, ordered strictly `ad-hoc-release` → `writer` when retiring a settled submission | taken again by the next ad-hoc release |
 
-Company conversation writes follow the same split-by-writer-and-waiter
-isolation as review state (`sdlc/policy/state-storage`) so synchronous
-agent-waited commands (`instrukt company reply`, `instrukt company message`,
-`instrukt company targets`, `instrukt company status`, `instrukt mcp`, admin-DM
-`instrukt config`, and `post-commit` knowledge proposals) never contend with
-background relay or runner writers on `state/writer.lock`:
+Legacy company conversation files currently remain on disk as fenced
+divergences tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |

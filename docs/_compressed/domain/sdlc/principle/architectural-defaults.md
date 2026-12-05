@@ -1,6 +1,6 @@
 ---
-source_sha256: 35028034bdef77c93f4e46379b283f0222402b92fb3abca93043c343de6b33f6
-model: gpt-6.2-astra
+source_sha256: d3980fe012749d1520568650083c6c2bbcc9ba64249d31df450ae16aa23a10f1
+model: antigravity
 ---
 - scope = every platform project; bounded-context ownership, single state owner, contract-only crossings and layer direction invariant.
 - MAY override composition, surface or scaffold defaults only for evidenced semantics justifying another established shape; MUST redraw and review changed ownership boundaries, NEVER bypass locally.
@@ -29,6 +29,7 @@ model: gpt-6.2-astra
 ### 9. Configuration via typed schemas
 - MUST follow platform typed configuration pattern, detect drift at startup, document new keys in platform config spec; NEVER env-var soup or untyped string-keyed maps.
 ### 10. Callers receive their outcome within their wait
-- MUST return done | refused within each waiting caller's budget; work too slow -> immediate durable receipt, execution outside request, outcome delivered to originating caller. Synchronous transaction MAY run inside asynchronous work.
-- MUST name cost for paying callers including remote trips, shared locks and history-dependent reads; project architecture names receipt and delivery. NEVER stretch client deadline or let frequent path cost grow with history.
+- MUST fit caller's interaction model and budget: synchronous when caller intentionally waits for bounded completion; asynchronous when interactive/shared request boundary cannot block on unbounded background work. Synchronous transaction MAY run inside asynchronous work.
+- MUST asynchronous work use runtime/broker native in-memory or messaging handle; durable receipt or persistent request queue ONLY when approved product intent explicitly requires surviving process restart across independent caller sessions (`sdlc/policy/state-storage`).
+- MUST name cost for paying callers (remote trips, shared locks, history-dependent reads) and keep shared locks off slow I/O. NEVER use storage-as-IPC (DB/files for transient commands, requests or live status instead of direct calls/live RPC/event bus), persist ephemeral state (transient requests, in-flight handles, live diagnostics where crash loss only means retry/next pass), or let frequent path cost grow with history.
 - project-specific structural choices = `docs/project/design/architecture/...`.

@@ -1,6 +1,6 @@
 ---
-source_sha256: 7c6214368949fef66cf676d49bd1d4d87ad10d64d8828ca597ce6b86716b6dad
-model: gpt-6.2-sol
+source_sha256: 1b73bbd854ee73138a347688546baef4806eccb1f5957ec3aa2fe46df5b09891
+model: antigravity
 ---
 - MUST ground approved PRD in code, identify touched contexts, cross-cutting concerns, existing services/event flows, necessary new components and decomposition; preserve better target over current implementation; wider prepare lifecycle remains yours.
 - MUST author durable structural decisions directly in docs (per `documentation-first-development`), not separate architecture contract artifact.
@@ -20,7 +20,7 @@ model: gpt-6.2-sol
 - MUST read approved `prd` fully; distinguish authorized horizon, premises, assumptions, exclusions, deferrals, observable outcomes by authority; distinguish observable current product behavior and approved pending credible intended state from internal module shapes.
 - MUST read relevant PRD-referenced/implied paths: brownfield touched services/modules/scaffolds, greenfield adjacent/analogous platform reference patterns; governing contracts via `preparation-artifact-quality` (Governing contracts), project cross-cutting designs; relevant platform-quality-flavors when available (API/frontend/CLI scaffolding, event-bus patterns, language tooling); architectural defaults baseline.
 ### 1a. Ground state and external primitives before any mechanism
-- MUST before mechanism per `general/principle/grounding` name each state's decider, change frequency, existing platform home and place it there; deliberate intent fact = configuration regardless of reader; classify/place introduced/relocated/changed durable state per `sdlc/policy/state-storage`.
+- MUST before mechanism per `general/principle/grounding` first determine whether each state earns durable persistence under `sdlc/policy/state-storage` (transient, diagnostic and inter-component IPC state stay ephemeral in memory, logs or live transport); for durable state name decider, change frequency, existing platform home and place it there; deliberate intent fact = configuration regardless of reader; classify/place introduced/relocated/changed durable state per `sdlc/policy/state-storage`.
 - MUST inventory each external system's relevant primitives from current docs: state placement/change authority, write guarantees, event delivery, identity/permissions.
 - MUST name nearest existing in-system path and external primitive for each design part, build only gap; use project's named concern home (delivery/retry/queue/schedule/storage), record under Governing paradigms; explicitly homeless concern -> return separately-owned platform gap, no local mechanism.
 ### 2. Reason through the architecture

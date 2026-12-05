@@ -50,6 +50,9 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 - A change across several files that must happen entirely or not at all.
 - Moving a todo's work, or a project, to another computer.
+- Live queries and on-demand commands between interactive CLI invocations and a
+  running runner (in-memory runtime status and foreground triggers without
+  disk-file or SQLite IPC).
 
 ## Invariants
 
@@ -81,6 +84,9 @@ A change that needs one of these returns it to its dispatcher as an architecture
   for authoritative operational state and optional `state/history.db` for
   searchable history indexing); no feature introduces a dedicated SQLite
   database or lock file per concern.
+- Transient requests, live runner diagnostics, and CLI-to-runner command or
+  status handoffs stay ephemeral (`sdlc/policy/state-storage`) and never
+  introduce SQLite tables, durable receipt protocols, or disk-file IPC.
 - NATS JetStream is the single messaging spine for reactive `instrukt-runner`
   features: external connectors translate protocol traffic to and from internal
   NATS events without maintaining feature-local queues, retry loops, or
@@ -130,6 +136,7 @@ listed here is reported to the dispatcher.
 | Outbound company replies persist to a dedicated `state/company-replies.db` outbox before connector posting, and connector offline gap scans persist to a dedicated `state/connector-read-back.sqlite` database. | `project/instrukt/spec/feature/company/conversations`, `project/instrukt/design/architecture/overview` |
 | Review verdicts, publications, observations, and review requests occupy four separate satellite SQLite stores (`state/review.db`, `state/review-publication.db`, `state/review-observation.db`, `state/requested-review.db`). | `project/instrukt/spec/feature/runner/requested-review`, `project/instrukt/spec/feature/runner/pull-request-review`, `project/instrukt/design/architecture/overview` |
 | Thread retention's last pass outcome (`state/thread-retention.db`), foreground history extraction requests (`state/history-requests.db`), and per-company knowledge proposals (`knowledge-proposals.db`) occupy dedicated satellite SQLite stores outside `state/instrukt.db` and `state/history.db`. | `project/instrukt/spec/feature/runner/thread-retention`, `project/instrukt/spec/feature/runner/history`, `project/instrukt/design/architecture/overview` |
+| Live runner diagnostics and active-turn status are persisted to disk files (`state/computer-fleet.json`, `state/runner-workers/*.json`, `state/runner-skipped-wake.json`, `state/runner-admission.json`, `state/company-turn-status/*.json`) for disk-scraping status commands instead of live runner queries. | `project/instrukt/spec/domain/runner`, `project/instrukt/spec/domain/company`, `project/instrukt/design/architecture/overview` |
 
 ## See Also
 
