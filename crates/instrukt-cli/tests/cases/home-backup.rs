@@ -263,6 +263,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
 
     let company = home.join("companies/acme");
     std::fs::create_dir_all(company.join(".instrukt/schemas")).unwrap();
+    std::fs::create_dir_all(company.join(".instrukt/proposals")).unwrap();
     std::fs::create_dir_all(company.join(".git")).unwrap();
     std::fs::write(
         company.join("company.yaml"),
@@ -272,8 +273,20 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     std::fs::write(company.join("secrets.env"), "COMPANY_KEY=secret\n").unwrap();
     std::fs::write(company.join(".instrukt/schemas/s.json"), "{}\n").unwrap();
     std::fs::write(company.join("tracked.md"), "git tracked\n").unwrap();
+    let proposal_sha = "a".repeat(40);
+    let proposal_rel = format!("companies/acme/.instrukt/proposals/{proposal_sha}.json");
+    let proposal_json = format!(
+        r#"{{"company":"acme","commit_sha":"{proposal_sha}","session":"t3:s1","recorded_at":"2030-01-06T03:00:00Z","asked":{{"kind":"administrator","name":"Ada","is_direct":true}}}}"#
+    );
+    std::fs::write(
+        company
+            .join(".instrukt/proposals")
+            .join(format!("{proposal_sha}.json")),
+        &proposal_json,
+    )
+    .unwrap();
     {
-        let conn = Connection::open(company.join(".instrukt/knowledge-proposals.db")).unwrap();
+        let conn = Connection::open(company.join(".instrukt/local.db")).unwrap();
         conn.execute_batch("CREATE TABLE p(id INTEGER); INSERT INTO p VALUES (1);")
             .unwrap();
     }
@@ -354,7 +367,8 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "workspaces/.removed/global/retired/content/notes.md",
         "companies/acme/company.yaml",
         "companies/acme/secrets.env",
-        "companies/acme/.instrukt/knowledge-proposals.db",
+        "companies/acme/.instrukt/local.db",
+        proposal_rel.as_str(),
     ] {
         assert!(
             entries.contains(Path::new(included)),
@@ -375,10 +389,14 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
             .unwrap();
         assert_eq!(rows, vec![1_i64, 2_i64]);
     }
+    assert_eq!(
+        std::str::from_utf8(&contents[&proposal_rel]).unwrap(),
+        proposal_json
+    );
     let decrypted_company_db = fx.env.path("decrypted-company.db");
     std::fs::write(
         &decrypted_company_db,
-        &contents["companies/acme/.instrukt/knowledge-proposals.db"],
+        &contents["companies/acme/.instrukt/local.db"],
     )
     .unwrap();
     {
@@ -592,6 +610,21 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap()
     };
+    let company = home.join("companies/acme");
+    std::fs::create_dir_all(company.join(".instrukt/proposals")).unwrap();
+    std::fs::write(
+        company.join("company.yaml"),
+        "schema_version: 7\ncompany: acme\n",
+    )
+    .unwrap();
+    let restored_sha = "c".repeat(40);
+    let restored_proposal = company
+        .join(".instrukt/proposals")
+        .join(format!("{restored_sha}.json"));
+    let restored_proposal_json = format!(
+        r#"{{"company":"acme","commit_sha":"{restored_sha}","session":"t3:s1","recorded_at":"2030-01-06T03:00:00Z","asked":{{"kind":"administrator","name":"Ada","is_direct":true}}}}"#
+    );
+    std::fs::write(&restored_proposal, &restored_proposal_json).unwrap();
     fx.env.run(fx.env.home(), ["backup", "run"]).success();
 
     std::fs::write(
@@ -788,6 +821,14 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
             .contains("EXTRA=mutated")
     );
     assert!(!wal_path.exists());
+    assert_eq!(
+        std::fs::read_to_string(&restored_proposal).unwrap(),
+        restored_proposal_json
+    );
+    assert!(
+        !company.join(".instrukt/knowledge-proposals.lock").exists(),
+        "live-home restore must not fabricate knowledge-proposals.lock"
+    );
     // What the restore brought back was backed up as found and migrated
     // before the restore finished.
     assert_eq!(user_version(&db), instrukt_core::state_db::schema_version());

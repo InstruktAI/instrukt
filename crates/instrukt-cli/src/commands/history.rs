@@ -10,14 +10,8 @@ pub struct HistoryArgs {
 }
 #[derive(Debug, clap::Subcommand)]
 enum Command {
-    /// Request cold maintenance; return completion or a durable pending receipt.
+    /// Extract cold conversation history synchronously under the history lock.
     Extract {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Read an extraction receipt without starting maintenance or writing history.
-    Extraction {
-        receipt: String,
         #[arg(long)]
         json: bool,
     },
@@ -75,38 +69,15 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 runtimes: crate::runtimes::registry(),
                 company: crate::wiring::company(),
             };
-            let mut accepted = history::request(&ctx.home, &env, &sources)?;
-            let receipt = accepted.receipt.clone();
-            arrange(ctx)?;
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            let result = loop {
-                let outcome = match history::extraction(&ctx.home, &receipt) {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        tracing::warn!(event="history_request_outcome_unavailable",%receipt,%error);
-                        accepted.observation_failure = Some(error.public_message().into_owned());
-                        break accepted;
-                    }
-                };
-                if outcome.status.terminal()
-                    || outcome.observation_failure.is_some()
-                    || std::time::Instant::now() >= deadline
-                {
-                    break outcome;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            };
-            if result.status.terminal()
-                && let Err(error) = history::acknowledge(&ctx.home, &receipt)
-            {
-                tracing::warn!(event="history_request_retirement_deferred",%receipt,%error);
+            let report = history::extract(&ctx.home, &env, &sources, ctx.clock.now())?;
+            if json {
+                ctx.out.json(&report)?;
+            } else {
+                ctx.out.line(&format!(
+                    "extraction completed: loaded {} conversations",
+                    report.loaded
+                ))?;
             }
-            return render_extraction(ctx, &result, json);
-        }
-        Command::Extraction { receipt, json } => {
-            let receipt = history::Receipt::parse(&receipt)?;
-            let result = history::extraction(&ctx.home, &receipt)?;
-            return render_extraction(ctx, &result, json);
         }
         Command::Maintain => {
             ctx.turn_writing_global()?;
@@ -192,46 +163,6 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             .json(&history::show(&ctx.home, &source, &conversation)?)?,
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn render_extraction(
-    ctx: &mut Ctx,
-    result: &history::ExtractionOutcome,
-    json: bool,
-) -> anyhow::Result<ExitCode> {
-    if json {
-        ctx.out.json(result)?;
-    } else {
-        match &result.status {
-            history::ExtractionStatus::Pending => ctx.out.line(&format!(
-                "pending extraction {}; inspect with `instrukt history extraction {}`",
-                result.receipt, result.receipt
-            ))?,
-            history::ExtractionStatus::Completed { report } => ctx.out.line(&format!(
-                "extraction {} completed: loaded {} conversations",
-                result.receipt, report.loaded
-            ))?,
-            history::ExtractionStatus::Failed { detail } => ctx
-                .out
-                .line(&format!("extraction {} failed: {}", result.receipt, detail))?,
-        }
-    }
-    if let Some(detail) = &result.observation_failure {
-        if !json {
-            ctx.out
-                .line(&format!("receipt outcome unavailable: {detail}"))?;
-        }
-        return Ok(crate::output::could_not(
-            "the request is recorded; its outcome is unavailable; retry the receipt",
-        ));
-    }
-    if matches!(result.status, history::ExtractionStatus::Failed { .. }) {
-        Ok(crate::output::could_not(
-            "history extraction failed; inspect the receipt and this computer's history logs",
-        ))
-    } else {
-        Ok(ExitCode::SUCCESS)
-    }
 }
 
 /// A private, finite maintenance process can outlive this caller's bounded wait.

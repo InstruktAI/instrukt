@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use instrukt_runner::history::{ExtractionOutcome, ExtractionStatus};
+use instrukt_runner::history::Extraction;
 
 use crate::common::{self, TestEnv};
 use crate::fixtures::history as fixture;
@@ -21,29 +21,26 @@ fn remove_history_store(env: &TestEnv) {
     }
 }
 
-/// How many conversations one explicit extraction loaded.
-fn extraction(env: &TestEnv) -> Value {
+/// Runs synchronous cold extraction and returns the decoded `Extraction` report.
+fn extraction(env: &TestEnv) -> Extraction {
     let out = env
         .run(env.home(), ["history", "extract", "--json"])
         .success();
-    let mut report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    let receipt = report["receipt"].as_str().unwrap().to_owned();
-    common::wait_until("requested cold extraction", Duration::from_secs(30), || {
-        if report["state"] == "completed" {
-            return true;
-        }
-        assert_eq!(report["state"], "pending", "{report}");
-        let result = env
-            .run(env.home(), ["history", "extraction", &receipt, "--json"])
-            .success();
-        report = serde_json::from_slice(&result.get_output().stdout).unwrap();
-        report["state"] == "completed"
-    });
-    report
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.db")
+            .exists()
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.lock")
+            .exists()
+    );
+    serde_json::from_slice(&out.get_output().stdout).unwrap()
 }
 
-fn extracted(env: &TestEnv) -> u64 {
-    extraction(env)["loaded"].as_u64().unwrap()
+fn extracted(env: &TestEnv) -> usize {
+    extraction(env).loaded
 }
 
 fn search(env: &TestEnv, query: &str) -> Value {
@@ -93,30 +90,44 @@ fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_prove
     "#);
     insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
     insta::assert_snapshot!(fail_err(&["history", "extract"]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
-    let requests_path = env.instrukt_home().join("state/history-requests.db");
-    assert!(!requests_path.exists());
-    let probe_receipt = "00000000000000000000000000000002";
-    Connection::open(&requests_path)
-        .unwrap()
-        .execute_batch(&format!(
-            "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL);CREATE INDEX requests_source ON requests(source);INSERT INTO requests VALUES('{probe_receipt}','t3:former-source');PRAGMA user_version=2;"
-        ))
-        .unwrap();
-    insta::assert_snapshot!(fail_err(&["history", "extraction", probe_receipt]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
-    std::fs::remove_file(&requests_path).unwrap();
-    // Upgrade boundary brings schema v2 -> v4 losslessly; dialogue-selection
-    // pruning stays owned by `instrukt history extract`.
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.db")
+            .exists()
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.lock")
+            .exists()
+    );
+    // Upgrade boundary brings schema v2 -> v5 losslessly and drops the retired
+    // `history_maintenance_outcomes` table; dialogue-selection pruning stays
+    // owned by `instrukt history extract`.
     env.upgrade().success();
+    let upgraded = Connection::open(&path).unwrap();
+    let version: u32 = upgraded
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 5);
+    let outcomes_tables: i64 = upgraded
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='history_maintenance_outcomes'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(outcomes_tables, 0);
+    drop(upgraded);
     insta::assert_json_snapshot!(search_failures(), @r#"
     [
       {
         "computer": "aaaaaaaaaaaaaaaa",
         "operation": "local_search",
-        "detail": "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
+        "detail": "history needs owner maintenance; run `instrukt history extract`"
       }
     ]
     "#);
-    insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history needs owner maintenance; run `instrukt history extract` and inspect its receipt");
+    insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history needs owner maintenance; run `instrukt history extract`");
     extracted(&env);
     let identities = |query: &str| {
         search(&env, query)["matches"]
@@ -263,27 +274,19 @@ fn human_dialogue_survives_source_removal_and_disable() {
         .unwrap();
     lock.lock().unwrap();
     let mut runner = fixture::local_runner(&env);
+    common::wait_until(
+        "the live runner to complete its initial wake-up",
+        Duration::from_secs(10),
+        || {
+            assert!(runner.running().is_some());
+            let result = env.run(env.home(), ["ticks", "status", "--json"]).success();
+            let status: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            status["last_wakeup"] == "2026-12-01T12:00:00Z"
+        },
+    );
     let mut payload:Value=serde_json::from_str(&native.query_row("SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id='native-user-message'",[],|r|r.get::<_,String>(0)).unwrap()).unwrap();
     payload["text"] = Value::String("Updatedhumantoken request.".into());
     native.execute("UPDATE orchestration_v2_projection_messages SET payload_json=?1 WHERE message_id='native-user-message'",[payload.to_string()]).unwrap();
-    let result = env
-        .run(env.home(), ["history", "extract", "--json"])
-        .success();
-    let pending: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(pending["state"], "pending");
-    let receipt = pending["receipt"].as_str().unwrap();
-    let result = env
-        .run(env.home(), ["history", "extract", "--json"])
-        .success();
-    let coalesced: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(coalesced, pending);
-    let result = env
-        .run(env.home(), ["history", "extraction", receipt, "--json"])
-        .success();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap(),
-        pending
-    );
     env.run(env.home(), ["config", "validate", "--global"])
         .success();
     let settings_path = env.instrukt_home().join("instrukt.yaml");
@@ -305,33 +308,10 @@ fn human_dialogue_survives_source_removal_and_disable() {
     std::fs::write(&settings_path, settings).unwrap();
     std::fs::write(&clock, "2026-12-01T12:02:00Z").unwrap();
     drop(lock);
-    let mut completed = None;
-    common::wait_until(
-        "the blocked maintenance receipt to complete",
-        Duration::from_secs(30),
-        || {
-            let result = env
-                .run(env.home(), ["history", "extraction", receipt, "--json"])
-                .success();
-            let value: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-            if value["state"] == "pending" {
-                return false;
-            }
-            assert_eq!(value["state"], "completed", "{value}");
-            completed = Some(value);
-            true
-        },
-    );
-    let completed = completed.unwrap();
     drop(runner);
     env.remove_env("INSTRUKT_NOW");
-    let result = env
-        .run(env.home(), ["history", "extraction", receipt, "--json"])
-        .success();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap(),
-        completed
-    );
+    let synced = extraction(&env);
+    assert!(synced.loaded >= 1, "{synced:?}");
     // Private `history maintain` stays independent of any broken project layer in `cwd` (L1).
     let broken = env.git_repo("broken-cwd");
     broken.write("instrukt.yaml", "invalid: [unclosed\n");
@@ -362,49 +342,25 @@ fn human_dialogue_survives_source_removal_and_disable() {
                     .is_some_and(|detail| !detail.is_empty())
         })
     };
-    std::fs::write(&clock, "2026-12-01T13:00:00Z").unwrap();
-    env.set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
-    let failed_out = env.run(env.home(), ["history", "extract", "--json"]);
-    let mut failed_report: ExtractionOutcome =
-        serde_json::from_slice(&failed_out.get_output().stdout).unwrap();
-    let failed_receipt = failed_report.receipt.to_string();
-    common::wait_until(
-        "failed extraction receipt after source removal",
-        Duration::from_secs(30),
-        || {
-            if matches!(
-                &failed_report.status,
-                ExtractionStatus::Failed { detail } if !detail.is_empty()
-            ) {
-                return true;
-            }
-            assert!(
-                matches!(failed_report.status, ExtractionStatus::Pending),
-                "{failed_report:?}"
-            );
-            let result = env.run(
-                env.home(),
-                ["history", "extraction", &failed_receipt, "--json"],
-            );
-            failed_report = serde_json::from_slice(&result.get_output().stdout).unwrap();
-            matches!(
-                &failed_report.status,
-                ExtractionStatus::Failed { detail } if !detail.is_empty()
-            )
-        },
+    env.set_env("INSTRUKT_NOW", "2026-12-01T13:00:00Z");
+    let failed_out = env
+        .run(env.home(), ["history", "extract", "--json"])
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&failed_out.get_output().stderr),
+        @"
+    instrukt: clock overridden to 2026-12-01T13:00:00Z
+    instrukt: history source or operation is unavailable or incompatible; inspect this computer's history logs
+    "
     );
-    common::wait_until(
-        "history-extraction worker failure in events status",
-        Duration::from_secs(10),
-        || extraction_failure(&env),
-    );
-    std::fs::write(&clock, "2026-12-01T13:00:05Z").unwrap();
+    assert!(extraction_failure(&env));
+    env.set_env("INSTRUKT_NOW", "2026-12-01T13:00:05Z");
     env.run(env.home(), ["tick"]).success();
     env.run(env.home(), ["history", "maintain"]).success();
     assert!(extraction_failure(&env));
     let recovered = fixture::T3Store::create(&env);
     recovered.remove_threads();
-    std::fs::write(&clock, "2026-12-01T13:01:05Z").unwrap();
+    env.set_env("INSTRUKT_NOW", "2026-12-01T13:01:05Z");
     env.run(env.home(), ["history", "maintain"]).success();
     assert!(!extraction_failure(&env));
     env.remove_env("INSTRUKT_NOW");
@@ -412,6 +368,7 @@ fn human_dialogue_survives_source_removal_and_disable() {
     let original = std::fs::read_to_string(&config).unwrap();
     let agents = env.instrukt_home().join("agents.yaml");
     let requests_db = env.instrukt_home().join("state/history-requests.db");
+    let requests_lock = env.instrukt_home().join("state/history-requests.lock");
     // Older global config refuses private `history maintain` with `instrukt install`
     // without touching `agents.yaml` (C-3).
     let _ = std::fs::remove_file(&agents);
@@ -428,14 +385,12 @@ fn human_dialogue_survives_source_removal_and_disable() {
     );
     assert!(!agents.exists());
     // Disabled `modules.history` refuses before turning writing (no `agents.yaml` or request DB).
-    let _ = std::fs::remove_file(&requests_db);
     let mut disabled: Value = serde_yaml_ng::from_str(&original).unwrap();
     disabled["modules"]["history"] = Value::Bool(false);
     std::fs::write(&config, serde_yaml_ng::to_string(&disabled).unwrap()).unwrap();
     for args in [
         vec!["history", "search", "Updatedhumantoken"],
         vec!["history", "extract"],
-        vec!["history", "extraction", receipt],
     ] {
         let failure = env.run(env.home(), args).failure();
         insta::assert_snapshot!(
@@ -443,7 +398,7 @@ fn human_dialogue_survives_source_removal_and_disable() {
             String::from_utf8_lossy(&failure.get_output().stderr)
         );
     }
-    assert!(!agents.exists() && !requests_db.exists());
+    assert!(!agents.exists() && !requests_db.exists() && !requests_lock.exists());
     std::fs::write(&config, original).unwrap();
     assert_eq!(
         search(&env, "Updatedhumantoken")["matches"][0]["conversation"],

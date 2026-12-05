@@ -86,6 +86,7 @@ pub fn restore(
     home: &Home,
     options: &RestoreOptions,
     module_stores: ModuleStores<'_>,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
 ) -> Result<RestoreReport, BackupError> {
     let cfg = super::admitted_backup_config(home)?;
     let storage = S3Storage::new(&cfg);
@@ -96,6 +97,7 @@ pub fn restore(
         options,
         HEADROOM_FLOOR_BYTES,
         module_stores,
+        company,
     )
 }
 
@@ -106,6 +108,7 @@ fn restore_with_storage(
     options: &RestoreOptions,
     headroom_floor_bytes: u64,
     module_stores: ModuleStores<'_>,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
 ) -> Result<RestoreReport, BackupError> {
     let started = Instant::now();
 
@@ -296,10 +299,14 @@ fn restore_with_storage(
     if let Some(locks) = live_locks.as_mut() {
         locks.enter_upgrade(&final_dest, &final_state);
         let stores = module_stores(home)?;
-        notices =
-            crate::installation::_upgrade::migrate_restored(home, &stores, jiff::Timestamp::now())
-                .map_err(|error| BackupError::Upgrade(Box::new(error)))?
-                .notices;
+        notices = crate::installation::_upgrade::migrate_restored(
+            home,
+            &stores,
+            company,
+            jiff::Timestamp::now(),
+        )
+        .map_err(|error| BackupError::Upgrade(Box::new(error)))?
+        .notices;
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1145,7 +1152,15 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &bad_ext, 0, &|_| Ok(Vec::new())),
+            restore_with_storage(
+                &home,
+                &cfg,
+                &storage,
+                &bad_ext,
+                0,
+                &|_| Ok(Vec::new()),
+                None
+            ),
             Err(BackupError::UnsupportedArchiveFormat { .. })
         ));
 
@@ -1158,8 +1173,16 @@ mod tests {
             identity: IdentityInput::Path(PathBuf::from(raw_key)),
             yes: true,
         };
-        let err = restore_with_storage(&home, &cfg, &storage, &raw_opts, 0, &|_| Ok(Vec::new()))
-            .unwrap_err();
+        let err = restore_with_storage(
+            &home,
+            &cfg,
+            &storage,
+            &raw_opts,
+            0,
+            &|_| Ok(Vec::new()),
+            None,
+        )
+        .unwrap_err();
         assert!(!err.to_string().contains(raw_key));
         assert!(matches!(err, BackupError::InvalidIdentity(_)));
     }
@@ -1212,7 +1235,7 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &opts, 0, &|_| Ok(Vec::new())),
+            restore_with_storage(&home, &cfg, &storage, &opts, 0, &|_| Ok(Vec::new()), None),
             Err(BackupError::UnsafeArchiveEntry { .. })
         ));
         // Aborted restore must not leave an empty destination directory behind.
@@ -1245,7 +1268,15 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &opts_db, 0, &|_| Ok(Vec::new())),
+            restore_with_storage(
+                &home,
+                &cfg,
+                &storage,
+                &opts_db,
+                0,
+                &|_| Ok(Vec::new()),
+                None
+            ),
             Err(BackupError::Database { .. })
         ));
         assert!(!dest.exists());
@@ -1310,7 +1341,15 @@ mod tests {
                 yes: true,
             };
             assert!(matches!(
-                restore_with_storage(&home, &cfg, &storage, &opts_alias, 0, &|_| Ok(Vec::new())),
+                restore_with_storage(
+                    &home,
+                    &cfg,
+                    &storage,
+                    &opts_alias,
+                    0,
+                    &|_| Ok(Vec::new()),
+                    None
+                ),
                 Err(BackupError::LiveHomeBusy { .. })
             ));
         }
@@ -1323,9 +1362,16 @@ mod tests {
             identity: IdentityInput::Path(id_file.clone()),
             yes: true,
         };
-        let report =
-            restore_with_storage(&home, &cfg, &storage, &opts_live, 0, &|_| Ok(Vec::new()))
-                .unwrap();
+        let report = restore_with_storage(
+            &home,
+            &cfg,
+            &storage,
+            &opts_live,
+            0,
+            &|_| Ok(Vec::new()),
+            None,
+        )
+        .unwrap();
         assert!(report.live_home);
         assert_eq!(report.verified_databases, 1);
         assert_eq!(
@@ -1354,8 +1400,16 @@ mod tests {
             identity: IdentityInput::Path(id_file),
             yes: true,
         };
-        let alt_report =
-            restore_with_storage(&home, &cfg, &storage, &opts_alt, 0, &|_| Ok(Vec::new())).unwrap();
+        let alt_report = restore_with_storage(
+            &home,
+            &cfg,
+            &storage,
+            &opts_alt,
+            0,
+            &|_| Ok(Vec::new()),
+            None,
+        )
+        .unwrap();
         assert!(!alt_report.live_home);
         assert_eq!(
             std::fs::read_to_string(alt.join("secrets.env")).unwrap(),

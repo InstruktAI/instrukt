@@ -1,6 +1,6 @@
 //! Serial host inspection of company-owned catalog entries, never arbitrary paths.
 use super::{
-    _inspection::{self, Budget, Readiness},
+    _inspection::{self, Budget},
     _store, Failure, HistoryError, Operation, Search, SearchResult,
 };
 use crate::interfaces::{CompanyPorts, HostedHistoryTarget};
@@ -25,7 +25,7 @@ pub(super) fn search(
             HostedHistoryTarget::Available(home) => {
                 let query = request.query.to_owned();
                 let limit = request.limit;
-                _inspection::query(&home,&mut budget,Readiness::Dialogue,move|db|_store::search_in(db,&query,limit))
+                _inspection::query(&home,&mut budget,move|db|_store::search_in(db,&query,limit))
                     .map_err(|error|{tracing::warn!(event="hosted_history_unavailable",company=%entry.company,%error);error.public_message().into_owned()})
                     .and_then(|found|found.ok_or_else(||"company has no retained history store; run owner-side history maintenance".into()))
             }

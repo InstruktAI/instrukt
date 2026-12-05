@@ -271,8 +271,6 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/workspace.lock` | per-home advisory lock serializing mutating workspace commands (`project/instrukt/spec/domain/workspace`, declared below) | taken again by the next mutating workspace command |
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
-| `state/history-requests.db`, `state/history-requests.lock` | foreground extraction requests and receipts, separate from the maintenance writer and declared to the backup-first upgrade boundary; ownership and lifecycle in `project/instrukt/spec/domain/runner` | must be preserved while accepted requests are outstanding |
-| `state/thread-retention.db`, `state/thread-retention.lock` | retention's last published pass outcome, derived, separate from history and work, and declared to the backup-first upgrade boundary; it records no intent before a native deletion; ownership and lifecycle in `project/instrukt/spec/domain/runner` | the next retention pass |
 
 `backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
 before it migrates anything, kept until the operator removes them
@@ -734,26 +732,27 @@ hosted-home catalog lookups from company and protected-session snapshots from
 work. It supplies the independent behavioral-extraction completion query when
 that capability exists; absence reaches retention as a deferral.
 
-Periodic pulls, explicit extraction requests, dialogue-selection pruning and
-post-pruning or resumed reclamation reach the history maintenance writer.
-Schema migration of existing older `state/history.db`,
-`state/history-requests.db` and `state/thread-retention.db` stores — together
-with immediate reclamation of space freed by a history schema migration and
-conversion of older machine-owned global configuration — belongs exclusively
-to the backup-first upgrade boundary (`instrukt install` and live
+Periodic pulls, synchronous explicit `instrukt history extract`,
+dialogue-selection pruning and post-pruning or resumed reclamation run through
+the history maintenance writer under `state/history.lock`. Schema migration of
+an existing older `state/history.db` — together with immediate reclamation of
+space freed by a history schema migration, conversion of older machine-owned
+global configuration, migration of legacy per-company `knowledge-proposals.db`
+rows into lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files,
+and removal of retired satellite store files — belongs exclusively to the
+backup-first upgrade boundary (`instrukt install` and live
 `instrukt backup restore`,
-`project/instrukt/spec/feature/runner/module-installation`). Foreground
-requests and history maintenance use separate write-isolation units; callers
-read the resulting receipt without taking the history lock, and every
-non-boundary reader or writer refuses an older store or machine configuration
+`project/instrukt/spec/feature/runner/module-installation`). Every non-boundary
+reader or writer refuses an older `state/history.db` or machine configuration
 with the `instrukt install` door before waiting for its lock. Retention
-obtains current capture/extraction answers on every pass and delegates native
-deletion, under the command identity runtime derives from the observed loss
-set, and its reconciliation from the runtime's own command record to runtime;
-it records no intent of its own before the external effect. These local calls
-run inside maintenance; dispatch and company live input handling await none
-of them. No work, history, company or retention database transaction crosses
-an external runtime operation.
+obtains current capture/extraction answers on every pass, keeps pass outcomes
+ephemeral in memory during a runner session and in structured logs without a
+persisted database or lock file, and delegates native deletion, under the
+command identity runtime derives from the observed loss set, and its
+reconciliation from the runtime's own command record to runtime; it records no
+intent of its own before the external effect. Periodic maintenance runs outside
+live dispatch and company input handling; no work, history or company database
+transaction crosses an external runtime operation.
 
 Each isolated company environment's persistent home contains its own history
 and maintenance stores. Company hosting supplies their confined locations

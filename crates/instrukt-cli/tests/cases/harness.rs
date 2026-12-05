@@ -354,8 +354,7 @@ fn live_database(live: &Live) -> std::path::PathBuf {
 }
 
 /// Runs history maintenance from T3 on a computer whose runtime is T3, and
-/// returns the exit status. Maintenance is the reader that opens T3's
-/// database read-only; `history extract` only records a request for it.
+/// returns the exit status. Maintenance opens T3's database read-only.
 fn extract(env: &TestEnv) -> Option<i32> {
     history::computer(env, "aaaaaaaaaaaaaaaa");
     std::fs::write(
