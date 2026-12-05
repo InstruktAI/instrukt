@@ -988,10 +988,16 @@ pub(crate) fn output_label(label: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use instrukt_core::ids::{ProjectSlug, TodoSlug};
+    use instrukt_runner::interfaces::{CatchUp, TodoKind};
+
+    use crate::evidence::{Actor, HoldRecord, HoldSource};
+
     use super::{
         KeptRefusal, RefusedTarget, refused_before, request_identity, review_body, walk_ends,
     };
-    use serde_json::json;
 
     #[test]
     fn a_request_is_identified_by_what_it_sends_and_the_head_it_concerns() {
@@ -1087,10 +1093,6 @@ mod tests {
 
     #[test]
     fn every_emitted_issue_label_is_classified_as_output() {
-        use crate::evidence::{Actor, HoldRecord, HoldSource};
-        use instrukt_core::ids::{ProjectSlug, TodoSlug};
-        use instrukt_runner::interfaces::{CatchUp, TodoKind};
-
         let sample_hold = HoldRecord {
             source: HoldSource::Manual,
             reason: "waiting".into(),
