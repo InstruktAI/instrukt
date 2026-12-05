@@ -12,10 +12,12 @@ description: Where durable state lives and how it is kept — persistence earned
 - Ephemeral state is the default: keep state in process memory, compute it on
   demand, emit it to structured logs, or exchange it over live calls, RPC, or
   the message broker.
-- State earns durable storage only when losing it on process restart destroys
-  authoritative user or system intent that no external source can reconstruct,
-  or when a compact correlation bookmark (such as a conditional-read validator
-  or high-water cursor) is needed to keep external reads bounded.
+- State earns durable storage only when one of three conditions holds: losing it
+  on process restart destroys authoritative user or system intent no external
+  source can reconstruct; a compact correlation bookmark (such as a
+  conditional-read validator or high-water cursor) is needed to keep external
+  reads bounded; or it is a derived index or projection whose rebuild is too
+  expensive to run on demand (declaring its rebuild source and cost below).
 - **Never persist** live runtime diagnostics or status summaries, transient
   in-flight work or job handles, or inter-component command and status handoffs
   (storage-as-IPC). When losing a piece of state on crash costs only retrying
@@ -60,14 +62,13 @@ Before a design gives a piece of state a home, it states:
 
 ### The medium follows the state's shape
 
-- **In-memory / ephemeral** holds transient in-flight work, live runtime status
-  and diagnostics, derived results that are cheap to recompute, and
-  inter-component request or status handoffs. It lives in process memory,
-  structured logs, or live transport/RPC — never in a state file or database.
-- **A state file** holds durable state that stays small and bounded, has one
-  owner, is read whole or by key, and is never queried across. It is one
-  document per owner and scope, written whole and atomically: written beside the
-  previous version, then renamed over it.
+- **In-memory / ephemeral** is the default for state that does not cross the
+  persistence gate above, kept in process memory, structured logs, or live
+  transport.
+- **A state file** holds durable state that stays small and bounded, has
+  serialized single-writer updates, is read whole or by key, and is never
+  queried across. It is one document per owner and scope, written whole and
+  atomically: written beside the previous version, then renamed over it.
 - **A database** holds durable state that grows without a fixed bound, takes
   frequent partial updates, is queried or indexed, or must change several
   records in one atomic transaction. Concurrent ephemeral callers are a
@@ -140,12 +141,8 @@ project.
   because where durable state is stored is a structural decision
   (`sdlc/policy/preparation-artifact-quality`, Structural decisions carry
   architecture review).
-- Build and commit review reject undeclared durable state, unwarranted
-  persistence of transient, diagnostic, or IPC state (including durable request
-  receipts not required by approved intent), unwarranted local outboxes or
-  pre-effect intent stores for third-party handoffs, shadow mirrors, and
-  unjustified separate databases (`sdlc/policy/definition-of-done-lanes`,
-  Paradigm-fit assessment).
+- Build and commit review reject violations of these rules
+  (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit assessment).
 
 ## Exceptions
 

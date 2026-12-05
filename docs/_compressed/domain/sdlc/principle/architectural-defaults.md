@@ -1,5 +1,5 @@
 ---
-source_sha256: d3980fe012749d1520568650083c6c2bbcc9ba64249d31df450ae16aa23a10f1
+source_sha256: 20fce2aa762f837e9afb20aa01d261524e95bcb9f37af3f7c142a4228e483f08
 model: antigravity
 ---
 - scope = every platform project; bounded-context ownership, single state owner, contract-only crossings and layer direction invariant.
@@ -30,6 +30,6 @@ model: antigravity
 - MUST follow platform typed configuration pattern, detect drift at startup, document new keys in platform config spec; NEVER env-var soup or untyped string-keyed maps.
 ### 10. Callers receive their outcome within their wait
 - MUST fit caller's interaction model and budget: synchronous when caller intentionally waits for bounded completion; asynchronous when interactive/shared request boundary cannot block on unbounded background work. Synchronous transaction MAY run inside asynchronous work.
-- MUST asynchronous work use runtime/broker native in-memory or messaging handle; durable receipt or persistent request queue ONLY when approved product intent explicitly requires surviving process restart across independent caller sessions (`sdlc/policy/state-storage`).
+- MUST asynchronous work return runtime/broker native handle to caller, run outside request, and deliver or expose eventual outcome back to requesting caller; durable receipt or persistent request queue ONLY when approved product intent explicitly requires surviving process restart across independent caller sessions (`sdlc/policy/state-storage`).
 - MUST name cost for paying callers (remote trips, shared locks, history-dependent reads) and keep shared locks off slow I/O. NEVER use storage-as-IPC (DB/files for transient commands, requests or live status instead of direct calls/live RPC/event bus), persist ephemeral state (transient requests, in-flight handles, live diagnostics where crash loss only means retry/next pass), or let frequent path cost grow with history.
 - project-specific structural choices = `docs/project/design/architecture/...`.
