@@ -207,9 +207,9 @@ Then it observes committed intents without acquiring the store's writer lock
 
 ```gherkin
 Given an isolated instrukt home containing an external-effect intent store
-When the store's schema version is newer than the running build and an operator runs `instrukt install --check`
-Then installation inspection reports the incompatible external-effect intent store schema without modifying the store or creating sidecars
-And when a symlink stands at the store path or a non-boundary caller encounters an older or newer schema
+When the store's schema version is newer than the running build or holds an interrupted rollback journal and an operator runs `instrukt install --check`
+Then installation inspection reports the incompatible or unrecovered external-effect intent store without modifying it or creating sidecars
+And when a non-boundary caller opens or quietly inspects the store under a newer schema, an interrupted rollback journal, or a symbolic link at the store path, or when `instrukt install --check` encounters that symbolic link
 Then access is refused fail-closed with the appropriate repair or upgrade door
 And when `instrukt backup run` archives the home
 Then the external-effect intent store is snapshotted online and verified inside the backup archive
