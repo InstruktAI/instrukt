@@ -129,7 +129,12 @@ enum DocsCommand {
     /// network, and writes nothing. Reports byte sizes and declared caps;
     /// structural or configuration findings suppress invalid measurements.
     /// Exits non-zero for any finding or cap overrun, independently of units,
-    /// validation and rendering. With --json, prints the complete report.
+    /// validation and rendering.
+    ///
+    /// With `--target <slug>`, the checkout is evaluated as that todo will
+    /// deliver it, its pending documentation in the checkout applied.
+    ///
+    /// With `--json`, prints the complete report.
     Budget(BudgetArgs),
 }
 
@@ -138,6 +143,9 @@ struct BudgetArgs {
     /// Print the report as one JSON object.
     #[arg(long)]
     json: bool,
+    /// Evaluate the checkout as this todo will deliver it.
+    #[arg(long, value_name = "SLUG")]
+    target: Option<TodoSlug>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -257,7 +265,7 @@ pub fn run(args: DocsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 
 fn budget(args: &BudgetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
-    let report = publication::check_budget(&root)?;
+    let report = publication::check_budget(&root, args.target.as_ref())?;
     if args.json {
         ctx.out.json(&serde_json::json!({
             "passed": report.passed(),
