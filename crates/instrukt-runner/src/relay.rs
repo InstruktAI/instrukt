@@ -15,8 +15,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use crate::interfaces::CompanyRelayPass;
 use crate::runtime::{RuntimeAdapter, RuntimeRegistry};
 
-/// How often the relay checks for active turns, retries, or out-of-process
-/// `instrukt company reply` outbox entries.
+/// How often the relay checks for active turns and failed-turn retries.
 const RETRY_CADENCE: Duration = Duration::from_secs(2);
 
 /// The company destination served by the relay and its intake wake-ups.
