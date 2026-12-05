@@ -117,9 +117,9 @@ fn stale_missing_and_orphaned_units_leave_the_root_file_as_it_is() {
     assert!(matches!(
         stale_plan.findings.as_slice(),
         [RenderFinding {
-            kind: RenderFindingKind::UnitStale { work },
+            kind: RenderFindingKind::UnitStale { .. },
             ..
-        }] if work.source == "project/demo/policy/style"
+        }]
     ));
 
     let missing_tree = with_units(
@@ -135,9 +135,9 @@ fn stale_missing_and_orphaned_units_leave_the_root_file_as_it_is() {
     assert!(matches!(
         missing_plan.findings.as_slice(),
         [RenderFinding {
-            kind: RenderFindingKind::UnitMissing { work },
+            kind: RenderFindingKind::UnitMissing { .. },
             ..
-        }] if work.source == "project/demo/policy/style"
+        }]
     ));
 
     let orphan_tree = Committed::of(&[
@@ -163,9 +163,15 @@ fn stale_missing_and_orphaned_units_leave_the_root_file_as_it_is() {
     assert!(matches!(
         orphan_plan.findings.as_slice(),
         [RenderFinding {
-            kind: RenderFindingKind::UnitOrphaned { unit },
+            kind: RenderFindingKind::UnitOrphaned { .. },
             ..
-        }] if unit == "docs/_compressed/project/policy/orphan.md"
+        }]
+    ));
+
+    insta::assert_debug_snapshot!((
+        stale_plan.findings,
+        missing_plan.findings,
+        orphan_plan.findings,
     ));
 }
 
