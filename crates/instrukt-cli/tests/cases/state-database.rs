@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 49);
+    assert_eq!(current, 50);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,16 +359,23 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 to v49: a pre-v49 reader refuses with
-    // `instrukt install`, and the upgrade boundary migrates `stamps.source_comment`
-    // -> `source_comment_key`, drops `inbound_commands` and `comments_since`,
-    // adds `runtime_inputs.dispatch_command_id` + `runtime_inputs_github_mention_id`,
-    // and creates the single `github_mention_cursors` table directly in
-    // `state/instrukt.db` (with zero satellite DBs and zero removed tables).
+    // Golden forward migration from v48 through v49 to v50: a pre-v49 reader
+    // refuses with `instrukt install`, and the upgrade boundary migrates
+    // `stamps.source_comment` -> `source_comment_key`, drops `inbound_commands`
+    // and `comments_since`, adds `runtime_inputs.dispatch_command_id` +
+    // `runtime_inputs_github_mention_id`, creates `github_mention_cursors`,
+    // drops `review_asks`, and creates the 4 consolidated review tables +
+    // `events_name_project` directly in `state/instrukt.db`.
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS github_mention_cursors;
+        "DROP TABLE IF EXISTS review_versions;
+         DROP TABLE IF EXISTS review_settlements;
+         DROP TABLE IF EXISTS review_exemptions;
+         DROP TABLE IF EXISTS review_derived_approvals;
+         DROP INDEX IF EXISTS events_name_project;
+         CREATE TABLE review_asks (project TEXT NOT NULL, commit_sha TEXT NOT NULL, session TEXT NOT NULL, candidate TEXT NOT NULL, attempt INTEGER NOT NULL, input_id TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('queued','asked','undelivered')), cause TEXT, queued_at TEXT NOT NULL, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_sha, session));
+         DROP TABLE IF EXISTS github_mention_cursors;
          DROP INDEX IF EXISTS runtime_inputs_github_mention_id;
          DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
          ALTER TABLE runtime_inputs DROP COLUMN dispatch_command_id;
@@ -390,7 +397,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        49
+        50
     );
     assert_eq!(
         db.query_row(
@@ -400,6 +407,32 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         )
         .unwrap(),
         0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'review_asks'",
+            [],
+            |row| row.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+    let review_objects_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN (
+                'review_settlements',
+                'review_versions',
+                'review_exemptions',
+                'review_derived_approvals',
+                'events_name_project'
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        review_objects_present, 5,
+        "v50 migration must create consolidated review tables and events_name_project inside state/instrukt.db"
     );
     let cursors_present: u32 = db
         .query_row(

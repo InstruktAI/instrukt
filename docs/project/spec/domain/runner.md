@@ -106,17 +106,18 @@ and stamps; workflow owns authorization and derived workflow state.
 **Requested review**
 : An independent review of an exact committed worktree head that an authoring
   session asks for with `instrukt review start`, naming coordinates only; the
-  runner renders the reviewer's assignment, starts a requested reviewer on it
-  or wakes the existing reviewer of record (for a re-review, a dispute or an
-  idle head reviewer), and returns each verdict recorded for the head to the
-  session that asked. It is no review request and emits no event
+  runner admits the coordinates and emits `runner.review_requested` on the
+  branch subject (or the continuing standing reviewer's existing responsibility
+  subject when tracing a prior report or disputing a standing verdict),
+  activating the standing `commit-reviewer`, and delivers
+  `runner.review_recorded` via NATS back to the asking session
   (`project/instrukt/spec/feature/runner/requested-review`).
 
 **Author ask**
-: The runner's notice to the authoring session of an uncovered commit in the
-  active integration candidate, asking it to decide whether the commit owes
-  review; sent through the session's input delivery and recorded per commit
-  and session. It is no review request
+: The runner's event `runner.review_decision_needed` to the authoring session
+  of an uncovered commit in the active integration candidate, asking it to
+  decide whether the commit owes review; deduplicated once per project, commit
+  and session through the event log and NATS JetStream
   (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held
   candidate's authors).
 
@@ -191,9 +192,9 @@ and stamps; workflow owns authorization and derived workflow state.
   (consuming runtime's non-live `ColdTextSource` for retained conversation text
   extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
   for legacy record normalization); module-aware runner execution; todo dispatch policy;
-  procedure activation from events; the admission, rendering, start and wake of
-  requested reviews and the return of their verdicts to the sessions that
-  asked; operational session inspection, keyed start orchestration, and session
+  procedure activation from events; the admission and event emission of
+  requested reviews and NATS delivery of recorded verdicts and author-decision
+  events; operational session inspection, keyed start orchestration, and session
   reuse behavior; unattended event/approval delivery and runner-owned execution
   observation; time eligibility and missed-run decisions; anomaly-notification
   routing; resolving a session's assignment from work's, its own and the
@@ -208,9 +209,7 @@ and stamps; workflow owns authorization and derived workflow state.
   waiting calls), whose schema is published in
   `project/instrukt/spec/feature/work/state-database`; the history store with
   its file, lock and migrations, holding retained history, source positions and
-  import progress (`project/instrukt/spec/feature/runner/history`); the
-  requested-review store with its file, lock and migrations, holding the
-  admitted asks (`project/instrukt/spec/feature/runner/requested-review`);
+  import progress (`project/instrukt/spec/feature/runner/history`);
   encrypted home backup and guarded restore, its local bookkeeping and
   staleness-notification stores, its staleness threshold and local standing
   query, and convergence of the owned daily home backup timer
@@ -1599,6 +1598,16 @@ in data.
 | --- | --- | --- | --- | --- |
 | `runner.review_needed` | On a project that opted in to automatic review, a commit is owed a review and has no live request: it is the current head of an eligible pull request with no recognised verdict, or workflow finds that the active integration candidate owes one | Project, the exact commit, the pinned base commit its review starts from, and the request's number for that commit; for a pull request also its number, head branch and base branch | Project, commit, request number | The procedure subscribed to it under its own published declaration; the runner guarantees the subject, the data and the placement (`project/instrukt/spec/feature/runner/pull-request-review`) |
 
+`runner.review_requested`, `runner.review_recorded`, and
+`runner.review_decision_needed` are occurrences on the runner's NATS event
+spine:
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.review_requested` | `instrukt review start` admits coordinates for a one-off worktree review, re-review, or dispute | Project, kind (`review`, `re_review`, `dispute`), worktree, branch, head, base, report, optional `prior_report`, optional `disposition`, sources, optional asker, optional `routing_subject`, optional `challenged_version`, optional `prior_report_digest`, optional `disposition_digest` | Project, head, kind, canonical coordinates, challenged verdict version, and prior-report / disposition digests | Standing `commit-reviewer` (`sdlc/procedure/lifecycle/work/review-commits`) keyed by subject (`repository_ref:<project>/refs/heads/<branch>`, or the continuing reviewer's existing standing responsibility subject across branch changes) |
+| `runner.review_recorded` | `instrukt review record` commits a verdict version into `state/instrukt.db` (appended in the same transaction) | Project, head, base, verdict, version, report digest, reviewer, recorded timestamp | Project, head, version, report digest | Retained NATS `review-delivery` consumer (delivering to asking sessions) and any subscribed standing procedure |
+| `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
+
 `runner.candidate_held` is an occurrence with the integration branch,
 `repository_ref:<project>/origin/integrate`, as its subject.
 
@@ -1902,10 +1911,12 @@ For home backup of living workspaces, workspace supplies the durable
 
 For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
 local state so reflection and dispatch distinguish non-waking states from
-todos in their orchestrator's hands; runner publishes its conditional-request
-validator contract (`RequestValidators` over `request_validators`, isolating
-the `mentions:%` namespace from CI polling via `request NOT LIKE 'mentions:%'`)
-for work's per-surface mention ETags and lifecycle pruning; work hands
+todos in their orchestrator's hands; runner publishes its unified
+conditional-request validator contract (`RequestValidators` over
+`request_validators`, isolating both `mentions:` (`MENTIONS_PREFIX`) and
+`review:` (`REVIEW_PREFIX`) namespaces from CI polling via literal prefix
+exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
+observation/recognition conditional responses; work hands
 admitted, HTML-stripped and safety-screened mentions to runner during the tick;
 runner wakes or rolls over a bound orchestrator waiting at
 `waiting_for_human_approval` when needed and delivers each mention alone in its

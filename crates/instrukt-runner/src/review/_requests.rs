@@ -235,30 +235,6 @@ fn handled(
     )
 }
 
-/// How long the second request of a commit waits after the first; each
-/// further one waits twice as long as the one before.
-const FIRST_RETRY: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
-
-/// The longest a further request waits.
-const LONGEST_RETRY: jiff::SignedDuration = jiff::SignedDuration::from_hours(4);
-
-/// Whether the next request of a commit whose requests are `previous` may
-/// be emitted at `now`: at once for the first, otherwise once the wait the
-/// last one's number gives has passed.
-pub(crate) fn due(previous: &[Request], now: Timestamp) -> bool {
-    let Some(last) = previous.last() else {
-        return true;
-    };
-    let doublings = u32::try_from(last.number.saturating_sub(1))
-        .unwrap_or(u32::MAX)
-        .min(16);
-    let wait = FIRST_RETRY
-        .checked_mul(1 << doublings)
-        .unwrap_or(LONGEST_RETRY)
-        .min(LONGEST_RETRY);
-    last.logged_at.checked_add(wait).is_ok_and(|at| at <= now)
-}
-
 /// Whether a request is live: queued, selected or handed over.
 pub(crate) fn live(request: &Request) -> bool {
     matches!(
@@ -459,37 +435,5 @@ mod tests {
             standing(&row(None, true, None)),
             Standing::Ended(Disposition::NeverHandedOver)
         );
-    }
-
-    fn requested(number: u64, logged_at: &str) -> Request {
-        Request {
-            number,
-            base: CommitSha::parse(&"a".repeat(40)).unwrap(),
-            pull_request: Some(1),
-            logged_at: logged_at.parse().unwrap(),
-            standing: Standing::Ended(Disposition::NoVerdict),
-            session: None,
-        }
-    }
-
-    #[test]
-    fn a_commit_never_asked_for_is_asked_for_at_once() {
-        assert!(due(&[], "2026-11-24T10:00:00Z".parse().unwrap()));
-    }
-
-    #[test]
-    fn each_further_request_waits_twice_as_long_as_the_one_before() {
-        let second = [
-            requested(1, "2026-11-24T10:00:00Z"),
-            requested(2, "2026-11-24T10:10:00Z"),
-        ];
-        assert!(!due(&second, "2026-11-24T10:29:59Z".parse().unwrap()));
-        assert!(due(&second, "2026-11-24T10:30:00Z".parse().unwrap()));
-    }
-
-    #[test]
-    fn no_request_waits_longer_than_the_bound() {
-        let late = [requested(9, "2026-11-24T10:00:00Z")];
-        assert!(due(&late, "2026-11-24T14:00:00Z".parse().unwrap()));
     }
 }

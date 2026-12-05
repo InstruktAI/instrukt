@@ -34,7 +34,7 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 | Standing agents (`modules.events`) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
 | Todo pickup (`modules.todos`) | Keyed `start`, `send`, `read_state`, `caller_identity`, and the workspace capabilities declared by the workflow's typed `requires` (`project/instrukt/spec/feature/workflow/workflow-definition`). |
 | Recurring tasks (within `modules.todos`) | Keyed `start`, `read_state`, and start/recovery evidence. |
-| Requested review | Keyed `start` in the candidate's worktree (attaching a linked worktree as an existing worktree of the project's registered checkout, or in the registered checkout when the candidate lives there), idempotent `dispatch_send`, and `read_state` reporting whether a turn is in progress (`project/instrukt/spec/feature/runner/requested-review`). |
+| Requested review | Uses the standing-agent event path (`modules.events`) for `runner.review_requested` and native `send` for `runner.review_recorded` delivery (`project/instrukt/spec/feature/runner/requested-review`). |
 | History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
 | Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
 | Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
@@ -89,8 +89,7 @@ process arguments or standard input, never as executable shell text.
 
 For subscribed procedures, the opening input establishes the assignment before
 its separately identified event data. All instrukt-owned delivery kinds —
-`event`, `approval`, `verdict` (requested-review verdict), `review_ask`
-(author ask), and runner-owned `recovery` — share the one session-wide waiting
+`event`, `approval`, `github_mention`, and runner-owned `recovery` — share the one session-wide waiting
 slot, delivery intents, delivery-log composition, and input consumption
 observation owned by
 `project/instrukt/spec/feature/runner/procedure-event-delivery`. Native agent
@@ -113,13 +112,9 @@ captured request without recomputing it.
 | Runner-owned todo orchestrator | `instrukt:todo:<encoded-project>/<todo-id>:<encoded-role>:<attempt>` |
 | Native child assignment | The same role-attempt semantic key supplied to native delegation and retained by work; not an adapter-discovery key. |
 | Task occurrence | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
-| Requested reviewer | `instrukt:review:<encoded-project>:<head>` |
 | Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
 | Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
 | Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
-
-A requested reviewer keeps the key of the head it was started for when an ask
-for a later head wakes it (Keyed wake).
 
 For standing keys, the canonical home token is `project:<slug>`,
 `company:<name>`, or `platform`; a person token retains its kind and cannot
@@ -150,8 +145,7 @@ a second launcher. Elapsed time never changes the generation.
 
 Every start freezes a readable title without an object-key suffix: `<role> ·
 <todo-slug>` for todo roles, procedure name and optional typed subject for
-standing procedures, `task · <task-slug>` for tasks, `review · <branch> @
-<first 12 characters of the head>` for requested reviewers, `run ·
+standing procedures, `task · <task-slug>` for tasks, `run ·
 <procedure-name>` for ad-hoc runs, and company-formatted titles for
 conversations (`project/instrukt/spec/feature/company/conversations`). Titles
 are presentation only; existing native titles are never rewritten by startup or
@@ -178,7 +172,7 @@ operation; it is distinct from moving the same open conversation.
 
 Every placement runs in the checkout's own runtime project. Whenever the runner
 adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
-event, approval, recovery, verdict-notice, author-ask, and conversation input
+event, approval, recovery, and conversation input
 alike, for every binding kind — it compares the
 session's native project against the live runtime project rooted at the exact
 execution checkout through a read-only lookup (`execution_root` in `check`
@@ -214,29 +208,6 @@ send failures retain their target and never establish terminal presence.
 Corrupt or contradictory binding or project evidence fails visibly without
 arbitrary adoption.
 
-### Keyed wake
-
-A keyed wake sends input to a session an instrukt start key binds, addressed by
-the session. The caller names the session and the object it wakes it for; the
-runner finds the key whose current generation is that session, holds that
-key's lock from recording to the runtime's acceptance, and sends under a
-command identity derived from the key, the generation, and the waking object.
-The caller records that identity with its object before anything reaches the
-runtime, and a replay sends the same identity again, which the runtime accepts
-once.
-
-A wake never starts a session and never moves a generation. A session no
-instrukt key binds, or one whose key's current generation is another session,
-is not woken. Neither is a session that was archived or deleted (`gone`), or
-one with a turn in progress. Each answer names the session and why, and the
-caller decides what follows.
-
-A reviewer wake is addressed by a reviewed head. The runner asks work for the
-head's reviewer of record (`project/instrukt/spec/feature/work/github-apps`)
-and keyed-wakes that session with coordinates only. A head with no reviewer of
-record has no reviewer to wake. The requested-review caller wakes only a
-reviewer of record under a requested-reviewer key of the asking project
-(`project/instrukt/spec/feature/runner/requested-review`).
 
 ### Runner quota marking and fallback policy
 

@@ -959,7 +959,7 @@ mod tests {
         .unwrap();
 
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 49);
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
 
         // `source_comment_key` backfilled for GitHub rows and NULL for local rows.
         let keys: Vec<(u64, Option<String>, String)> = {
@@ -1074,6 +1074,326 @@ mod tests {
             remaining, 0,
             "deleting todos row must ON DELETE CASCADE github_mention_cursors"
         );
+    }
+
+    #[test]
+    fn version_50_consolidates_review_tables_and_drops_retired_inputs() {
+        let mut conn = at_version_46("");
+        // Bring through v47 and v48 explicitly, then seed retired rows and a
+        // v49 github_mention row before migrating forward to v50.
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);
+             INSERT INTO review_asks VALUES ('demo', 'aaaa', 't3:s1', 'bbbb', 1, 'in-1', 'queued', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at)
+             VALUES ('t3', 's1', 'in-ask', 'asap', 'ask', 'pending', 'review_ask', '2026-01-01T00:00:00Z'),
+                    ('t3', 's1', 'in-verdict', 'asap', 'verdict', 'pending', 'verdict', '2026-01-01T00:00:00Z'),
+                    ('t3', 's1', 'in-event', 'asap', 'event', 'pending', 'event', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        // Advance to v49 and seed a github_mention row with dispatch_command_id,
+        // then run v50 migration to verify v49 rows survive untouched.
+        {
+            let tx = conn.transaction().unwrap();
+            match _schema::SCHEMA.migrations[3] {
+                Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                Migration::Step(step) => step(&tx).unwrap(),
+            }
+            tx.pragma_update(None, "user_version", 49).unwrap();
+            tx.execute(
+                "INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at, dispatch_command_id)
+                 VALUES ('t3', 's1', 'in-mention', 'asap', 'mention body', 'pending', 'github_mention', '2026-01-01T00:00:05Z', 'cmd-77')",
+                [],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
+
+        let review_asks_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'review_asks'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(review_asks_exists, 0);
+
+        let remaining: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT kind, dispatch_command_id FROM runtime_inputs ORDER BY input_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining,
+            vec![
+                ("event".to_owned(), None),
+                ("github_mention".to_owned(), Some("cmd-77".to_owned())),
+            ]
+        );
+
+        let indexes: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                    'review_settlements_stands', 'review_settlements_commit', 'review_versions_name', 'events_name_project'
+                 ) ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            indexes,
+            vec![
+                "events_name_project",
+                "review_settlements_commit",
+                "review_settlements_stands",
+                "review_versions_name"
+            ]
+        );
+
+        // Unique standing constraint on (project, commit_id) WHERE standing = 'stands'.
+        conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'stands', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let dup = conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'stands', '2026-01-01T00:01:00Z')",
+            [],
+        );
+        assert!(dup.is_err());
+        // Non-standing row for same (project, commit_id) is allowed.
+        conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'set_aside', '2026-01-01T00:02:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn version_50_migrates_mixed_runtime_input_group_leadership_without_stranding() {
+        let mut conn = at_version_46("");
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);
+             -- Session s-selected: retired review_ask leads a selected waiting batch with two surviving rows.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked
+             ) VALUES
+                 ('t3', 's-selected', 'in-ask-1', 'asap', 'ask', 'selected', 'review_ask', '2026-01-01T00:00:00Z',
+                  'in-ask-1', 'combined selected body', 1, 1),
+                 ('t3', 's-selected', 'in-ev-1', 'asap', 'event 1', 'selected', 'event', '2026-01-01T00:00:01Z',
+                  'in-ask-1', NULL, 0, 0),
+                 ('t3', 's-selected', 'in-app-1', 'asap', 'approval 1', 'selected', 'approval', '2026-01-01T00:00:02Z',
+                  'in-ask-1', NULL, 0, 0);
+             -- Session s-accepted: retired verdict leads an accepted waiting batch with acceptance evidence.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked, accepted_at, evidence_source, evidence_at
+             ) VALUES
+                 ('t3', 's-accepted', 'in-verdict-1', 'asap', 'verdict', 'accepted', 'verdict', '2026-01-01T00:01:00Z',
+                  'in-verdict-1', 'combined accepted body', 1, 0, '2026-01-01T00:01:05Z', 't3 adapter acceptance', '2026-01-01T00:01:05Z'),
+                 ('t3', 's-accepted', 'in-ev-2', 'asap', 'event 2', 'accepted', 'event', '2026-01-01T00:01:01Z',
+                  'in-verdict-1', NULL, 0, 0, NULL, NULL, NULL);
+             -- Session s-entered: retired review_ask leads an entered watched run batch.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, entered_run, replayed_run, watch_run
+             ) VALUES
+                 ('t3', 's-entered', 'in-ask-2', 'asap', 'ask 2', 'entered', 'review_ask', '2026-01-01T00:02:00Z',
+                  'in-ask-2', 'combined entered body', 0, 'run-42', 'run-41', 1),
+                 ('t3', 's-entered', 'in-rec-1', 'asap', 'recovery 1', 'entered', 'recovery', '2026-01-01T00:02:01Z',
+                  'in-ask-2', NULL, 0, NULL, NULL, 0);
+             -- Session s-dangling: surviving accepted row whose group_id already pointed to a missing leader.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked
+             ) VALUES
+                 ('t3', 's-dangling', 'in-ev-3', 'asap', 'event 3', 'accepted', 'event', '2026-01-01T00:03:00Z',
+                  'in-missing-leader', NULL, 0, 1);
+             -- Session s-pure-retired: retired-only batch disappears cleanly.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting
+             ) VALUES
+                 ('t3', 's-pure-retired', 'in-ask-only', 'asap', 'ask only', 'accepted', 'review_ask', '2026-01-01T00:04:00Z',
+                  'in-ask-only', 'only ask', 1);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
+
+        let retired_left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_left, 0);
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct InputRow {
+            input_id: String,
+            state: String,
+            group_id: Option<String>,
+            selected_content: Option<String>,
+            waiting: i64,
+            retry_blocked: i64,
+            accepted_at: Option<String>,
+            evidence_source: Option<String>,
+            evidence_at: Option<String>,
+            entered_run: Option<String>,
+            replayed_run: Option<String>,
+            watch_run: i64,
+        }
+        let read_session = |session: &str| -> Vec<InputRow> {
+            conn.prepare(
+                "SELECT input_id, state, group_id, selected_content, waiting, retry_blocked,
+                        accepted_at, evidence_source, evidence_at, entered_run, replayed_run, watch_run
+                 FROM runtime_inputs WHERE session = ?1 ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([session], |row| {
+                Ok(InputRow {
+                    input_id: row.get(0)?,
+                    state: row.get(1)?,
+                    group_id: row.get(2)?,
+                    selected_content: row.get(3)?,
+                    waiting: row.get(4)?,
+                    retry_blocked: row.get(5)?,
+                    accepted_at: row.get(6)?,
+                    evidence_source: row.get(7)?,
+                    evidence_at: row.get(8)?,
+                    entered_run: row.get(9)?,
+                    replayed_run: row.get(10)?,
+                    watch_run: row.get(11)?,
+                })
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+
+        // s-selected: in-ev-1 became leader; in-app-1 kept its own input_id and points to in-ev-1.
+        assert_eq!(
+            read_session("s-selected"),
+            vec![
+                InputRow {
+                    input_id: "in-ev-1".to_owned(),
+                    state: "selected".to_owned(),
+                    group_id: Some("in-ev-1".to_owned()),
+                    selected_content: Some("combined selected body".to_owned()),
+                    waiting: 1,
+                    retry_blocked: 1,
+                    accepted_at: None,
+                    evidence_source: None,
+                    evidence_at: None,
+                    entered_run: None,
+                    replayed_run: None,
+                    watch_run: 1,
+                },
+                InputRow {
+                    input_id: "in-app-1".to_owned(),
+                    state: "selected".to_owned(),
+                    group_id: Some("in-ev-1".to_owned()),
+                    selected_content: None,
+                    waiting: 0,
+                    retry_blocked: 0,
+                    accepted_at: None,
+                    evidence_source: None,
+                    evidence_at: None,
+                    entered_run: None,
+                    replayed_run: None,
+                    watch_run: 1,
+                },
+            ]
+        );
+
+        // s-accepted: in-ev-2 inherited waiting=1, selected_content, and acceptance evidence.
+        assert_eq!(
+            read_session("s-accepted"),
+            vec![InputRow {
+                input_id: "in-ev-2".to_owned(),
+                state: "accepted".to_owned(),
+                group_id: Some("in-ev-2".to_owned()),
+                selected_content: Some("combined accepted body".to_owned()),
+                waiting: 1,
+                retry_blocked: 0,
+                accepted_at: Some("2026-01-01T00:01:05Z".to_owned()),
+                evidence_source: Some("t3 adapter acceptance".to_owned()),
+                evidence_at: Some("2026-01-01T00:01:05Z".to_owned()),
+                entered_run: None,
+                replayed_run: None,
+                watch_run: 1,
+            }]
+        );
+
+        // s-entered: in-rec-1 inherited selected_content, entered_run, replayed_run, and watch_run=1.
+        assert_eq!(
+            read_session("s-entered"),
+            vec![InputRow {
+                input_id: "in-rec-1".to_owned(),
+                state: "entered".to_owned(),
+                group_id: Some("in-rec-1".to_owned()),
+                selected_content: Some("combined entered body".to_owned()),
+                waiting: 0,
+                retry_blocked: 0,
+                accepted_at: None,
+                evidence_source: None,
+                evidence_at: None,
+                entered_run: Some("run-42".to_owned()),
+                replayed_run: Some("run-41".to_owned()),
+                watch_run: 1,
+            }]
+        );
+
+        // s-dangling: defensive sweep reset the orphaned active row to pending.
+        assert_eq!(
+            read_session("s-dangling"),
+            vec![InputRow {
+                input_id: "in-ev-3".to_owned(),
+                state: "pending".to_owned(),
+                group_id: None,
+                selected_content: None,
+                waiting: 0,
+                retry_blocked: 0,
+                accepted_at: None,
+                evidence_source: None,
+                evidence_at: None,
+                entered_run: None,
+                replayed_run: None,
+                watch_run: 1,
+            }]
+        );
+
+        // s-pure-retired: gone.
+        assert!(read_session("s-pure-retired").is_empty());
     }
 
     #[test]

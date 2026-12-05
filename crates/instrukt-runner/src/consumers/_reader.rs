@@ -414,27 +414,19 @@ impl<'a> Reader<'a> {
         )
     }
 
-    /// The reader as its server shows it, for status, with each provisioned
-    /// stream or reader its endpoint lacks.
-    pub fn inspect(&self) -> Result<(Value, Vec<String>), ConsumerError> {
-        let client = self.runtime.transport.endpoint(self.scope)?;
+    /// This reader as its already-inspected endpoint shows it, for status,
+    /// with each provisioned durable reader (`parker` or stream reader) its
+    /// endpoint lacks. Shared per-scope stream checks live in
+    /// [`super::inspect`], so scopes shared by multiple consumers are checked
+    /// once.
+    pub fn inspect_on(
+        &self,
+        client: &NatsClient,
+        dead_letters: Option<u64>,
+    ) -> Result<(Value, Vec<String>), ConsumerError> {
         let transport =
             |error| ConsumerError::Transport(crate::transport::TransportError::from(error));
         let mut missing = Vec::new();
-        let mut dead_letters = None;
-        for stream in [
-            self.scope.stream(),
-            self.scope.dead_letters(),
-            ADVISORY_STREAM,
-        ] {
-            match client.stream_info(stream).map_err(transport)? {
-                Some(info) if stream == self.scope.dead_letters() => {
-                    dead_letters = Some(info.state.messages);
-                }
-                Some(_) => {}
-                None => missing.push(format!("the stream {stream}")),
-            }
-        }
         let parker = client
             .consumer_info(ADVISORY_STREAM, &self.parker())
             .map_err(transport)?;
@@ -445,6 +437,7 @@ impl<'a> Reader<'a> {
             .consumer_info(self.scope.stream(), &self.durable())
             .map_err(transport)?;
         let mut reading = serde_json::json!({
+            "consumer": self.consumer.name,
             "scope": self.scope.as_str(),
             "reachable": true,
             "stream": self.scope.stream(),

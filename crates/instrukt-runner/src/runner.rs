@@ -852,7 +852,7 @@ fn event_platform(
         state.clone(),
         Arc::clone(&transport),
         computer.as_str(),
-        vec![consumers::activation_consumer(cx.home, state, wakeup)?],
+        consumers::runner_consumers(cx.home, state, wakeup)?,
     )?;
     Ok(Some(EventPlatform {
         transport,
