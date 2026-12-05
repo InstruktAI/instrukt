@@ -387,9 +387,10 @@ an active, unheld todo in its orchestrator's hands:
   `runtime_inputs` (`kind = 'github_mention'`) targeting that session.
 - **Bound orchestrator waiting at a human approval gate (`waiting_for_human_approval`,
   unclaimed):** re-claims the todo as the runner, reuses the bound orchestrator
-  session when alive or rolls it over to a fresh successor in `<slug>/work`
-  through keyed succession when gone, and enqueues the mention into
-  `runtime_inputs` (`kind = 'github_mention'`).
+  session when alive or rolls it over to a fresh successor in the todo's
+  recorded workspace (`<slug>/work` for repository work; the project checkout
+  without a worktree for `kind: task`) through keyed succession when gone, and
+  enqueues the mention into `runtime_inputs` (`kind = 'github_mention'`).
 - **Active-turn provenance query:** exposes `read_state_within` +
   `active_turn.input_id` lookup against `runtime_inputs` (`dispatch_command_id`
   and `entered_run`) for `instrukt todo stamp` so work deterministically
