@@ -1296,16 +1296,14 @@ mod tests {
 
         let project_report = inspect_selected(&view, &[Position::Project], Lens::Current).unwrap();
         assert_eq!(project_report.missing.len(), 1);
-        assert_eq!(project_report.missing[0].source, "project/demo/policy/rule");
-        assert_eq!(
-            project_report.orphaned,
-            ["docs/_compressed/project/policy/orphan.md"]
-        );
+        assert_eq!(project_report.orphaned.len(), 1);
         assert!(project_report.findings.is_empty());
 
         let general_report = inspect_selected(&view, &[Position::General], Lens::Current).unwrap();
         assert_eq!(general_report.missing.len(), 1);
-        assert_eq!(general_report.missing[0].source, "general/policy/alpha");
         assert!(general_report.orphaned.is_empty());
+        assert!(general_report.findings.is_empty());
+
+        insta::assert_debug_snapshot!((project_report, general_report));
     }
 }
