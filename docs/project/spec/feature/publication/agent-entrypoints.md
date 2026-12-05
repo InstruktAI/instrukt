@@ -194,6 +194,7 @@ same content with the same instrukt release write the same bytes.
   (`project/instrukt/spec/feature/repository/hook-sections`). A finding
   leaves that file as it is in the commit and is reported in the hook-run
   outcome; the commit proceeds.
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - **`instrukt docs render`** renders the repository's entrypoints from its
   working tree and writes them; it stages nothing. `instrukt docs render
   --check` writes nothing and exits non-zero naming each entrypoint whose file
@@ -201,6 +202,19 @@ same content with the same instrukt release write the same bytes.
   needs a home, a publication or a configuration: a fresh clone and the binary
   are enough. Skill outputs are separate CI publication material under
   `project/instrukt/spec/feature/publication/domain-plugin`.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+- **`instrukt docs render`** renders the repository's entrypoints from its
+  working tree and writes them; it stages nothing. `instrukt docs render
+  --check` writes nothing and exits non-zero naming each entrypoint whose file
+  differs from its rendering, each missing one, and each finding. Any stale,
+  missing, orphaned, or structurally invalid in-scope compressed unit for the
+  rendered entrypoint is a finding that leaves the existing `AGENTS.md`
+  untouched and exits non-zero
+  (`project/instrukt/spec/feature/publication/compressed-units`). Neither
+  needs a home, a publication or a configuration: a fresh clone and the binary
+  are enough. Skill outputs are separate CI publication material under
+  `project/instrukt/spec/feature/publication/domain-plugin`.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - **Never by sync or checkout.** A sync writes no entrypoint, and no hook
   renders one after a checkout
   (`project/instrukt/spec/feature/repository/hook-sections`).
@@ -414,6 +428,7 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   no sync performs
   (`project/instrukt/spec/feature/publication/domain-plugin`).
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 A compressed unit that keeps a reference left for an agent program never
 enters a global file: the file holds that source's prose in the unit's place,
 and the sync reports the finding naming the unit
@@ -423,6 +438,21 @@ Where a runtime vendor documents an instruction-file size cap, that cap is a
 constant of the publication implementation beside the runtime's destination
 and is checked by the runtime entrypoint budget check
 (`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+Stale, missing, orphaned, or structurally invalid in-scope compressed units —
+including a unit whose rendered body keeps a reference left for an agent
+program — refuse `instrukt sync` before any write, preserving the last valid
+published global agent files and published corpus
+(`project/instrukt/spec/feature/publication/compressed-units`).
+
+Where a runtime vendor documents an instruction-file size cap (`max_bytes`),
+that cap is a constant of the publication implementation beside the runtime's
+destination. It is checked offline by `instrukt docs budget` and enforced as a
+hard refusal during `instrukt sync` before any file is written, naming each
+over-budget runtime entrypoint with its measured byte size and declared cap
+while preserving the last valid published global agent files untouched
+(`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 #### The uncompressed copy
 

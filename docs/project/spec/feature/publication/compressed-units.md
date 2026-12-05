@@ -12,12 +12,22 @@ domain-baseline rendering holds a source's unit in place of its prose while
 the unit is current and enabled by scope, and the full prose of each rule
 stays one read away.
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 A unit belongs to one source and is current only while that source is
 unchanged. A change to one source makes that source's unit alone stale; the
 rendering then holds that one source in prose until its unit is renewed, and
 every other source stays compressed. A unit is never served for a source it
 no longer stands for, and a change to the prose reaches agents without
 waiting on compression.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+A unit belongs to one source and is current only while that source is
+unchanged. A change to an in-scope source makes its unit stale; commit,
+publication, and entrypoint rendering fail closed until the unit is renewed
+under `general/procedure/compressed-unit-authoring` (and any missing, orphaned,
+or structurally invalid unit is resolved). A unit is never served for a source
+it no longer stands for, and valid published entrypoints are never overwritten
+by a stale, invalid, or over-budget rendering.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 instrukt treats units mechanically. It reads them, decides whether each is
 current, holds them to the structural rules of the rendering they enter,
@@ -103,6 +113,7 @@ or any live runtime.
 
 ### Rendering with units
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 These renderings hold baseline sources through this contract: the global agent
 files, a project's root `AGENTS.md`, a company home's `AGENTS.md`
 (`project/instrukt/spec/feature/publication/agent-entrypoints`), the main file
@@ -129,6 +140,47 @@ of a company plugin's skill
   from the published home and finds it unreadable or behind a symbolic link,
   that source is held in its published prose and the read reports the unit and
   finding without failing, matching global agent files.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+These renderings hold in-scope sources through this contract: the global agent
+files, a project's root `AGENTS.md`, a company home's `AGENTS.md`
+(`project/instrukt/spec/feature/publication/agent-entrypoints`), the main file
+of a company plugin's skill
+(`project/instrukt/spec/feature/publication/company-plugin`), the main file of a
+domain skill (`project/instrukt/spec/feature/publication/domain-plugin`),
+domain reads (`instrukt docs get --domain <x>`), and closure reads
+(`instrukt docs get <id> --closure`, consumed by `docs` under
+`project/instrukt/spec/feature/docs/progressive-retrieval`).
+
+- **Position scope precedence.** When the rendered documentation position sets
+  compression scope `off`, the rendering holds every source in prose and
+  carries no legend. Otherwise each source held in full is replaced by its
+  current, structurally admissible unit framed under its canonical id when its
+  owning position's compression scope admits it; a source outside its owning
+  position's compression scope or whose owning position sets `off` is held in
+  prose. The company project index is the controlling rendered position for the
+  complete CI company skill; a normal local company entrypoint contains only
+  company-owned project sources. Publication's final output map supplies actual
+  full-prose locations.
+- **Fail-closed publication and rendering.** Publication (`instrukt sync`),
+  committed entrypoint rendering (`instrukt docs render` and
+  `instrukt docs render --check`), and documentation commits through
+  `instrukt repo commit`
+  (`project/instrukt/spec/feature/repository/attributed-commit`) fail closed
+  whenever any in-scope compressed unit is stale, missing, orphaned, or
+  structurally invalid (including a rendered global-file unit that keeps a
+  reference for an agent program). On refusal, previously published global
+  agent files, the published corpus, and existing `AGENTS.md` files are
+  preserved untouched. An orphaned unit is never rendered.
+- **Skill rendering and on-demand home reads.** Skill rendering
+  (`instrukt docs skills`) applies the same position-scope and unit-state
+  substitution across company skills and domain skills, failing on unit
+  findings and holding missing or stale sources (such as release base documents
+  without units) in prose. When an on-demand home read
+  (`instrukt docs get --domain <x>` or `instrukt docs get <id> --closure`)
+  loads a unit from the published home and finds it unreadable or behind a
+  symbolic link, that source is held in its published prose and the read
+  reports the unit and finding as a warning without failing.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - **The legend once.** A rendering that holds at least one unit carries one
   fixed legend of the notation once, before the first unit, in text every
   runtime loads, including a runtime that strips HTML comments. A rendering
@@ -171,8 +223,20 @@ agent files against each runtime's declared vendor instruction-file size cap
   is reported or any checked entrypoint exceeds its cap, naming every finding
   and every over-budget runtime entrypoint with its measured byte size and
   declared cap.
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - **Independence.** `instrukt docs units`, `instrukt docs validate` and
   `instrukt docs render` never fail on a runtime budget overrun.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+- **Enforcement and independence.** `instrukt sync` enforces the same declared
+  runtime `max_bytes` caps before writing any global agent file, refusing
+  publication and preserving the last valid published global entrypoint files
+  whenever any capped global entrypoint exceeds its cap.
+  `instrukt repo commit` runs the budget check alongside validation and unit
+  inspection whenever staged changes touch `docs/`
+  (`project/instrukt/spec/feature/repository/attributed-commit`). Standalone
+  `instrukt docs units`, `instrukt docs validate` and `instrukt docs render`
+  still do not fail on a global-file runtime budget overrun.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ### Structural rules
 
@@ -245,6 +309,7 @@ And it holds the notation's legend once, before the first unit
 And none of those sources is held in prose
 ```
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 ### UC-CU2: A maintainer's prose change reaches agents before its compression catches up
 
 ```gherkin
@@ -257,6 +322,19 @@ And the maintainer's checks, the commit and publication all succeed
 When a renewed unit for that source is committed
 Then that source reaches agents compressed again
 ```
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+### UC-CU2: Stale, missing, orphaned, or invalid in-scope units refuse publication and rendering while preserving valid outputs
+
+```gherkin
+Given a maintainer's repository whose always-on and project baseline sources each have a current compressed unit
+And publication and committed entrypoint rendering have already succeeded
+When an in-scope source changes without renewing its unit, or an in-scope unit is missing, orphaned, or structurally invalid
+Then publication and committed entrypoint rendering refuse naming each stale, missing, orphaned, or invalid unit
+And the previously published global agent files, published corpus, and committed root `AGENTS.md` remain unchanged
+When the stale, missing, orphaned, or invalid units are resolved
+Then publication and committed entrypoint rendering succeed and hold every in-scope source compressed again
+```
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ### UC-CU3: A maintainer's compression pipeline finds exactly what needs compressing
 
@@ -283,6 +361,7 @@ When the maintainer turns compression off for a position
 Then inspection names no missing source for that position and reports any leftover unit of that position as orphaned
 ```
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 ### UC-CU5: A maintainer checks rendered runtime entrypoints against declared size caps independently of compression
 
 ```gherkin
@@ -313,6 +392,39 @@ When the maintainer turns compression off for that domain and republishes it
 And the agent reads that domain on demand again
 Then every baseline source is held in prose and no legend appears
 ```
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+### UC-CU5: Runtime entrypoint size caps are checked offline and enforced fail-closed during publication
+
+```gherkin
+Given a fresh clone of a maintainer's repository holding always-on doctrine with current compressed units, and no home or live runtime
+And the repository also keeps company-only release knowledge for separate company-skill publication
+When the maintainer or their CI pipeline runs the runtime entrypoint budget check while every capped runtime entrypoint fits within its declared size cap
+Then the check reports each checked runtime entrypoint's measured size against its cap, writes nothing, and succeeds
+And the company-only release knowledge does not change that normal entrypoint report
+When the always-on selection has been published and then grows so that a capped runtime entrypoint exceeds its declared size cap even with current units in place
+Then standalone unit inspection and committed root `AGENTS.md` rendering still succeed
+And the runtime entrypoint budget check writes nothing and fails, naming the over-budget runtime entrypoint, its measured byte size, and its declared cap
+And publication refuses before writing, naming the over-budget runtime entrypoint, its measured byte size, and its declared cap, while preserving the last valid published global agent files unchanged
+When a checkout unit carries a structural finding
+Then the runtime entrypoint budget check writes nothing, reports the finding, and fails
+When the budget check runs in a repository that renders no capped runtime entrypoint
+Then it writes nothing and succeeds
+```
+
+### UC-CU6: A developer's agents receive published domain baselines compressed with home-damage fallback and opt-out
+
+```gherkin
+Given a developer's computer publishes a domain whose compression scope includes its baseline and whose baseline sources have current compressed units
+When an agent acting for the developer reads that domain on demand
+Then each baseline source is held as its compressed unit under its name
+And the notation's legend appears once before the first unit
+When one published home unit becomes unreadable on disk and the agent reads that domain on demand
+Then that source degrades to its published prose with a warning while every other baseline source stays compressed
+When the maintainer turns compression off for that domain, removes the now-orphaned units, and republishes it
+And the agent reads that domain on demand again
+Then every baseline source is held in prose and no legend appears
+```
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ### UC-CU7: An operator's company skill carries its knowledge compressed under the company's own compression decision
 
@@ -336,9 +448,17 @@ Then every base and company source is held in prose and no legend appears
   governed by `general/procedure/compressed-unit-authoring`; a unit's model,
   lineage and the eval fingerprint support attribution of a compression
   regression.
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - Between a merged prose change and its renewed unit, the rendering holds
   that source in prose, and a file close to its runtime's size limit can pass
   it for that while; the inspection names the source.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+- Because commit, publication, and entrypoint rendering fail closed on stale,
+  missing, orphaned, or invalid in-scope units, prose changes and their unit
+  renewals land together in the same commit; `instrukt docs units` (with
+  `--target <slug>` on a todo branch carrying pending documentation) names the
+  exact work required before committing.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - The offline runtime entrypoint budget check renders each capped global file
   from the repository checkout's own positions and a canonical
   uncompressed-copy pointer line; domain description lines published on a

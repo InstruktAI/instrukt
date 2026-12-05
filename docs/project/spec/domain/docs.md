@@ -400,8 +400,16 @@ This context emits no events.
   invoking working tree.
 - **Configuration** — customer / supplier. Configuration supplies the
   project's slug and resolves `@config` paths in-process through its `get`.
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - **Repository** — no direct relationship; repository triggers publication,
   and its `init` copies a published schema into a project.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+- **Repository** — customer / supplier: repository's `instrukt repo commit`
+  invokes docs validation over the staged index whenever staged changes touch
+  `docs/` (`project/instrukt/spec/feature/repository/attributed-commit`);
+  repository also triggers publication, and its `init` copies a published
+  schema into a project.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 - **Work** — customer / supplier: work supplies todo-slug existence when
   `todos` is enabled, through the core interface wired by the CLI.
 - **Workflow** — customer / supplier: workflow supplies the flavor’s declared
@@ -417,11 +425,20 @@ rendering through docs' read pipeline (read-time, publication-time, committed,
 and offline `@config` evaluation modes, the offline mode using an empty
 environment and refusing every `runtime.*` path while accumulating all
 `@config` refusals); publication supplies docs its published compression-scope
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 vocabulary for position-index parsing and validation, and its home-side
 domain-read compressed-unit resolution contract (held unit body or prose
 fallback, legend indicator and text, and structured non-fatal home unit
 findings) for `instrukt docs get --domain <x>`
 (`project/instrukt/spec/domain/publication`).
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+vocabulary for position-index parsing and validation, and its home-side
+compressed-unit resolution contract across global and project positions (held
+unit body or prose fallback, legend indicator and text, and structured
+non-fatal home unit findings) for `instrukt docs get --domain <x>` and
+`instrukt docs get <id> --closure`
+(`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ## Known caveats
 
