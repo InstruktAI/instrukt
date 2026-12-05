@@ -1,7 +1,9 @@
 //! Capture- and extraction-guarded retention settled from native deletion records.
+//!
+//! Pass outcomes stay ephemeral: kept in memory across passes within a runner
+//! session ([`Reported`]) and emitted via structured tracing logs, with no
+//! persisted retention database or lock file.
 mod _eligibility;
-mod _store;
-pub(crate) use _store::store;
 
 use crate::{
     history::{Capture, SelectionRevision},
@@ -17,7 +19,6 @@ use crate::{
 };
 pub use _eligibility::Deferral;
 use _eligibility::{DialogueEvidence, Evidence, Release};
-use _store::PassStore;
 use instrukt_core::{
     config::{Admitted, Env},
     home::Home,
@@ -42,32 +43,8 @@ const PASS_BUDGET: Duration = Duration::from_secs(120);
 pub enum RetentionError {
     #[error(transparent)]
     Admission(#[from] instrukt_core::config::AdmissionError),
-    #[error(transparent)]
-    Store(#[from] instrukt_core::state_db::StoreError),
-    #[error(transparent)]
-    State(#[from] instrukt_core::state_db::StateDbError),
-    #[error(transparent)]
-    Sql(#[from] instrukt_core::state_db::rusqlite::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    #[error("retention state exceeds its resource bound")]
-    Budget,
     #[error("retention state needs a compatible owner build")]
     StorageShape,
-}
-
-impl RetentionError {
-    /// Another pass holds the retention writer lock and is doing this work.
-    fn contended(&self) -> bool {
-        matches!(
-            self,
-            Self::Store(instrukt_core::state_db::StoreError::Lock(
-                instrukt_core::fsx::FsError::LockTimeout { .. }
-            ))
-        )
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,26 +101,16 @@ enum Subject {
     Session(SessionRef),
 }
 
-/// Recurring causes resume from the derived last-pass outcome.
+/// Ephemeral in-memory state across passes within a runner session: suppresses
+/// duplicate structured-log outcomes and tracks cleanup-pending roots for
+/// settlement re-observation on the next pass.
 #[derive(Debug, Default)]
 pub struct Reported {
     last: BTreeMap<Subject, String>,
+    previous: Option<Report>,
 }
 impl Reported {
-    /// A pass in its own process continues from the last published report, so
-    /// an outcome unchanged since then is not announced again.
-    pub fn resume(home: &Home) -> Self {
-        match _store::read(home) {
-            Ok(retained) => Self {
-                last: retained.last_pass.as_ref().map(causes).unwrap_or_default(),
-            },
-            Err(error) => {
-                tracing::debug!(event="thread_retention_last_pass_unread",%error);
-                Self::default()
-            }
-        }
-    }
-    fn publish(&mut self, report: &Report) {
+    fn publish(&mut self, report: Report) {
         for entry in &report.outcomes {
             if self.last.get(&subject(entry)) != Some(&format!("{:?}", entry.outcome)) {
                 if matches!(
@@ -159,11 +126,12 @@ impl Reported {
                 }
             }
         }
-        let current = causes(report);
+        let current = causes(&report);
         if self.last.get(&Subject::Cleanup) != current.get(&Subject::Cleanup) {
             tracing::info!(event="thread_retention_cleanup",counts=?report.cleanup.as_ref().map(|cleanup| (cleanup.in_progress.len(), cleanup.complete, cleanup.held.count, cleanup.failed.count)));
         }
         self.last = current;
+        self.previous = Some(report);
     }
 }
 fn subject(entry: &Entry) -> Subject {
@@ -197,10 +165,8 @@ fn causes(report: &Report) -> BTreeMap<Subject, String> {
 #[derive(Serialize)]
 pub struct Status {
     pub enabled: Option<bool>,
-    #[serde(flatten)]
-    pub retained: _store::Retained,
 }
-pub fn status(home: &Home) -> Result<Status, RetentionError> {
+pub fn status(home: &Home) -> Status {
     let enabled = match Admitted::load(home) {
         Ok(candidate) => Some(candidate.generation.thread_retention().is_some()),
         Err(error) => {
@@ -208,10 +174,7 @@ pub fn status(home: &Home) -> Result<Status, RetentionError> {
             None
         }
     };
-    Ok(Status {
-        enabled,
-        retained: _store::read(home)?,
-    })
+    Status { enabled }
 }
 
 pub struct Pass {
@@ -234,14 +197,11 @@ impl Pass {
         })
     }
     pub fn run(self, now: Timestamp, reported: &mut Reported) {
-        let result = self.execute(now);
+        let result = self.execute(now, reported.previous.as_ref());
         match result {
             Ok(report) => {
-                reported.publish(&report);
+                reported.publish(report);
                 crate::state::worker_state(&self.home, "thread-retention", None);
-            }
-            Err(error) if error.contended() => {
-                tracing::debug!(event="thread_retention_contended",%error);
             }
             Err(error) => {
                 tracing::warn!(event="thread_retention_failed",%error);
@@ -253,10 +213,8 @@ impl Pass {
             }
         }
     }
-    fn execute(&self, now: Timestamp) -> Result<Report, RetentionError> {
+    fn execute(&self, now: Timestamp, previous: Option<&Report>) -> Result<Report, RetentionError> {
         let deadline = Instant::now() + PASS_BUDGET;
-        let mut store = PassStore::open(&self.home)?;
-        let previous = store.previous()?;
         let mut report = Report {
             at: now,
             outcomes: Vec::new(),
@@ -286,7 +244,6 @@ impl Pass {
             }
             Ok(PurgeCleanup::Unsupported(reason)) => {
                 report.push(None, None, Outcome::Unsupported { reason });
-                store.publish(&report)?;
                 return Ok(report);
             }
             Err(crate::runtime::RuntimeError::MissingCapability { .. }) => {
@@ -297,7 +254,6 @@ impl Pass {
                         reason: PurgeUnsupported::MissingCapability,
                     },
                 );
-                store.publish(&report)?;
                 return Ok(report);
             }
             Err(error) => tracing::warn!(event="thread_retention_cleanup_unavailable",%error),
@@ -305,7 +261,7 @@ impl Pass {
         if let Some(previous) = previous {
             let roots = previous
                 .outcomes
-                .into_iter()
+                .iter()
                 .filter(|entry| {
                     matches!(
                         entry.outcome,
@@ -316,7 +272,12 @@ impl Pass {
                             }
                     )
                 })
-                .filter_map(|entry| entry.session.map(|session| (session, entry.command)))
+                .filter_map(|entry| {
+                    entry
+                        .session
+                        .clone()
+                        .map(|session| (session, entry.command.clone()))
+                })
                 .collect::<BTreeMap<_, _>>();
             for (root, command) in roots {
                 if Instant::now() >= deadline {
@@ -347,14 +308,12 @@ impl Pass {
                     cause: Deferral::OutstandingLimit,
                 },
             );
-            store.publish(&report)?;
             return Ok(report);
         }
         let initial = match self.inventory(now, &mut report, deadline) {
             Ok(facts) => facts,
             Err(outcome) => {
                 report.push(None, None, outcome);
-                store.publish(&report)?;
                 return Ok(report);
             }
         };
@@ -457,7 +416,6 @@ impl Pass {
             }
             report.push(Some(root), Some(command), outcome);
         }
-        store.publish(&report)?;
         Ok(report)
     }
     fn adapter(
@@ -726,11 +684,10 @@ fn submission_outcome(outcome: PurgeOutcome) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::_store::PassStore;
     use super::{
         Deferral, OUTSTANDING, Outcome, Report, Reported, cleanup_defers, report_observation,
     };
-    use instrukt_core::{home::Home, ids::SessionRef};
+    use instrukt_core::ids::SessionRef;
     use instrukt_runtime::purge::{
         Cleanup, CleanupCount, Deletion, OutstandingCleanup, PurgeCommandId, PurgeObservation,
         PurgeSource, RealizationId,
@@ -766,21 +723,44 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_in_a_new_process_resumes_the_outcomes_already_published() {
-        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        assert!(Reported::resume(&home).last.is_empty());
-        let mut report = report();
-        report.push(
+    fn reported_tracks_causes_and_previous_pass_in_memory_without_persistence() {
+        let mut reported = Reported::default();
+        assert!(reported.last.is_empty());
+        assert!(reported.previous.is_none());
+
+        let mut first = report();
+        first.push(
+            Some(SessionRef::parse("t3:root").unwrap()),
+            Some(PurgeCommandId::parse("command").unwrap()),
+            Outcome::Deleted {
+                cleanup: Cleanup::InProgress,
+            },
+        );
+        let expected_first = super::causes(&first);
+        reported.publish(first);
+        assert_eq!(reported.last, expected_first);
+        assert_eq!(
+            reported.previous.as_ref().map(|r| r.outcomes.len()),
+            Some(1)
+        );
+
+        let mut second = report();
+        second.push(
             None,
             None,
             Outcome::Deferred {
                 cause: Deferral::ExtractionUnavailable,
             },
         );
-        PassStore::open(&home).unwrap().publish(&report).unwrap();
-        assert_eq!(Reported::resume(&home).last, super::causes(&report));
+        let expected_second = super::causes(&second);
+        reported.publish(second);
+        assert_eq!(reported.last, expected_second);
+        assert_eq!(
+            reported.previous.as_ref().map(|r| &r.outcomes[0].outcome),
+            Some(&Outcome::Deferred {
+                cause: Deferral::ExtractionUnavailable,
+            })
+        );
     }
     #[test]
     fn in_progress_at_the_bound_defers_new_deletion() {
