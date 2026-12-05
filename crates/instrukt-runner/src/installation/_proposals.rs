@@ -117,11 +117,9 @@ pub(super) fn findings(
             ProposalStoreCondition::Unreadable(cause) => format!(
                 "the proposal store cannot be read ({cause}); administrators' commits are not recorded and wait for a person until it is repaired or moved aside"
             ),
-            ProposalStoreCondition::Older => "the proposal store is of an older shape; the next recording migrates it".to_owned(),
-            ProposalStoreCondition::UnknownShape => format!(
-                "the proposal store is of a shape newer than this instrukt knows; upgrade with `{}`",
-                instrukt_core::INSTALLER_COMMAND
-            ),
+            ProposalStoreCondition::LegacyDatabase => {
+                "a legacy knowledge-proposals database is present; run `instrukt install` to back it up and migrate it to per-commit JSON files".to_owned()
+            }
             ProposalStoreCondition::Unwritable => "the proposal store or its folder refuses a writer; administrators' commits are not recorded and wait for a person until its permissions are repaired".to_owned(),
         };
         report.finding(label.clone(), message);

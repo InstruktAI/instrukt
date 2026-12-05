@@ -8,17 +8,12 @@ mod _host;
 mod _inspection;
 mod _maintenance;
 mod _projection;
-mod _requests;
-pub(crate) use _requests::store as requests_store;
 mod _selection;
 mod _store;
 mod _worker;
 
 pub use _capture::{Capture, CoveredCapture, SelectionRevision, capture, capture_many};
-pub use _maintenance::{Maintenance, maintain};
-pub use _requests::{
-    ExtractionOutcome, ExtractionStatus, Receipt, acknowledge, extraction, request,
-};
+pub use _maintenance::{Maintenance, extract, maintain};
 
 use instrukt_core::{
     config::{Current, Env},
@@ -36,18 +31,10 @@ pub enum HistoryError {
         "the history module is off; switch it on with `modules.history: true` in instrukt.yaml"
     )]
     Disabled,
-    #[error(
-        "history needs owner maintenance; run `instrukt history extract` and inspect its receipt"
-    )]
+    #[error("history needs owner maintenance; run `instrukt history extract`")]
     MaintenanceRequired,
     #[error("history maintenance yielded with committed progress; resume owner maintenance")]
     Pending,
-    #[error("invalid extraction receipt; use the receipt returned by `instrukt history extract`")]
-    InvalidReceipt,
-    #[error(
-        "extraction receipt is no longer retained; run `instrukt history extract` for a new request"
-    )]
-    RetiredReceipt,
     #[error(
         "history inspection exceeds its memory, concurrency or time budget; inspect the owner's history logs"
     )]
@@ -106,7 +93,14 @@ impl HistoryError {
             Self::Disabled => {
                 "the history module is off; switch it on with `modules.history: true` in instrukt.yaml".into()
             }
-            Self::MaintenanceRequired | Self::InvalidReceipt | Self::RetiredReceipt | Self::InspectionBudget | Self::CompanyBus | Self::HostedScope | Self::MixedScope => self.to_string().into(),
+            Self::MaintenanceRequired
+            | Self::InspectionBudget
+            | Self::CompanyBus
+            | Self::HostedScope
+            | Self::MixedScope => self.to_string().into(),
+            _ if self.contended() => {
+                "history extraction is already running in another process; retry shortly".into()
+            }
             Self::Store(StoreError::Behind { .. }) | Self::Db(StateDbError::Behind { .. }) => {
                 "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it".into()
             }
