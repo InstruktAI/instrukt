@@ -23,6 +23,7 @@ use rustix::process::Signal;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use sha2::{Digest, Sha256};
 
 /// Emitted text with the test's temporary directory shown as `[TMP]`.
 fn shown(env: &TestEnv, bytes: &[u8]) -> String {
@@ -664,8 +665,6 @@ fn canonical_branch_commits_follow_the_projects_todos_switch() {
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC6
 #[test]
 fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_skip_the_gate() {
-    use sha2::{Digest, Sha256};
-
     let unit_for = |doc: &str, body: &str| {
         let prose = doc.split_once("\n---\n").unwrap().1;
         let digest = hex::encode(Sha256::digest(prose.as_bytes()));

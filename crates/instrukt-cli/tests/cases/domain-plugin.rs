@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use assert_cmd::assert::Assert;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::common::{self, Repo, TestEnv};
 
@@ -273,8 +274,6 @@ fn a_repository_without_skill_enabled_positions_receives_no_empty_catalog() {
 // spec: project/instrukt/spec/feature/publication/domain-plugin UC-DP5
 #[test]
 fn an_operator_publishes_a_domain_skill_with_compressed_baseline_units_and_opt_out() {
-    use sha2::{Digest, Sha256};
-
     let env = TestEnv::new();
     let repo = repository(&env);
     let orders = snippet(Taxonomy::Policy, "Orders", "", "", "");
