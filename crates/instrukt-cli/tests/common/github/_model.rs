@@ -219,6 +219,39 @@ pub(super) struct Repo {
     pub(super) branch_source: Option<std::path::PathBuf>,
     statuses: BTreeMap<String, Vec<Status>>,
     pub(super) check_runs: BTreeMap<String, Vec<(String, u64, CheckRun)>>,
+    pub(super) releases: BTreeMap<String, Release>,
+}
+
+pub(super) struct ReleaseAssetData {
+    pub(super) name: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) content_type: &'static str,
+    pub(super) updated_at: String,
+}
+
+pub(super) struct Release {
+    pub(super) tag_name: String,
+    pub(super) draft: bool,
+    pub(super) prerelease: bool,
+    pub(super) html_url: String,
+    pub(super) assets: Vec<ReleaseAssetData>,
+}
+
+impl Release {
+    pub(super) fn json(&self, base: &str, full: &str) -> Value {
+        json!({
+            "tag_name": self.tag_name,
+            "draft": self.draft,
+            "prerelease": self.prerelease,
+            "html_url": self.html_url,
+            "assets": self.assets.iter().map(|asset| json!({
+                "name": asset.name,
+                "browser_download_url": format!("{base}/downloads/{full}/{}/{}", self.tag_name, asset.name),
+                "updated_at": asset.updated_at,
+                "size": asset.bytes.len(),
+            })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 pub(super) struct Issue {
@@ -379,6 +412,7 @@ impl Repo {
             branch_source: None,
             statuses: BTreeMap::new(),
             check_runs: BTreeMap::new(),
+            releases: BTreeMap::new(),
         }
     }
 

@@ -47,6 +47,11 @@ file overrides everything it names
 holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
 its source intact, naming both, until one is removed.
 
+The standing breaking-release maintenance role is `installation-inspector`
+(`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
+capability grants live in the shipped agents file and may be overridden in
+`~/.instrukt/agents.yaml` as any role is.
+
 Every effective entry has a class and grants; model inputs inherit from
 `default` as agent-selection specifies. The shipped `default` and
 `event-handler` are unrestricted, awareness-only entries. A role absent from

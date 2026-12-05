@@ -490,6 +490,20 @@ impl Home {
         self.state_dir().join("requested-review.db")
     }
 
+    /// `~/.instrukt/state/effect-intents.db` — durable pre-effect intent and
+    /// settlement receipts for bounded external effects other than starting a
+    /// session (`project/instrukt/spec/feature/runner/external-effect-intent`).
+    pub fn effect_intents_db_file(&self) -> PathBuf {
+        self.state_dir().join("effect-intents.db")
+    }
+
+    /// `~/.instrukt/state/effect-intents.lock` — write-isolation lock for
+    /// [`Home::effect_intents_db_file`], never shared with `writer.lock` or
+    /// `runner.lock`.
+    pub fn effect_intents_lock_file(&self) -> PathBuf {
+        self.state_dir().join("effect-intents.lock")
+    }
+
     /// `~/.instrukt/state/company-replies.db` — write-isolated explicit reply
     /// outbox written by `instrukt company reply` and ingested by the runner.
     pub fn company_replies_db_file(&self) -> PathBuf {
@@ -540,6 +554,24 @@ impl Home {
     /// for wake-time backup staleness notifications, guarded by `runner.lock`.
     pub fn backup_staleness_notified_file(&self) -> PathBuf {
         self.state_dir().join("backup-staleness-notified.json")
+    }
+
+    /// `~/.instrukt/state/self-update.json` — local bookkeeping and standing
+    /// for the computer's channel-gated self-update loop.
+    pub fn self_update_state_file(&self) -> PathBuf {
+        self.state_dir().join("self-update.json")
+    }
+
+    /// `~/.instrukt/state/self-update.lock` — serializes self-update runs on
+    /// this computer and guards `state/self-update.json`.
+    pub fn self_update_lock_file(&self) -> PathBuf {
+        self.state_dir().join("self-update.lock")
+    }
+
+    /// `~/.instrukt/platform/` — machine-local execution root for platform-home
+    /// standing procedures (`SubscriptionHome::Platform`).
+    pub fn platform_dir(&self) -> PathBuf {
+        self.root.join("platform")
     }
 
     /// Durable living work, including its retained removals.
@@ -599,6 +631,8 @@ mod tests {
             home.runner_admission_file(),
             home.requested_review_db_file(),
             home.requested_review_lock_file(),
+            home.effect_intents_db_file(),
+            home.effect_intents_lock_file(),
             home.company_replies_db_file(),
             home.company_replies_lock_file(),
             home.company_turn_status_dir(),
@@ -608,6 +642,9 @@ mod tests {
             home.backup_state_file(),
             home.backup_lock_file(),
             home.backup_staleness_notified_file(),
+            home.self_update_state_file(),
+            home.self_update_lock_file(),
+            home.platform_dir(),
             home.locks_dir(),
         ] {
             assert!(path.starts_with("/u/.instrukt"), "{}", path.display());

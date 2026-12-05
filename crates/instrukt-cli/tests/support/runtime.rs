@@ -134,7 +134,7 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
     std::fs::write(
         file,
         format!(
-            "schema_version: 11\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{nats}{extra}"
+            "schema_version: 12\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{nats}{extra}"
         ),
     )
     .unwrap();

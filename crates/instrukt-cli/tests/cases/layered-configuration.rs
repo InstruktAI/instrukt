@@ -37,7 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str = "schema_version: 11\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 12\nrunner: {runtime: t3}\nagents: {}\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -45,7 +45,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 11\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
+        "schema_version: 12\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
     );
     let own = project(
         &env,
@@ -67,7 +67,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     // Without an explicit global modules.todos, adopted projects default on while
     // events stays off and global-only / unadopted reads default off; explicit
     // global or project layers override in precedence order (project > global > default).
-    write_global(&env, "schema_version: 11\n");
+    write_global(&env, "schema_version: 12\n");
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
@@ -83,7 +83,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 11\nmodules:\n  todos: false\n");
+    write_global(&env, "schema_version: 12\nmodules:\n  todos: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -322,13 +322,13 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 11; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 12; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 12; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 11; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 12; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -347,7 +347,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 11; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 12; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
@@ -514,11 +514,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 12 is newer than this instrukt supports (11); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 13 is newer than this instrukt supports (12); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 12, newer than this instrukt supports (11); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 13, newer than this instrukt supports (12); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -858,4 +858,131 @@ fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
     let effective_after_write: serde_yaml_ng::Value =
         serde_yaml_ng::from_slice(&after_write.get_output().stdout).unwrap();
     assert_eq!(effective_after_write, effective);
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL14
+#[test]
+fn global_channel_defaults_to_stable_accepts_edge_and_refuses_invalid_or_non_global_placement() {
+    use instrukt_core::config::ReleaseChannel;
+
+    let env = TestEnv::new();
+    let repo = project(
+        &env,
+        "app",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\n"),
+    );
+
+    // Omitted global channel defaults to stable.
+    let default_ch = env
+        .run(env.home(), ["config", "get", "--global", "channel"])
+        .success();
+    assert_eq!(
+        stdout(&env, &default_ch).trim(),
+        ReleaseChannel::Stable.as_str()
+    );
+
+    // Patching global channel to edge and back to stable succeeds and validates.
+    let global_file = env.instrukt_home().join("instrukt.yaml");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    let initial = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n");
+    std::fs::write(&global_file, &initial).unwrap();
+    let rev = Revision::of(initial.as_bytes()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "channel: edge\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let edge_ch = env
+        .run(env.home(), ["config", "get", "--global", "channel"])
+        .success();
+    assert_eq!(stdout(&env, &edge_ch).trim(), ReleaseChannel::Edge.as_str());
+
+    let rev2 = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev2,
+            "--yaml",
+            "channel: stable\n",
+        ],
+    )
+    .success();
+    let stable_ch = env
+        .run(env.home(), ["config", "get", "--global", "channel"])
+        .success();
+    assert_eq!(
+        stdout(&env, &stable_ch).trim(),
+        ReleaseChannel::Stable.as_str()
+    );
+
+    // Invalid channel values (`nightly`, non-string) are refused on patch and validate.
+    let rev3 = Revision::of(&std::fs::read(&global_file).unwrap()).to_string();
+    for bad in ["channel: nightly\n", "channel: 42\n"] {
+        env.run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                &rev3,
+                "--yaml",
+                bad,
+            ],
+        )
+        .failure();
+    }
+    let backup_global = std::fs::read_to_string(&global_file).unwrap();
+    std::fs::write(
+        &global_file,
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: nightly\n"),
+    )
+    .unwrap();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .failure();
+    std::fs::write(&global_file, &backup_global).unwrap();
+
+    // Project layer refuses `channel` on both patch and validate.
+    let proj_rev = Revision::of(repo.read("instrukt.yaml").as_bytes()).to_string();
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            &proj_rev,
+            "--yaml",
+            "channel: edge\n",
+        ],
+    )
+    .failure();
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nchannel: edge\n"),
+    );
+    env.run(repo.path(), ["config", "validate"]).failure();
+
+    // Company home refuses `channel` on validate.
+    env.run(env.home(), ["config", "init", "--company", "acme"])
+        .success();
+    let company_file = env.instrukt_home().join("companies/acme/company.yaml");
+    let mut company_yaml = std::fs::read_to_string(&company_file).unwrap();
+    company_yaml.push_str("channel: edge\n");
+    std::fs::write(&company_file, &company_yaml).unwrap();
+    env.run(env.home(), ["config", "validate", "--company", "acme"])
+        .failure();
 }

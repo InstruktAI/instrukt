@@ -519,6 +519,14 @@ impl TestEnv {
         self.place_runtime_project(&company);
     }
 
+    pub fn place_platform_project(&self) {
+        let home = instrukt_core::home::Home::at_user_home(self.home().into());
+        let platform = home.platform_dir();
+        std::fs::create_dir_all(&platform).unwrap();
+        std::fs::set_permissions(&platform, std::fs::Permissions::from_mode(0o700)).unwrap();
+        self.place_runtime_project(&platform);
+    }
+
     /// Removes the T3 project rooted exactly at `checkout`, as `t3 project
     /// remove` leaves it: deleted.
     pub fn withdraw_runtime_project(&self, checkout: &Path) {

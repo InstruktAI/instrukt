@@ -1046,8 +1046,14 @@ fn home_identity_supplies_different_subjects_to_one_agent() {
 #[test]
 fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_company_context() {
     let r = Responsibility::new("");
-    let platform = documented::project(&r.computer.env, "instrukt", &[]);
-    documented::sync(&r.computer.env, &platform);
+    r.computer.env.place_platform_project();
+    let platform = r
+        .computer
+        .env
+        .instrukt_home()
+        .join("platform")
+        .canonicalize()
+        .unwrap();
     r.computer.project.write("docs/domain/reactions/procedure/platform.md",&documented::snippet("procedure","Platform response","Handle platform facts.","role: platform-responder\nsubscription_home: platform\nsubscriptions: [example.changed]\n",&[],"Reconcile platform facts.\n"));
     r.computer.project.write("docs/domain/reactions/procedure/company.md",&documented::snippet("procedure","Company response","Handle company facts.","role: company-responder\nsubscription_home: company\nsubscriptions: [example.changed]\n",&[],"Reconcile company facts.\n"));
     r.computer
@@ -1109,11 +1115,13 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
         .map(|id| r.runtime.folder(id).canonicalize().unwrap())
         .collect();
     folders.sort();
-    let mut expected: Vec<_> = [platform.path(), r.computer.project.path()]
-        .iter()
-        .map(|path| path.canonicalize().unwrap())
-        .chain([company.clone()])
-        .collect();
+    let mut expected: Vec<_> = [
+        platform.clone(),
+        r.computer.project.path().canonicalize().unwrap(),
+        company.clone(),
+    ]
+    .into_iter()
+    .collect();
     expected.sort();
     assert_eq!(folders, expected);
     // Each agent's assignment, as instrukt resolves it for that session,
@@ -1127,7 +1135,7 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
     for (event, folder) in [
         ("company", company.clone()),
         ("project", r.computer.project.path().canonicalize().unwrap()),
-        ("platform", platform.path().canonicalize().unwrap()),
+        ("platform", platform.clone()),
     ] {
         let session = r.delivered_to(event);
         assert_eq!(
@@ -1477,4 +1485,139 @@ fn an_external_facts_absent_project_fails_on_the_reacting_computer_and_nothing_s
     insta::assert_snapshot!("external-absent-home", failures.join("\n"));
     // No other checkout or computer takes the work: no agent starts.
     assert!(r.runtime.threads().is_empty());
+}
+
+// spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA31
+#[test]
+fn checkout_free_platform_standing_activates_in_home_platform_dir_and_excludes_receive_only_ingress()
+ {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let r = Responsibility::new("");
+    // Publish a platform-home standing procedure subscribing to release_held
+    // under the shipped `installation-inspector` role, with zero `instrukt`
+    // project checkout registered on this computer.
+    r.computer.project.write(
+        "docs/domain/reactions/procedure/release-upgrade.md",
+        &documented::snippet(
+            "procedure",
+            "Breaking release upgrade",
+            "Handle held breaking releases.",
+            "role: installation-inspector\nsubscription_home: platform\nsubscriptions: [instrukt.installation.release_held]\n",
+            &[],
+            "Inspect the held breaking release and upgrade deliberately.\n",
+        ),
+    );
+    r.computer
+        .project
+        .commit("docs: add platform release_held standing procedure");
+    documented::sync(&r.computer.env, &r.computer.project);
+
+    // Ensure no `instrukt` project checkout is registered.
+    assert!(!r.computer.env.instrukt_home().join("platform").exists());
+    let platform_dir = r.computer.env.instrukt_home().join("platform");
+
+    // `install --check --json` reports platform runtime project unmet when absent.
+    let check = r
+        .computer
+        .env
+        .run(r.computer.env.home(), ["install", "--check", "--json"])
+        .failure();
+    let check_json: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
+    let platform_str = platform_dir.display().to_string();
+    assert!(
+        check_json["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|res| {
+                res["name"] == "runtime project"
+                    && res["disposition"] == "unmet"
+                    && res["paths"]
+                        .as_array()
+                        .is_some_and(|paths| paths.iter().any(|p| p == platform_str.as_str()))
+            }),
+        "expected unmet runtime project for platform dir: {check_json}"
+    );
+
+    // Converge platform home (0700) and deliver a local `release_held` fact.
+    r.computer.env.place_platform_project();
+    let mode = std::fs::symlink_metadata(&platform_dir)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700);
+
+    let now: jiff::Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+    let home = instrukt_core::home::Home::at_user_home(r.computer.env.home().to_path_buf());
+    let fact = instrukt_runner::events::ReleaseHeld {
+        channel: instrukt_core::config::ReleaseChannel::Stable
+            .as_str()
+            .to_owned(),
+        active_release: instrukt_core::BUILD_VERSION.to_owned(),
+        held_release: "0.2.0".into(),
+        held_tag: "v0.2.0".into(),
+        repository: instrukt_runner::self_update::RELEASE_REPOSITORY.to_owned(),
+        release_url: Some("https://github.com/InstruktAI/instrukt/releases/tag/v0.2.0".into()),
+    };
+    let envelope = fact
+        .envelope(&instrukt_runner::events::EmissionContext {
+            source: r.computer.computer(),
+            time: now,
+            project_owner: instrukt_runner::events::EventHomeOwner::None,
+            caller_session: None,
+        })
+        .unwrap();
+    r.nats.publish(
+        EventScope::Local.subject(),
+        &envelope.id,
+        &serde_json::to_vec(&envelope).unwrap(),
+    );
+    r.tick();
+
+    let threads = r.runtime.threads();
+    assert_eq!(threads.len(), 1);
+    let launched_folder = r.runtime.folder(&threads[0]).canonicalize().unwrap();
+    assert_eq!(launched_folder, platform_dir.canonicalize().unwrap());
+
+    let session = instrukt_core::ids::SessionRef {
+        runtime: instrukt_core::ids::RuntimeName::parse("t3").unwrap(),
+        id: instrukt_core::ids::SessionId::parse(&threads[0]).unwrap(),
+    };
+    let assignment = instrukt_runner::assignments::resolve(
+        &home,
+        &session,
+        instrukt_todos::work::recorded_assignment,
+        instrukt_company::conversations::conversation_assignment,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(assignment.platform);
+    assert!(assignment.project.is_none());
+    assert!(assignment.company.is_none());
+
+    // Receive-only ingress host (ingress is this computer, another computer reacts)
+    // excludes platform runtime-project demand.
+    let global = r.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut yaml = std::fs::read_to_string(&global).unwrap();
+    yaml.push_str(&format!(
+        "ingress: {{computer: '{}', reactions: 'bbbbbbbbbbbbbbbb', port: 8787}}\n",
+        r.computer.computer()
+    ));
+    std::fs::write(&global, yaml).unwrap();
+    let ro_check = r
+        .computer
+        .env
+        .run(r.computer.env.home(), ["install", "--check", "--json"]);
+    let ro_json: serde_json::Value = serde_json::from_slice(&ro_check.get_output().stdout).unwrap();
+    assert!(
+        !ro_json["resources"].as_array().unwrap().iter().any(|res| {
+            res["name"] == "runtime project"
+                && res["paths"]
+                    .as_array()
+                    .is_some_and(|paths| paths.iter().any(|p| p == platform_str.as_str()))
+        }),
+        "receive-only ingress host must not demand platform runtime project: {ro_json}"
+    );
 }

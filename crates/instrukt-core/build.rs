@@ -13,6 +13,7 @@ const READING: &str = "docs/_assets/publication/knowledge-reading.md";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     release_identity()?;
+    build_version()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut paths = Vec::new();
     inventory(&root, BASE, &mut paths)?;
@@ -127,6 +128,40 @@ fn release_identity() -> Result<(), Box<dyn std::error::Error>> {
     }
     writeln!(io::stdout(), "cargo::rustc-cfg=instrukt_release_build")?;
     Ok(())
+}
+
+/// Compiled release version identity: workspace version on stable builds, or
+/// `<version>+edge.<first 12 chars>` when `INSTRUKT_EDGE_SHA` is set to an
+/// exact 40-character lowercase hexadecimal commit SHA.
+fn build_version() -> Result<(), Box<dyn std::error::Error>> {
+    const EDGE_SHA: &str = "INSTRUKT_EDGE_SHA";
+    writeln!(io::stdout(), "cargo::rerun-if-env-changed={EDGE_SHA}")?;
+    let version = env!("CARGO_PKG_VERSION");
+    let reported = match env::var_os(EDGE_SHA) {
+        None => version.to_owned(),
+        Some(value) if value.is_empty() => version.to_owned(),
+        Some(value) => match value.to_str().filter(|sha| is_commit_sha(sha)) {
+            Some(sha) => format!("{version}+edge.{}", &sha[..12]),
+            None => {
+                return Err(format!(
+                    "{EDGE_SHA} must be empty or exactly 40 lowercase hexadecimal characters"
+                )
+                .into());
+            }
+        },
+    };
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_BUILD_VERSION={reported}"
+    )?;
+    Ok(())
+}
+
+fn is_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn track(path: &Path) -> io::Result<()> {
