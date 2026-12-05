@@ -281,12 +281,42 @@ impl GitHub {
         Ok(writers)
     }
 
-    /// On-demand full listing of comments in a single conversation or inline
-    /// review thread for bounded context assembly.
-    pub fn fetch_thread_comments(&self, thread: &ThreadRef) -> Result<Vec<Value>, GitHubError> {
+    /// On-demand full chronological listing of comments (and native PR review
+    /// bodies for [`ThreadRef::PullConversation`]) in a single conversation or
+    /// inline review thread for bounded context assembly.
+    pub fn fetch_thread_comments(
+        &self,
+        thread: &ThreadRef,
+    ) -> Result<Vec<(CommentKey, Value)>, GitHubError> {
         match thread {
-            ThreadRef::Issue(n) => self.list(&format!("/issues/{n}/comments")),
-            ThreadRef::PullConversation(pr) => self.list(&format!("/issues/{pr}/comments")),
+            ThreadRef::Issue(n) => {
+                let items = self.list(&format!("/issues/{n}/comments"))?;
+                Ok(items
+                    .into_iter()
+                    .filter_map(|v| Some((CommentKey::IssueComment(v["id"].as_u64()?), v)))
+                    .collect())
+            }
+            ThreadRef::PullConversation(pr) => {
+                let comments = self.list(&format!("/issues/{pr}/comments"))?;
+                let reviews = self.list(&format!("/pulls/{pr}/reviews"))?;
+                let mut combined: Vec<(CommentKey, Value)> =
+                    Vec::with_capacity(comments.len() + reviews.len());
+                for v in comments {
+                    if let Some(id) = v["id"].as_u64() {
+                        combined.push((CommentKey::IssueComment(id), v));
+                    }
+                }
+                for v in reviews {
+                    if let Some(id) = v["id"].as_u64() {
+                        combined.push((CommentKey::PrReview(id), v));
+                    }
+                }
+                combined.sort_by(|(ka, va), (kb, vb)| {
+                    compare_entry_timestamps(entry_timestamp(va), entry_timestamp(vb))
+                        .then_with(|| ka.cmp(kb))
+                });
+                Ok(combined)
+            }
             ThreadRef::PullReviewThread {
                 pr_number,
                 top_level_comment_id,
@@ -298,6 +328,7 @@ impl GitHub {
                         c["id"].as_u64() == Some(*top_level_comment_id)
                             || c["in_reply_to_id"].as_u64() == Some(*top_level_comment_id)
                     })
+                    .filter_map(|v| Some((CommentKey::PrReviewComment(v["id"].as_u64()?), v)))
                     .collect())
             }
         }
@@ -680,6 +711,20 @@ fn parse_next_link(headers: &http::HeaderMap) -> Option<http::Uri> {
 
 fn trailing_number(url: &str) -> Option<u64> {
     url.trim_end_matches('/').rsplit('/').next()?.parse().ok()
+}
+
+pub(crate) fn entry_timestamp(entry: &Value) -> &str {
+    entry["created_at"]
+        .as_str()
+        .or_else(|| entry["submitted_at"].as_str())
+        .unwrap_or_default()
+}
+
+pub(crate) fn compare_entry_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<jiff::Timestamp>(), b.parse::<jiff::Timestamp>()) {
+        (Ok(ta), Ok(tb)) => ta.cmp(&tb),
+        _ => a.cmp(b),
+    }
 }
 
 fn encode_query_value(value: &str) -> String {

@@ -1026,40 +1026,27 @@ fn todos_require_valid_global_llm_screening() {
     )
     .unwrap();
 
-    // `config validate` (both project and global) reports `modules.todos` naming `llm.screening`.
+    // `config validate` (both project and global), `todo list`, and `install --check`
+    // all surface the missing `llm.screening` requirement.
     let proj_val = env
         .run(repo_with_cfg.path(), ["config", "validate"])
         .failure();
     let proj_out = stdout(&env, &proj_val);
-    assert!(
-        proj_out.contains("modules.todos") && proj_out.contains("llm.screening"),
-        "expected project validate finding at modules.todos naming llm.screening, got:\n{proj_out}"
-    );
     let glob_val = env
         .run(env.home(), ["config", "validate", "--global"])
         .failure();
     let glob_out = stdout(&env, &glob_val);
-    assert!(
-        glob_out.contains("modules.todos") && glob_out.contains("llm.screening"),
-        "expected global validate finding at modules.todos naming llm.screening, got:\n{glob_out}"
-    );
-
-    // `instrukt todo list` refuses cleanly at the CLI entry boundary.
     let todo_err = stderr(
         &env,
         &env.run(repo_with_cfg.path(), ["todo", "list"]).failure(),
     );
-    assert!(
-        todo_err.contains("llm.screening"),
-        "expected todo CLI refusal naming llm.screening, got:\n{todo_err}"
-    );
-
-    // `instrukt install --check` reports the TodosNeedScreening admission finding.
     let install_check = env.run(env.home(), ["install", "--check"]).failure();
     let install_out = stdout(&env, &install_check);
-    assert!(
-        install_out.contains("modules.todos") && install_out.contains("llm.screening"),
-        "expected install --check to report TodosNeedScreening, got:\n{install_out}"
+    insta::assert_snapshot!(
+        "todos-require-screening-refusals",
+        format!(
+            "project validate:\n{proj_out}\nglobal validate:\n{glob_out}\ntodo list stderr:\n{todo_err}\ninstall --check:\n{install_out}"
+        )
     );
 
     // Admission withholds todos on BOTH projects (including the `value = None` published project)
@@ -1137,10 +1124,6 @@ fn todos_require_valid_global_llm_screening() {
         )
         .failure();
     let miss_err = stderr(&env, &miss_secret);
-    assert!(
-        miss_err.contains("MISSING_SCREEN_KEY"),
-        "expected missing secret finding, got:\n{miss_err}"
-    );
 
     // Storing the secret and patching `llm.screening` into validity succeeds.
     env.instrukt(env.home())
@@ -1184,11 +1167,6 @@ fn todos_require_valid_global_llm_screening() {
         )
         .failure();
     let rm_err = stderr(&env, &rm_res);
-    assert!(
-        rm_err.contains("modules.todos") && rm_err.contains("llm.screening"),
-        "expected refusal removing llm.screening while todos on, got:\n{rm_err}"
-    );
-    assert!(!rm_err.contains("top-secret-token"));
 
     // Now test disabling `modules.todos: false` on app and global, then removing `llm.screening` succeeds,
     // and attempting to re-enable `modules.todos: true` on the project without `llm.screening` is refused.
@@ -1234,8 +1212,10 @@ fn todos_require_valid_global_llm_screening() {
         )
         .failure();
     let reenable_err = stderr(&env, &reenable);
-    assert!(
-        reenable_err.contains("modules.todos") && reenable_err.contains("llm.screening"),
-        "expected refusal enabling modules.todos without llm.screening, got:\n{reenable_err}"
+    insta::assert_snapshot!(
+        "todos-require-screening-patch-refusals",
+        format!(
+            "missing secret:\n{miss_err}\nremove screening while todos on:\n{rm_err}\nreenable todos without screening:\n{reenable_err}"
+        )
     );
 }

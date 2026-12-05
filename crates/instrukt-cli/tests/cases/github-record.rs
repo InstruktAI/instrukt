@@ -1776,11 +1776,15 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     ])
     .failure();
 
-    let show_after_req = project.todo(["show", "gr8-todo"]);
-    assert!(show_after_req.contains("by @admin_user"));
-    assert!(show_after_req.contains(&format!("({admin_req_changes_key})")));
-    assert!(show_after_req.contains("Please tighten section 2 before approval."));
-    assert!(!show_after_req.contains("hidden-comment"));
+    let github_base = project.github.url();
+    let normalize_show = |raw: &str| -> String {
+        crate::fixtures::work::redact(
+            &raw.replace(&native_s1, "<orch-session>")
+                .replace(&github_base, "http://github.test"),
+        )
+    };
+    let show_after_req = normalize_show(&project.todo(["show", "gr8-todo"]));
+    insta::assert_snapshot!("gr8-show-after-request-changes", show_after_req);
 
     // (4) Listed approver (`listed_approver` with write access) approves the PRD via plain-language mention.
     let listed_approve_id = project.github.seed_comment(
@@ -1847,10 +1851,11 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     assert_eq!(attention_rows, 0);
 
     let show_before_tamper = project.todo(["show", "gr8-todo"]);
-    assert!(show_before_tamper.contains("by @listed_approver"));
-    assert!(show_before_tamper.contains(&format!("({listed_approve_key})")));
-    assert!(show_before_tamper.contains("writers listed_approver"));
-    assert!(show_before_tamper.contains("Actually section 2 is fine, PRD approved!"));
+    let stamps_before_tamper = show_json("gr8-todo")["stamps"].clone();
+    insta::assert_snapshot!(
+        "gr8-show-after-prd-approved",
+        normalize_show(&show_before_tamper)
+    );
 
     // (5) Post-stamp edit and deletion of the owner's comment on GitHub leaves the recorded decision
     // intact with its original words (`SC-6`).
@@ -1863,9 +1868,11 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         .github
         .delete_comment(FLAVOR_REPO, listed_approve_id);
     project.tick();
-    let show_after_tamper = project.todo(["show", "gr8-todo"]);
-    assert!(show_after_tamper.contains("Actually section 2 is fine, PRD approved!"));
-    assert!(!show_after_tamper.contains("edited after approval"));
+    assert_eq!(
+        show_json("gr8-todo")["stamps"],
+        stamps_before_tamper,
+        "post-stamp GitHub edit and deletion must leave the recorded decision unchanged"
+    );
     assert_eq!(
         show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
@@ -2762,6 +2769,36 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "ignored handles and bot mentions must post zero replies"
     );
 
+    let github_base = project.github.url();
+    let redact_delivered_mention = |raw: &str| -> String {
+        let boundary = instrukt_runner::github_mention::extract_boundary(raw)
+            .expect("delivered mention must end on a random hex boundary token");
+        raw.replace(boundary, "<boundary>")
+            .replace(&github_base, "http://github.test")
+    };
+    let delivered_for_input_id = |input_id: &str| -> String {
+        let cmd_id: String = db
+            .query_row(
+                "SELECT dispatch_command_id FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+                [&native_s1, input_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let t: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
+        )
+        .unwrap();
+        t["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_str() == Some(cmd_id.as_str()))
+            .expect("mention must land in runtime fake messages")["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
     // (2) Edit existing unaddressed comment to add `@instruktai-author` while parent `/issues/{n}`
     // returns `304` (per-surface conditional reads `F-1` / `SC-8`), plus Type-2 HTML stripping (`L2-1`)!
     project.github.clear_requests();
@@ -2776,16 +2813,17 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         1,
         "editing an unaddressed comment to add @instruktai-author must hand over even when parent issue returns 304"
     );
-    let (m1_selected, m1_content): (Option<String>, String) = db
+    let m1_input_id: String = db
         .query_row(
-            "SELECT selected_content, content FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid LIMIT 1",
+            "SELECT input_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid LIMIT 1",
             [&native_s1],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .unwrap();
-    let m1_text = m1_selected.unwrap_or(m1_content);
-    assert!(m1_text.contains("Visible after close! @instruktai-author edited to address you."));
-    assert!(!m1_text.contains("hidden-block"));
+    insta::assert_snapshot!(
+        "gr17-m1-edit-to-address-and-strip",
+        redact_delivered_mention(&delivered_for_input_id(&m1_input_id))
+    );
 
     // Post-handover edit of the same comment hands over nothing new (`SC-6`).
     project.github.edit_comment(
@@ -2827,33 +2865,56 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         stub.request_count() >= 1,
         "outside comment in context must be screened via loopback stub"
     );
-    let (m2_selected, m2_content): (Option<String>, String) = db
+    let m2_input_id: String = db
         .query_row(
-            "SELECT selected_content, content FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid DESC LIMIT 1",
+            "SELECT input_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid DESC LIMIT 1",
             [&native_s1],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .unwrap();
-    let m2_text = m2_selected.unwrap_or(m2_content);
-    assert!(m2_text.contains("[Instrukt GitHub Context ("));
-    assert!(m2_text.contains("omitted"));
-    assert!(m2_text.contains("Benign outside question in thread context."));
+    insta::assert_snapshot!(
+        "gr17-m2-bounded-context-with-outside",
+        redact_delivered_mention(&delivered_for_input_id(&m2_input_id))
+    );
     project.rt.consume("s1");
 
-    // (3) Mentions on PR conversation, PR review, and PR inline review thread all hand over!
+    // (3) Mentions on PR review body (with prior PR comment + prior non-empty native review
+    // AND a later PR comment posted AFTER the review that MUST NOT leak as prior context — F-3!),
+    // PR conversation, and PR inline review thread all hand over!
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        pr_num,
+        "alice",
+        "OWNER",
+        "Prior PR conversation comment before review.",
+    );
+    project.github.seed_review(
+        FLAVOR_REPO,
+        pr_num,
+        "alice",
+        "COMMENTED",
+        "Prior non-empty native review body.",
+    );
+    let pr_review_id = project.github.seed_review(
+        FLAVOR_REPO,
+        pr_num,
+        "alice",
+        "COMMENTED",
+        "@instruktai-author PR review body mention",
+    );
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        pr_num,
+        "alice",
+        "OWNER",
+        "Post-review PR comment that must NEVER appear in the review's prior context.",
+    );
     let pr_conv_id = project.github.seed_comment(
         FLAVOR_REPO,
         pr_num,
         "alice",
         "OWNER",
         "@instruktai-author PR conversation mention",
-    );
-    let _pr_review_id = project.github.seed_review(
-        FLAVOR_REPO,
-        pr_num,
-        "alice",
-        "COMMENTED",
-        "@instruktai-author PR review body mention",
     );
     let pr_inline_id = project.github.seed_pull_comment(
         FLAVOR_REPO,
@@ -2867,7 +2928,35 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     assert_eq!(
         mention_count(),
         5,
-        "issue + context mention + PR conversation + PR review + PR inline comment must all hand over"
+        "issue + context mention + PR review + PR conversation + PR inline comment must all hand over"
+    );
+    let main_todo_id: String = db
+        .query_row("SELECT id FROM todos WHERE slug='gr17-main'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let review_input_id = instrukt_runner::github_mention::input_id(
+        &main_todo_id,
+        &format!("pr-review:{pr_review_id}"),
+    );
+    // Pump until the native review mention is dispatched to `s1` so we snapshot its runtime-delivered envelope.
+    for _ in 0..5 {
+        let dispatched: Option<String> = db
+            .query_row(
+                "SELECT dispatch_command_id FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+                [&native_s1, &review_input_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if dispatched.is_some() {
+            break;
+        }
+        project.rt.consume("s1");
+        project.tick();
+    }
+    insta::assert_snapshot!(
+        "gr17-pr-review-prior-context-bound",
+        redact_delivered_mention(&delivered_for_input_id(&review_input_id))
     );
 
     // (4) Orchestrator replies via `instrukt todo reply` as `instruktai-author[bot]` on BOTH
@@ -2902,23 +2991,35 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         ])
         .assert()
         .success();
-    assert!(
-        project
-            .github
-            .comments(FLAVOR_REPO, pr_num)
-            .iter()
-            .any(|c| c["user"]["login"] == "instruktai-author[bot]"
-                && c["body"] == "Author app reply on PR conversation.")
-    );
-    assert!(
-        project
-            .github
-            .pull_comments(FLAVOR_REPO, pr_num)
-            .iter()
-            .any(|c| c["user"]["login"] == "instruktai-author[bot]"
-                && c["in_reply_to_id"].as_u64() == Some(pr_inline_id)
-                && c["body"] == "Author app inline thread reply.")
-    );
+    let pr_author_replies: Vec<String> = project
+        .github
+        .comments(FLAVOR_REPO, pr_num)
+        .into_iter()
+        .filter(|c| c["user"]["login"].as_str() == Some("instruktai-author[bot]"))
+        .map(|c| {
+            format!(
+                "pr-conv by {}: {}",
+                c["user"]["login"].as_str().unwrap_or_default(),
+                c["body"].as_str().unwrap_or_default()
+            )
+        })
+        .chain(
+            project
+                .github
+                .pull_comments(FLAVOR_REPO, pr_num)
+                .into_iter()
+                .filter(|c| c["user"]["login"].as_str() == Some("instruktai-author[bot]"))
+                .map(|c| {
+                    format!(
+                        "pr-inline(root={}) by {}: {}",
+                        c["in_reply_to_id"].as_u64() == Some(pr_inline_id),
+                        c["user"]["login"].as_str().unwrap_or_default(),
+                        c["body"].as_str().unwrap_or_default()
+                    )
+                }),
+        )
+        .collect();
+    insta::assert_snapshot!("gr17-author-replies", pr_author_replies.join("\n---\n"));
 
     // (5) Non-collaborator mention: zero handover, zero new screening calls, once-per-person-per-issue/PR
     // collaborators-only reply via `EffectIntentStore` (`SC-3`, `F2-1`)!
@@ -2955,37 +3056,34 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         screen_before_outsider,
         "non-collaborator mentions must trigger zero screening calls"
     );
-    let issue_refusals = project
-        .github
-        .comments(FLAVOR_REPO, main_issue)
-        .into_iter()
-        .filter(|c| {
-            c["user"]["login"] == "instruktai[bot]"
-                && c["body"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("collaborators with write access")
-        })
-        .count();
-    let pr_refusals = project
-        .github
-        .comments(FLAVOR_REPO, pr_num)
-        .into_iter()
-        .filter(|c| {
-            c["user"]["login"] == "instruktai[bot]"
-                && c["body"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("collaborators with write access")
-        })
-        .count();
+    let project_bot_comments = |num: u64| -> Vec<String> {
+        project
+            .github
+            .comments(FLAVOR_REPO, num)
+            .into_iter()
+            .filter(|c| c["user"]["login"].as_str() == Some("instruktai[bot]"))
+            .map(|c| c["body"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let issue_refusal_bodies = project_bot_comments(main_issue);
+    let pr_refusal_bodies = project_bot_comments(pr_num);
     assert_eq!(
-        issue_refusals, 1,
+        issue_refusal_bodies.len(),
+        1,
         "non-collaborator receives at most ONE refusal on the issue"
     );
     assert_eq!(
-        pr_refusals, 1,
+        pr_refusal_bodies.len(),
+        1,
         "non-collaborator receives a separate refusal on the linked PR (F2-1)"
+    );
+    insta::assert_snapshot!(
+        "gr17-outsider-refusals",
+        format!(
+            "issue:\n{}\n---\npr:\n{}",
+            issue_refusal_bodies.join("\n"),
+            pr_refusal_bodies.join("\n")
+        )
     );
 
     // (6) All 7 non-waking todo states (`SC-9`):
@@ -3171,14 +3269,14 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
             .unwrap()
     };
     let cases = [
-        ("gr17-main", "on hold"),
-        ("gr17-icebox", "parked in the icebox"),
-        ("gr17-after", "waiting on undelivered prerequisites"),
-        ("gr17-task", "approved scheduled task"),
-        ("gr17-done", "finalized and awaiting integration"),
-        ("gr17-holder", "structural holder"),
+        "gr17-main",
+        "gr17-icebox",
+        "gr17-after",
+        "gr17-task",
+        "gr17-done",
+        "gr17-holder",
     ];
-    for (slug, _) in cases {
+    for slug in cases {
         project.github.seed_comment(
             FLAVOR_REPO,
             issue_num_of(slug),
@@ -3198,21 +3296,11 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         mentions_before_non_waking,
         "held todo with live claim must still post fixed reply and never hand over"
     );
-    for (slug, expected_phrase) in cases {
+    let mut non_waking_sections = Vec::new();
+    for slug in cases {
         let num = issue_num_of(slug);
-        let replies: Vec<String> = project
-            .github
-            .comments(FLAVOR_REPO, num)
-            .into_iter()
-            .filter(|c| c["user"]["login"] == "instruktai[bot]")
-            .filter_map(|c| c["body"].as_str().map(str::to_owned))
-            .collect();
-        assert!(
-            replies
-                .iter()
-                .any(|b| b.to_ascii_lowercase().contains(expected_phrase)),
-            "expected fixed reply mentioning `{expected_phrase}` for `{slug}`, got: {replies:?}"
-        );
+        let replies = project_bot_comments(num);
+        non_waking_sections.push(format!("{slug}:\n{}", replies.join("\n")));
     }
 
     // 6g. 7th non-waking state: withheld by `runner.autostart` (`Tracked::new(false)`).
@@ -3243,17 +3331,17 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     );
     withheld.tick();
     assert_eq!(withheld.rt.started_count(), 0);
-    assert!(
-        withheld
-            .github
-            .comments(FLAVOR_REPO, w_issue)
-            .iter()
-            .any(|c| c["user"]["login"] == "instruktai[bot]"
-                && c["body"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .contains("runner.autostart"))
+    let withheld_replies: Vec<String> = withheld
+        .github
+        .comments(FLAVOR_REPO, w_issue)
+        .into_iter()
+        .filter(|c| c["user"]["login"].as_str() == Some("instruktai[bot]"))
+        .map(|c| c["body"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    non_waking_sections.push(format!("gr17-withheld:\n{}", withheld_replies.join("\n")));
+    insta::assert_snapshot!(
+        "gr17-non-waking-fixed-replies",
+        non_waking_sections.join("\n===\n")
     );
 }
 
@@ -3305,9 +3393,54 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         })
         .unwrap();
 
+    let github_base = project.github.url();
+    let redact_delivered_mention = |raw: &str| -> String {
+        let boundary = instrukt_runner::github_mention::extract_boundary(raw)
+            .expect("delivered mention must end on a random hex boundary token");
+        raw.replace(boundary, "<boundary>")
+            .replace(&github_base, "http://github.test")
+    };
+    let rt_state_dir = project.rt.state_dir().to_path_buf();
+    let latest_delivered_mention = || -> String {
+        let cmd_id: String = db
+            .query_row(
+                "SELECT dispatch_command_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid DESC LIMIT 1",
+                [&native_s1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let t: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(rt_state_dir.join(format!("{native_s1}.json"))).unwrap(),
+        )
+        .unwrap();
+        t["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_str() == Some(cmd_id.as_str()))
+            .expect("mention must land in runtime fake messages")["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let project_bot_comments = || -> Vec<String> {
+        project
+            .github
+            .comments(FLAVOR_REPO, issue_num)
+            .into_iter()
+            .filter(|c| c["user"]["login"].as_str() == Some("instruktai[bot]"))
+            .map(|c| {
+                c["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .replace(&github_base, "http://github.test")
+            })
+            .collect()
+    };
+
     // (1) Flagged outside comment in context: mention STILL delivers with placeholder,
     // zero raw text, zero adversarial reason, and ONE factual escalation notice on GitHub.
-    let flagged_1 = project.github.seed_comment(
+    let _flagged_1 = project.github.seed_comment(
         FLAVOR_REPO,
         issue_num,
         "outsider1",
@@ -3323,39 +3456,17 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     );
     project.tick();
 
-    let (m1_selected, m1_content): (Option<String>, String) = db
-        .query_row(
-            "SELECT selected_content, content FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid LIMIT 1",
-            [&native_s1],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    let m1_text = m1_selected.unwrap_or(m1_content);
-    assert!(
-        m1_text.contains("[Withheld outside comment by @outsider1:"),
-        "flagged outside comment must be replaced by withheld placeholder: {m1_text}"
+    insta::assert_snapshot!(
+        "gr18-flagged-context-delivered",
+        redact_delivered_mention(&latest_delivered_mention())
     );
-    assert!(!m1_text.contains("secret-payload-xyz"));
-    assert!(!m1_text.contains("ADVERSARIAL-REASON-DO-NOT-LEAK"));
-
-    let escalations_for = |comment_key: &str| -> Vec<String> {
-        let marker = format!("<!-- instrukt:screening-escalation:{comment_key} -->");
-        project
-            .github
-            .comments(FLAVOR_REPO, issue_num)
-            .into_iter()
-            .filter(|c| {
-                c["user"]["login"] == "instruktai[bot]"
-                    && c["body"].as_str().unwrap_or_default().contains(&marker)
-            })
-            .filter_map(|c| c["body"].as_str().map(str::to_owned))
-            .collect()
-    };
-    let esc_1 = escalations_for(&format!("issue-comment:{flagged_1}"));
-    assert_eq!(esc_1.len(), 1, "expected exactly 1 escalation notice");
-    assert!(esc_1[0].contains("@outsider1"));
-    assert!(!esc_1[0].contains("secret-payload-xyz"));
-    assert!(!esc_1[0].contains("ADVERSARIAL-REASON-DO-NOT-LEAK"));
+    let bot_after_first = project_bot_comments();
+    assert_eq!(
+        bot_after_first.len(),
+        1,
+        "expected exactly 1 escalation notice"
+    );
+    insta::assert_snapshot!("gr18-escalation-notice", bot_after_first.join("\n---\n"));
 
     // Subsequent collaborator mention does NOT post a second escalation notice for `flagged_1`.
     project.rt.consume("s1");
@@ -3368,7 +3479,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     );
     project.tick();
     assert_eq!(
-        escalations_for(&format!("issue-comment:{flagged_1}")).len(),
+        project_bot_comments().len(),
         1,
         "subsequent mention must not duplicate the escalation notice"
     );
@@ -3423,8 +3534,8 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     );
     project.tick();
     assert_eq!(
-        escalations_for(&flagged_2_key).len(),
-        1,
+        project_bot_comments().len(),
+        2,
         "AlreadyPending intent must reconcile against target_surface without duplicate posting"
     );
 
@@ -3495,13 +3606,8 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         mentions_before_outage + 1,
         "held mention must deliver cleanly once screening recovers"
     );
-    let recovered_payload: String = db
-        .query_row(
-            "SELECT content FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid DESC LIMIT 1",
-            [&native_s1],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(recovered_payload.contains("Mention arriving during 503 outage."));
-    assert!(recovered_payload.contains("Unscreened text during 503 outage MUST NOT leak."));
+    insta::assert_snapshot!(
+        "gr18-recovered-after-503-delivered",
+        redact_delivered_mention(&latest_delivered_mention())
+    );
 }

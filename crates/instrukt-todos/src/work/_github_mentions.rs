@@ -25,6 +25,7 @@ use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_github_surfaces::{
     CollaboratorRole, CommentKey, CommentWriter, ConditionalList, ThreadRef,
+    compare_entry_timestamps, entry_timestamp,
 };
 use super::_mentions::{
     ContextTrust, NonWakingReason, RawContextComment, SelectedContextWindow, WriterClass,
@@ -877,38 +878,50 @@ fn assemble_thread_context(
 ) -> Result<SelectedContextWindow, GitHubError> {
     let raw_thread = gh.fetch_thread_comments(&trigger.thread_ref)?;
     let trigger_key = trigger.key.to_string();
-    let is_review_thread = matches!(trigger.thread_ref, ThreadRef::PullReviewThread { .. });
+    let trigger_present = raw_thread.iter().any(|(k, _)| *k == trigger.key);
     let mut chronological: Vec<RawContextComment> = Vec::with_capacity(raw_thread.len());
 
-    for entry in &raw_thread {
-        let Some(id) = entry["id"].as_u64() else {
-            continue;
-        };
-        let key = if is_review_thread {
-            CommentKey::PrReviewComment(id)
-        } else {
-            CommentKey::IssueComment(id)
-        };
+    for (key, entry) in &raw_thread {
         let comment_key = key.to_string();
+        let created_at = entry_timestamp(entry).to_owned();
+
+        // Stop at the triggering sentinel; never fetch writers for entries
+        // posted after the triggering comment or native review.
+        if comment_key == trigger_key {
+            chronological.push(RawContextComment {
+                comment_key,
+                comment_url: String::new(),
+                author_login: String::new(),
+                is_instrukt: false,
+                created_at,
+                raw_body: String::new(),
+                trust: ContextTrust::Direct,
+            });
+            break;
+        }
+        if !trigger_present
+            && !trigger.created_at.is_empty()
+            && compare_entry_timestamps(&created_at, &trigger.created_at).is_ge()
+        {
+            continue;
+        }
+        let raw_body = entry["body"].as_str().unwrap_or_default().to_owned();
+        if matches!(key, CommentKey::PrReview(_)) && raw_body.trim().is_empty() {
+            continue;
+        }
         let Some(author_login) = entry["user"]["login"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
         let is_instrukt = configured_app_logins
             .iter()
             .any(|login| login.eq_ignore_ascii_case(author_login));
-        let created_at = entry["created_at"].as_str().unwrap_or_default().to_owned();
         let html_url = entry["html_url"]
             .as_str()
             .or_else(|| entry["url"].as_str())
             .unwrap_or_default()
             .to_owned();
-        let raw_body = entry["body"].as_str().unwrap_or_default().to_owned();
 
-        // Triggering comment only serves as the upper-bound sentinel in the
-        // chronological list; skip fetching its writers again.
-        let trust = if comment_key == trigger_key {
-            ContextTrust::Direct
-        } else if let Some(node_id) = entry["node_id"].as_str().filter(|s| !s.is_empty()) {
+        let trust = if let Some(node_id) = entry["node_id"].as_str().filter(|s| !s.is_empty()) {
             match gh.fetch_comment_writers(node_id) {
                 Ok(writers) => {
                     ensure_roles(gh, &writers, role_cache)?;
@@ -932,7 +945,12 @@ fn assemble_thread_context(
         });
     }
 
-    Ok(select_context_window(chronological, cursor, &trigger_key))
+    Ok(select_context_window(
+        chronological,
+        cursor,
+        &trigger_key,
+        &trigger.created_at,
+    ))
 }
 
 enum ScreenWindowResult {

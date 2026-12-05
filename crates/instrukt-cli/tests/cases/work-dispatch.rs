@@ -1665,7 +1665,7 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
 
     // (c) Verify `task-wait` rollover created ZERO git worktree for `task-wait` (F-4),
     // while `feat-wait` used its `feat-wait/work` worktree!
-    let wt_list = String::from_utf8(
+    let wt_branches: Vec<String> = String::from_utf8(
         std::process::Command::new("git")
             .current_dir(project.repo.path())
             .args(["worktree", "list", "--porcelain"])
@@ -1673,26 +1673,34 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
             .unwrap()
             .stdout,
     )
-    .unwrap();
+    .unwrap()
+    .lines()
+    .filter_map(|line| line.strip_prefix("branch "))
+    .map(str::to_owned)
+    .collect();
     assert!(
-        wt_list.contains("branch refs/heads/feat-wait/work"),
-        "repository todo feat-wait must run in feat-wait/work: {wt_list}"
+        wt_branches.iter().any(|b| b == "refs/heads/feat-wait/work"),
+        "repository todo feat-wait must run in feat-wait/work: {wt_branches:?}"
     );
     assert!(
-        !wt_list.contains("task-wait"),
-        "kind: task rollover must stay worktree-less in the project checkout: {wt_list}"
+        wt_branches.iter().all(|b| b != "refs/heads/task-wait/work"),
+        "kind: task rollover must stay worktree-less in the project checkout: {wt_branches:?}"
     );
 
-    // (d) Verify `done-item` received a fixed project-App reply naming finalized status.
-    let done_comments = project.github.comments(REPOSITORY, done_issue);
-    assert!(
-        done_comments.iter().any(|c| {
-            c["user"]["login"].as_str() == Some("instruktai[bot]")
-                && c["body"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("finalized and awaiting integration")
-        }),
-        "expected fixed finalized reply on done-item: {done_comments:?}"
-    );
+    // (d) Verify `done-item` received a fixed project-App reply naming finalized status
+    // (snapshotting GitHub fake comments per project/instrukt/policy/testing Exceptions).
+    let done_replies: Vec<String> = project
+        .github
+        .comments(REPOSITORY, done_issue)
+        .into_iter()
+        .filter(|c| c["user"]["login"].as_str() == Some("instruktai[bot]"))
+        .map(|c| {
+            format!(
+                "{}: {}",
+                c["user"]["login"].as_str().unwrap_or_default(),
+                c["body"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    insta::assert_snapshot!("rd7-finalized-fixed-reply", done_replies.join("\n---\n"));
 }

@@ -330,11 +330,8 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         .args(["todo", "stamp", "gh-ap1", "--prd-approved", "--by", "human"])
         .assert()
         .failure();
-    let stderr_direct = String::from_utf8_lossy(&err_direct.get_output().stderr);
-    assert!(
-        stderr_direct.contains("--github-comment"),
-        "expected refusal directing to --github-comment, got: {stderr_direct}"
-    );
+    let stderr_direct = String::from_utf8_lossy(&err_direct.get_output().stderr)
+        .replace(&native_s1, "<orch-session>");
 
     // Child binding `--by human` while parent orchestrator is in a GitHub-mention turn is REFUSED.
     let err_child = tracked
@@ -344,11 +341,8 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         .args(["todo", "stamp", "gh-ap1", "--prd-approved", "--by", "human"])
         .assert()
         .failure();
-    let stderr_child = String::from_utf8_lossy(&err_child.get_output().stderr);
-    assert!(
-        stderr_child.contains("--github-comment"),
-        "expected child-binding refusal directing to --github-comment, got: {stderr_child}"
-    );
+    let stderr_child = String::from_utf8_lossy(&err_child.get_output().stderr)
+        .replace(&native_s1, "<orch-session>");
 
     // Focused worker (`planner/1`) calling `todo reply` is REFUSED by capability authorization.
     tracked
@@ -383,14 +377,16 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         .assert()
         .success();
     let stamped_stdout = String::from_utf8_lossy(&stamped_out.get_output().stdout);
-    assert!(stamped_stdout.contains("prd approved by a human"));
-
-    let gh_show = tracked.todo(["show", "gh-ap1"]);
-    assert!(gh_show.contains("by @alice"));
-    assert!(gh_show.contains(&format!("({comment_key})")));
-    assert!(gh_show.contains("writers alice"));
-    assert!(gh_show.contains("Please approve the PRD."));
-    assert!(!gh_show.contains("secret-html-note"));
+    let gh_show = tracked
+        .todo(["show", "gh-ap1"])
+        .replace(&native_s1, "<orch-session>")
+        .replace(&tracked.github.url(), "http://github.test");
+    insta::assert_snapshot!(
+        "github-comment-approval-and-turn-guards",
+        redact(&format!(
+            "direct refusal:\n{stderr_direct}---\nchild refusal:\n{stderr_child}---\nstamp output:\n{stamped_stdout}---\n{gh_show}"
+        ))
+    );
 
     // Verify ZERO `approval_attention` rows were inserted — even after a subsequent write (`F-2`)!
     let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db")).unwrap();

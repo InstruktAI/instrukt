@@ -1,0 +1,25 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "format!(\"project validate:\\n{proj_out}\\nglobal validate:\\n{glob_out}\\ntodo list stderr:\\n{todo_err}\\ninstall --check:\\n{install_out}\")"
+---
+project validate:
+[TMP]/app/instrukt.yaml: modules.todos: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+
+global validate:
+[TMP]/home/.instrukt/instrukt.yaml: modules.todos: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+[TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+
+todo list stderr:
+instrukt: modules.todos: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+
+install --check:
+unmet: runtime project | [TMP]/home/.instrukt/platform | projects: platform | platform execution root is absent; run `instrukt install`
+unmet: wake-up | [TMP]/home/.instrukt-crontab | projects: platform | file_only: not registered
+unmet: project app: `app` [TMP]/home/.instrukt/state/configuration/app.yaml has no retained desired configuration; run instrukt install to record it
+unmet: project bare: `bare` [TMP]/home/.instrukt/state/configuration/bare.yaml has no retained desired configuration; run instrukt install to record it
+unmet: nats: the local NATS server needs launchd or systemd user services; cron cannot keep a process running
+unmet: [TMP]/home/.instrukt/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+unmet: [TMP]/app/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+unmet: runtime project [TMP]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`
+unmet: wake-up: file_only: cron table is materialized but not registered; configure native scheduling for wake-up
+unmet: fleet NATS: `nats.local.url` not written yet; run `instrukt install`

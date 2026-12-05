@@ -954,7 +954,27 @@ fn deliver(
         tracing::warn!(event="approval_attention_failed",error=%error);
     }
     let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
-    if let Err(error) = crate::inputs::pump_all(invocation, adapter.as_ref(), work, now) {
+    let mention_gate = cx
+        .wiring
+        .work
+        .as_ref()
+        .zip(cx.wiring.workflow.as_ref())
+        .map(
+            |(work_ports, workflow)| crate::_mention_dispatch::RunnerMentionGate {
+                home: cx.home,
+                work: work_ports,
+                workflow: workflow.as_ref(),
+            },
+        );
+    if let Err(error) = crate::inputs::pump_all(
+        invocation,
+        adapter.as_ref(),
+        work,
+        mention_gate
+            .as_ref()
+            .map(|gate| gate as &dyn crate::inputs::MentionDeliveryGate),
+        now,
+    ) {
         tracing::warn!(event="pending_input_failed",error=%error);
     }
     if let Err(error) = crate::_attention::settle_approvals(state) {
