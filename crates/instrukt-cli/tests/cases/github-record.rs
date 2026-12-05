@@ -801,7 +801,9 @@ fn todos_on_from_the_machine_for_code_hosted_elsewhere_refuse_and_validation_say
     std::fs::create_dir_all(global.parent().unwrap()).unwrap();
     std::fs::write(
         &global,
-        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  todos: true\n"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  todos: true\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+        ),
     )
     .unwrap();
     let repo = hosted_elsewhere(&env);

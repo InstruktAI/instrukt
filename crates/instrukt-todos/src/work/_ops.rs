@@ -2629,7 +2629,7 @@ mod tests {
         std::fs::write(
             home_dir.join(".instrukt/instrukt.yaml"),
             format!(
-                "schema_version: {}\nmodules:\n  todos: true\nrunner:\n  runtime: t3\n  autostart:\n{autostart_yaml}",
+                "schema_version: {}\nmodules:\n  todos: true\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nrunner:\n  runtime: t3\n  autostart:\n{autostart_yaml}",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
         )

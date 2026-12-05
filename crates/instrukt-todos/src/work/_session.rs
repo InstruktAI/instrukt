@@ -99,6 +99,13 @@ impl<'w> Session<'w> {
     ) -> Result<(Self, String, String), WorkError> {
         let store = Store::new(work.home(), &project.slug);
         let config = Configuration::load(work.home(), Some(&project.root))?;
+        if let Some(finding) =
+            instrukt_core::config::validate_todos_screening(work.home(), Some(&project.root))?
+        {
+            return Err(WorkError::TodosScreeningNotReady {
+                reason: finding.message,
+            });
+        }
         // The address the token is sent to comes from the machine's own
         // layer, never from a repository's.
         let api_url = github::api_url(work.home())?;
