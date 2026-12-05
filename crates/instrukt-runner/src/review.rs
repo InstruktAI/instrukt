@@ -180,7 +180,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         _proposals::hand_off(pass, company, &pulls);
         _proposals::report(pass, company);
     }
-    if let Err(error) = pass.port.publish(
+    let recognised = match pass.port.publish(
         project,
         pass.repository,
         &eligible,
@@ -188,8 +188,12 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         pass.now,
         pass.clock,
     ) {
-        tracing::warn!(event = "review_publication_failed", project = %project, error = %error);
-    }
+        Ok(recognised) => recognised,
+        Err(error) => {
+            tracing::warn!(event = "review_publication_failed", project = %project, error = %error);
+            BTreeSet::new()
+        }
+    };
     // The candidate's coverage is derived before any pull request's head is
     // asked for: a covered candidate carries its derived approval, so a pull
     // request at the same head starts no review of it (`github-apps`,
@@ -200,7 +204,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
     };
     let mut owed = BTreeSet::new();
     for (head, mut at_head) in heads {
-        if pass.port.carries_verdict(project, &head)? {
+        if recognised.contains(&head) || pass.port.carries_verdict(project, &head)? {
             continue;
         }
         owed.insert(head.clone());

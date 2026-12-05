@@ -9,11 +9,11 @@ mod _candidate;
 mod _head_verdicts;
 mod _moment;
 mod _publication;
-mod _published;
 mod _recognition;
 mod _store;
 mod _transfer;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use instrukt_core::git;
@@ -23,18 +23,12 @@ use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
 pub use _head_verdicts::HeadVerdictWork;
-
-/// The review evidence and review publication stores of `home`, as this
-/// context declares them to the upgrade boundary.
-pub fn stores(home: &Home) -> Vec<instrukt_core::state_db::Store> {
-    vec![_store::store(home), _published::store(home)]
-}
 pub use _moment::Moment;
 #[cfg(test)]
 pub(crate) use _publication::BODY_LIMIT;
 pub use _publication::Published;
 pub(crate) use _publication::shortened;
-pub use _published::{Delivery, DeliveryState, Derived, Destination, Recognised};
+pub use _store::Derived;
 pub use _transfer::Statement;
 
 use _store::Held;
@@ -144,9 +138,7 @@ pub struct Exemption {
     pub recorded_on: String,
 }
 
-/// Everything this computer holds of a commit's review evidence, with what
-/// the tick published of it and the verdict it recognised as already
-/// published.
+/// Everything this computer holds of a commit's review evidence.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitEvidence {
     pub settlements: Vec<Settlement>,
@@ -154,18 +146,14 @@ pub struct CommitEvidence {
     /// Its derived approval: standing, or withdrawn with the commit found
     /// uncovered.
     pub derived: Option<Derived>,
-    pub deliveries: Vec<Delivery>,
-    pub recognised: Option<Recognised>,
 }
 
 impl CommitEvidence {
     /// Whether the commit carries a verdict here: a head verdict that
-    /// stands, a derived approval that was not withdrawn, or a verdict
-    /// recognised as already published (`github-apps`, Review evidence).
+    /// stands, or a derived approval that was not withdrawn
+    /// (`github-apps`, Review evidence).
     pub fn carries_verdict(&self) -> bool {
-        self.current().is_some()
-            || self.derived.as_ref().is_some_and(|d| d.withdrawn.is_none())
-            || self.recognised.is_some()
+        self.current().is_some() || self.derived.as_ref().is_some_and(|d| d.withdrawn.is_none())
     }
 
     /// The current version of the head verdict that stands here.
@@ -192,6 +180,8 @@ pub enum ReviewError {
     Git(#[from] git::GitError),
     #[error(transparent)]
     Runner(#[from] instrukt_runner::review::ReviewReadError),
+    #[error(transparent)]
+    EventLog(#[from] instrukt_runner::events::EventLogError),
     #[error(transparent)]
     Machine(#[from] instrukt_core::machine::MachineError),
 }
@@ -369,14 +359,15 @@ pub struct Recorded {
 }
 
 /// Admits and records a head verdict (`instrukt review record`). Every read
-/// that may wait happens before
-/// `state/review.lock` is taken; the transaction reads the commit's state
-/// again and decides under the lock.
+/// that may wait happens before `state/writer.lock` is taken; the transaction
+/// reads the commit's state again, writes the verdict version, and appends
+/// `runner.review_recorded` atomically in the same transaction.
 pub fn record(
     home: &Home,
     _env: &instrukt_core::config::Env,
     project: &ReviewProject,
     request: &RecordRequest,
+    event_log: Option<&dyn instrukt_runner::events::EventLog>,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<Recorded, ReviewError> {
     let head = project.commit(&request.head)?;
@@ -470,6 +461,22 @@ pub fn record(
             recorded_on,
         };
         _store::add_version(tx, settlement_id, &version)?;
+        if let Some(log) = event_log {
+            let event = instrukt_runner::events::Event::ReviewRecorded {
+                project: project.slug.clone(),
+                head: head.clone(),
+                base: version.base.clone(),
+                verdict: match version.verdict {
+                    Verdict::Approve => instrukt_runner::interfaces::HeadVerdictValue::Approve,
+                    Verdict::NeedsWork => instrukt_runner::interfaces::HeadVerdictValue::NeedsWork,
+                },
+                version: version.number,
+                report_digest: version.name.to_string(),
+                reviewer: version.reviewer.clone(),
+                recorded_at: version.recorded_at,
+            };
+            log.append(tx, &event)?;
+        }
         _store::retire(tx, retention_cutoff(now), &aged)?;
         Ok::<_, ReviewError>(Recorded {
             head: head.clone(),
@@ -618,55 +625,29 @@ pub fn evidence(
     if let Some(conn) = _store::reader(home)? {
         evidence.settlements = _store::settlements(&conn, project, commit)?;
         evidence.exemption = _store::exemption(&conn, project, commit)?;
+        evidence.derived = _store::derived_of(&conn, project, commit)?;
     }
-    if let Some(conn) = _published::reader(home)? {
-        evidence.deliveries = _published::deliveries(&conn, project, commit)?;
-        evidence.recognised = _published::recognised(&conn, project, commit)?;
-    }
-    evidence.derived = derived_approval(home, project, commit)?;
     Ok(evidence)
 }
 
-/// The derived approval of `candidate`: the one the publication store holds,
-/// withdrawn or not, else the one an import brought (`github-apps`, Review
-/// evidence storage: whether a derived approval was withdrawn is read from
-/// the publication store by every reader).
+/// The derived approval of `candidate`, withdrawn or not.
 fn derived_approval(
     home: &Home,
     project: &ProjectSlug,
     candidate: &CommitSha,
 ) -> Result<Option<Derived>, ReviewError> {
-    if let Some(conn) = _published::reader(home)?
-        && let Some(approval) = _published::derived_of(&conn, project, candidate)?
-    {
-        return Ok(Some(approval));
-    }
     match _store::reader(home)? {
-        Some(conn) => _store::imported_approval(&conn, project, candidate),
+        Some(conn) => _store::derived_of(&conn, project, candidate),
         None => Ok(None),
     }
 }
 
-/// Every derived approval of `project` that was not withdrawn: those the
-/// tick recorded, and those imports brought that the publication store
-/// holds nothing of.
+/// Every derived approval of `project` that was not withdrawn.
 fn standing_derived(home: &Home, project: &ProjectSlug) -> Result<Vec<Derived>, ReviewError> {
-    let (mut standing, held) = match _published::reader(home)? {
-        Some(conn) => (
-            _published::standing_derived(&conn, project)?,
-            _published::candidates(&conn, project)?,
-        ),
-        None => Default::default(),
-    };
-    if let Some(conn) = _store::reader(home)? {
-        standing.extend(
-            _store::imported_approvals(&conn, project)?
-                .into_iter()
-                .filter(|approval| !held.contains(&approval.candidate)),
-        );
+    match _store::reader(home)? {
+        Some(conn) => _store::standing_derived(&conn, project),
+        None => Ok(Vec::new()),
     }
-    standing.sort_by(|a, b| a.candidate.cmp(&b.candidate));
-    Ok(standing)
 }
 
 /// The repository `root` of `project`, as review evidence reads it.
@@ -800,7 +781,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         candidate: Option<&CommitSha>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<(), String> {
+    ) -> Result<BTreeSet<CommitSha>, String> {
         publish(
             &self.home,
             &self.access,
@@ -818,9 +799,9 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
 /// Publishes the current verdict of every commit whose head verdict stands
 /// here, and recognises what the reviewer bot already published for each
 /// eligible head this computer holds no evidence of (`github-apps`, Verdict
-/// publication). The tick's alone; it retires the publication store's
-/// history, keeping what concerns the active `candidate`. Its credential is
-/// issued on `clock`; `now` dates its records.
+/// publication). Returns the commits recognised in this pass, retires expired
+/// derived approvals in `state/instrukt.db`, and prunes stale `review:*`
+/// validators via Runner's published [`RequestValidators`] contract.
 #[allow(
     clippy::too_many_arguments,
     reason = "the tick's publication pass borrows each input from its own owner"
@@ -834,7 +815,7 @@ fn publish(
     candidate: Option<&CommitSha>,
     now: Timestamp,
     clock: &dyn Fn() -> Timestamp,
-) -> Result<(), ReviewError> {
+) -> Result<BTreeSet<CommitSha>, ReviewError> {
     let gh = access
         .review_client(repository, clock)
         .map_err(|error| refused(error.to_string()))?;
@@ -843,12 +824,11 @@ fn publish(
         .map_err(|error| refused(error.to_string()))?
         .reviewer;
     let publication = _recognition::Publication {
-        home,
+        validators: instrukt_runner::validators::RequestValidators::for_home(home),
         gh: &gh,
         project,
         repository,
         reviewer: &reviewer,
-        now,
     };
     let pulls_at = |commit: &CommitSha| -> Vec<u64> {
         eligible
@@ -884,25 +864,30 @@ fn publish(
     for approval in &derived {
         // Only one GitHub already shows as the status is completed here;
         // the candidate's own pass publishes one GitHub does not show.
-        let shown = evidence(home, project, &approval.candidate)?
-            .deliveries
-            .iter()
-            .any(|d| {
-                d.destination == Destination::Status
-                    && d.state == DeliveryState::Shown
-                    && d.name == approval.name
-            });
-        if shown {
-            publication.deliver(
-                &approval.candidate,
-                &derived_target(approval),
-                &pulls_at(&approval.candidate),
-            )?;
+        let target = derived_target(approval);
+        match publication.status_shows(&approval.candidate, &target) {
+            Ok(true) => {
+                publication.deliver(
+                    &approval.candidate,
+                    &target,
+                    &pulls_at(&approval.candidate),
+                )?;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "review_derived_status_check_failed",
+                    project = %project,
+                    candidate = %approval.candidate,
+                    error = %error
+                );
+            }
         }
     }
     let mut heads: Vec<&CommitSha> = eligible.iter().map(|(_, head)| head).collect();
     heads.sort();
     heads.dedup();
+    let mut recognised_commits = BTreeSet::new();
     for commit in heads {
         // A commit whose verdict this computer holds is published from it,
         // never recognised.
@@ -923,9 +908,7 @@ fn publish(
         let Some(recognised) = recognised else {
             continue;
         };
-        let mut db = _published::open(home)?;
-        db.write(|tx| _published::recognise(tx, project, commit, &recognised))?;
-        drop(db);
+        recognised_commits.insert(commit.clone());
         tracing::info!(event = "review_verdict_recognised", project = %project, commit = %commit, verdict = recognised.published.verdict.as_str());
         let target = _recognition::Target {
             published: recognised.published,
@@ -934,8 +917,14 @@ fn publish(
         };
         publication.deliver(commit, &target, &pulls)?;
     }
-    let mut db = _published::open(home)?;
-    db.write(|tx| _published::retire(tx, project, retention_cutoff(now), &current))
+    let mut db = _store::open(home)?;
+    db.write(|tx| _store::retire_derived(tx, project, retention_cutoff(now), &current))?;
+    drop(db);
+    let mut keep_commits: BTreeSet<CommitSha> = current.into_iter().collect();
+    keep_commits.extend(derived.iter().map(|approval| approval.candidate.clone()));
+    let keep_pulls: BTreeSet<u64> = eligible.iter().map(|(number, _)| *number).collect();
+    publication.prune_validators(&keep_commits, &keep_pulls);
+    Ok(recognised_commits)
 }
 
 /// What an export handed off.
@@ -1420,6 +1409,7 @@ mod tests {
                 report: "report".into(),
                 caller: Some(SessionRef::parse("t3:reviewer").unwrap()),
             },
+            None,
             &|| at("2026-11-24T00:00:00Z"),
         );
         assert!(
@@ -1459,8 +1449,8 @@ mod tests {
         std::fs::create_dir_all(exporter.root()).unwrap();
         let now = at("2026-11-24T00:00:00Z");
         let candidate = sha('c');
-        let mut db = _published::open(&exporter).unwrap();
-        db.write(|tx| _published::record_derived(tx, project, &tick_derived(&candidate, now)))
+        let mut db = _store::open(&exporter).unwrap();
+        db.write(|tx| _store::record_derived(tx, project, &tick_derived(&candidate, now)))
             .unwrap();
         drop(db);
         transfer(&exporter, &fixture.home, project, now);
@@ -1480,8 +1470,8 @@ mod tests {
             1
         );
 
-        let mut db = _published::open(&fixture.home).unwrap();
-        db.write(|tx| _published::withdraw(tx, project, &brought, &sha('e'), now))
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::withdraw(tx, project, &brought, &sha('e'), now))
             .unwrap();
         drop(db);
         let withdrawn = derived_approval(&fixture.home, project, &candidate)
@@ -1539,14 +1529,14 @@ mod tests {
         let now = at("2026-11-24T00:00:00Z");
         let candidate = sha('c');
         let approval = tick_derived(&candidate, now);
-        let mut db = _published::open(&fixture.home).unwrap();
-        db.write(|tx| _published::record_derived(tx, project, &approval))
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::record_derived(tx, project, &approval))
             .unwrap();
         drop(db);
         let held = evidence(&fixture.home, project, &candidate).unwrap();
         assert_eq!(held.derived, Some(approval.clone()));
-        let mut db = _published::open(&fixture.home).unwrap();
-        db.write(|tx| _published::withdraw(tx, project, &approval, &sha('e'), now))
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::withdraw(tx, project, &approval, &sha('e'), now))
             .unwrap();
         drop(db);
         let held = evidence(&fixture.home, project, &candidate).unwrap();
@@ -1568,8 +1558,8 @@ mod tests {
                 .carries_verdict()
         );
         let approval = tick_derived(&candidate, now);
-        let mut db = _published::open(&fixture.home).unwrap();
-        db.write(|tx| _published::record_derived(tx, project, &approval))
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::record_derived(tx, project, &approval))
             .unwrap();
         drop(db);
         assert!(
@@ -1577,8 +1567,8 @@ mod tests {
                 .unwrap()
                 .carries_verdict()
         );
-        let mut db = _published::open(&fixture.home).unwrap();
-        db.write(|tx| _published::withdraw(tx, project, &approval, &sha('e'), now))
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::withdraw(tx, project, &approval, &sha('e'), now))
             .unwrap();
         drop(db);
         assert!(
@@ -1676,13 +1666,13 @@ mod tests {
         let project = &fixture.project.slug;
         let old = at("2026-10-01T00:00:00Z");
         let (withdrawn, past, active) = (sha('c'), sha('d'), sha('e'));
-        let mut db = _published::open(&fixture.home).unwrap();
+        let mut db = _store::open(&fixture.home).unwrap();
         db.write(|tx| {
             for candidate in [&withdrawn, &past, &active] {
-                _published::record_derived(tx, project, &tick_derived(candidate, old))?;
+                _store::record_derived(tx, project, &tick_derived(candidate, old))?;
             }
-            _published::withdraw(tx, project, &tick_derived(&withdrawn, old), &sha('f'), old)?;
-            _published::retire(
+            _store::withdraw(tx, project, &tick_derived(&withdrawn, old), &sha('f'), old)?;
+            _store::retire_derived(
                 tx,
                 project,
                 retention_cutoff(at("2026-11-24T00:00:00Z")),

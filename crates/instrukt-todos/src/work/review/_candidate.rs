@@ -9,8 +9,8 @@ use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
 use super::{
-    _published, _recognition, DeliveryState, Derived, Destination, Moment, REMOTE, ReviewError,
-    ReviewWork, approving, derived_approval, derived_target, evidence, refused,
+    _recognition, _store, Derived, Moment, REMOTE, ReviewError, ReviewWork, approving,
+    derived_approval, derived_target, evidence, refused,
 };
 use crate::evidence::ContentDigest;
 
@@ -274,17 +274,27 @@ pub(super) fn candidate_finding(
         return Ok(CandidateFinding::Settled);
     }
     let recorded = derived_approval(&work.home, &project.slug, candidate)?;
-    let shown = |approval: &Derived| {
-        held.deliveries.iter().any(|d| {
-            d.destination == Destination::Status
-                && d.state == DeliveryState::Shown
-                && d.name == approval.name
-        })
-    };
-    if let Some(approval) = recorded.as_ref().filter(|a| a.withdrawn.is_none())
-        && shown(approval)
-    {
-        return Ok(CandidateFinding::Settled);
+    if let Some(approval) = recorded.as_ref().filter(|a| a.withdrawn.is_none()) {
+        let gh = match work.access.review_client(repository, clock) {
+            Ok(gh) => gh,
+            Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
+        };
+        let reviewer = match work.access.review_identities() {
+            Ok(identities) => identities.reviewer,
+            Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
+        };
+        let publication = _recognition::Publication {
+            validators: instrukt_runner::validators::RequestValidators::for_home(&work.home),
+            gh: &gh,
+            project: &project.slug,
+            repository,
+            reviewer: &reviewer,
+        };
+        match publication.status_shows(candidate, &derived_target(approval)) {
+            Ok(true) => return Ok(CandidateFinding::Settled),
+            Ok(false) => {}
+            Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
+        }
     }
     let canonical_branch = git::default_branch(&project.root, REMOTE)?;
     let canonical = format!("refs/remotes/{REMOTE}/{canonical_branch}");
@@ -296,8 +306,8 @@ pub(super) fn candidate_finding(
                 && let Some(first) = found.first()
             {
                 let commit = &first.commit;
-                let mut db = _published::open(&work.home)?;
-                db.write(|tx| _published::withdraw(tx, &project.slug, approval, commit, now))?;
+                let mut db = _store::open(&work.home)?;
+                db.write(|tx| _store::withdraw(tx, &project.slug, approval, commit, now))?;
                 tracing::info!(event = "review_derived_approval_withdrawn", project = %project.slug, candidate = %candidate, uncovered = %commit);
             }
             Ok(CandidateFinding::Held(crate::workflow::held(
@@ -330,8 +340,8 @@ pub(super) fn candidate_finding(
                 withdrawn: None,
                 imported: false,
             };
-            let mut db = _published::open(&work.home)?;
-            db.write(|tx| _published::record_derived(tx, &project.slug, &approval))?;
+            let mut db = _store::open(&work.home)?;
+            db.write(|tx| _store::record_derived(tx, &project.slug, &approval))?;
             drop(db);
             tracing::info!(event = "review_derived_approval_recorded", project = %project.slug, candidate = %candidate, items = items.len());
             let gh = work
@@ -344,12 +354,11 @@ pub(super) fn candidate_finding(
                 .map_err(|error| refused(error.to_string()))?
                 .reviewer;
             _recognition::Publication {
-                home: &work.home,
+                validators: instrukt_runner::validators::RequestValidators::for_home(&work.home),
                 gh: &gh,
                 project: &project.slug,
                 repository,
                 reviewer: &reviewer,
-                now,
             }
             .deliver(candidate, &derived_target(&approval), pulls)?;
             Ok(CandidateFinding::Covered)

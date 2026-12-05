@@ -328,35 +328,16 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     };
     let clock = ctx.clock.clone();
     let env = crate::wiring::environment(ctx)?;
-    let recorded = review::record(&ctx.home, &env, &project, &request, &|| clock.now())?;
-    let recorded_version = requested_review::RecordedVersion {
-        project: project.slug.clone(),
-        head: recorded.head.clone(),
-        number: recorded.version,
-        verdict: match request.verdict {
-            Verdict::Approve => instrukt_runner::interfaces::HeadVerdictValue::Approve,
-            Verdict::NeedsWork => instrukt_runner::interfaces::HeadVerdictValue::NeedsWork,
-        },
-        report_digest: recorded.name.to_string(),
-        base: recorded.base.clone(),
-        reviewer: recorded.reviewer.clone(),
-        recorded_at: recorded.recorded_at,
-    };
-    if let Err(error) =
-        requested_review::queue_verdict_notices(&ctx.home, &recorded_version, ctx.clock.now())
-    {
-        tracing::warn!(
-            event = "requested_review_notice_failed",
-            project = %project.slug,
-            head = %recorded.head,
-            version = recorded.version,
-            error = %error
-        );
-        eprintln!(
-            "instrukt: warning: could not queue verdict notice for {}: {error}; the verdict is recorded and readable with `instrukt review show {}`",
-            recorded.head, recorded.head
-        );
-    }
+    let event_log = crate::wiring::event_log(ctx)?;
+    let recorded = review::record(
+        &ctx.home,
+        &env,
+        &project,
+        &request,
+        event_log.as_deref(),
+        &|| clock.now(),
+    )?;
+    instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
         recorded.head,
@@ -389,11 +370,7 @@ fn show(args: &ShowArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let commit = CommitSha::parse(&args.sha)
         .map_err(|_| anyhow::anyhow!("`{}` is not a full commit id", args.sha))?;
     let evidence = review::evidence(&ctx.home, &project.slug, &commit)?;
-    if evidence.settlements.is_empty()
-        && evidence.exemption.is_none()
-        && evidence.derived.is_none()
-        && evidence.recognised.is_none()
-        && evidence.deliveries.is_empty()
+    if evidence.settlements.is_empty() && evidence.exemption.is_none() && evidence.derived.is_none()
     {
         ctx.out.line(&format!(
             "{commit}: this computer holds no review evidence of it"
@@ -490,42 +467,6 @@ fn show(args: &ShowArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 .unwrap_or_default()
         ))?;
         ctx.out.text(&indent(&derived.coverage))?;
-    }
-    if let Some(recognised) = &evidence.recognised {
-        ctx.out.line(&format!(
-            "recognised as already published: {} {} moment {} (recognised {}{})",
-            recognised.published.verdict.as_str(),
-            recognised.published.name,
-            recognised.published.moment,
-            recognised.recognised_at,
-            if recognised.body.is_some() {
-                ""
-            } else {
-                "; no review carrying it was read, so none is deliverable from this computer"
-            }
-        ))?;
-    }
-    for delivery in &evidence.deliveries {
-        let destination = match &delivery.destination {
-            review::Destination::Status => "review status".to_owned(),
-            review::Destination::Pull(number) => format!("review on pull request #{number}"),
-        };
-        ctx.out.line(&format!(
-            "publication: {destination} of {} {}: {}{}{}",
-            delivery.name,
-            delivery.moment,
-            delivery.state.as_str(),
-            delivery
-                .link
-                .as_ref()
-                .map(|link| format!(" ({link})"))
-                .unwrap_or_default(),
-            delivery
-                .cause
-                .as_ref()
-                .map(|cause| format!(": {cause}"))
-                .unwrap_or_default()
-        ))?;
     }
     Ok(ExitCode::SUCCESS)
 }
