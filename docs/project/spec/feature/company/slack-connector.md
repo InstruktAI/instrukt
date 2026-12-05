@@ -233,6 +233,7 @@ conversation.
 
 ### What accompanies an addressed message
 
+<!-- planned-change:route-company-inbound-via-nats -->
 The connector reads the earlier messages in the Slack thread, or in the
 channel when the addressed message starts a thread. The conversation keeps
 a durable record of which Slack messages, identified by timestamp, have
@@ -254,6 +255,24 @@ conversation context says that earlier messages were left out. Slack context is
 read from newest towards oldest, stopping once the eligible selection and
 whether earlier messages were left out are known. The read retains every page
 it already fetched for use if eligibility changes before delivery.
+<!-- change:route-company-inbound-via-nats -->
+On each delivery (first attempt or JetStream redelivery), the connector reads
+the earlier messages in the Slack thread, or in the channel when the addressed
+message starts a thread, up to `context_messages` most recent eligible messages
+before the addressed message (and after the prior addressed message in that
+thread where applicable), including the omission note when the range holds
+more. A message that was refused can still accompany an admitted message. No
+per-message context-read receipt table is persisted in SQLite
+(`sdlc/policy/state-storage`). Slack context is read from newest towards
+oldest, stopping once the eligible selection and whether earlier messages were
+left out are known.
+
+Because per-message SQLite context-read receipts are retired, this no longer
+covers out-of-order late-arrival or post-retry/post-restart deduplication of
+individual earlier context messages: an already-seen earlier message within
+`context_messages` may reappear in accompanying context (harmless context
+repetition rather than a duplicate turn).
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 Each accompanying message carries its speaker, canonical email address
 (lowercased) when Slack's user record supplies one (`None` for the agent's own
@@ -482,6 +501,7 @@ When someone then tags the agent in that thread in a message that carries a file
 Then the agent receives that message's text with the most recent messages written there since the previous message that tagged it
 ```
 
+<!-- planned-change:route-company-inbound-via-nats -->
 ### UC-SL3: Bring the agent into a conversation that is already under way
 
 ```gherkin
@@ -491,6 +511,15 @@ Then the agent receives that message with the most recent messages before it
 When the first context read of a reply fails and its late root reaches the agent before the retry
 Then the retry includes intervening context and does not send the delivered root again
 ```
+<!-- change:route-company-inbound-via-nats -->
+### UC-SL3: Bring the agent into a conversation that is already under way
+
+```gherkin
+Given people have been talking in a channel without the agent
+When someone tags the agent for the first time there
+Then the agent receives that message with the most recent messages before it
+```
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### UC-SL4: Talk to the agent directly without tagging it
 

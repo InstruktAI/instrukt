@@ -223,18 +223,23 @@ path is the same for every connector, whichever channel it speaks to
   `session_scope: conversation`, or per `(company, connector)` under
   `session_scope: company`); failed messages awaiting retry backoff release the
   key's active slot so newer ready messages proceed ahead of the deferred retry.
-  NATS JetStream owns inbound message buffering, redelivery, and message-ID
-  deduplication; the primary state database retains authoritative durable
-  conversation state (such as bindings, active-turn correlation, receipts,
-  refusal/notice markers, private-message exclusions, and minimal per-connector
-  reconnect watermarks) with no feature-local inbound message queue or retry
-  schedule (`project/instrukt/adr/0003-two-store-sqlite-ceiling`,
+  NATS JetStream owns inbound message buffering, bounded redelivery, retry
+  backoff, and message-ID deduplication. Under `sdlc/policy/state-storage`, the
+  primary state database retains only durable conversation state that genuinely
+  must survive a runner restart (such as conversation-to-session bindings,
+  minimal per-connector reconnect watermarks, and any minimal restart-surviving
+  active-turn/speaker binding required for fail-closed speaker resolution),
+  retiring bespoke SQLite inbound message queues, retry schedules,
+  cross-message supersession tracking, durable send-reconciliation queues,
+  refusal/outage-notice ledgers, and per-message context-read receipts
+  (`project/instrukt/adr/0003-two-store-sqlite-ceiling`,
   `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`,
   `project/instrukt/spec/feature/work/state-database`).
 <!-- /planned-change:route-company-inbound-via-nats -->
 
 ### One addressed message, one turn
 
+<!-- planned-change:route-company-inbound-via-nats -->
 Each conversation keeps a durable receipt for every provider message the
 agent has received, identified in Slack by its timestamp. A receipt covers
 a message delivered as its own turn or as context for another message.
@@ -264,6 +269,34 @@ record delivery unknown for the operator, and release its place in the queue.
 An older CLI attempt without a command ID cannot be retried automatically.
 A later match to either attempt confirms delivery and lets the answer proceed. Receipts follow message retention as stated in
 the state-database spec.
+<!-- change:route-company-inbound-via-nats -->
+On each delivery (first attempt or JetStream redelivery), the connector fetches
+accompanying earlier messages in the provider's thread or channel range up to
+the configured context limit (excluding provider notices and private platform
+messages, and including the omission note when the limit trims the selection),
+without keeping a per-message context-read receipt table in SQLite
+(`sdlc/policy/state-storage`). If the connector cannot read the required
+context, delivery fails back to JetStream for bounded retry and opens the
+in-memory unavailable interval until delivery succeeds.
+
+Each delivery sends through the selected runtime adapter's idempotent send
+boundary (`project/instrukt/spec/feature/runtime/adapter`) using a
+deterministic command identity derived from the message and attempt so an
+uncertain response or JetStream redelivery (including across a runner restart)
+starts at most one turn without reading any runtime database. Presence and
+automatic native succession rules still apply.
+
+Because bespoke SQLite inbound queues, per-message context receipts, and
+five-minute durable send-reconciliation queues are retired, this path no longer
+covers: (1) per-message SQLite context-receipt exclusion across out-of-order
+arrivals, retries, or restarts (an already-seen earlier message within the
+context limit may reappear as harmless accompanying context), or (2) durable
+five-minute `SEND_RECONCILE_BOUND` / `send_unknown_at` reconciliation queues
+retaining raw framed inputs in SQLite (uncertain sends remain bounded by
+JetStream redelivery attempts and runtime command-ID idempotency, settling with
+the standard error reply and operator anomaly if unresolved when retries
+exhaust).
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 
 - Each addressed message is delivered as its own input and starts its own
@@ -338,6 +371,7 @@ is delivered and nothing is replied, and the cause shows in
 `instrukt events status`. A message that was admitted is delivered, and a turn
 that has started runs to its end.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 Under `admit: members`, a sender who is not one of the company's own gets one
 fixed `'not_own'` reply in that conversation, worded by the connector; under
 `admit: admins_only`, a sender who is not an authenticated workspace
@@ -347,6 +381,20 @@ both cases no session is started or woken and nothing is delivered. Each fixed
 reply is sent once per sender, conversation and refusal reason. Such a person
 still appears in a context envelope as a speaker, by the name the connector
 gives.
+<!-- change:route-company-inbound-via-nats -->
+Under `admit: members`, a sender who is not one of the company's own gets one
+fixed `'not_own'` reply in that conversation, worded by the connector; under
+`admit: admins_only`, a sender who is not an authenticated workspace
+administrator (whether a non-admin member or not one of the company's own) gets
+one fixed `'not_admin'` reply in that conversation, worded by the connector. In
+both cases no session is started or woken and nothing is delivered. Each fixed
+reply is deduplicated once per `(sender, conversation, refusal reason)` in
+process memory for the running runner lifetime rather than persisted in a
+durable SQLite refusal ledger (`sdlc/policy/state-storage`); across a runner
+restart, a refused sender who addresses the agent again may receive the fixed
+refusal reply once more. Such a person still appears in a context envelope as a
+speaker, by the name the connector gives.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### The answer back
 
@@ -382,6 +430,7 @@ gives.
   connector displays in place of the default calm working line while the turn
   runs. Raw turn output, tool calls, and internal monologue never enter the
   status line.
+<!-- planned-change:route-company-inbound-via-nats -->
 - **Direct answer posting and post-effect settlement:** Outbound pieces execute
   directly through the connector (`sdlc/policy/state-storage`), passing native
   provider idempotency keys where the provider offers one and tolerating rare
@@ -393,6 +442,18 @@ gives.
   answered while keeping active-turn speaker correlation intact, closes its
   no-work interval, and supersedes earlier failed messages from the same sender;
   success without a provider id also confirms acceptance.
+<!-- change:route-company-inbound-via-nats -->
+- **Direct answer posting and post-effect settlement:** Outbound pieces execute
+  directly through the connector (`sdlc/policy/state-storage`), passing native
+  provider idempotency keys where the provider offers one and tolerating rare
+  crash-window duplicates otherwise. A provider failure returns directly to the
+  caller without persisting a pre-effect local outbox row. Strictly after all
+  pieces of an explicit reply succeed, the active addressed turn is marked
+  answered while keeping active-turn speaker correlation intact until the turn
+  exits, clearing the turn's in-memory unavailable interval; success without a
+  provider id also confirms acceptance. No cross-message `superseded_at` SQLite
+  cancellation of earlier failed messages is maintained.
+<!-- /planned-change:route-company-inbound-via-nats -->
 - **Turn completion, bounded failed-turn retry, and terminal error replies:**
   Turn lifecycle is observed strictly through the runtime adapter's live
   `read_state` and turn-activity correlation alongside post-effect reply
@@ -413,14 +474,16 @@ gives.
     and recorded for operator status.
 <!-- change:route-company-inbound-via-nats -->
   - **Bounded failed-turn retry:** When an addressed turn ends in failure
-    (`failed`) without having posted an explicit reply, the keyed conversation
-    consumer retries it with bounded backoff (without a bespoke SQLite retry
-    scheduler), releasing the binding key's active slot so newer ready messages
-    proceed ahead of the deferred retry, until it receives an explicit reply, a
-    later-admitted settled message from the same member supersedes it, or
-    retries are exhausted. Each retry records a fresh command boundary before
-    dispatch; stale acknowledgements are discarded and recorded for operator
-    status.
+    (`failed`) without having posted an explicit reply, NATS JetStream drives
+    bounded redelivery with backoff (with no bespoke SQLite `retry_at`
+    scheduler), releasing the binding key's active slot during backoff so newer
+    ready messages proceed normally, until an explicit reply is posted or
+    bounded retries are exhausted. Each redelivery uses a fresh attempt
+    boundary so stale acknowledgements are ignored. Because cross-message
+    `superseded_at` SQLite cancellation is retired, a later completed answer
+    from the same member does not cancel an earlier failed message's pending
+    JetStream retry; each message completes or exhausts its own bounded retries
+    independently.
 <!-- /planned-change:route-company-inbound-via-nats -->
   - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
     that sees `input-ready` before the runtime has started the delivered turn
@@ -428,6 +491,7 @@ gives.
     once live turn correlation confirms the delivered turn started and reached
     a terminal `input-ready` state without posting an explicit reply does
     company treat the turn as finished idle without replying.
+<!-- planned-change:route-company-inbound-via-nats -->
   - **Unrecovered failure or idle-without-reply:** Once bounded failed-turn
     retries are exhausted without an explicit reply, or when a confirmed
     addressed turn finishes `input-ready` without posting an explicit reply,
@@ -439,6 +503,17 @@ gives.
     `project/instrukt/spec/feature/runner/anomaly-notification`. If posting the
     error reply fails, the message remains unsettled with its failure recorded
     and unavailable status open until a subsequent relay pass posts it.
+<!-- change:route-company-inbound-via-nats -->
+  - **Unrecovered failure or idle-without-reply:** Once bounded JetStream
+    retries are exhausted without an explicit reply, or when a confirmed
+    addressed turn finishes `input-ready` without posting an explicit reply,
+    the keyed conversation consumer posts a standard user-facing error reply
+    directly through the connector (never exposing internal causes, stack
+    traces, or runtime diagnostics), records the unresolved failure cause for
+    operator status, raises operator anomaly alerting owned by
+    `project/instrukt/spec/feature/runner/anomaly-notification`, and settles
+    the message (dead-lettering the JetStream message when exhausted).
+<!-- /planned-change:route-company-inbound-via-nats -->
 - **Direct operator turns:** A turn started directly in the session's thread by
   a person or another agent carries no addressed company-member speaker and
   posts nothing unless the agent explicitly invokes `instrukt company reply`
@@ -514,6 +589,7 @@ about instrukt's internals:
 Nothing else is posted: no part names, no causes inside instrukt or the runtime,
 no error codes.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 **The minute** is measured per waiting person. Each admitted message without a
 posted reply has its own interval, which opens only on a confirmed failure that
 keeps the agent from the work it waits on; admission and a wait that is merely
@@ -551,6 +627,34 @@ never schedules another notice attempt in the same outage. A failure remains
 visible to the operator. Notice delivery and ordering against an answer are best
 effort: a post already in flight can arrive after recovery. No provider read-back
 or shared notice/answer post lock establishes notice delivery.
+<!-- change:route-company-inbound-via-nats -->
+**The minute** is measured per waiting person in process memory while the
+runner runs (`sdlc/policy/state-storage`: transient outage timers are never
+persisted to SQLite). Each admitted message without a posted reply opens an
+in-memory outage interval only on a confirmed failure that keeps the agent from
+the work it waits on (refused or failed start, send, context read, or turn
+observation; failed turn awaiting JetStream retry; or failed standard error
+reply post); admission and a wait that is merely slow open nothing. It ends
+when the runtime accepts hand-over, its turn is observed running again, or its
+explicit reply or standard error reply posts. A person's interval is the
+earliest among their waiting messages. Each connector evaluates notice
+eligibility in memory against the clock at least once per intake interval while
+an admitted message is waiting.
+
+**The one notice** is one best-effort attempt per person and conversation
+outage within the running runner process, deduplicated in process memory (with
+no durable `unavailable_since` column or `conversation_refusals` SQLite table).
+Admission and a healthy wait create no outage. Confirmed work or answer
+recovery clears the in-memory attempt marker so a later outage can earn a new
+notice. A failed post or lost response does not schedule a second attempt in
+the same outage, and notice ordering against an answer is best effort.
+
+Because outage intervals and notice deduplication stay ephemeral in process
+memory, this no longer covers surviving a runner restart mid-outage: after a
+restart during a prolonged outage, the in-memory timer and notice marker reset,
+so a fresh one-minute observation window begins and at most one additional
+best-effort unavailability notice may be posted in the new runner lifetime.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 <!-- planned-change:route-company-inbound-via-nats -->
 The intake interval is declared with the conversation core. The read-back answering bound, reporting period and scan overlap are
@@ -598,8 +702,8 @@ through anomaly notification
 (`project/instrukt/spec/feature/runner/anomaly-notification`).
 
 Read-back runs alongside the connection and live intake. An admitted offline
-message uses the same delivery receipt rule for context and the same durable
-command identity and replay path as a live message, waiting until its required
+message fetches accompanying context and uses the same deterministic idempotent
+send boundary as a live message, retrying through JetStream until its required
 context can be read. Only a completed scan advances the connector's reconnect
 watermark; an interrupted scan restarts from the unadvanced watermark on the
 next reconnect pass. Scan failures and older missed messages are visible to the
@@ -671,6 +775,7 @@ And no subscribed procedure is activated by that message
 
 ### UC-CV6
 
+<!-- planned-change:route-company-inbound-via-nats -->
 ### UC-CV7: Hear once that the assistant is unavailable, then get the answer
 
 ```gherkin
@@ -683,6 +788,20 @@ And recovery allows a later outage to earn a new notice
 And the member's answer follows once the agent has done the work
 And a healthy wait does not earn an unavailable notice
 ```
+<!-- change:route-company-inbound-via-nats -->
+### UC-CV7: Hear once that the assistant is unavailable, then get the answer
+
+```gherkin
+Given a member addresses the agent and a failure shows the agent cannot work on it
+When a minute passes within a running runner without the agent working on the message
+Then the assistant makes one best-effort attempt to notify the member, beginning with their mention, that it is temporarily unavailable, that their message is saved and that they need not send it again
+And writing again during that outage while the runner keeps running brings no second attempt
+And another member waiting in the same conversation can get their own notice
+And recovery allows a later outage to earn a new notice
+And the member's answer follows once the agent has done the work
+And a healthy wait does not earn an unavailable notice
+```
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### UC-CV19: Get an answer while another conversation is still opening
 
@@ -695,6 +814,7 @@ And if replacement later times out waiting for the stopped thread's input, the o
 And a recovery command for a session with shell metacharacters can be retried in a shell with the original output format
 ```
 
+<!-- planned-change:route-company-inbound-via-nats -->
 ### UC-CV8: Get the answer after the assistant's work failed
 
 ```gherkin
@@ -710,6 +830,19 @@ Scenario: The member receives the answer after a retry
   And an outage before dispatch keeps a saved question retryable even past the reconciliation bound
   And later questions reach the assistant after the saved question without a duplicate delivery
 ```
+<!-- change:route-company-inbound-via-nats -->
+### UC-CV8: Get the answer after the assistant's work failed
+
+```gherkin
+Scenario: The member receives the answer after a retry
+  Given the assistant's work on a member's question ends in failure
+  When the assistant can work on the question again within its bounded retry attempts
+  Then the member receives the explicit reply without sending the question again, allowing a repeat after an uncertain post
+  And progress from the unsuccessful work is never posted as the answer
+  And another member can be answered while the failed question waits in retry backoff
+  And a send retried with the same command identity after a lost response or runner restart starts at most one turn for that question
+```
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### UC-CV11: Onboard a company while the runner runs
 
@@ -787,6 +920,7 @@ Retired: every store starts from its baseline, so no upgrade crosses stored
 shapes; resuming an interrupted delivery is UC-CV16 and keeping confirmed
 pieces confirmed is UC-CV14; this id is not reused.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 ### UC-CV18: Keep asking questions after unsuccessful work
 
 ```gherkin
@@ -796,6 +930,16 @@ Then the later question is served even while the earlier one remains unserved
 And its completion clears the earlier failure from the member's status
 And a subsequent outage can earn its own notice
 ```
+<!-- change:route-company-inbound-via-nats -->
+### UC-CV18: Keep asking questions after unsuccessful work
+
+```gherkin
+Given a member is still waiting after the assistant failed to answer an earlier question
+When they ask another question while the earlier question waits in retry backoff
+Then the later question is served and answered without waiting for the earlier question's retry backoff
+And the earlier failed question finishes or exhausts its own bounded retries independently
+```
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### UC-CV20: A member keeps their question after native terminal presence
 
