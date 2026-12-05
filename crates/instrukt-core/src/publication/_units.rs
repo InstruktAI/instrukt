@@ -21,7 +21,7 @@ use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::digest::sha256_hex;
 use crate::docs::{self, Corpus, Directive, Lens, Position, RefTarget, Reference, View};
 use crate::home::Home;
-use crate::ids::{DomainName, ProjectSlug, SnippetId};
+use crate::ids::{ProjectSlug, SnippetId};
 
 /// The place for units in a repository: every unit stands at its source's
 /// path relative to `docs/` below it.
@@ -492,10 +492,10 @@ pub(super) fn position_place(position: &Position) -> String {
 }
 
 /// The units a published position holds in the home: read from
-/// `<position>/_compressed/` alone, never through a symbolic link at, above
+/// `<position_dir>/_compressed/` alone, never through a symbolic link at, above
 /// or inside it below the home's published tree.
-pub(super) fn read_home(home: &Home, position: &DomainName, rel: &str) -> UnitRead {
-    let relative = Path::new(position.as_str()).join(RESERVED).join(rel);
+pub(super) fn read_home_at(home: &Home, position_dir: &Path, rel: &str) -> UnitRead {
+    let relative = position_dir.join(RESERVED).join(rel);
     let shown = home.docs_dir().join(&relative).display().to_string();
     let found = |kind| {
         Some(Err(UnitFinding {
