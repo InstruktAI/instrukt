@@ -168,9 +168,16 @@ rules:
   `github_mention_dedupe`) lock-free, post directly through `octocrab` outside
   `state/writer.lock` without any pre-effect intent store, local outbox, or
   embedded HTML reconciliation markers (tolerating rare crash-window duplicates
-  per `sdlc/policy/state-storage`), and then commit their receipt, dedupe row,
-  context cursor, and updated surface watermark in a short local transaction
-  under `state/writer.lock`. When a todo reaches `delivered` or is purged on
+  per `sdlc/policy/state-storage`), and then commit their post-effect receipt
+  (`github_mentions_seen` and/or `github_mention_dedupe`) and any ready
+  non-waking surface validator (`github_mention_surfaces`) in a short local
+  transaction under `state/writer.lock`. Per-thread context cursors in
+  `github_mention_cursors` are never written by non-waking fixed replies,
+  collaborators-only refusals, or screening escalation notices; they advance
+  exclusively inside the handover-confirmation transaction (`confirm_handovers`)
+  after a waking mention is retained in `runtime_inputs`, alongside its
+  `github_mentions_seen` (`handed_over`) receipt and waking surface validator.
+  When a todo reaches `delivered` or is purged on
   withdrawal, its rows in `github_mention_surfaces`, `github_mentions_seen`,
   `github_mention_cursors`, and `github_mention_dedupe` are pruned in the same
   `state/instrukt.db` transaction.
