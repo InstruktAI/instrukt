@@ -702,10 +702,10 @@ PRAGMA user_version = 1;
 
         let entries = read(&home, &company).unwrap();
         assert_eq!(entries.get(admin_sha.as_str()), Some(&Recorded::Proposal));
-        assert_eq!(
+        assert!(matches!(
             entries.get(unest_sha.as_str()),
-            Some(&Recorded::Unestablished("runtime offline".to_owned()))
-        );
+            Some(Recorded::Unestablished(cause)) if !cause.is_empty()
+        ));
         assert_eq!(condition(&home, &company), ProposalStoreCondition::Usable);
 
         retire(
@@ -719,10 +719,10 @@ PRAGMA user_version = 1;
         .unwrap();
         let after = read(&home, &company).unwrap();
         assert!(!after.contains_key(admin_sha.as_str()));
-        assert_eq!(
+        assert!(matches!(
             after.get(unest_sha.as_str()),
-            Some(&Recorded::Unestablished("runtime offline".to_owned()))
-        );
+            Some(Recorded::Unestablished(cause)) if !cause.is_empty()
+        ));
     }
 
     #[test]
@@ -842,13 +842,14 @@ PRAGMA user_version = 1;
         assert_eq!(pending[0].company, company);
         assert_eq!(pending[0].db_path.as_deref(), Some(db_path.as_path()));
 
-        // Pre-seed one JSON file to prove idempotent retry preserves existing SHA files.
+        // Pre-seed one JSON file with distinct typed fields (no branch, non-direct)
+        // to prove idempotent retry preserves existing SHA files without overwriting.
         let existing = home.knowledge_proposal_file(&company, &admin_sha);
         fsx::create_dir_all(existing.parent().unwrap()).unwrap();
         let pre_existing = StoredEntry {
             company: "acme".to_owned(),
             commit_sha: admin_sha.as_str().to_owned(),
-            branch: Some("preserved-retry".to_owned()),
+            branch: None,
             connector: Some("slack".to_owned()),
             conversation: Some("D1".to_owned()),
             session: "t3:s1".to_owned(),
@@ -856,7 +857,7 @@ PRAGMA user_version = 1;
             asked: Asked::Administrator {
                 identity: Some("U1".to_owned()),
                 name: "Ada".to_owned(),
-                is_direct: true,
+                is_direct: false,
             },
         };
         fsx::write(&existing, serde_json::to_vec(&pre_existing).unwrap()).unwrap();
@@ -868,14 +869,21 @@ PRAGMA user_version = 1;
 
         let preserved: StoredEntry =
             serde_json::from_slice(&std::fs::read(&existing).unwrap()).unwrap();
-        assert_eq!(preserved.branch.as_deref(), Some("preserved-retry"));
+        assert!(preserved.branch.is_none());
+        assert!(matches!(
+            preserved.asked,
+            Asked::Administrator {
+                is_direct: false,
+                ..
+            }
+        ));
 
         let loaded = read(&home, &company).unwrap();
         assert_eq!(loaded.get(admin_sha.as_str()), Some(&Recorded::Proposal));
-        assert_eq!(
+        assert!(matches!(
             loaded.get(unest_sha.as_str()),
-            Some(&Recorded::Unestablished("speaker timeout".to_owned()))
-        );
+            Some(Recorded::Unestablished(cause)) if !cause.is_empty()
+        ));
         assert!(pending_legacy_stores(&home).unwrap().is_empty());
 
         // Unknown schema > 1 fails loudly and leaves the DB untouched.

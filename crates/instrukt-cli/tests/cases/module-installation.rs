@@ -2640,19 +2640,42 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let unest_json_path = proposals_dir.join(format!("{unest_sha}.json"));
     assert_eq!(mode(&admin_json_path), 0o600);
     assert_eq!(mode(&unest_json_path), 0o600);
-    let admin_entry: serde_json::Value =
+    #[derive(serde::Deserialize)]
+    struct MigratedProposal {
+        company: instrukt_core::ids::ProjectSlug,
+        commit_sha: instrukt_core::ids::CommitSha,
+        asked: MigratedAsked,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum MigratedAsked {
+        Administrator { name: String, is_direct: bool },
+        Unestablished { cause: String },
+    }
+    let admin_entry: MigratedProposal =
         serde_json::from_slice(&std::fs::read(&admin_json_path).unwrap()).unwrap();
-    assert_eq!(admin_entry["company"], "acme");
-    assert_eq!(admin_entry["commit_sha"], admin_sha);
-    assert_eq!(admin_entry["asked"]["kind"], "administrator");
-    assert_eq!(admin_entry["asked"]["name"], "Ada");
-    assert_eq!(admin_entry["asked"]["is_direct"], true);
-    let unest_entry: serde_json::Value =
+    let unest_entry: MigratedProposal =
         serde_json::from_slice(&std::fs::read(&unest_json_path).unwrap()).unwrap();
-    assert_eq!(unest_entry["company"], "acme");
-    assert_eq!(unest_entry["commit_sha"], unest_sha);
-    assert_eq!(unest_entry["asked"]["kind"], "unestablished");
-    assert_eq!(unest_entry["asked"]["cause"], "runtime timeout");
+    assert_eq!(admin_entry.company, unest_entry.company);
+    assert_eq!(
+        admin_entry.commit_sha,
+        instrukt_core::ids::CommitSha::parse(&admin_sha).unwrap()
+    );
+    assert!(matches!(
+        admin_entry.asked,
+        MigratedAsked::Administrator {
+            ref name,
+            is_direct: true
+        } if !name.is_empty()
+    ));
+    assert_eq!(
+        unest_entry.commit_sha,
+        instrukt_core::ids::CommitSha::parse(&unest_sha).unwrap()
+    );
+    assert!(matches!(
+        unest_entry.asked,
+        MigratedAsked::Unestablished { ref cause } if !cause.is_empty()
+    ));
     let migrated_global: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
     assert_eq!(

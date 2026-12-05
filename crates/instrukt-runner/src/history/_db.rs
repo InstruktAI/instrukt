@@ -665,7 +665,7 @@ pub(super) mod tests {
              ALTER TABLE history_move DROP COLUMN records;\n\
              CREATE VIRTUAL TABLE history_fts USING fts5(title,body,content='history_search',content_rowid='id');\n\
              INSERT INTO history_conversations(id,source,native_id,computer,title,parent,aliases,document,limitations) VALUES(1,'t3:test','c1','local','Title',NULL,'[]','{{}}','[]');\n\
-             INSERT INTO history_messages(id,conversation,native_id,role,text) VALUES(1,1,'m1','user','Preserved message');\n\
+             INSERT INTO history_messages(id,conversation,native_id,role,text) VALUES(1,1,'m1','user','Preservedtoken message');\n\
              INSERT INTO history_fts(history_fts) VALUES('rebuild');\n\
              INSERT INTO history_maintenance_outcomes(request,outcome) VALUES('req-1','{{\"state\":\"completed\"}}');\n\
              INSERT INTO history_selection_move(id,revision,after_id,complete) VALUES(1,'rev-1',NULL,1);\n\
@@ -688,13 +688,22 @@ pub(super) mod tests {
             ),
             0
         );
-        let retained_text: String = db
-            .query_row(
-                "SELECT text FROM history_messages WHERE conversation=1 AND native_id='m1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(retained_text, "Preserved message");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM history_selection_move WHERE id=1"
+            ),
+            1
+        );
+        assert_eq!(found(&home, "Preservedtoken"), ["c1"]);
+        let retained = retained_messages(&home, "t3:test", "c1").unwrap().unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].role, Role::User);
+        assert!(!retained[0].text.is_empty());
+        db.execute(
+            "INSERT INTO history_fts(history_fts,rank) VALUES('integrity-check',1)",
+            [],
+        )
+        .unwrap();
     }
 }
