@@ -37,6 +37,7 @@ impl HeadVerdictWork {
                     Verdict::Approve => HeadVerdictValue::Approve,
                     Verdict::NeedsWork => HeadVerdictValue::NeedsWork,
                 },
+                version: current.number,
                 recorder: current.reviewer.clone(),
             },
             Held::HandedOff { export } => VerdictStanding::HandedOff { export },

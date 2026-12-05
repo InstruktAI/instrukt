@@ -287,7 +287,10 @@ mod tests {
             base: base.clone(),
             report: "/tmp/r1.md".into(),
             prior_report: None,
+            prior_report_digest: None,
             disposition: None,
+            disposition_digest: None,
+            challenged_version: None,
             sources: Vec::new(),
             asker: Some(asker1.clone()),
         })
@@ -301,7 +304,10 @@ mod tests {
             base: base.clone(),
             report: "/tmp/r1-dispute.md".into(),
             prior_report: Some("/tmp/r1.md".into()),
+            prior_report_digest: Some("sha256:prior1".into()),
             disposition: Some("/tmp/disp.md".into()),
+            disposition_digest: Some("sha256:disp1".into()),
+            challenged_version: Some(1),
             sources: Vec::new(),
             asker: Some(asker1.clone()),
         })
@@ -315,7 +321,10 @@ mod tests {
             base: base.clone(),
             report: "/tmp/r2.md".into(),
             prior_report: None,
+            prior_report_digest: None,
             disposition: None,
+            disposition_digest: None,
+            challenged_version: None,
             sources: Vec::new(),
             asker: Some(asker2.clone()),
         })
@@ -445,7 +454,10 @@ mod tests {
             base: base.clone(),
             report: "/tmp/report.md".into(),
             prior_report: None,
+            prior_report_digest: None,
             disposition: None,
+            disposition_digest: None,
+            challenged_version: None,
             sources: vec!["sdlc/policy/rust/core".into()],
             asker: Some(SessionRef::parse("t3:author-1").unwrap()),
         };
@@ -511,6 +523,71 @@ mod tests {
             decision.occurrence_id(),
             same_author_new_candidate.occurrence_id(),
             "deduplicated once per (project, commit, session)"
+        );
+    }
+
+    #[test]
+    fn repeat_disputes_distinguish_challenged_version_and_artifact_digests_at_same_paths() {
+        let dispute_v1 = Event::ReviewRequested {
+            project: ProjectSlug::parse("demo").unwrap(),
+            kind: RequestedReviewKind::Dispute,
+            worktree: "/tmp/wt".into(),
+            branch: "feature/x".into(),
+            head: sha('a'),
+            base: sha('b'),
+            report: "/tmp/dispute.md".into(),
+            prior_report: Some("/tmp/prior.md".into()),
+            prior_report_digest: Some("sha256:prior-v1".into()),
+            disposition: Some("/tmp/disp.md".into()),
+            disposition_digest: Some("sha256:disp-v1".into()),
+            challenged_version: Some(1),
+            sources: Vec::new(),
+            asker: Some(SessionRef::parse("t3:author-1").unwrap()),
+        };
+        assert_eq!(
+            dispute_v1.occurrence_id(),
+            dispute_v1.clone().occurrence_id(),
+            "identical retry deduplicates"
+        );
+
+        let mut dispute_v2 = dispute_v1.clone();
+        if let Event::ReviewRequested {
+            challenged_version, ..
+        } = &mut dispute_v2
+        {
+            *challenged_version = Some(2);
+        }
+        assert_ne!(
+            dispute_v1.occurrence_id(),
+            dispute_v2.occurrence_id(),
+            "challenging a newly recorded verdict version at the same paths emits a new occurrence"
+        );
+
+        let mut amended_disposition = dispute_v1.clone();
+        if let Event::ReviewRequested {
+            disposition_digest, ..
+        } = &mut amended_disposition
+        {
+            *disposition_digest = Some("sha256:disp-v2".into());
+        }
+        assert_ne!(
+            dispute_v1.occurrence_id(),
+            amended_disposition.occurrence_id(),
+            "amending disposition content at the same path emits a new occurrence"
+        );
+
+        let mut amended_prior = dispute_v1.clone();
+        if let Event::ReviewRequested {
+            prior_report_digest,
+            ..
+        } = &mut amended_prior
+        {
+            *prior_report_digest = Some("sha256:prior-v2".into());
+        }
+        assert_ne!(
+            dispute_v1.occurrence_id(),
+            amended_prior.occurrence_id(),
+            "changing prior_report content at the same path emits a new occurrence"
         );
     }
 }

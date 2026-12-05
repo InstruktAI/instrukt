@@ -91,7 +91,7 @@ acquisition_events! {
         project: ProjectSlug, pull_request: Option<u64>, head_branch: Option<String>, base_branch: Option<String>, head: CommitSha, base: CommitSha, request: u64
     };
     ReviewRequested, "runner.review_requested", "An authoring session asked for an independent review of an exact committed worktree head.", Occurrence, RepositoryRef {
-        project: ProjectSlug, kind: RequestedReviewKind, worktree: String, branch: String, head: CommitSha, base: CommitSha, report: String, prior_report: Option<String>, disposition: Option<String>, sources: Vec<String>, asker: Option<SessionRef>
+        project: ProjectSlug, kind: RequestedReviewKind, worktree: String, branch: String, head: CommitSha, base: CommitSha, report: String, prior_report: Option<String>, prior_report_digest: Option<String>, disposition: Option<String>, disposition_digest: Option<String>, challenged_version: Option<u64>, sources: Vec<String>, asker: Option<SessionRef>
     };
     ReviewRecorded, "runner.review_recorded", "Work recorded a head verdict version in the state database.", Occurrence, Commit {
         project: ProjectSlug, head: CommitSha, base: CommitSha, verdict: crate::interfaces::HeadVerdictValue, version: u64, report_digest: String, reviewer: SessionRef, recorded_at: Timestamp
@@ -129,6 +129,10 @@ acquisition_events! {
 }
 
 impl Event {
+    pub const REVIEW_REQUESTED: &'static str = "runner.review_requested";
+    pub const REVIEW_RECORDED: &'static str = "runner.review_recorded";
+    pub const REVIEW_DECISION_NEEDED: &'static str = "runner.review_decision_needed";
+
     pub fn project(&self) -> &ProjectSlug {
         match self {
             Self::UpstreamChanged { project, .. }
@@ -201,7 +205,10 @@ impl Event {
                 base,
                 report,
                 prior_report,
+                prior_report_digest,
                 disposition,
+                disposition_digest,
+                challenged_version,
                 sources,
                 asker,
             } => {
@@ -212,7 +219,10 @@ impl Event {
                     "base": base.as_str(),
                     "report": report,
                     "prior_report": prior_report,
+                    "prior_report_digest": prior_report_digest,
                     "disposition": disposition,
+                    "disposition_digest": disposition_digest,
+                    "challenged_version": challenged_version,
                     "sources": sources,
                     "asker": asker.as_ref().map(ToString::to_string),
                 })
