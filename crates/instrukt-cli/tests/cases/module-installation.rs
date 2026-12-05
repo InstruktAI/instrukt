@@ -2508,13 +2508,14 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
          CREATE TABLE imported_approvals (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, imported_at TEXT NOT NULL, PRIMARY KEY (project, candidate));
          INSERT INTO settlements VALUES (7, 'demo', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'stands', NULL, '2026-12-01T10:00:00Z');
          INSERT INTO versions VALUES (7, 1, 'approve', 'sha256:mi17', '# OK', 't3:rev-1', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, NULL, '[]', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', 'm1');
-         INSERT INTO exemptions VALUES ('demo', 'cccccccccccccccccccccccccccccccccccccccc', 'typo fix', 't3:auth-1', 1, '2026-12-01T10:00:00Z', 'm1');",
+         INSERT INTO exemptions VALUES ('demo', 'cccccccccccccccccccccccccccccccccccccccc', 'typo fix', 't3:auth-1', 1, '2026-12-01T10:00:00Z', 'm1');
+         INSERT INTO imported_approvals VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z');",
     );
     let legacy_pub_db = seed(
         "review-publication.db",
         "PRAGMA user_version = 1;
          CREATE TABLE derived (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, withdrawn_at TEXT, uncovered TEXT, imported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project, candidate));
-         INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', NULL, NULL, 0);",
+         INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', NULL, NULL, 1);",
     );
     let legacy_obs_db = seed(
         "review-observation.db",
@@ -2656,6 +2657,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
       "migrated [GLOBAL] from schema_version 9 to 12; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+    ]
+    "#);
+    insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
+    [
+      "migrated the state database ([DB]) from schema version 45 to 49",
+      "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
     let taken: Vec<_> = std::fs::read_dir(&backups)
