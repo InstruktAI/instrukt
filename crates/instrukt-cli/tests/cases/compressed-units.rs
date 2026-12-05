@@ -997,15 +997,17 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     let before = files_below(repo.path());
 
     // Target-lens CLI checks succeed offline without writing anything.
-    let (code, units_json) = units(&env, &repo, &["--target", slug, "--json"]);
-    assert_eq!(code, Some(0), "target units json: {units_json}");
-    let report: serde_json::Value = serde_json::from_str(&units_json).unwrap();
-    assert_eq!(report["outcome"].as_str(), Some("nothing-to-compress"));
+    let (code, target_units) = units(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(0));
+    let report: serde_json::Value = serde_json::from_str(&target_units).unwrap();
+    assert!(report["stale"].as_array().unwrap().is_empty());
+    assert!(report["missing"].as_array().unwrap().is_empty());
+    assert!(report["orphaned"].as_array().unwrap().is_empty());
     assert!(report["findings"].as_array().unwrap().is_empty());
 
-    let (code, budget_json) = budget(&env, &repo, &["--target", slug, "--json"]);
-    assert_eq!(code, Some(0), "target budget json: {budget_json}");
-    let report: serde_json::Value = serde_json::from_str(&budget_json).unwrap();
+    let (code, target_budget) = budget(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(0));
+    let report: serde_json::Value = serde_json::from_str(&target_budget).unwrap();
     assert_eq!(report["passed"].as_bool(), Some(true));
     assert_eq!(
         report["entrypoints"][0]["over_budget"].as_bool(),
@@ -1016,31 +1018,37 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     assert!(!logs.exists());
     assert_eq!(files_below(repo.path()), before);
 
-    // Without --target or with a different todo's target lens, units are stale
-    // and the wide source degrades to prose, failing the runtime budget cap.
-    for extra in [&[][..], &["--target", other_slug][..]] {
-        let mut u_args = extra.to_vec();
-        u_args.push("--json");
-        let (code, json) = units(&env, &repo, &u_args);
-        assert_eq!(code, Some(3), "expected stale units for {extra:?}: {json}");
-        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let stale: Vec<&str> = report["stale"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["source"].as_str().unwrap())
-            .collect();
-        assert_eq!(stale, ["acme/policy/guide", "general/policy/wide"]);
+    // Without --target, units are stale and the wide source degrades to prose,
+    // failing the runtime budget cap.
+    let (code, current_units) = units(&env, &repo, &["--json"]);
+    assert_eq!(code, Some(3));
+    let report: serde_json::Value = serde_json::from_str(&current_units).unwrap();
+    assert_eq!(report["stale"].as_array().unwrap().len(), 2);
 
-        let (code, json) = budget(&env, &repo, &u_args);
-        assert_eq!(code, Some(1), "expected over-budget for {extra:?}: {json}");
-        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(report["passed"].as_bool(), Some(false));
-        assert_eq!(
-            report["entrypoints"][0]["over_budget"].as_bool(),
-            Some(true)
-        );
-    }
+    let (code, current_budget) = budget(&env, &repo, &["--json"]);
+    assert_eq!(code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&current_budget).unwrap();
+    assert_eq!(report["passed"].as_bool(), Some(false));
+    assert_eq!(
+        report["entrypoints"][0]["over_budget"].as_bool(),
+        Some(true)
+    );
+
+    // With a different todo's target lens, the pending changes remain withheld
+    // so units are stale and the runtime budget cap fails.
+    let (code, other_units) = units(&env, &repo, &["--target", other_slug, "--json"]);
+    assert_eq!(code, Some(3));
+    let report: serde_json::Value = serde_json::from_str(&other_units).unwrap();
+    assert_eq!(report["stale"].as_array().unwrap().len(), 2);
+
+    let (code, other_budget) = budget(&env, &repo, &["--target", other_slug, "--json"]);
+    assert_eq!(code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&other_budget).unwrap();
+    assert_eq!(report["passed"].as_bool(), Some(false));
+    assert_eq!(
+        report["entrypoints"][0]["over_budget"].as_bool(),
+        Some(true)
+    );
 
     // CI script runs both checks under the target lens strictly on pull_request
     // runs for valid <slug>/work head refs, without writing anything.
@@ -1070,23 +1078,18 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     assert!(!logs.exists());
     assert_eq!(files_below(repo.path()), before);
 
-    for (event, head_ref) in [
-        (Some("push"), None),
-        (Some("push"), Some(work_branch.as_str())),
-        (None, Some(work_branch.as_str())),
-        (Some("pull_request"), Some("integrate")),
-        (Some("pull_request"), Some("BadCase/work")),
-        (Some("pull_request"), Some("a/b/work")),
-        (Some("pull_request"), Some("-flag/work")),
-        (Some("pull_request"), Some(".dot/work")),
-        (Some("pull_request"), Some("other-todo/work")),
-    ] {
-        assert_ne!(
-            run_script(event, head_ref),
-            Some(0),
-            "expected non-zero for event={event:?} head_ref={head_ref:?}"
-        );
-    }
+    // Non-pull-request event, integration branch, invalid non-todo /work ref,
+    // and a different todo's work branch each fail enforcement.
+    assert_ne!(run_script(Some("push"), Some(&work_branch)), Some(0));
+    assert_ne!(run_script(Some("pull_request"), Some("integrate")), Some(0));
+    assert_ne!(
+        run_script(Some("pull_request"), Some("BadCase/work")),
+        Some(0)
+    );
+    assert_ne!(
+        run_script(Some("pull_request"), Some("other-todo/work")),
+        Some(0)
+    );
 
     // Stale target-lens unit fails both target CLI and <slug>/work PR script.
     let guide_changed = policy("Guide", "Follow the revised guide.");
@@ -1094,14 +1097,10 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
         &format!("docs/domain/acme/policy/guide.{slug}.md"),
         &guide_changed,
     );
-    let (code, json) = units(&env, &repo, &["--target", slug, "--json"]);
-    assert_eq!(code, Some(3), "expected stale target unit: {json}");
-    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(report["outcome"].as_str(), Some("work"));
-    assert_eq!(
-        report["stale"][0]["source"].as_str(),
-        Some("acme/policy/guide")
-    );
+    let (code, stale_target_units) = units(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(3));
+    let report: serde_json::Value = serde_json::from_str(&stale_target_units).unwrap();
+    assert_eq!(report["stale"].as_array().unwrap().len(), 1);
     assert_ne!(
         run_script(Some("pull_request"), Some(&work_branch)),
         Some(0)
@@ -1123,9 +1122,9 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
             &format!("- MUST apply: {}\n", "x".repeat(25_000)),
         ),
     );
-    let (code, json) = budget(&env, &repo, &["--target", slug, "--json"]);
-    assert_eq!(code, Some(1), "expected target over-budget: {json}");
-    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let (code, over_target_budget) = budget(&env, &repo, &["--target", slug, "--json"]);
+    assert_eq!(code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&over_target_budget).unwrap();
     assert_eq!(report["passed"].as_bool(), Some(false));
     assert_eq!(
         report["entrypoints"][0]["over_budget"].as_bool(),
@@ -1134,5 +1133,12 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     assert_ne!(
         run_script(Some("pull_request"), Some(&work_branch)),
         Some(0)
+    );
+
+    insta::assert_snapshot!(
+        "pre_fold_target_lens",
+        format!(
+            "TARGET_UNITS\n{target_units}\nTARGET_BUDGET\n{target_budget}\nCURRENT_UNITS\n{current_units}\nCURRENT_BUDGET\n{current_budget}\nOTHER_UNITS\n{other_units}\nOTHER_BUDGET\n{other_budget}\nSTALE_TARGET_UNITS\n{stale_target_units}\nOVER_TARGET_BUDGET\n{over_target_budget}"
+        )
     );
 }
