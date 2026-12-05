@@ -1868,10 +1868,14 @@ fn a_mixed_notice_epoch_waits_for_the_final_answer_piece() {
         ])
         .assert()
         .failure();
-    assert!(
-        String::from_utf8_lossy(&refused_reply.get_output().stderr).contains("not_in_channel"),
-        "{}",
-        String::from_utf8_lossy(&refused_reply.get_output().stderr)
+    let refused_err = String::from_utf8_lossy(&refused_reply.get_output().stderr)
+        .replace(clock.to_str().unwrap(), "[CLOCK]");
+    insta::assert_snapshot!(
+        refused_err.trim(),
+        @"
+    instrukt: clock overridden to the time in [CLOCK]
+    instrukt: conversation: Slack chat.postMessage: not_in_channel
+    "
     );
     assert_eq!(c.slack.posts_beginning("xxxxxxxx"), 1);
 
@@ -4509,7 +4513,14 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         .assert()
         .failure();
     let failed_err = String::from_utf8_lossy(&failed_reply.get_output().stderr);
-    assert!(failed_err.contains("ratelimited"), "{failed_err}");
+    insta::with_settings!({
+        filters => vec![(r"next try at \S+", "next try at [TIMESTAMP]")],
+    }, {
+        insta::assert_snapshot!(
+            failed_err.trim(),
+            @"instrukt: conversation: Slack chat.postMessage: ratelimited; slack acme/quiet/bot chat.postMessage rate limited; next try at [TIMESTAMP]"
+        );
+    });
     assert!(c.slack.posts().is_empty());
     assert!(
         !c.env
@@ -5557,10 +5568,14 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
         .assert()
         .failure();
     let failed_outreach_err = String::from_utf8_lossy(&failed_outreach.get_output().stderr);
-    assert!(
-        failed_outreach_err.contains("ratelimited"),
-        "{failed_outreach_err}"
-    );
+    insta::with_settings!({
+        filters => vec![(r"next try at \S+", "next try at [TIMESTAMP]")],
+    }, {
+        insta::assert_snapshot!(
+            failed_outreach_err.trim(),
+            @"instrukt: conversation: Slack chat.postMessage: ratelimited; slack acme/slack/bot chat.postMessage rate limited; next try at [TIMESTAMP]"
+        );
+    });
     assert!(c.slack.posts().is_empty());
 
     let email_out = c
