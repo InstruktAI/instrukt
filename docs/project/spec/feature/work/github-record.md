@@ -85,38 +85,54 @@ to existing comments or review bodies are never hidden behind a parent
   with `If-None-Match` against `reflections.etag`): `304 Not Modified` skips
   only `/issues/{issue_number}/events` and output-label drift checks; it never
   gates comment or pull-request reads.
-- **Issue comments** (`GET /repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100[&since=<since_ts>]`
-  with `If-None-Match` on steady-state single-page reads): edits to any existing
-  issue comment advance its `updated_at` and change the comment-list `ETag`, so
-  a comment edited to add `@<author_slug>` is always observed on the next read.
+- **Issue comments** (`GET /repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100[&since=<last_comment_at>]`
+  with `If-None-Match` from runner's `request_validators` on steady-state
+  single-page reads): edits to any existing issue comment advance its
+  `updated_at` and change the comment-list `ETag`, so a comment edited to add
+  `@<author_slug>` is always observed on the next read.
 - **Linked pull-request conversation comments**
-  (`GET /repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100[&since=<since_ts>]`
-  with `If-None-Match` on steady-state single-page reads): catches both new
-  conversation comments and edits to existing conversation comments.
+  (`GET /repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100[&since=<last_comment_at>]`
+  with `If-None-Match` from runner's `request_validators` on steady-state
+  single-page reads): catches both new conversation comments and edits to
+  existing conversation comments.
 - **Linked pull-request native reviews**
   (`GET /repos/{owner}/{repo}/pulls/{pr_number}/reviews?per_page=100` with
-  `If-None-Match` on single-page reads; multi-page reads omit page-1 `ETag`
-  caching so edits on later pages are never missed): catches new reviews and
-  body edits to existing reviews even though GitHub keeps `submitted_at` fixed.
+  `If-None-Match` from runner's `request_validators` on single-page reads;
+  multi-page reads omit page-1 `ETag` caching so edits on later pages are never
+  missed): on `200 OK`, resolves each fetched review's GraphQL
+  `PullRequestReview.updatedAt` in a batched `nodes(ids: [...])` query before
+  sorting so every review's effective timestamp `max(submitted_at, updatedAt)`
+  catches body edits even though GitHub keeps REST `submitted_at` fixed.
 - **Linked pull-request inline review comments**
-  (`GET /repos/{owner}/{repo}/pulls/{pr_number}/comments?per_page=100[&since=<since_ts>]`
-  with `If-None-Match` on steady-state single-page reads): catches both new
-  inline review comments and edits to existing inline review comments.
+  (`GET /repos/{owner}/{repo}/pulls/{pr_number}/comments?per_page=100[&since=<last_comment_at>]`
+  with `If-None-Match` from runner's `request_validators` on steady-state
+  single-page reads): catches both new inline review comments and edits to
+  existing inline review comments.
 
-When any comment or review surface reports changes, reading evaluates candidate
-comments not yet recorded in `github_mentions_seen` (in `state/instrukt.db`),
-fetches complete paginated GraphQL `userContentEdits` edit histories for every
-candidate comment, and caches repository collaborator permissions and admin role
-per pass via `GET /repos/{owner}/{repo}/collaborators/{login}/permission`
-(failing closed on any null, deleted, or unresolvable editor). Per-surface
-validators and `since_ts` watermarks in `github_mention_surfaces` — cleared
-whenever `since_ts` advances so the next steady-state query establishes a
-matching `ETag` — never advance past an unscreened, waiting, unposted, or
+When any comment or review surface reports changes, reading sorts fetched items
+ascending by `(effective_at, CommentKey)` (chronological instant tie-broken by
+numeric GitHub ID), skips items at or below the surface's monotonic cursor in
+`github_mention_cursors` (`scope_key = 'surface:<surface_kind>'`, resetting
+when `target_number` changes), fetches complete paginated GraphQL
+`userContentEdits` edit histories for every addressed candidate comment, and
+caches repository collaborator permissions and admin role per pass via
+`GET /repos/{owner}/{repo}/collaborators/{login}/permission` (failing closed on
+any null, deleted, or unresolvable editor). An already-enqueued waking mention
+edited later (such as a typo edit) is short-circuited lock-free against
+runner's `runtime_inputs` (`kind = 'github_mention'`, `state != 'failed'`)
+before context assembly, screening, or session resolution/wake, advancing only
+the surface cursor past the new `updated_at` without touching any thread cursor
+or claiming the todo. Per-surface `ETag` validators in runner's
+`request_validators` (via `RequestValidators`, cleared whenever `last_comment_at`
+advances on a `since`-capable surface so the next steady-state query
+establishes a matching `ETag`, or whenever a read is multi-page, incomplete, or
+held back) and surface cursors in `github_mention_cursors` never advance past
+an incomplete page-limit read or an unscreened, waiting, unposted, or
 unhanded-over mention; `reflections.etag` and `events_page`/`events_last` never
 advance past an unapplied hold-label action. A lost position costs one complete
-read and hands no mention over twice and applies no control twice. A list read
-follows pages up to its page limit; reaching it with a full last page is stated
-as an incomplete read, never passed off as the whole list.
+read and hands no waking mention over twice and applies no control twice. A list
+read follows pages up to its page limit; reaching it with a full last page is
+stated as an incomplete read, never passed off as the whole list.
 
 HTML comment stripping, mention matching, context assembly, screening, and
 direct GitHub SDK writes follow deterministic syntax, storage, and lock-ordering
@@ -142,15 +158,15 @@ rules:
   blockquotes (including nested and lazy blockquote continuations), at
   non-username boundaries (`[^A-Za-z0-9_-]`).
 - **Bounded context assembly**: for each admitted waking mention, selects prior
-  comments from that thread (`issue:<number>`, `pr:<number>`, or
-  `pr-thread:<number>:<top_level_comment_id>`) strictly after the thread's
-  previous handed-over mention cursor in `github_mention_cursors`, fetching the
-  full thread listing on demand only when an admitted mention arrives, or up to
-  the most recent `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments on a first
-  mention, capped to `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking oldest-first
-  when needed to keep the delivered runtime input within 64 KiB) with omission
-  explicitly noted. Outside context comments whose text is empty or
-  whitespace-only after HTML comment stripping carry no visible words, are
+  comments from that thread (`thread:issue:<number>`, `thread:pr:<number>`, or
+  `thread:pr-thread:<number>:<top_level_comment_id>`) strictly after the
+  thread's previous handed-over mention cursor in `github_mention_cursors`,
+  fetching the full thread listing on demand only when an admitted mention
+  arrives, or up to the most recent `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments
+  on a first mention, capped to `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking
+  oldest-first when needed to keep the delivered runtime input within 64 KiB)
+  with omission explicitly noted. Outside context comments whose text is empty
+  or whitespace-only after HTML comment stripping carry no visible words, are
   omitted without calling `instrukt-screening::is_safe`, and produce no
   escalation.
 - **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
@@ -158,29 +174,39 @@ rules:
   (`instrukt_screening::is_safe`, one try per tick via
   `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
   run outside `state/writer.lock`; `reflection.lock` is also released before
-  invoking `instrukt_screening::is_safe`. `Waiting` holds the mention and
-  surface watermark for retry on the next tick without delivering unscreened
-  text or dropping the mention; non-transient `CallDefect` logs visibly and
-  holds the mention without failing open. Project-App fixed mention replies,
-  once-per-person-per-issue/PR collaborators-only refusals (`UC-GR17`), and
-  once-per-flagged-comment safety-screening escalation notices (`UC-GR18`)
-  check local receipts in `state/instrukt.db` (`github_mentions_seen` and
-  `github_mention_dedupe`) lock-free, post directly through `octocrab` outside
-  `state/writer.lock` without any pre-effect intent store, local outbox, or
-  embedded HTML reconciliation markers (tolerating rare crash-window duplicates
-  per `sdlc/policy/state-storage`), and then commit their post-effect receipt
-  (`github_mentions_seen` and/or `github_mention_dedupe`) and any ready
-  non-waking surface validator (`github_mention_surfaces`) in a short local
-  transaction under `state/writer.lock`. Per-thread context cursors in
+  invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
+  context window are screened before any escalation notice is posted: `Waiting`
+  holds the mention, escalation, and surface cursor for retry on the next tick
+  without delivering unscreened text or dropping the mention; non-transient
+  `CallDefect` logs visibly and holds the mention without failing open.
+  Project-App fixed mention replies, once-per-person-per-issue/PR
+  collaborators-only refusals (`UC-GR17`), and once-per-flagged-comment
+  safety-screening escalation notices (`UC-GR18`) post directly through
+  `octocrab` outside `state/writer.lock` without any pre-effect intent store,
+  local outbox, SQLite receipt/dedupe table, or embedded HTML reconciliation
+  markers (tolerating rare crash-window duplicates per
+  `sdlc/policy/state-storage`). Before posting a collaborators-only refusal or
+  safety-screening escalation notice on an issue or pull request, reflection
+  checks an in-memory per-pass set and the issue/PR's existing comments
+  (`/issues/{target_number}/comments`, reusing an already-fetched full list or
+  performing one pass-cached read strictly on the rare non-collaborator or
+  flagged-comment path) for an existing matching reply authored by the verified
+  project App (`GitHub::bot()` / `Bot::matches`), holding back cleanly on a
+  transient read error; thus ordinary non-crash runner handover deferrals never
+  repeat public escalation notices across ticks. Non-waking completions advance
+  only `surface:*` cursors in `github_mention_cursors` and `request_validators`
+  (via `RequestValidators::*_in_tx`) in a short local transaction under
+  `state/writer.lock`; per-thread `thread:*` cursors in
   `github_mention_cursors` are never written by non-waking fixed replies,
-  collaborators-only refusals, or screening escalation notices; they advance
-  exclusively inside the handover-confirmation transaction (`confirm_handovers`)
-  after a waking mention is retained in `runtime_inputs`, alongside its
-  `github_mentions_seen` (`handed_over`) receipt and waking surface validator.
-  When a todo reaches `delivered` or is purged on
-  withdrawal, its rows in `github_mention_surfaces`, `github_mentions_seen`,
-  `github_mention_cursors`, and `github_mention_dedupe` are pruned in the same
-  `state/instrukt.db` transaction.
+  collaborators-only refusals, escalation notices, or deduplicated typo edits
+  and advance exclusively inside the handover-confirmation transaction
+  (`confirm_handovers`) after a waking mention is retained in `runtime_inputs`,
+  alongside its contiguous `surface:*` cursor and `request_validators` update.
+  When a todo reaches `delivered`, completes withdrawal, or is purged, its
+  `mentions:<todo_id>:%` entries in `request_validators` (via
+  `RequestValidators::delete_prefix_in_tx`) and its rows in
+  `github_mention_cursors` (and `ON DELETE CASCADE` on purge) are pruned in the
+  same `state/instrukt.db` transaction.
 
 Work-record reflection remains tick-only under `reflection.lock`: ordinary
 `todo` commands never flush reflection and never acquire `reflection.lock`. The
