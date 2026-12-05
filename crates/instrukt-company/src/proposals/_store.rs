@@ -726,16 +726,13 @@ PRAGMA user_version = 1;
     }
 
     #[test]
-    fn corrupt_mismatched_and_symlinked_files_fail_closed() {
+    fn corrupt_json_proposal_file_fails_closed() {
         let (_dir, home) = temp_home();
         let company = acme();
-        let dir = home.knowledge_proposals_dir(&company);
-        fsx::create_dir_all(&dir).unwrap();
-
-        // Corrupt JSON fails closed.
-        let bad_sha = sha('d');
-        let bad_path = home.knowledge_proposal_file(&company, &bad_sha);
+        fsx::create_dir_all(home.knowledge_proposals_dir(&company)).unwrap();
+        let bad_path = home.knowledge_proposal_file(&company, &sha('d'));
         fsx::write(&bad_path, b"{not json").unwrap();
+
         assert!(matches!(
             read(&home, &company),
             Err(ProposalStoreError::Json { .. })
@@ -744,9 +741,13 @@ PRAGMA user_version = 1;
             condition(&home, &company),
             ProposalStoreCondition::Unreadable(_)
         ));
-        fsx::remove_file(&bad_path).unwrap();
+    }
 
-        // Mismatched commit_sha fails closed.
+    #[test]
+    fn mismatched_commit_sha_proposal_file_fails_closed() {
+        let (_dir, home) = temp_home();
+        let company = acme();
+        fsx::create_dir_all(home.knowledge_proposals_dir(&company)).unwrap();
         let mismatch_path = home.knowledge_proposal_file(&company, &sha('e'));
         let wrong = StoredEntry::from(&sample_entry(
             sha('f'),
@@ -755,18 +756,24 @@ PRAGMA user_version = 1;
             },
         ));
         fsx::write(&mismatch_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+
         assert!(matches!(
             read(&home, &company),
             Err(ProposalStoreError::InvalidEntry { .. })
         ));
-        fsx::remove_file(&mismatch_path).unwrap();
+    }
 
-        // Symlinked proposal file fails closed.
+    #[test]
+    fn symlinked_proposal_file_fails_closed() {
+        let (_dir, home) = temp_home();
+        let company = acme();
+        fsx::create_dir_all(home.knowledge_proposals_dir(&company)).unwrap();
         let outside = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let external = outside.path().join("target.json");
         fsx::write(&external, b"{}").unwrap();
         let link = home.knowledge_proposal_file(&company, &sha('1'));
         fsx::symlink(&external, &link).unwrap();
+
         assert!(matches!(
             read(&home, &company),
             Err(ProposalStoreError::Symlink { .. })
@@ -813,7 +820,7 @@ PRAGMA user_version = 1;
     }
 
     #[test]
-    fn legacy_v1_database_migrates_losslessly_and_rejects_unknown_schema() {
+    fn legacy_v1_database_migrates_losslessly() {
         let (_dir, home) = temp_home();
         let company = acme();
         let db_path = legacy_db_path(&home, &company);
@@ -885,11 +892,18 @@ PRAGMA user_version = 1;
             Some(Recorded::Unestablished(cause)) if !cause.is_empty()
         ));
         assert!(pending_legacy_stores(&home).unwrap().is_empty());
+    }
 
-        // Unknown schema > 1 fails loudly and leaves the DB untouched.
+    #[test]
+    fn legacy_database_with_unknown_schema_version_fails_closed() {
+        let (_dir, home) = temp_home();
+        let company = acme();
+        let db_path = legacy_db_path(&home, &company);
+        fsx::create_dir_all(db_path.parent().unwrap()).unwrap();
         let conn = fsx::open_database(&db_path, OpenFlags::default()).unwrap();
         conn.pragma_update(None, "user_version", 2).unwrap();
         drop(conn);
+
         assert!(matches!(
             migrate_legacy_store(&home, &company),
             Err(ProposalStoreError::LegacyMigration { .. })
