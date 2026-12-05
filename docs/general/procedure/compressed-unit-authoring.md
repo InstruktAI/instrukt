@@ -22,9 +22,9 @@ byte target (`general/principle/communication-compression`).
 
 - A checkout of the repository that holds the source, and the instrukt
   binary. No home, publication, configuration or network is needed.
-- Authority to commit there: an authoring change that alters the source, in
-  that change's own worktree, or the repository's post-merge automation
-  acting for its maintainers.
+- Authority to commit there: the authoring change that alters the source, in
+  that change's own worktree (or a dedicated unit-renewal worktree acting for
+  the repository's maintainers).
 
 ## Steps
 

@@ -27,7 +27,10 @@ description: Before new construction, identify the existing module whose contrac
   provider side of a protocol — an identity provider, authorization server or
   object store — is new infrastructure that the approved intent names
   explicitly; a criterion that a client of such a service satisfies never
-  warrants building the service. For an externally
+  warrants building the service. Delivery, retry, and deduplication across
+  external boundaries belong to the adopted SDK, CLI, or message broker rather
+  than custom local outboxes, delivery queues, or pre-effect intent stores
+  (`sdlc/policy/state-storage`). For an externally
   defined data or markup grammar or format, use a conforming implementation
   unless the change declares an explicit project-owned subset and refuses all
   inputs outside it (or carries a grounded ADR for a full-grammar divergence).

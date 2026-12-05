@@ -41,13 +41,15 @@ follows `sdlc/procedure/lifecycle/review`. Each lane retains its own
 applicability, proof obligations and reported findings or clean-pass evidence
 whoever answers it.
 
-A project-scope testing ruling (for example a test moratorium) supersedes the
-tests lane and every per-criterion named-test demand in Scope verification for
-that project, per `general/policy/conflict-resolution`: reviewers there judge
-each criterion against the changed code and approved intent. The integrator's
-later log judgment is not a per-criterion proof source. Demanding or rewarding
-forbidden test authorship violates the project ruling. All other lanes apply
-unchanged; in every project without such a ruling this catalog applies in full.
+A project-scope testing opt-out ruling (`sdlc/policy/testing`) supersedes the
+tests lane, golden-fixture test requirements under Schema evolution (without
+suspending forward migration itself), and per-criterion named-test demands in
+Scope verification for that project, per `general/policy/conflict-resolution`:
+reviewers there judge each criterion against the changed code and approved
+intent. The integrator's later log judgment is not a per-criterion proof
+source. Demanding or rewarding forbidden test authorship violates the project
+ruling. All other lanes apply unchanged; by default, absent an opt-out ruling,
+this catalog applies in full.
 
 | Lane                    | Reference                                                                                         | Task                                                                                                                                                                             |
 | ----------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -144,7 +146,7 @@ lifecycle review):
 1. Identify the authoritative source and quote the criterion.
 2. Identify the specific reviewed change that delivers it (file, function, line range).
 3. Explain, in one sentence, how that change satisfies it.
-4. Where the project opts into tests and the criterion concerns software
+4. Unless the project opts out under `sdlc/policy/testing`, where the criterion concerns software
    behavior, name the scenario-bound test and the concrete production-code
    mutation it catches under the testing policy.
 
@@ -152,7 +154,7 @@ Findings:
 
 - Criterion not delivered by any reviewed change → **Requirement-Violation** (`sdlc/procedure/lifecycle/review`).
 - Criterion partially delivered — some criteria sub-points addressed, others silently dropped → **Requirement-Violation**. A delivery that narrows a criterion's scope is as broken as one that omits it.
-- In a project that opts into tests, the named test would pass on a broken
+- Unless the project opts out under `sdlc/policy/testing`, the named test would pass on a broken
   implementation → **Requirement-Violation**.
 - Unrequested feature (no criterion drives it) → **Critical**.
 - Policy-amplified gold-plating — a supporting mechanism introduced for a global policy whose state, rules, or coordination grow disproportionate to any criterion in the approved intent → **Critical**. When a proposed mechanism fails an internal consistency check, verify that the mechanism itself is warranted by the approved intent before demanding further state or rules to harden its edge cases.
@@ -167,9 +169,9 @@ Findings:
   deepening of planned code is decomposition, not volume.
 
 A reviewer cannot approve while any Scope verification entry is missing its
-reviewed change or satisfaction analysis. In a project that opts into tests, the
-entry for a criterion on software behavior also needs its test and killing
-mutation.
+reviewed change or satisfaction analysis. Unless the project opts out under
+`sdlc/policy/testing`, the entry for a criterion on software behavior also
+needs its test and killing mutation.
 
 #### Code quality review
 
@@ -287,10 +289,12 @@ Check whether the implementation follows existing codebase paradigms:
 
 7. **State placement**: Does every piece of durable state the change
    introduces, relocates or changes live where the reviewed design placed it,
-   and does that placement hold under `sdlc/policy/state-storage`? Durable state the design
-   never declared, or durable state with no persisted home or living inside a
-   derived store, is **Critical**. Any other `sdlc/policy/state-storage` breach is
-   **Important**.
+   and does that placement hold under `sdlc/policy/state-storage` and
+   `sdlc/policy/substrate-anchoring`? Durable state the design never declared,
+   durable state with no persisted home or living inside a derived store, or an
+   unwarranted local outbox, pre-effect intent store, shadow mirror, or
+   additional database for an external handoff is **Critical**. Any other
+   `sdlc/policy/state-storage` breach is **Important**.
 
 Paradigm violations are **Important** at minimum. An introduced or worsened
 violation on the change path is Important. Where the reviewer establishes
@@ -897,7 +901,7 @@ sharpened by the `diagnosis` root cause. Verify:
 3. Fix is minimal and targeted: the smallest change that removes the diagnosed
    mechanism where the diagnosis places it — the reproducing site and, for a
    shared-contract root, every entry in its implementation census — plus a scenario-bound
-   regression test where the project opts into test authorship — and **nothing
+   regression test unless the project opts out of test authorship — and **nothing
    else**. A delta that removes no part of the cause — guards against causes no
    diagnosis has established, extra validation layers, defensive defaults,
    fallbacks, adjacent refactors, new capability — is a **Critical** scope
@@ -906,7 +910,7 @@ sharpened by the `diagnosis` root cause. Verify:
    that boundary owes nothing in this delivery (`sdlc/concept/defect-evidence`,
    family site).
 4. Investigation and documentation sections are complete.
-5. Where the project opts into test authorship, a reproduction test exists before
+5. Unless the project opts out of test authorship, a reproduction test exists before
    the fix, binding either a pre-existing scenario or the single regression
    scenario the plan phase authored for this symptom (`sdlc/policy/testing`: the
    bug-lane exception to frozen scenarios). A contract-defining artifact with no bindable scenario
@@ -917,10 +921,10 @@ sharpened by the `diagnosis` root cause. Verify:
    contract text shipped unless the diagnosed cause is a wrong documented contract — a fix that
    restores documented behavior carries `doc_impact_none`.
 
-Missing reproduction test for a bug fix is a **Critical** finding only where the
-project opts into test authorship and a bindable scenario exists. Demanding a
-test under a no-tests ruling or for a fix that is itself a declaration is the
-error, not the missing test.
+Missing reproduction test for a bug fix is a **Critical** finding whenever
+test authorship applies (absent a project opt-out) and a bindable scenario
+exists. Demanding a test under a no-tests ruling or for a fix that is itself a
+declaration is the error, not the missing test.
 All other review lanes still apply.
 
 **Record-drift exception to item 2.** "Root cause analysis is sound" is not

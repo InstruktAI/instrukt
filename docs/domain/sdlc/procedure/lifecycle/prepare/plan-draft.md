@@ -282,9 +282,9 @@ to consolidate the rule into its established owner and adapt existing
 consumers is causal completion, not adjacent refactoring. Moving an adjacent
 owner's rule into the bug's current context is still scope and ownership creep.
 
-### 2d. Reserve scenario test bindings in preparation when the project has tests
+### 2d. Reserve scenario test bindings in preparation
 
-Before drafting the tasks in a project that opts into tests, reserve every
+Unless the project opts out under `sdlc/policy/testing`, reserve every
 feature-spec scenario the plan will bind so concurrent work does not bind
 the same scenario. Read the
 current scenario inventory on main and in `<slug>/work` for each feature spec the plan touches — the
@@ -453,7 +453,7 @@ policy. Structure the plan as an ordered task list. Each task must include:
 - **Why**: the rationale for the approach. This prevents the builder from taking shortcuts.
   If the plan says "use adapter pattern" but doesn't say why, the builder may inline the
   logic instead. The "why" is the guard against drift.
-- **Test binding, where the project opts into tests**: the scenario-bound test
+- **Test binding** (unless the project opts out under `sdlc/policy/testing`): the scenario-bound test
   the task will add or update under the project's testing contract. Do not
   prescribe logger/config/native-shape/private-helper/wiring assertions as
   substitutes for behavior.
@@ -516,7 +516,7 @@ the briefing instead.
 A bug plan removes the diagnosed mechanism (`diagnosis#mechanism`) where the
 diagnosis places it — the reproducing site and, for a shared-contract root,
 every entry in its implementation census — with the smallest change that does
-so, plus a scenario-bound regression test where the project opts into tests.
+so, plus a scenario-bound regression test unless the project opts out under `sdlc/policy/testing`.
 The family census (`diagnosis#family-census`) stays a record in the diagnosis;
 its sites outside that boundary are outside the plan, and a family site enters
 the lifecycle only on evidence of its own (`sdlc/concept/defect-evidence`,

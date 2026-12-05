@@ -527,8 +527,8 @@ plan's documentation reflection.
 Plans anticipate what delivery review will check. The PRD owns observable
 outcomes; architecture owns the technical reconciliation needed to preserve
 them; the plan names the task that delivers each outcome and architectural
-constraint. A plan task without a concrete deliverable is incomplete. Where a
-project opts into tests, the plan names the scenario-bound test the task binds
+constraint. A plan task without a concrete deliverable is incomplete. Unless the project opts out under
+`sdlc/policy/testing`, the plan names the scenario-bound test the task binds
 under that project's testing contract. Preparation prescribes no log records or
 runtime evidence for a delivery. The PRD remains mechanism-free and carries no
 DoD-implications block.
@@ -630,7 +630,7 @@ docs/project/spec/feature/workflow/todo-rename#scenario-rename-conflict`. The ta
   shows what was done once; it authorizes nothing. A task step a precedent
   suggests is checked against the contract that governs that act before the
   plan adopts it, and a step no contract supports is dropped.
-- Where the project opts into tests, each task that binds a scenario names the
+- Unless the project opts out under `sdlc/policy/testing`, each task that binds a scenario names the
   specific scenario-bound test. Do not name logger/config/native-shape/private-
   helper/wiring assertions as deliverables.
 - Tasks trace to the approved intent artifact, architecture, or feature-spec

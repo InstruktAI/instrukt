@@ -156,8 +156,7 @@ Before choosing a mechanism, settle two things from the substrate, as
   and place it there. A fact decided by intent and changed by a deliberate act
   is configuration, whatever component reads it. Durable state the design
   introduces, relocates or changes is classified and placed under
-  `sdlc/policy/state-storage`: its nature, owner and loss cost, then the
-  medium, write isolation, scope and lifecycle that follow from them.
+  `sdlc/policy/state-storage`.
 - **Each external system the design depends on.** Inventory the primitives it
   offers for the problem: where state can live and who may change it, what
   guarantees its writes give, how it delivers events, and what identity and

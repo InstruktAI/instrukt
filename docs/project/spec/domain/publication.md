@@ -357,8 +357,7 @@ Compressed units extend each part of that boundary:
   configuration construction (configuration); a unit's text, its notation and
   whether it keeps its source's rules (the agent that writes it, under the
   general doctrine's notation and procedure); when units are written and
-  committed (the repository's maintainers and the post-merge automation they
-  compose from their shared workflows, `project/instrukt/policy/shared-workflows`).
+  committed (the authoring agent in its change and the repository's maintainers).
 - **Published contracts** — the published compression-scope vocabulary
   (consumed by docs for position-index parsing and validation, and reflected
   into the position-index editor schemas publication generates from docs'
@@ -744,8 +743,8 @@ consumer contract; they are not company-base content.
     defaulting to absent); an orphaned unit is never rendered. The findings and
     what each reader does with them are listed below.
 - **Identifier:** the source's path relative to `docs/`.
-- **Lifecycle:** written and renewed by an agent — in a change that alters
-  the source, or by the repository's post-merge automation — and committed;
+- **Lifecycle:** written and renewed by the authoring agent in a change that
+  alters the source (or a dedicated maintenance renewal change) and committed;
   published by the owning project's sync with the position its source
   belongs to, and retracted with it; orphaned units are never rendered and
   are removed by whoever maintains the repository.
