@@ -832,4 +832,62 @@ mod tests {
             true
         ));
     }
+
+    #[test]
+    fn matching_structural_holder_labels_do_not_report_drift() {
+        let mut holder = sample_record();
+        holder.status = TodoStatus::StructuralHolder;
+        let expected_holder = super::super::_envelope::issue(&holder).labels;
+        let matching_holder_snapshot = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:change"},
+                {"name": "status:holder"},
+                {"name": "team-owned"}
+            ]
+        });
+        assert!(!output_labels_drifted(
+            &expected_holder,
+            &matching_holder_snapshot,
+            false
+        ));
+    }
+
+    #[test]
+    fn missing_structural_holder_status_label_reports_drift() {
+        let mut holder = sample_record();
+        holder.status = TodoStatus::StructuralHolder;
+        let expected_holder = super::super::_envelope::issue(&holder).labels;
+        let holder_missing_status = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:change"},
+                {"name": "team-owned"}
+            ]
+        });
+        assert!(output_labels_drifted(
+            &expected_holder,
+            &holder_missing_status,
+            false
+        ));
+    }
+
+    #[test]
+    fn stray_structural_holder_status_label_on_active_todo_reports_drift() {
+        let active = sample_record();
+        let expected_active = super::super::_envelope::issue(&active).labels;
+        let active_with_stray_holder = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:change"},
+                {"name": "status:active"},
+                {"name": "status:holder"}
+            ]
+        });
+        assert!(output_labels_drifted(
+            &expected_active,
+            &active_with_stray_holder,
+            false
+        ));
+    }
 }
