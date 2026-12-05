@@ -937,6 +937,90 @@ mod tests {
     }
 
     #[test]
+    fn version_49_consolidates_review_tables_and_drops_retired_inputs() {
+        let mut conn = at_version_46("");
+        // Bring through v47 and v48 explicitly, then seed retired rows before v49.
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);
+             INSERT INTO review_asks VALUES ('demo', 'aaaa', 't3:s1', 'bbbb', 1, 'in-1', 'queued', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at)
+             VALUES ('t3', 's1', 'in-ask', 'asap', 'ask', 'pending', 'review_ask', '2026-01-01T00:00:00Z'),
+                    ('t3', 's1', 'in-verdict', 'asap', 'verdict', 'pending', 'verdict', '2026-01-01T00:00:00Z'),
+                    ('t3', 's1', 'in-event', 'asap', 'event', 'pending', 'event', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 49);
+
+        let review_asks_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'review_asks'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(review_asks_exists, 0);
+
+        let remaining_kinds: Vec<String> = conn
+            .prepare("SELECT kind FROM runtime_inputs ORDER BY input_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(remaining_kinds, vec!["event"]);
+
+        let indexes: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                    'review_settlements_stands', 'review_settlements_commit', 'review_versions_name', 'events_name_project'
+                 ) ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            indexes,
+            vec![
+                "events_name_project",
+                "review_settlements_commit",
+                "review_settlements_stands",
+                "review_versions_name"
+            ]
+        );
+
+        // Unique standing constraint on (project, commit_id) WHERE standing = 'stands'.
+        conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'stands', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let dup = conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'stands', '2026-01-01T00:01:00Z')",
+            [],
+        );
+        assert!(dup.is_err());
+        // Non-standing row for same (project, commit_id) is allowed.
+        conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'set_aside', '2026-01-01T00:02:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", schema_version() + 1)
