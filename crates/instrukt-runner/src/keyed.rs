@@ -13,13 +13,9 @@ use std::time::Duration;
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
 
 mod _findings;
-mod _wake;
 use crate::sessions::SessionsError;
 use crate::state::{self, RunnerState, StateError};
 pub(crate) use _findings::note;
-pub use _wake::{
-    NotWoken, WakeOutcome, WakeTarget, WakeTargetLookup, check_wake, wake, wake_target,
-};
 
 /// The ASCII bytes `encode` escapes: all but letters, digits and `-_.~`.
 pub(crate) const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
@@ -49,21 +45,6 @@ pub fn todo_key(project: &str, slug: &str, role: &str, attempt: u64) -> String {
         encode(slug),
         encode(role)
     )
-}
-/// The requested reviewer's start key for `head` of `project`
-/// (`session-continuity`, Start keys and locks).
-pub fn review_key(project: &str, head: &str) -> String {
-    format!("instrukt:review:{}:{}", encode(project), encode(head))
-}
-
-/// Whether `key` is a requested-reviewer start key.
-pub(crate) fn is_review_key(key: &str) -> bool {
-    kind(key) == "review"
-}
-
-/// Whether `key` is a requested-reviewer start key belonging to `project`.
-pub fn is_review_key_for_project(key: &str, project: &instrukt_core::ids::ProjectSlug) -> bool {
-    key.starts_with(&format!("instrukt:review:{}:", encode(project.as_str())))
 }
 pub fn task_key(project: &str, slug: &str, occurrence: Timestamp) -> String {
     format!(
@@ -816,16 +797,12 @@ fn rollover_present_idle_claimed(
             generation,
             Some(session),
         )?;
+        crate::inputs::close_unowned_events_on_succession(tx, session, key)?;
         tx.execute(
-            "UPDATE runtime_inputs SET state='failed',waiting=0,failure='explicit-frontstage rollover; retired generation' WHERE runtime=?1 AND session=?2 AND kind!=?3 AND state IN ('pending','selected','accepted')",
-            params![
-                session.runtime.as_str(),
-                session.id.as_str(),
-                crate::inputs::InputKind::Verdict.name()
-            ],
+            "UPDATE runtime_inputs SET state='failed',waiting=0,failure='explicit-frontstage rollover; retired generation' WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",
+            params![session.runtime.as_str(), session.id.as_str()],
         )
         .map_err(state::sql(&state::db_path(tx)))?;
-        crate::inputs::close_verdict_inputs_on_succession(tx, session, key)?;
         Ok(())
     })?;
     start_with_work(
@@ -843,36 +820,6 @@ fn rollover_present_idle_claimed(
     )
 }
 
-/// Succeeds the generation of `key` under the `guard` its caller already
-/// holds, from `replacement` and its optional `existing_worktree`, after
-/// confirmed native terminal presence.
-pub(crate) fn succeed_owned(
-    guard: &KeyGuard,
-    invocation: &RuntimeInvocation,
-    adapter: &dyn RuntimeAdapter,
-    replacement: &RuntimeStart,
-    existing_worktree: Option<&Path>,
-    now: Timestamp,
-) -> Result<Thread, SessionsError> {
-    let key = &replacement.key;
-    let result = succeed_claimed(
-        invocation,
-        adapter,
-        now,
-        None,
-        guard,
-        Some((replacement, existing_worktree)),
-        false,
-    );
-    note(
-        &guard.state,
-        adapter.runtime_name(),
-        key,
-        now,
-        result.as_ref().map(|_| ()),
-    );
-    result
-}
 fn succeed_claimed(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
@@ -884,7 +831,6 @@ fn succeed_claimed(
 ) -> Result<Thread, SessionsError> {
     let key = guard.key.as_str();
     let replacement_request = replacement.map(|(request, _)| request);
-    let replacement_existing_worktree = replacement.and_then(|(_, worktree)| worktree);
     let recorded = record(&guard.state, &guard.runtime, key)?;
     let session = recorded
         .bound
@@ -987,16 +933,8 @@ fn succeed_claimed(
                 .ok_or_else(|| SessionsError::Refused("missing conversation assignment".into()))?;
         }
     }
-    let is_review_replacement = replacement_request.is_some() && is_review_key(key);
     if let Some(replacement) = replacement_request {
         request.title = replacement.title.clone();
-        // A requested reviewer's successor opens with the replacement ask's
-        // rendering and admitted worktree placement rather than inheriting its
-        // predecessor's.
-        if is_review_key(key) {
-            request.brief = replacement.brief.clone();
-            request.worktree = None;
-        }
     }
     request.launch_modes = None;
     let generation = recorded
@@ -1006,9 +944,7 @@ fn succeed_claimed(
     // A successor never inherits the retired generation's project: it
     // resolves its checkout's own project afresh.
     let mut native = native_identity(invocation.home(), adapter, &request, generation, None)?;
-    native.existing_worktree = if is_review_replacement {
-        replacement_existing_worktree.map(Path::to_path_buf)
-    } else {
+    native.existing_worktree = {
         let retained_path = guard
             .state
             .read(|conn, path| {
@@ -1062,8 +998,7 @@ fn succeed_claimed(
         }
         existing
     };
-    if !is_review_key(key)
-        && request.worktree.is_none()
+    if request.worktree.is_none()
         && let Some(path) = native.existing_worktree.as_ref()
     {
         let branch = instrukt_core::git::run(path, ["branch", "--show-current"])
@@ -1088,8 +1023,8 @@ fn succeed_claimed(
         } else {
             "native terminal target; outstanding owner work retained for successor"
         };
-        tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure=?3 WHERE runtime=?1 AND session=?2 AND kind!=?4 AND state IN ('pending','selected','accepted')",params![session.runtime.as_str(),session.id.as_str(),failure,crate::inputs::InputKind::Verdict.name()]).map_err(state::sql(&state::db_path(tx)))?;
-        crate::inputs::close_verdict_inputs_on_succession(tx, session, key)?;
+        crate::inputs::close_unowned_events_on_succession(tx, session, key)?;
+        tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure=?3 WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",params![session.runtime.as_str(),session.id.as_str(),failure]).map_err(state::sql(&state::db_path(tx)))?;
         Ok(())
     })?;
     start_with_work(
@@ -1185,7 +1120,6 @@ enum DeliveryOwner {
 
 struct SessionBindingRow {
     key: String,
-    generation: u64,
     project_id: Option<String>,
     request: Option<String>,
     checkout: String,
@@ -1211,15 +1145,14 @@ fn bindings_for_session(
     Ok(state
         .read(|conn, path| {
             let mut stmt = conn
-                .prepare("SELECT semantic_key,generation,project_id,request,checkout FROM runtime_bindings WHERE runtime=?1 AND session=?2 ORDER BY rowid")
+                .prepare("SELECT semantic_key,project_id,request,checkout FROM runtime_bindings WHERE runtime=?1 AND session=?2 ORDER BY rowid")
                 .map_err(state::sql(path))?;
             stmt.query_map(params![runtime, session_text], |r| {
                 Ok(SessionBindingRow {
                     key: r.get(0)?,
-                    generation: r.get(1)?,
-                    project_id: r.get(2)?,
-                    request: r.get(3)?,
-                    checkout: r.get(4)?,
+                    project_id: r.get(1)?,
+                    request: r.get(2)?,
+                    checkout: r.get(3)?,
                 })
             })
             .map_err(state::sql(path))?
@@ -1370,22 +1303,6 @@ pub(crate) fn verify_bound(
     Ok(())
 }
 
-/// The session bound to a key and the generation it belongs to.
-pub(crate) struct Bound {
-    pub session: SessionRef,
-    pub generation: u64,
-}
-pub(crate) fn bound(
-    state: &RunnerState,
-    runtime: &str,
-    key: &str,
-) -> Result<Option<Bound>, StateError> {
-    let recorded = record(state, runtime, key)?;
-    Ok(recorded.bound.map(|session| Bound {
-        session,
-        generation: recorded.generation,
-    }))
-}
 pub(crate) fn recorded_session(
     state: &RunnerState,
     runtime: &str,

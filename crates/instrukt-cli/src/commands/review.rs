@@ -12,7 +12,7 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::Configuration;
 use instrukt_core::git;
 use instrukt_core::ids::CommitSha;
-use instrukt_runner::requested_review::{self, ReReviewOutcome, Reached};
+use instrukt_runner::requested_review;
 use instrukt_todos::work::review::{self, ReviewProject, Verdict};
 
 use crate::context::Ctx;
@@ -223,12 +223,6 @@ fn start(args: StartArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let verdicts = crate::wiring::head_verdicts(ctx);
     let asker = caller(ctx, &config)?;
     let now = ctx.clock.now();
-    let delivery = || {
-        super::runner::with_installation(ctx, true, None, |request| {
-            instrukt_runner::installation::runner_wakeup(request, now)
-        })
-        .map_err(|error| error.to_string())
-    };
     let project = instrukt_runner::interfaces::ProjectRef {
         slug: project.slug,
         root: project.root,
@@ -244,7 +238,6 @@ fn start(args: StartArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             project: &project,
             verdicts: verdicts.as_ref(),
             asker,
-            delivery: &delivery,
             now,
         },
         coordinates,
@@ -253,38 +246,18 @@ fn start(args: StartArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ctx.out.json(&reply)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let reached = match (reply.reached, reply.repeated) {
-        (_, true) => "already reached by this same outstanding ask",
-        (Reached::Started, false) => "started by this ask",
-        (Reached::Woke, false) => "woken by this ask",
+    let state_note = if reply.repeated {
+        "already requested (duplicate event)"
+    } else {
+        "queued for standing commit-reviewer"
     };
     ctx.out.line(&format!(
         "requested {} of {} from pinned base {}",
         reply.kind, reply.head, reply.base
     ))?;
-    if let Some(re_review) = &reply.re_review {
-        let line = match re_review {
-            ReReviewOutcome::ReachedReviewer { earlier } => format!(
-                "re-review: traced to earlier head {} by {}, woke its reviewer of record",
-                earlier.head,
-                earlier.traced_by.as_str()
-            ),
-            ReReviewOutcome::FreshReviewer(reason) => match reason.earlier() {
-                Some(earlier) => format!(
-                    "re-review: traced to earlier head {} by {}; reuse impossible ({reason}), fell back to head's own requested reviewer",
-                    earlier.head,
-                    earlier.traced_by.as_str()
-                ),
-                None => format!(
-                    "re-review: reuse impossible ({reason}), fell back to head's own requested reviewer"
-                ),
-            },
-        };
-        ctx.out.line(&line)?;
-    }
     ctx.out.line(&format!(
-        "reviewer: session {}, {reached}, start key {}",
-        reply.reviewer, reply.start_key
+        "event: {} ({state_note}, subject {})",
+        reply.event_id, reply.subject
     ))?;
     ctx.out
         .line(&format!("report: {}", reply.report.display()))?;
@@ -299,11 +272,6 @@ fn start(args: StartArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ),
     };
     ctx.out.line(&outcome)?;
-    if reply.wakeup_stale {
-        ctx.out.line(
-            "warning: runner wake-up is stale; verdict delivery waits until the next runner wake-up (check `instrukt ticks status`)",
-        )?;
-    }
     Ok(ExitCode::SUCCESS)
 }
 

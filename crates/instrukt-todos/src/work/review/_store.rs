@@ -664,33 +664,6 @@ pub(super) fn retire(
     Ok(())
 }
 
-/// The commit of `project` whose standing verdict has a version whose report
-/// digest equals `digest`, breaking ties to the most recently recorded version.
-/// Read-only and unlocked once the store is at its current schema.
-pub(super) fn commit_with_report(
-    home: &Home,
-    project: &ProjectSlug,
-    digest: &ContentDigest,
-) -> Result<Option<CommitSha>, ReviewError> {
-    let Some(conn) = reader(home)? else {
-        return Ok(None);
-    };
-    let head: Option<String> = conn
-        .query_row(
-            "SELECT s.commit_id
-             FROM review_versions v
-             JOIN review_settlements s ON s.id = v.settlement_id
-             WHERE s.project = ?1 AND s.standing = 'stands' AND v.name = ?2
-             ORDER BY julianday(v.recorded_at) DESC, v.settlement_id DESC, v.number DESC
-             LIMIT 1",
-            params![project.as_str(), digest.as_str()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    head.map(|sha| CommitSha::parse(&sha).map_err(|_| ReviewError::Record("head".into())))
-        .transpose()
-}
-
 /// The commits of `project` whose evidence was last changed before
 /// `cutoff`: those a recording command asks git whether the canonical
 /// branch contains.

@@ -19,6 +19,7 @@ use instrukt_core::home::Home;
 use instrukt_core::state_db::{self, Store, StoreDb, StoreError};
 use jiff::Timestamp;
 
+use super::_legacy_review::{self, LegacyReviewFiles};
 use super::{InstallationError, Report, Request};
 
 /// A step of writing the pre-migration backup.
@@ -102,6 +103,7 @@ pub enum MigrationError {
 struct Pending {
     configuration: MachineMigration,
     stores: Vec<(Store, u32, u32)>,
+    legacy_review: LegacyReviewFiles,
     /// Stores this build cannot migrate: newer than it knows, or below their
     /// baseline.
     refused: Vec<StoreError>,
@@ -109,7 +111,7 @@ struct Pending {
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.configuration.is_empty() && self.stores.is_empty()
+        self.configuration.is_empty() && self.stores.is_empty() && self.legacy_review.is_empty()
     }
 }
 
@@ -131,8 +133,6 @@ fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
         crate::history::store(home),
         crate::history::requests_store(home),
         crate::thread_retention::store(home),
-        crate::requested_review::store(home),
-        crate::review::observation_store(home),
     ]
     .into_iter()
     .chain(module_stores.iter().cloned())
@@ -178,9 +178,11 @@ fn inspect(home: &Home, module_stores: &[Store], recover: bool) -> Result<Pendin
             Err(error) => return Err(error.into()),
         }
     }
+    let legacy_review = LegacyReviewFiles::detect(home)?;
     Ok(Pending {
         configuration,
         stores: pending,
+        legacy_review,
         refused,
     })
 }
@@ -222,6 +224,23 @@ pub(super) fn findings(
             format!(
                 "schema version {found} is older than this build's {known}; run `instrukt install` to back it up and migrate it"
             ),
+        );
+    }
+    for (name, path) in &pending.legacy_review.dbs {
+        report.finding(
+            format!("{name} ({})", path.display()),
+            "retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+        );
+    }
+    for path in pending
+        .legacy_review
+        .sidecars
+        .iter()
+        .chain(pending.legacy_review.locks.iter())
+    {
+        report.finding(
+            format!("legacy review artifact ({})", path.display()),
+            "retired review file awaiting cleanup; run `instrukt install` to remove it",
         );
     }
     for error in &pending.refused {
@@ -314,6 +333,9 @@ fn migrate_each(
         }
         completed.push(migrated_store(store, *found, *known));
     }
+    if !pending.legacy_review.is_empty() {
+        completed.push(_legacy_review::consolidate(home, &pending.legacy_review)?);
+    }
     pending
         .configuration
         .apply(home, |document| completed.push(converted(document)))?;
@@ -398,6 +420,13 @@ fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, Mi
             .stores
             .iter()
             .map(|(store, _, _)| (store.name, store.file.clone())),
+    );
+    databases.extend(
+        pending
+            .legacy_review
+            .dbs
+            .iter()
+            .map(|(name, path)| (*name, path.clone())),
     );
     let mut seen = BTreeSet::new();
     for (name, source) in databases {
