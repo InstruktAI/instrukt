@@ -961,7 +961,7 @@ fn a_focused_authors_hook_runs_are_admitted_in_its_own_workspace() {
     .unwrap();
     std::fs::write(
         workspace.join("docs/project/index.yaml"),
-        "expanded:\n  - project/demo/policy/house\n",
+        "compression: off\nexpanded:\n  - project/demo/policy/house\n",
     )
     .unwrap();
     let env = &crew.project.env;
@@ -1017,7 +1017,7 @@ fn a_focused_authors_hook_runs_are_admitted_in_its_own_workspace() {
     .unwrap();
     std::fs::write(
         root.join("docs/project/index.yaml"),
-        "expanded:\n  - project/demo/policy/house\n",
+        "compression: off\nexpanded:\n  - project/demo/policy/house\n",
     )
     .unwrap();
     env.git(root, ["add", "docs/project"]);

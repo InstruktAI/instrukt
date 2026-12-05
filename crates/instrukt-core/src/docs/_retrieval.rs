@@ -12,6 +12,8 @@
 //! names a position or a snippet, it names its source: the file or folder in the
 //! checkout it was published from.
 
+mod _closure;
+
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
@@ -528,7 +530,7 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
     };
     let warning = behind_warning(req.home, &caller)?;
     let mut reading = if req.closure {
-        closure(&reader, req, &requested, warning)?
+        _closure::closure(&reader, req, &requested, warning)?
     } else {
         plain(&reader, req, &requested, warning)?
     };
@@ -583,82 +585,6 @@ fn plain<'i>(
         out.push(block);
         unresolved |= failed;
     }
-    Ok(Reading {
-        text: finish(out),
-        unresolved,
-    })
-}
-
-fn closure<'i>(
-    reader: &Reader<'i>,
-    req: &GetRequest<'_>,
-    requested: &[&'i IndexEntry],
-    warning: Option<String>,
-) -> Result<Reading, DocsError> {
-    let refuse = |reason: String| DocsError::ClosureRefused {
-        id: req.ids.join(" "),
-        reason,
-    };
-    if req.target.is_some() {
-        return Err(refuse(
-            "a closure reads the current contract; it takes no --target".into(),
-        ));
-    }
-    let [entry] = requested else {
-        return Err(refuse(format!(
-            "a closure is read for exactly one snippet; {} ids were given",
-            requested.len()
-        )));
-    };
-    let root = reader.load(entry)?;
-    if root.snippet.is_pending() {
-        return Err(refuse(format!(
-            "it is pending, delivered by: {}",
-            slugs(root.snippet.delivered_by())
-        )));
-    }
-    // A procedure an agent is started on cannot run without what it
-    // requires; any other snippet is read with what can be read.
-    let strictness = if root.snippet.taxonomy() == Taxonomy::Procedure
-        && root.snippet.current().frontmatter().entry.is_root()
-    {
-        Strictness::Refuse
-    } else {
-        Strictness::Skip
-    };
-    let graph = reader.follow(std::slice::from_ref(&root), strictness)?;
-    let included = graph.names(strictness);
-    let mut out = vec![format!(
-        "# instrukt docs get --closure: {}",
-        entry.id.as_str()
-    )];
-    if !included.is_empty() {
-        out.push(format!(
-            "# Required reads (included): {}",
-            included.join(", ")
-        ));
-    }
-    if !graph.left_out.is_empty() {
-        out.push(format!(
-            "# Required reads left out: {}",
-            graph.left_out.join(", ")
-        ));
-    }
-    out.extend(warning);
-    let mut unresolved = false;
-    // Every read in the order it is listed, then the snippet itself.
-    for item in &graph.items {
-        if let Reached::Snippet(loaded) = item {
-            out.push(String::new());
-            let (block, failed) = reader.render(loaded)?;
-            out.push(block);
-            unresolved |= failed;
-        }
-    }
-    out.push(String::new());
-    let (block, failed) = reader.render(&root)?;
-    out.push(block);
-    unresolved |= failed;
     Ok(Reading {
         text: finish(out),
         unresolved,
@@ -1225,6 +1151,17 @@ impl<'i> Reader<'i> {
     /// pipeline, or the notice that replaces it; whether a configured value
     /// could not be resolved.
     fn render(&self, loaded: &Loaded<'_>) -> Result<(String, bool), DocsError> {
+        self.render_with_unit(loaded, None)
+    }
+
+    /// Renders `loaded` with its standard metadata block and pending-change
+    /// notice, substituting `unit_body` (with `@config` resolution) when given
+    /// instead of the snippet's full prose.
+    fn render_with_unit(
+        &self,
+        loaded: &Loaded<'_>,
+        unit_body: Option<&str>,
+    ) -> Result<(String, bool), DocsError> {
         let snippet = &loaded.snippet;
         let id = snippet.id().as_str();
         let mut block = vec![
@@ -1257,7 +1194,10 @@ impl<'i> Reader<'i> {
             }
             View::Retired => {}
             View::Visible { version, .. } => {
-                let rendered = version.render(self.lens, &self.context(loaded))?;
+                let rendered = match unit_body {
+                    Some(framed) => super::render_unit_body(framed, &self.context(loaded))?,
+                    None => version.render(self.lens, &self.context(loaded))?,
+                };
                 failed = !rendered.config_refusals.is_empty();
                 block.push(rendered.text.trim_matches('\n').to_owned());
                 let pending = snippet.superseded_by();

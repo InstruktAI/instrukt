@@ -402,10 +402,32 @@ where
     Ok((args_text, output))
 }
 
+/// Splits one `git cat-file --batch` record off `output`: its contents and
+/// what follows it.
+pub fn next_batch_blob(output: &[u8]) -> Option<(&[u8], &[u8])> {
+    let newline = output.iter().position(|b| *b == b'\n')?;
+    let header = std::str::from_utf8(output.get(..newline)?).ok()?;
+    let size: usize = header.rsplit(' ').next()?.parse().ok()?;
+    let start = newline + 1;
+    let contents = output.get(start..start + size)?;
+    let after = output.get(start + size + 1..)?;
+    Some((contents, after))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::listed_worktree;
+    use super::{listed_worktree, next_batch_blob};
     use std::path::Path;
+
+    #[test]
+    fn batch_output_splits_into_blobs() {
+        let output = b"aaa blob 3\nabc\nbbb blob 0\n\n";
+        let (first, rest) = next_batch_blob(output).unwrap();
+        assert_eq!(first, b"abc");
+        let (second, rest) = next_batch_blob(rest).unwrap();
+        assert_eq!(second, b"");
+        assert!(rest.is_empty());
+    }
 
     #[test]
     fn listed_worktree_matches_both_path_and_branch() {

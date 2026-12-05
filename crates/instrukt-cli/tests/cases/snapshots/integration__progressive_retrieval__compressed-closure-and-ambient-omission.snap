@@ -1,0 +1,310 @@
+---
+source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
+assertion_line: 1141
+expression: "format!(\"PROJECT_CLOSURE\\n{}\\nGENERAL_CLOSURE\\n{}\\nDIRECT_READ\\n{}\\nDEGRADED_CLOSURE\\n{}\",\nstdout(&env, &project_closure), stdout(&env, &general_closure),\nstdout(&env, &direct_read), stdout(&env, &degraded_closure),)"
+---
+PROJECT_CLOSURE
+# instrukt docs get --closure: project/demo/procedure/run
+# Required reads (included): general/policy/extra, acme/policy/rules, project/demo/policy/local
+# Ambient general reads (omitted): general/policy/core, general/principle/ground
+
+Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
+
+---
+id: general/policy/extra
+type: policy
+domain: general
+scope: global
+description: Non-ambient listed general policy.
+source: [TMP]/platform/docs/general/policy/extra.md
+---
+# Extra — Policy
+
+## Rules
+
+Apply extra when needed.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+---
+id: acme/policy/rules
+type: policy
+domain: acme
+scope: global
+description: Domain rules with session config.
+source: [TMP]/demo/docs/domain/acme/policy/rules.md
+---
+# acme/policy/rules
+
+- MUST report in:
+
+```
+closure-session
+```
+
+---
+id: project/demo/policy/local
+type: policy
+domain: project
+scope: project
+description: Project local policy.
+source: [TMP]/demo/docs/project/policy/local.md
+---
+# project/demo/policy/local
+
+- MUST follow local rules
+
+---
+id: project/demo/procedure/run
+type: procedure
+domain: project
+scope: project
+description: Run domain work.
+source: [TMP]/demo/docs/project/procedure/run.md
+---
+# Run — Procedure
+
+## Goal
+
+Execute the run.
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.
+
+GENERAL_CLOSURE
+# instrukt docs get --closure: general/procedure/audit
+# Required reads (included): general/policy/core, general/principle/ground
+
+Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
+
+---
+id: general/policy/core
+type: policy
+domain: general
+scope: global
+description: Ambient baseline policy.
+source: [TMP]/platform/docs/general/policy/core.md
+---
+# general/policy/core
+
+- MUST follow core
+
+---
+id: general/principle/ground
+type: principle
+domain: general
+scope: global
+description: Transitive ambient ground.
+source: [TMP]/platform/docs/general/principle/ground.md
+---
+# general/principle/ground
+
+- MUST stand on ground
+
+---
+id: general/procedure/audit
+type: procedure
+domain: general
+scope: global
+description: Audit general doctrine.
+source: [TMP]/platform/docs/general/procedure/audit.md
+---
+# Audit — Procedure
+
+## Goal
+
+Run the audit.
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.
+
+DIRECT_READ
+# instrukt docs get: acme/policy/rules
+
+---
+id: acme/policy/rules
+type: policy
+domain: acme
+scope: global
+description: Domain rules with session config.
+source: [TMP]/demo/docs/domain/acme/policy/rules.md
+---
+# Rules — Policy
+
+## Rules
+
+Report in session:
+
+```
+closure-session
+```
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+DEGRADED_CLOSURE
+# instrukt docs get --closure: project/demo/procedure/run
+# Required reads (included): general/policy/extra, acme/policy/rules, project/demo/policy/local
+# Ambient general reads (omitted): general/policy/core, general/principle/ground
+# WARNING: [TMP]/home/.instrukt/docs/acme/_compressed/policy/rules.md: is a symbolic link, through which no unit is read
+
+Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
+
+---
+id: general/policy/extra
+type: policy
+domain: general
+scope: global
+description: Non-ambient listed general policy.
+source: [TMP]/platform/docs/general/policy/extra.md
+---
+# Extra — Policy
+
+## Rules
+
+Apply extra when needed.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+---
+id: acme/policy/rules
+type: policy
+domain: acme
+scope: global
+description: Domain rules with session config.
+source: [TMP]/demo/docs/domain/acme/policy/rules.md
+---
+# Rules — Policy
+
+## Rules
+
+Report in session:
+
+```
+closure-session
+```
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+---
+id: project/demo/policy/local
+type: policy
+domain: project
+scope: project
+description: Project local policy.
+source: [TMP]/demo/docs/project/policy/local.md
+---
+# project/demo/policy/local
+
+- MUST follow local rules
+
+---
+id: project/demo/procedure/run
+type: procedure
+domain: project
+scope: project
+description: Run domain work.
+source: [TMP]/demo/docs/project/procedure/run.md
+---
+# Run — Procedure
+
+## Goal
+
+Execute the run.
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.

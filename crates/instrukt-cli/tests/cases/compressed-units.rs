@@ -268,6 +268,10 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
         .write(
             "docs/_compressed/domain/acme/policy/alpha.md",
             &unit(&prose_digest(&alpha), "- MUST do alpha\n"),
+        )
+        .write(
+            "docs/_compressed/domain/acme/policy/beta.md",
+            &unit(&prose_digest(&beta), "- MUST do beta\n"),
         );
     repo.commit("domain baseline");
     env.run(repo.path(), ["sync"]).success();
@@ -278,10 +282,36 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
         &env,
         &String::from_utf8_lossy(&compressed.get_output().stdout),
     );
+
+    // Damage one published home unit on disk: that source degrades to prose
+    // with a warning while the other baseline source stays compressed.
+    let home_beta_unit = env
+        .instrukt_home()
+        .join("docs/acme/_compressed/policy/beta.md");
+    std::fs::write(&home_beta_unit, "unreadable unit\n").unwrap();
+    let degraded = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    let degraded = shown(
+        &env,
+        &String::from_utf8_lossy(&degraded.get_output().stdout),
+    );
+
+    // Turn compression off, remove the now-orphaned units, and republish.
     repo.write(
         "docs/domain/acme/index.yaml",
         "description: Acme.\ncompression: off\nexpanded: [acme/policy/alpha]\n",
     );
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/domain/acme/policy/alpha.md"),
+    )
+    .unwrap();
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/domain/acme/policy/beta.md"),
+    )
+    .unwrap();
     repo.commit("disable domain compression");
     env.run(repo.path(), ["sync"]).success();
     let prose = env
@@ -290,7 +320,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let prose = shown(&env, &String::from_utf8_lossy(&prose.get_output().stdout));
     insta::assert_snapshot!(
         "domain_baseline",
-        format!("COMPRESSED\n{compressed}\nOFF\n{prose}")
+        format!("COMPRESSED\n{compressed}\nDEGRADED\n{degraded}\nOFF\n{prose}")
     );
 }
 
@@ -412,9 +442,84 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     assert!(report["findings"].as_array().unwrap().is_empty());
     assert!(!home.exists());
     assert!(!logs.exists());
+
+    // Fail-closed sync enforcement of `max_bytes` while preserving the last
+    // valid published global agent files untouched.
+    let live = TestEnv::new();
+    let codex_home = live.path("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    claude_and_codex(&live, &codex_home);
+    let platform = live.git_repo("platform");
+    let small_care = policy("Care", "Take care.");
+    platform
+        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
+        .write(
+            "docs/general/index.yaml",
+            "expanded: [general/policy/care]\n",
+        )
+        .write("docs/general/policy/care.md", &small_care)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &unit(&prose_digest(&small_care), "- MUST care\n"),
+        );
+    platform.commit("within budget");
+    live.run(platform.path(), ["sync"]).success();
+    let claude_path = live.home().join(".claude/CLAUDE.md");
+    let valid_claude = std::fs::read(&claude_path).unwrap();
+    let valid_index = std::fs::read(live.instrukt_home().join("docs/general/index.yaml")).unwrap();
+
+    platform
+        .write(
+            "docs/general/index.yaml",
+            "expanded: [general/policy/care, general/policy/large]\n",
+        )
+        .write("docs/general/policy/large.md", &large)
+        .write(
+            "docs/_compressed/general/policy/large.md",
+            &unit(
+                &prose_digest(&large),
+                &"- MUST apply the rule\n".repeat(1500),
+            ),
+        );
+    let over_commit = platform.commit("exceed budget with current unit");
+    let refused = live.run(platform.path(), ["sync"]).failure();
+    assert_eq!(
+        std::fs::read(&claude_path).unwrap(),
+        valid_claude,
+        "valid global file must stay untouched when sync refuses an over-budget rendering"
+    );
+    assert_eq!(
+        std::fs::read(live.instrukt_home().join("docs/general/index.yaml")).unwrap(),
+        valid_index,
+        "published corpus must stay untouched on budget refusal"
+    );
+    // The synced Antigravity file includes the absolute `live.instrukt_home()`
+    // uncompressed-copy path once, so normalize out that host-dependent path
+    // length while keeping the exact path-independent byte count under snapshot.
+    let home_len = live.instrukt_home().display().to_string().len();
+    let sync_base_bytes = 33_684usize;
+    let sync_over = format!(
+        "{}{}",
+        shown(
+            &live,
+            &String::from_utf8_lossy(&refused.get_output().stdout)
+        ),
+        shown(
+            &live,
+            &String::from_utf8_lossy(&refused.get_output().stderr)
+        ),
+    )
+    .replace(&over_commit, "[COMMIT]")
+    .replace(
+        &format!("{} B", sync_base_bytes + home_len),
+        &format!("{sync_base_bytes} B (+[HOME_LEN])"),
+    );
+
     insta::assert_snapshot!(
         "runtime_budget",
-        format!("FIT\n{fit}\nOVER\n{over}\nFINDING\n{finding}\nNONE\n{none}")
+        format!(
+            "FIT\n{fit}\nOVER\n{over}\nFINDING\n{finding}\nNONE\n{none}\nSYNC_OVER\n{sync_over}"
+        )
     );
 }
 
@@ -513,111 +618,207 @@ fn a_developers_agents_receive_the_always_on_doctrine_compressed() {
     );
 }
 
-/// A test machine whose `PATH` holds the built `instrukt`, as an installed
-/// one would: a repository's hook sections call it by name.
-fn hooked_machine() -> TestEnv {
-    let mut env = TestEnv::new();
-    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
-        .parent()
-        .unwrap();
-    let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
-    env.set_env("PATH", &path);
-    env
-}
-
-/// Commits everything through the hooks, waits for the post-commit run's
-/// sync and returns its exit code.
-fn commit_through_hook(env: &TestEnv, repo: &Repo, message: &str) -> Option<i32> {
-    repo.commit(message);
-    let record = env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-    let finished = match &record.sync {
-        Some(instrukt_core::repository::SyncOutcome::Finished { exit_code, .. }) => {
-            Some(*exit_code)
-        }
-        _ => None,
-    };
-    assert!(
-        finished.is_some(),
-        "the hook's sync did not finish: {:?}",
-        record.sync
-    );
-    finished.flatten()
-}
-
 // spec: project/instrukt/spec/feature/publication/compressed-units UC-CU2
 #[test]
-fn a_maintainers_prose_change_reaches_agents_before_its_compression_catches_up() {
-    let env = hooked_machine();
+fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
+    let env = TestEnv::new();
     let codex_home = env.path("codex-home");
     std::fs::create_dir_all(&codex_home).unwrap();
     claude_and_codex(&env, &codex_home);
+
+    // A foreign domain opted out (`compression: off`) renders in prose without
+    // triggering a unit refusal when general expands one of its snippets.
+    let foreign = env.git_repo("other");
+    let foreign_rule = policy("Foreign", "Stay prose.");
+    foreign
+        .write("instrukt.yaml", "schema_version: 6\nproject: other\n")
+        .write(
+            "docs/domain/other/index.yaml",
+            "description: Foreign domain.\ncompression: off\nexpanded: [other/policy/foreign]\n",
+        )
+        .write("docs/domain/other/policy/foreign.md", &foreign_rule);
+    foreign.commit("foreign off domain");
+    env.run(foreign.path(), ["sync"]).success();
+
     let repo = env.git_repo("demo");
-    repo.write("README.md", "# demo\n");
-    repo.commit("the maintainer's first commit");
-    env.run(repo.path(), ["init"]).success();
     let care = policy("Care", "Take care.");
     let kind = policy("Kind", "Be kind.");
-    let house = requiring(&policy("House", "Keep the house."), "general/policy/care");
+    let house = requiring(
+        &requiring(&policy("House", "Keep the house."), "general/policy/care"),
+        "other/policy/foreign",
+    );
+    repo.write("instrukt.yaml", LAYER)
+        .write(
+            "docs/general/index.yaml",
+            "expanded:\n  - general/policy/care\n  - general/policy/kind\n",
+        )
+        .write("docs/general/policy/care.md", &care)
+        .write("docs/general/policy/kind.md", &kind)
+        .write(
+            "docs/project/index.yaml",
+            "expanded:\n  - project/demo/policy/house\n",
+        )
+        .write("docs/project/policy/house.md", &house)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &unit(&prose_digest(&care), "- MUST take care -- work lasts\n"),
+        )
+        .write(
+            "docs/_compressed/general/policy/kind.md",
+            &unit(&prose_digest(&kind), "- MUST be kind -- people work here\n"),
+        )
+        .write(
+            "docs/_compressed/project/policy/house.md",
+            &unit(
+                &prose_digest(&house),
+                "- MUST keep the house -- it holds us\n",
+            ),
+        );
+    env.run(repo.path(), ["docs", "render"]).success();
+    repo.commit("valid compressed baseline");
+    env.run(repo.path(), ["sync"]).success();
+
+    let claude = env.home().join(".claude/CLAUDE.md");
+    let root = repo.path().join("AGENTS.md");
+    let published_care = env.instrukt_home().join("docs/general/policy/care.md");
+    let valid_claude = std::fs::read(&claude).unwrap();
+    let valid_root = std::fs::read(&root).unwrap();
+    let valid_published_care = std::fs::read(&published_care).unwrap();
+
+    // 1. Stale unit refuses both sync and docs render while preserving valid files.
+    let changed_care = policy("Care", "Take care, and say so.");
+    let changed_house = requiring(
+        &requiring(
+            &policy("House", "Keep the house, always."),
+            "general/policy/care",
+        ),
+        "other/policy/foreign",
+    );
+    repo.write("docs/general/policy/care.md", &changed_care)
+        .write("docs/project/policy/house.md", &changed_house);
+    let stale_commit = repo.commit("stale units");
+    let stale_sync = env.run(repo.path(), ["sync"]).failure();
+    let stale_render = env.run(repo.path(), ["docs", "render"]).failure();
+    let stale_check = env
+        .run(repo.path(), ["docs", "render", "--check"])
+        .failure();
+    assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
+    assert_eq!(std::fs::read(&root).unwrap(), valid_root);
+    assert_eq!(
+        std::fs::read(&published_care).unwrap(),
+        valid_published_care
+    );
+
+    // 2. Missing unit refuses both sync and docs render.
+    std::fs::remove_file(repo.path().join("docs/_compressed/project/policy/house.md")).unwrap();
+    repo.commit("missing house unit");
+    env.run(repo.path(), ["sync"]).failure();
+    env.run(repo.path(), ["docs", "render", "--check"])
+        .failure();
+    assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
+    assert_eq!(std::fs::read(&root).unwrap(), valid_root);
+
+    // 3. Orphaned unit refuses both sync and docs render.
     repo.write(
-        "docs/general/index.yaml",
-        "expanded:\n  - general/policy/care\n  - general/policy/kind\n",
-    )
-    .write("docs/general/policy/care.md", &care)
-    .write("docs/general/policy/kind.md", &kind)
-    .write(
-        "docs/project/index.yaml",
-        "expanded:\n  - project/demo/policy/house\n",
-    )
-    .write("docs/project/policy/house.md", &house)
-    .write(
         "docs/_compressed/general/policy/care.md",
-        &unit(&prose_digest(&care), "- MUST take care -- work lasts\n"),
-    )
-    .write(
-        "docs/_compressed/general/policy/kind.md",
-        &unit(&prose_digest(&kind), "- MUST be kind -- people work here\n"),
+        &unit(
+            &prose_digest(&changed_care),
+            "- MUST take care and say so -- work lasts\n",
+        ),
     )
     .write(
         "docs/_compressed/project/policy/house.md",
         &unit(
-            &prose_digest(&house),
-            "- MUST keep the house -- it holds us\n",
+            &prose_digest(&changed_house),
+            "- MUST keep the house always -- it holds us\n",
         ),
+    )
+    .write(
+        "docs/_compressed/project/policy/orphan.md",
+        &unit(&prose_digest(&kind), "- orphaned\n"),
     );
-    assert_eq!(commit_through_hook(&env, &repo, "documentation"), Some(0));
-    let claude = env.home().join(".claude/CLAUDE.md");
-    let root = repo.path().join("AGENTS.md");
-
-    // The maintainer changes `care` and merges it without renewing its unit.
-    let changed = policy("Care", "Take care, and say so.");
-    repo.write("docs/general/policy/care.md", &changed);
-    assert_eq!(commit_through_hook(&env, &repo, "care says more"), Some(0));
-    assert!(repo.git(["status", "--porcelain"]).is_empty());
-    env.run(repo.path(), ["docs", "validate"]).success();
+    repo.commit("orphaned project unit");
+    env.run(repo.path(), ["sync"]).failure();
     env.run(repo.path(), ["docs", "render", "--check"])
-        .success();
-    insta::assert_snapshot!(
-        "a_changed_source_in_prose",
-        files_at(&env, &[&claude, &root])
-    );
+        .failure();
+    assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
+    assert_eq!(std::fs::read(&root).unwrap(), valid_root);
 
-    // A renewed unit is committed: `care` is held compressed again.
+    // 3b. Orphaned unit in a contributing co-located position (general) refuses
+    //     docs render and sync while preserving AGENTS.md even when project units
+    //     are clean.
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/project/policy/orphan.md"),
+    )
+    .unwrap();
+    repo.write(
+        "docs/_compressed/general/policy/orphan.md",
+        &unit(&prose_digest(&kind), "- general orphan\n"),
+    );
+    let cross_orphan_commit = repo.commit("orphaned contributing general unit");
+    env.run(repo.path(), ["sync"]).failure();
+    let cross_orphan_render = env.run(repo.path(), ["docs", "render"]).failure();
+    env.run(repo.path(), ["docs", "render", "--check"])
+        .failure();
+    assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
+    assert_eq!(std::fs::read(&root).unwrap(), valid_root);
+
+    // 4. Unit carrying an @reference its source does not refuses sync before writing.
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/general/policy/orphan.md"),
+    )
+    .unwrap();
     repo.write(
         "docs/_compressed/general/policy/care.md",
         &unit(
-            &prose_digest(&changed),
-            "- MUST take care and say so -- work lasts\n",
+            &prose_digest(&changed_care),
+            "- MUST check @docs/general/policy/kind.md\n",
         ),
     );
+    let kept_ref_commit = repo.commit("unit keeping reference");
+    let kept_ref_sync = env.run(repo.path(), ["sync"]).failure();
+    assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
     assert_eq!(
-        commit_through_hook(&env, &repo, "renew care's unit"),
-        Some(0)
+        std::fs::read(&published_care).unwrap(),
+        valid_published_care
     );
+
+    // 5. Resolving every unit lets both sync and docs render succeed again.
+    repo.write("docs/general/policy/care.md", &changed_care)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &unit(
+                &prose_digest(&changed_care),
+                "- MUST take care and say so -- work lasts\n",
+            ),
+        );
+    env.run(repo.path(), ["docs", "render"]).success();
+    repo.commit("resolve units");
+    env.run(repo.path(), ["sync"]).success();
     env.run(repo.path(), ["docs", "render", "--check"])
         .success();
+
+    let combined = |assert: &assert_cmd::assert::Assert, commit: &str| {
+        format!(
+            "{}{}",
+            shown(&env, &String::from_utf8_lossy(&assert.get_output().stdout)),
+            shown(&env, &String::from_utf8_lossy(&assert.get_output().stderr)),
+        )
+        .replace(commit, "[COMMIT]")
+    };
     insta::assert_snapshot!(
-        "a_renewed_unit_compressed_again",
-        files_at(&env, &[&claude, &root])
+        "fail_closed_units",
+        format!(
+            "STALE_SYNC\n{}\nSTALE_RENDER\n{}\nSTALE_CHECK\n{}\nCROSS_ORPHAN_RENDER\n{}\nKEPT_REF_SYNC\n{}\nRESOLVED\n{}",
+            combined(&stale_sync, &stale_commit),
+            combined(&stale_render, &stale_commit),
+            combined(&stale_check, &stale_commit),
+            combined(&cross_orphan_render, &cross_orphan_commit),
+            combined(&kept_ref_sync, &kept_ref_commit),
+            files_at(&env, &[&claude, &root]),
+        )
     );
 }
 
