@@ -608,15 +608,18 @@ pub(super) fn review_state(
                 "{head}'s verdict was handed off by export {export}; ask on the computer that imported it, or import here a file that carries the commit's verdict with `instrukt review import`"
             ),
         )),
-        (VerdictStanding::Stands { verdict, recorder }, Kind::Review | Kind::ReReview) => {
-            Err(refused(
-                Check::ReviewState,
-                format!(
-                    "{}; a revised head is asked for in its own right, and a dispute of its findings names --prior-report and --disposition",
-                    standing_verdict(head, *verdict, recorder)
-                ),
-            ))
-        }
+        (
+            VerdictStanding::Stands {
+                verdict, recorder, ..
+            },
+            Kind::Review | Kind::ReReview,
+        ) => Err(refused(
+            Check::ReviewState,
+            format!(
+                "{}; a revised head is asked for in its own right, and a dispute of its findings names --prior-report and --disposition",
+                standing_verdict(head, *verdict, recorder)
+            ),
+        )),
         (VerdictStanding::Nothing, Kind::Dispute) => Err(refused(
             Check::ReviewState,
             format!(
@@ -638,7 +641,12 @@ pub(super) fn dispute_recorder(
 ) -> Result<(), AskError> {
     match (standing, reason) {
         (VerdictStanding::Stands { .. }, None) => Ok(()),
-        (VerdictStanding::Stands { verdict, recorder }, Some(detail)) => Err(refused(
+        (
+            VerdictStanding::Stands {
+                verdict, recorder, ..
+            },
+            Some(detail),
+        ) => Err(refused(
             Check::ReviewState,
             format!(
                 "{}, {detail}; a dispute reaches only the live reviewer session ({recorder}) that recorded the verdict, so a revised head is the way forward",

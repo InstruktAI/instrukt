@@ -1317,6 +1317,7 @@ pub enum VerdictStanding {
     /// A verdict stands here; `recorder` recorded its current version.
     Stands {
         verdict: HeadVerdictValue,
+        version: u64,
         recorder: SessionRef,
     },
     /// The verdict that stood here was handed off by `export`.

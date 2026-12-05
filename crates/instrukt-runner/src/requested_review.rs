@@ -14,7 +14,7 @@
 
 mod _admission;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use instrukt_core::config::{Configuration, REVIEW_PROCEDURE};
 use instrukt_core::home::Home;
@@ -22,6 +22,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::Timestamp;
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 pub use _admission::{Coordinate, Coordinates, FormRefusal, Kind, RawCoordinates, SourcePointer};
 
@@ -168,6 +169,21 @@ fn ask_inner(context: &AskContext<'_>, coordinates: &Coordinates) -> Result<Repl
     let requests = crate::review::requests(&state, slug, head).map_err(failed)?;
     _admission::request(head, &requests)?;
 
+    let prior_report_digest = coordinates
+        .prior_report
+        .as_deref()
+        .map(file_digest)
+        .transpose()?;
+    let disposition_digest = coordinates
+        .disposition
+        .as_deref()
+        .map(file_digest)
+        .transpose()?;
+    let challenged_version = match (kind, &verdict.standing) {
+        (Kind::Dispute, VerdictStanding::Stands { version, .. }) => Some(*version),
+        _ => None,
+    };
+
     let event = Event::ReviewRequested {
         project: slug.clone(),
         kind: kind.to_event_kind(),
@@ -180,10 +196,13 @@ fn ask_inner(context: &AskContext<'_>, coordinates: &Coordinates) -> Result<Repl
             .prior_report
             .as_ref()
             .map(|p| p.display().to_string()),
+        prior_report_digest,
         disposition: coordinates
             .disposition
             .as_ref()
             .map(|p| p.display().to_string()),
+        disposition_digest,
+        challenged_version,
         sources: coordinates
             .sources
             .iter()
@@ -319,6 +338,11 @@ fn verify_dispute_reviewer_live(
     }
 }
 
+fn file_digest(path: &Path) -> Result<String, AskError> {
+    let bytes = std::fs::read(path).map_err(failed)?;
+    Ok(format!("sha256:{}", hex::encode(Sha256::digest(&bytes))))
+}
+
 /// The project's registered checkout, used to validate linked worktrees.
 fn registered_checkout(home: &Home, slug: &ProjectSlug) -> Result<PathBuf, AskError> {
     instrukt_core::publication::PublishedRecord::load(home, slug)
@@ -360,6 +384,7 @@ mod tests {
         let recorder = SessionRef::parse("t3:rev-1").unwrap();
         let standing = VerdictStanding::Stands {
             verdict: HeadVerdictValue::NeedsWork,
+            version: 1,
             recorder: recorder.clone(),
         };
         let config = Configuration::load(&home, None).unwrap();
