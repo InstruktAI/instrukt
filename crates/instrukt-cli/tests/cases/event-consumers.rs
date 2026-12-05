@@ -212,17 +212,28 @@ fn malformed_entries_are_parked_with_evidence_before_later_entries_proceed() {
             json!([0, 255, 128])
         );
     }
-    let mut consumers: Vec<&str> = dead
-        .iter()
-        .map(|record| record["consumer"].as_str().unwrap())
-        .collect();
-    consumers.sort_unstable();
-    insta::assert_json_snapshot!(consumers, @r#"
-[
-  "procedure-activation",
-  "review-delivery"
-]
-"#);
+    let machine_id = computer.computer();
+    let cli_output = computer
+        .env
+        .run(&computer.env.path(""), ["events", "dead-letters", "--json"])
+        .success();
+    let mut cli_dead_letters: Vec<serde_json::Value> =
+        serde_json::from_slice(&cli_output.get_output().stdout).unwrap();
+    cli_dead_letters.sort_by(|a, b| a["consumer"].as_str().cmp(&b["consumer"].as_str()));
+    for record in &mut cli_dead_letters {
+        let obj = record.as_object_mut().unwrap();
+        let consumer_id = obj["consumer_id"]
+            .as_str()
+            .unwrap()
+            .replace(&machine_id, "<MACHINE_ID>");
+        obj.insert("consumer_id".into(), json!(consumer_id));
+        obj.insert("dead_letter_id".into(), json!("<SEQ>"));
+        obj.insert("first_attempt_at".into(), json!("<TIME>"));
+        obj.insert("last_attempt_at".into(), json!("<TIME>"));
+        obj.insert("source".into(), json!("<SOURCE>"));
+        obj.insert("transport_source".into(), json!("<SOURCE>"));
+    }
+    insta::assert_json_snapshot!("malformed-entry-dead-letters-cli", cli_dead_letters);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC9
