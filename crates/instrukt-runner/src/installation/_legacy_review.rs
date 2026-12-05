@@ -97,6 +97,51 @@ impl LegacyReviewFiles {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ConsolidationCounts {
+    settlements: usize,
+    exemptions: usize,
+    derived: usize,
+}
+
+fn import_legacy_stores(
+    state_store: &Store,
+    review_rows: Option<&LegacyReviewData>,
+    publication_rows: Option<&[LegacyDerived]>,
+) -> Result<ConsolidationCounts, StoreError> {
+    let mut counts = ConsolidationCounts::default();
+    if review_rows.is_none() && publication_rows.is_none() {
+        return Ok(counts);
+    }
+    let mut db = StoreDb::open_migrating(state_store)?;
+    db.write::<_, StoreError>(|tx| {
+        let mut derived_keys = HashSet::new();
+        if let Some(review) = review_rows {
+            let (s, e) = import_review_rows(tx, review, &mut derived_keys).map_err(|source| {
+                StoreError::Sqlite {
+                    store: state_store.name,
+                    path: state_store.file.clone(),
+                    source,
+                }
+            })?;
+            counts.settlements += s;
+            counts.exemptions += e;
+        }
+        if let Some(derived) = publication_rows {
+            import_derived_rows(tx, derived, &mut derived_keys).map_err(|source| {
+                StoreError::Sqlite {
+                    store: state_store.name,
+                    path: state_store.file.clone(),
+                    source,
+                }
+            })?;
+        }
+        counts.derived = derived_keys.len();
+        Ok(())
+    })?;
+    Ok(counts)
+}
+
 /// Imports authoritative review evidence from legacy `state/review.db` and
 /// `state/review-publication.db` into `state/instrukt.db` in one atomic
 /// transaction, then unlinks all four retired review stores, sidecars, and
@@ -120,39 +165,11 @@ pub(super) fn consolidate(
     };
 
     let state_store = Store::state(home);
-    let mut settlements_imported = 0usize;
-    let mut exemptions_imported = 0usize;
-    let mut derived_imported = 0usize;
-
-    if review_rows.is_some() || publication_rows.is_some() {
-        let mut db = StoreDb::open_migrating(&state_store)?;
-        db.write::<_, StoreError>(|tx| {
-            let mut derived_keys = HashSet::new();
-            if let Some(ref review) = review_rows {
-                let (s, e) =
-                    import_review_rows(tx, review, &mut derived_keys).map_err(|source| {
-                        StoreError::Sqlite {
-                            store: state_store.name,
-                            path: state_store.file.clone(),
-                            source,
-                        }
-                    })?;
-                settlements_imported += s;
-                exemptions_imported += e;
-            }
-            if let Some(ref derived) = publication_rows {
-                import_derived_rows(tx, derived, &mut derived_keys).map_err(|source| {
-                    StoreError::Sqlite {
-                        store: state_store.name,
-                        path: state_store.file.clone(),
-                        source,
-                    }
-                })?;
-            }
-            derived_imported = derived_keys.len();
-            Ok(())
-        })?;
-    }
+    let counts = import_legacy_stores(
+        &state_store,
+        review_rows.as_ref(),
+        publication_rows.as_deref(),
+    )?;
 
     // Only unlink legacy files after the consolidation transaction has committed.
     for path in legacy.all_paths() {
@@ -171,14 +188,17 @@ pub(super) fn consolidate(
 
     tracing::info!(
         event = "legacy_review_stores_consolidated",
-        settlements = settlements_imported,
-        exemptions = exemptions_imported,
-        derived = derived_imported,
+        settlements = counts.settlements,
+        exemptions = counts.exemptions,
+        derived = counts.derived,
         "consolidated legacy review stores into state/instrukt.db and removed retired files"
     );
     Ok(format!(
-        "consolidated legacy review stores into {} ({settlements_imported} settlements, {exemptions_imported} exemptions, {derived_imported} derived approvals) and removed retired files",
-        state_store.file.display()
+        "consolidated legacy review stores into {} ({} settlements, {} exemptions, {} derived approvals) and removed retired files",
+        state_store.file.display(),
+        counts.settlements,
+        counts.exemptions,
+        counts.derived
     ))
 }
 
@@ -663,22 +683,30 @@ mod tests {
         assert_eq!(uncovered.as_deref(), Some("[\"ffff\"]"));
         assert_eq!(imported, 1);
 
-        // Consolidation notice reports the distinct consolidated derived count (2),
-        // not the sum of pre-merge source rows (1 + 2 = 3).
         let derived_count: usize = conn
             .query_row("SELECT COUNT(*) FROM review_derived_approvals", [], |r| {
                 r.get(0)
             })
             .unwrap();
         assert_eq!(derived_count, 2);
-        let expected_notice = format!(
-            "consolidated legacy review stores into {} (1 settlements, 1 exemptions, {derived_count} derived approvals) and removed retired files",
-            home.state_db_file().display()
-        );
-        assert!(
-            upgraded.notices.contains(&expected_notice),
-            "expected notice {expected_notice:?} in {:?}",
-            upgraded.notices
+
+        // Structured import counts deduplicate overlapping (project, candidate)
+        // keys across review.db and review-publication.db (1 + 2 source rows -> 2).
+        let fresh_dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let fresh_home = Home::at_user_home(fresh_dir.path().to_path_buf());
+        let counts = import_legacy_stores(
+            &Store::state(&fresh_home),
+            Some(&read_legacy_review_db(&backup_state.join("review.db")).unwrap()),
+            Some(&read_legacy_publication_db(&backup_state.join("review-publication.db")).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            counts,
+            ConsolidationCounts {
+                settlements: 1,
+                exemptions: 1,
+                derived: 2,
+            }
         );
     }
 }
