@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
 description: Writing, reviewing, testing, refactoring, or debugging code or tests
 skill: false
-compression: baseline
+compression: everything
 expanded:
   - sdlc/concept/defect-evidence
   - sdlc/policy/no-semantic-validators

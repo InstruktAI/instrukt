@@ -1,0 +1,24 @@
+---
+source_sha256: 45ba67b60376c03a80c7d953c4d0c78c8aa513fec6ea0a07e6d59d43bb8155a1
+model: gpt-6.2-astra
+---
+- domain spec = one canonical implementation-independent source of truth per bounded context; implementation satisfies spec. MUST author once, evolve with context; behavior changes update spec, new intended state pending with delivering slug (`general/procedure/doc-snippet-authoring`).
+- placement = documentation snippet (`general/spec/snippet-authoring-schema`) at `docs/project/spec/domain/<context>.md`; published-domain owner uses its `spec/domain/<context>` when published snippet warranted.
+- preparation entry points = project policies, domain specs, project's `spec/domain/context-map` (`sdlc/policy/preparation-artifact-quality`, Governing contracts). Map lists all contexts with their specs and all cross-cutting designs (relationships among contexts). MUST index every design and decision record in map or one domain spec in change adding it.
+- section shape = sdlc `schema.yaml` declares required/optional H2 sections for `spec/domain`, copied into project `schema.yaml` at adoption; `instrukt docs schema <folder>` prints sections and skeleton. MUST use context's ubiquitous language throughout.
+- What it is = one paragraph naming owned domain activity, managed state and exclusions.
+- Ubiquitous language = entities, value objects, statuses, actions and roles; one plain-prose meaning per term here using applicable glossary terms, synonyms and differences from other contexts' usage. Implementation terms only when domain terms.
+- Ownership boundary = semantic, independent of deployment/modules: sole authority over decisions, behaviors, invariants, state models and vocabulary; plausible adjacent responsibilities with actual owners; published commands, queries, events or public types; allowed dependencies with map relationships; implementing source directories.
+- MUST ground in implementation roots without treating file location as ownership. Place cross-context decision authority here or cite other spec plainly by id; NEVER separate cross-context reference list.
+- Canonical fields, aggregates = root entity through which all state changes pass, contained entities/value objects, root-enforced invariants (outside state impossible), unique identifier (UUID, slug, composite key), lifecycle from creation to deletion/archival.
+- emitted event = name `<context>.<past-tense-verb>` (e.g. `workflow.finalized`), triggering domain condition, payload field names/types in domain terms (serialization implementation detail), known consuming contexts with spec citations, idempotency key defining equivalent emissions for deduplication.
+- consumed event = producer's event name (e.g. `integration.hook_received`), producing context + spec citation, domain reaction, failure handling (retry, dead-letter, compensating event).
+- Event subjects and origins = for each emitted event name its single subject (thing act concerned; identical across emissions about it) and origin (party act was for, e.g. project, or none) -- consumers scope, correlate, deduplicate. No emissions -> say so in one line.
+- Use cases = one entry per touching feature spec by id + one-line domain use-case summary. MUST add entry for new touching feature and author spec under `spec/feature/<context>/`; Gherkin and business value only in feature spec, hub per `sdlc/principle/documentation-first-development`.
+- Governing designs and decisions = index each shaping design and underlying decision record by snippet id + one line stating what it governs here; cross-cutting designs in map instead.
+- Context map position = one entry per related context with relationship label and one-line purpose/constraint.
+- `partnership` = both evolve together with tight coordination; `customer-supplier` = downstream depends on upstream's committed contract for downstream needs; `conformist` = downstream accepts upstream without translation.
+- `anti-corruption-layer` = downstream translates upstream to protect own model, name ACL location; `shared-kernel` = small shared model, use sparingly; `open-host-service` = stable open interface for any consumer; `published-language` = events/contracts published for any consumer to read.
+- `Allowed values` = owned enumerations not fitting an aggregate; `Known caveats` = limits of current contract (`general/spec/snippet-authoring-schema`).
+- MUST identify/name aggregates in domain terms even if implicit in code (no `TodoAggregate` class); may reveal refactor opportunities. Context may own multiple aggregates, each belongs to exactly one context. Conflicting ownership -> redraw boundary | model in one context and consume its events in other.
+- cross-cutting design = may describe several contexts, owns none of their behavior; each named invariant resolves to one context's Ownership boundary and published contract.
