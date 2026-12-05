@@ -51,8 +51,11 @@ delivery concurrency modes are supported on the shared consumer runtime:
 - **Keyed-concurrency mode (for interactive keyed workloads such as company
   conversations):** a reader may hold multiple messages in flight across
   distinct keys concurrently so a slow, waiting, or failing key never blocks
-  unrelated keys, while enforcing strict per-key arrival order (at most one
-  in-flight message per key at a time). Each message is delivered individually
+  unrelated keys, while serializing active execution per key (at most one
+  active in-flight message per key at a time, in stream arrival order among
+  ready messages). When a message fails and enters delayed retry backoff, it
+  releases the key's active slot so newer ready messages for that same key may
+  proceed ahead of the deferred retry. Each message is delivered individually
   for single-turn framing rather than batched across messages, acknowledged only
   once its handler settles it, and retried or dead-lettered independently of
   other keys. Company conversation traffic stays isolated from the
@@ -238,13 +241,15 @@ And the developer can read that procedure and sees the broken entry named in the
 ```
 
 <!-- planned:route-company-inbound-via-nats -->
-### UC-EC14: Process independent keyed messages concurrently while preserving per-key order
+### UC-EC14: Process independent keyed messages concurrently while serializing active work per key
 
 ```gherkin
 Given a developer has a keyed-concurrency consumer handling messages partitioned by key
-When a message for a first key is slow or blocked and messages arrive for a second key and again for the first key
+When an active message for a first key is slow and messages arrive for a second key and again for the first key
 Then the second key's message is handled and acknowledged without waiting for the first key
-And the later message for the first key waits until the earlier message for that same key completes
+And the later message for the first key waits until the active message for that same key finishes
+When an earlier message for a key fails and enters delayed retry backoff while a newer message arrives for that same key
+Then the newer message is handled without waiting for the deferred retry
 ```
 <!-- /planned:route-company-inbound-via-nats -->
 

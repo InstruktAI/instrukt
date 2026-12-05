@@ -218,14 +218,19 @@ path is the same for every connector, whichever channel it speaks to
 - Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
   consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
   distinct conversation bindings concurrently (eliminating cross-conversation
-  head-of-line blocking) while serializing turns strictly within each binding
-  key (per conversation under `session_scope: conversation`, or per
-  `(company, connector)` under `session_scope: company`). NATS JetStream owns
-  inbound message buffering, redelivery, and message-ID deduplication; the
-  primary state database keeps only thin durable conversation bindings,
-  active-turn correlation, context receipts, post-effect reply receipts, and
-  minimal per-connector reconnect watermarks
-  (`project/instrukt/spec/feature/work/state-database`).
+  head-of-line blocking) while serializing active turns one at a time per
+  binding key among ready messages (per conversation under
+  `session_scope: conversation`, or per `(company, connector)` under
+  `session_scope: company`); failed messages awaiting retry backoff release the
+  key's active slot so newer ready messages proceed ahead of the deferred retry.
+  NATS JetStream owns inbound message buffering, redelivery, and message-ID
+  deduplication; the primary state database retains authoritative durable
+  conversation state (such as bindings, active-turn correlation, receipts,
+  refusal/notice markers, private-message exclusions, and minimal per-connector
+  reconnect watermarks) with no feature-local inbound message queue or retry
+  schedule (`project/instrukt/adr/0003-two-store-sqlite-ceiling`,
+  `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`,
+  `project/instrukt/spec/feature/work/state-database`).
 <!-- /planned-change:route-company-inbound-via-nats -->
 
 ### One addressed message, one turn
@@ -410,7 +415,8 @@ gives.
   - **Bounded failed-turn retry:** When an addressed turn ends in failure
     (`failed`) without having posted an explicit reply, the keyed conversation
     consumer retries it with bounded backoff (without a bespoke SQLite retry
-    scheduler), behind new messages, until it receives an explicit reply, a
+    scheduler), releasing the binding key's active slot so newer ready messages
+    proceed ahead of the deferred retry, until it receives an explicit reply, a
     later-admitted settled message from the same member supersedes it, or
     retries are exhausted. Each retry records a fresh command boundary before
     dispatch; stale acknowledgements are discarded and recorded for operator
@@ -571,6 +577,10 @@ covering the interval since that window began. Scan failures and older
 missed messages are visible to the operator without posting a diagnostic in
 the conversation.
 <!-- change:route-company-inbound-via-nats -->
+The intake interval, read-back answering bound, and reconnect scan overlap are
+code-owned constants declared with the company conversation core
+(`project/instrukt/spec/domain/company`).
+
 ### After the agent was offline
 
 A connector reads back what was written while it was not connected
@@ -582,7 +592,9 @@ written within the answering bound that is addressed and not yet delivered is
 published onto the runner's NATS JetStream conversation lane under its
 deterministic provider message identity and answered like a live one; JetStream
 native deduplication drops repeats across overlapping or restarted scans. An
-older addressed message is not answered and is named to the operator
+older addressed message discovered between a previously saved watermark and the
+start of the answering bound is not answered and is named to the operator
+through anomaly notification
 (`project/instrukt/spec/feature/runner/anomaly-notification`).
 
 Read-back runs alongside the connection and live intake. An admitted offline
@@ -592,6 +604,15 @@ context can be read. Only a completed scan advances the connector's reconnect
 watermark; an interrupted scan restarts from the unadvanced watermark on the
 next reconnect pass. Scan failures and older missed messages are visible to the
 operator without posting a diagnostic in the conversation.
+
+Because the separate four-table read-back store is retired, offline read-back
+no longer covers: (1) pre-first-scan lookback beyond the answering bound before
+a connector has ever completed its first scan (no durable `first_seen`
+extension), (2) 30-day persistent once-per-message retention of older missed
+messages in `instrukt events status` after a scan completes and advances the
+watermark (nor cross-restart deduplication of an older missed message if a scan
+is interrupted before the watermark advances), or (3) durable per-channel
+unavailable-gap spans and mid-scan provider page-cursor resumption.
 <!-- /planned-change:route-company-inbound-via-nats -->
 ### Company knowledge source-format admission
 
