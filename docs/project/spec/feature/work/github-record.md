@@ -161,9 +161,9 @@ rules:
   invoking `instrukt_screening::is_safe`. `Waiting` holds the mention and
   surface watermark for retry on the next tick without delivering unscreened
   text or dropping the mention; non-transient `CallDefect` logs visibly and
-  holds the mention without failing open. Project-App fixed mention replies
-  (`SC-9`), once-per-person-per-issue/PR collaborators-only refusals (`SC-3`),
-  and once-per-flagged-comment safety-screening escalation notices (`SC-10`)
+  holds the mention without failing open. Project-App fixed mention replies,
+  once-per-person-per-issue/PR collaborators-only refusals (`UC-GR17`), and
+  once-per-flagged-comment safety-screening escalation notices (`UC-GR18`)
   check local receipts in `state/instrukt.db` (`github_mentions_seen` and
   `github_mention_dedupe`) lock-free, post directly through `octocrab` outside
   `state/writer.lock` without any pre-effect intent store, local outbox, or

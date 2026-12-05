@@ -451,10 +451,12 @@ network I/O (`reflection.lock` → `writer.lock`):
   dedupe_key)` where `todo_id` references `todos (id) ON DELETE CASCADE`,
   `kind` is `collaborators_only` (with `target_number` naming the issue or pull
   request and `dedupe_key` the lowercased non-collaborator GitHub login,
-  enforcing once-per-person-per-issue/PR refusals under `SC-3`) or
+  enforcing once-per-person-per-issue/PR refusals under
+  `project/instrukt/spec/feature/work/github-record` `UC-GR17`) or
   `screening_escalation` (with `target_number` naming the issue or pull request
   and `dedupe_key` the flagged `<comment_key>`, enforcing once-per-flagged-comment
-  safety-screening escalation notices under `SC-10`). Columns: `todo_id`,
+  safety-screening escalation notices under
+  `project/instrukt/spec/feature/work/github-record` `UC-GR18`). Columns: `todo_id`,
   `kind`, `target_number`, `dedupe_key`, `recorded_at`. Project-App replies and
   notices post directly through the GitHub SDK (`octocrab`) outside
   `state/writer.lock` and record their dedupe row in the following short local
