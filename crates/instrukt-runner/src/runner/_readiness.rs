@@ -172,6 +172,20 @@ pub(crate) fn ended(home: &Home) {
     crate::state::worker_state(home, READINESS, None);
 }
 
+/// Runs [`FailureFile::stop`] when the stop hook finishes (including if
+/// `stopper()` panics), so token revocation completes before failure-file
+/// cleanup marks the worker stopped.
+struct StopGuard<'a> {
+    failures: &'a FailureFile,
+    home: &'a Home,
+}
+
+impl Drop for StopGuard<'_> {
+    fn drop(&mut self) {
+        self.failures.stop(self.home);
+    }
+}
+
 /// The runner's readiness thread.
 pub(crate) struct Worker {
     wake: Option<SyncSender<()>>,
@@ -190,13 +204,17 @@ impl Worker {
         // An earlier process's failure file is cleared by the first refresh
         // that succeeds, or by a stop before one does.
         let failures = Arc::new(FailureFile::new(true));
-        // A stop by SIGINT or SIGTERM marks the worker stopped, removes its
-        // failure file, and revokes the kept token before the process ends.
+        // A stop by SIGINT or SIGTERM revokes the kept token first, then marks
+        // the worker stopped and removes its failure file under lock so no
+        // concurrent or later refresh can recreate it before the process ends.
         let stopper = readiness.stopper();
         let stopping_home = home.clone();
         let stopping_failures = Arc::clone(&failures);
         instrukt_core::process::on_stop(Box::new(move || {
-            stopping_failures.stop(&stopping_home);
+            let _stop_failures = StopGuard {
+                failures: &stopping_failures,
+                home: &stopping_home,
+            };
             stopper();
         }))?;
         let (wake, wakes) = mpsc::sync_channel::<()>(1);
@@ -204,7 +222,7 @@ impl Worker {
             .name("readiness".into())
             .spawn(move || {
                 refresh_with(&home, readiness.as_mut(), &*clock, &failures);
-                while !failures.is_stopped() && wakes.recv().is_ok() {
+                while wakes.recv().is_ok() {
                     refresh_with(&home, readiness.as_mut(), &*clock, &failures);
                 }
                 drop(readiness);
