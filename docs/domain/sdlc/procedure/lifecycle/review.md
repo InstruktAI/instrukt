@@ -7,10 +7,9 @@ description: Shared review execution contract for lanes, evidence, citations, se
 
 ## Required reads
 
-- sdlc
 - [sdlc/policy/definition-of-done-lanes](../../policy/definition-of-done-lanes.md)
-- [sdlc/policy/process-change-authority](../../policy/process-change-authority.md)
-- [general/policy/human-involvement-recording](../../../../general/policy/human-involvement-recording.md)
+- [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
+- [sdlc/policy/no-semantic-validators](../../policy/no-semantic-validators.md)
 - [sdlc/principle/module-depth](../../principle/module-depth.md)
 - [sdlc/policy/substrate-anchoring](../../policy/substrate-anchoring.md)
 
@@ -80,7 +79,9 @@ it failed, and proceed on the artifact or commit as the authorized basis, with i
 contracts. Do not block or refuse on that absence alone: durable authority
 lives in the artifact (`general/policy/leadership`). The absence supplies no intent either; nothing
 is inferred in its place, and an authority gap the artifact or commit leaves on
-its own is judged exactly as it is when the conversation is read.
+its own is judged exactly as it is when the conversation is read. When
+evaluating human-involvement recording or attribution on an artifact or commit,
+read `general/policy/human-involvement-recording`.
 
 ### 1. Execute every applicable review lane
 
@@ -103,7 +104,8 @@ reconciliation; a lane's review evidence comes from answering its question.
   of Done gate or requirement contract it answers to. Scope and ownership
   always apply. The invoking procedure determines whether the scope lane has a
   requirements contract to trace. The doc-hygiene lane runs whenever a doc
-  snippet changes. The doc-first paradigm lane runs for an ad-hoc commit review
+  snippet changes; read `sdlc/policy/process-change-authority` when a change
+  alters process, procedure, or directive-text contracts. The doc-first paradigm lane runs for an ad-hoc commit review
   or a fast-track lifecycle review with no prepare artifacts (and verifies no
   contract delta was missed when preparation authored pending docs).
 - The project's focus points: walk the project's fixed entry points to its

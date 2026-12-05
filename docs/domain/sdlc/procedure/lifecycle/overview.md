@@ -19,8 +19,6 @@ parameters:
 - [general/policy/commits](../../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [sdlc/policy/peer-invocation](../../policy/peer-invocation.md)
-- [sdlc/procedure/blast-radius-discovery](../blast-radius-discovery.md)
 
 ## Goal
 
@@ -205,6 +203,9 @@ label), the runner wakes this thread to start build.
 <!-- @config: runtime.inspect_thread -->
 
 <!-- @config: runtime.finish_thread -->
+
+When invoking a peer role or exchanging messages across sessions (for example
+`diagnoser` or a standing coordinator), read `sdlc/policy/peer-invocation`.
 
 1. **Read current facts and claim the todo.** Run
    `instrukt todo work {slug}` (or `instrukt todo show {slug} --json` to

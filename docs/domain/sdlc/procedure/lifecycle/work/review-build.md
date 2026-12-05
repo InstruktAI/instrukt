@@ -13,6 +13,12 @@ parameters:
 
 - [sdlc/procedure/lifecycle/review](../review.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/code-quality](../../../policy/code-quality.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/policy/backward-compatibility-hygiene](../../../policy/backward-compatibility-hygiene.md)
+- [sdlc/policy/security-awareness](../../../policy/security-awareness.md)
 
 ## Goal
 

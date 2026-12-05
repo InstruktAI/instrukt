@@ -12,11 +12,15 @@ parameters:
 
 ## Required reads
 
-- sdlc
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
-- [sdlc/principle/module-depth](../../../principle/module-depth.md)
+- [sdlc/policy/no-semantic-validators](../../../policy/no-semantic-validators.md)
+- [sdlc/policy/code-quality](../../../policy/code-quality.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/version-control-safety](../../../policy/version-control-safety.md)
 
 ## Goal
 
@@ -208,7 +212,7 @@ states:
   meaningful deferral trigger;
 - the observable outcome the plan's tasks must deliver.
 
-Apply the same four open shaping questions used for a PRD, but never use the
+Apply the same six open shaping focuses from `sdlc/policy/preparation-artifact-quality`, but never use the
 plan to acquire product authority the input does not carry. A discovered
 product outcome beyond the authorized horizon returns to the feature intent
 path. For a bug, betterment may make the root-cause removal coherent and
@@ -459,7 +463,8 @@ policy. Structure the plan as an ordered task list. Each task must include:
   substitutes for behavior.
 
 - **Referenced files**: exact file paths the grounded plan expects to create or
-  modify. These are used by the fact provider for grounding and staleness detection.
+  modify, listed inside the ` ```referenced-paths ` block below (which is the
+  sole code-drift surface the fact provider reads).
 - **Referenced paths contract**: author exactly one machine-readable
   ` ```referenced-paths ` fenced block in the plan body, listing every file
   the grounded plan expects the work to create or modify, one path per line. The
@@ -474,7 +479,7 @@ derived in step 2c. Where a preparatory deepening meets its five conditions —
 behavior-preserving, owner-local, contract-preserving, one coherent reviewable
 commit, within the todo's cost cap — add it as its own task before the
 behavioral task it prepares, anchored to the module it deepens per
-`sdlc/policy/substrate-anchoring`. Where it does not, record the deepening candidate and
+`sdlc/policy/substrate-anchoring` and `sdlc/principle/module-depth`. Where it does not, record the deepening candidate and
 the reason for deferral in the plan, so deferral processing decides it rather
 than losing it. A plan with neither on a change path that carries structural debt
 is incomplete.

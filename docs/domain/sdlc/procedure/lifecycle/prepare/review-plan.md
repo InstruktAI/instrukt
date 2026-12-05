@@ -12,7 +12,9 @@ parameters:
 
 ## Required reads
 
-- [sdlc/procedure/lifecycle/work/review-build](../work/review-build.md)
+- [sdlc/procedure/lifecycle/review](../review.md)
+- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
 
 ## Goal
 
