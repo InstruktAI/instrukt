@@ -118,6 +118,16 @@ so all three cold-maintenance stores participate uniformly in lock-free
 `instrukt install --check` inspection, backup-first migration and behind-schema
 refusal (`project/instrukt/spec/domain/runner`).
 
+<!-- planned:retire-company-replies-outbox -->
+- **Retired outbox files.** Legacy `state/company-replies.db` (along with any
+  `-wal`, `-shm`, or `-journal` sidecars) and `state/company-replies.lock`
+  files left by an earlier release are ignored at runtime and report no pending
+  finding under `instrukt install --check`. During `instrukt install` and
+  live-home `instrukt backup restore`, the upgrade boundary removes any regular
+  files at those retired paths (refusing symlinks without following them) once
+  any pending backup and migrations have completed.
+<!-- /planned:retire-company-replies-outbox -->
+
 ### Runtime projects of execution roots
 
 A session starts in its execution root only where the selected runtime holds a
