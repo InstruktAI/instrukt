@@ -2251,6 +2251,256 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         "gr8-show-after-cited-earlier-approval",
         normalize_show(&project.todo(["show", "gr8-todo"]))
     );
+
+    // (10) F-1 regression: an already-entered mention whose interrupted-turn replay is refused
+    // (`entered -> failed`, preserving `accepted_at` and `entered_run`) must STILL block
+    // collection-driven re-handover/wake/rollover when the handle is restored (`SC-6`, `SC-1`)
+    // AND remain eligible as a historically handed-over earlier `--github-comment` source (`SC-5`).
+    project.todo([
+        "artifacts",
+        "write",
+        "gr8-todo",
+        "prd",
+        "Version 3 PRD awaiting human approval.",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "gr8-todo",
+        "prd-review-findings",
+        "PRD v3 review passed.",
+    ]);
+    project.todo([
+        "stamp",
+        "gr8-todo",
+        "--verdict",
+        "approve",
+        "--phase",
+        "prd_review",
+    ]);
+    let prd_v3_digest = show_json("gr8-todo")["ledger"]["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "prd")
+        .unwrap()["current_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prd_v3_prefix = prd_v3_digest
+        .strip_prefix("sha256:")
+        .unwrap_or(&prd_v3_digest)[..12]
+        .to_owned();
+    let unclaim_as_s1 = || {
+        project
+            .env
+            .instrukt(project.repo.path())
+            .env("T3CODE_THREAD_ID", &native_s1)
+            .args(["todo", "update", "gr8-todo", "--unclaim"])
+            .assert()
+            .success();
+    };
+    unclaim_as_s1();
+
+    let v3_interrupted_id = project.github.seed_comment(
+        FLAVOR_REPO,
+        gr8_issue,
+        "listed_approver",
+        "COLLABORATOR",
+        "@instruktai-author Approve PRD v3.",
+    );
+    let v3_interrupted_key = format!("issue-comment:{v3_interrupted_id}");
+    deliver_to_s1(&v3_interrupted_key);
+    project.tick();
+
+    let gr8_todo_id: String = {
+        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+        db.query_row("SELECT id FROM todos WHERE slug='gr8-todo'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let v3_interrupted_input_id =
+        instrukt_runner::github_mention::input_id(&gr8_todo_id, &v3_interrupted_key);
+
+    // Withdraw the handle while the entered turn is interrupted -> real production replay gate
+    // transitions the row from `entered` to `failed` while retaining `accepted_at` & `entered_run`.
+    project.github.edit_comment_as(
+        FLAVOR_REPO,
+        v3_interrupted_id,
+        Some("listed_approver"),
+        "Temporarily withdrew handle during interrupted turn.",
+    );
+    project.rt.set_status("s1", "interrupted");
+    project.tick();
+
+    {
+        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+        let (state, accepted_at, entered_run): (String, Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT state, accepted_at, entered_run FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+                [&native_s1, &v3_interrupted_input_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "failed");
+        assert!(
+            accepted_at.is_some(),
+            "refused interrupted replay must retain accepted_at"
+        );
+        assert!(
+            entered_run.is_some(),
+            "refused interrupted replay must retain entered_run"
+        );
+    }
+
+    // Release the human gate and archive `s1`, then restore the handle on the same comment:
+    // collection must treat it as historically delivered (`AlreadyEnqueued`), waking or claiming nothing.
+    unclaim_as_s1();
+    project.rt.archive("s1");
+    let v3_restored_body = "@instruktai-author Restored PRD v3 approval after interrupted replay.";
+    project.github.edit_comment_as(
+        FLAVOR_REPO,
+        v3_interrupted_id,
+        Some("listed_approver"),
+        v3_restored_body,
+    );
+    let started_before_restore = project.rt.started_count();
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        started_before_restore,
+        "restoring handle on a historically delivered entered->failed mention must not wake or roll over"
+    );
+    assert!(
+        show_json("gr8-todo")["claim"].is_null(),
+        "restoring handle on a historically delivered entered->failed mention must not reclaim the todo"
+    );
+    {
+        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+        let rows: i64 = db
+            .query_row(
+                "SELECT count(*) FROM runtime_inputs WHERE kind='github_mention' AND input_id=?1",
+                [&v3_interrupted_input_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            rows, 1,
+            "restoring handle on historically delivered mention must not enqueue a second row"
+        );
+    }
+
+    // A later owner-addressed mention rolls over to `s2` and CAN cite the historically delivered
+    // `entered -> failed` comment as `--github-comment` for PRD v3 approval (`SC-5`, `F-1`).
+    let v3_cite_body =
+        "@instruktai-author Please record listed_approver's restored PRD v3 approval above.";
+    let v3_cite_id =
+        project
+            .github
+            .seed_comment(FLAVOR_REPO, gr8_issue, "admin_user", "OWNER", v3_cite_body);
+    let v3_cite_key = format!("issue-comment:{v3_cite_id}");
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        started_before_restore + 1,
+        "fresh owner mention must roll over archived orchestrator into s2"
+    );
+    let rollover_session = show_json("gr8-todo")["ledger"]["claim_session"]
+        .as_str()
+        .expect("fresh owner mention must roll over and claim gr8-todo")
+        .strip_prefix("t3:")
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        rollover_session, native_s1,
+        "fresh owner mention must roll over archived orchestrator into a new session"
+    );
+    let mut rollover_active_found = false;
+    for _ in 0..5 {
+        project.tick();
+        project.rt.consume(&rollover_session);
+        let active_cmd = {
+            let t: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(
+                    project
+                        .rt
+                        .state_dir()
+                        .join(format!("{rollover_session}.json")),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            t["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "user" && m["queued"] != true)
+                .and_then(|m| m["id"].as_str())
+                .map(str::to_owned)
+        };
+        if let Some(cmd) = active_cmd {
+            let db =
+                Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+            let input_id: Option<String> = db
+                .query_row(
+                    "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
+                    [&rollover_session, &cmd],
+                    |r| r.get(0),
+                )
+                .ok();
+            if input_id
+                .as_deref()
+                .is_some_and(|id| id.ends_with(&v3_cite_key))
+            {
+                rollover_active_found = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        rollover_active_found,
+        "rollover session ({rollover_session}) must receive v3_cite_key ({v3_cite_key}); show={}",
+        show_json("gr8-todo")
+    );
+    let v3_trigger_digest = instrukt_todos::evidence::ContentDigest::of(v3_cite_body);
+    let v3_cited_digest = instrukt_todos::evidence::ContentDigest::of(v3_restored_body);
+    let v3_combined_digest = instrukt_todos::evidence::ContentDigest::of(&format!(
+        "trigger:{v3_cite_key}:{v3_trigger_digest}\ncited:{v3_interrupted_key}:{v3_cited_digest}"
+    ));
+    let v3_combined_prefix = &v3_combined_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", &rollover_session)
+        .args([
+            "todo",
+            "stamp",
+            "gr8-todo",
+            "--prd-approved",
+            "--github-comment",
+            &v3_interrupted_key,
+            "--digest",
+            &prd_v3_prefix,
+            "--comment-digest",
+            v3_combined_prefix,
+        ])
+        .assert()
+        .success();
+    let after_v3 = show_json("gr8-todo");
+    assert_eq!(
+        after_v3["ledger"]["gates"]["prd_approval"]["status"],
+        "approved"
+    );
+    let after_v3_stamps = stamps_in_db();
+    let (_, _, v3_actor, _, v3_source_key) = after_v3_stamps.last().unwrap();
+    assert_eq!(
+        v3_source_key.as_deref(),
+        Some(v3_interrupted_key.as_str()),
+        "earlier-cited entered->failed comment must be admitted as historical handover source"
+    );
+    assert_eq!(*v3_actor, serde_json::json!({"github": "listed_approver"}));
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5

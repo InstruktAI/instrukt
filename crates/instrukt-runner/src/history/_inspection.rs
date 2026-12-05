@@ -94,12 +94,6 @@ impl Drop for Permit {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Readiness {
-    Dialogue,
-    Outcomes,
-    Requests,
-}
 enum Event<T> {
     Started(InterruptHandle),
     Finished(Result<Option<T>, HistoryError>),
@@ -111,13 +105,9 @@ enum Event<T> {
 pub(super) fn query<T: Send + 'static>(
     home: &Home,
     budget: &mut Budget,
-    readiness: Readiness,
     read: impl FnOnce(&Connection) -> Result<T, HistoryError> + Send + 'static,
 ) -> Result<Option<T>, HistoryError> {
-    budget.admit(&match readiness {
-        Readiness::Requests => home.history_requests_db_file(),
-        _ => home.history_db_file(),
-    })?;
+    budget.admit(&home.history_db_file())?;
     let permit = Permit::acquire()?;
     let home = home.opened(Opening::Quiet);
     let (send, receive) = mpsc::channel();
@@ -125,12 +115,7 @@ pub(super) fn query<T: Send + 'static>(
         .name("history-inspection".into())
         .spawn(move || {
             let result = (|| {
-                let connection = match readiness {
-                    Readiness::Dialogue => _db::inspect(&home)?,
-                    Readiness::Outcomes => _db::snapshot(&home)?,
-                    Readiness::Requests => super::_requests::inspect(&home)?,
-                };
-                let Some(connection) = connection else {
+                let Some(connection) = _db::inspect(&home)? else {
                     return Ok(None);
                 };
                 if send

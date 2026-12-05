@@ -119,7 +119,7 @@ caches repository collaborator permissions and admin role per pass via
 `GET /repos/{owner}/{repo}/collaborators/{login}/permission` (failing closed on
 any null, deleted, or unresolvable editor). An already-enqueued waking mention
 edited later (such as a typo edit) is short-circuited lock-free against
-runner's `runtime_inputs` (`kind = 'github_mention'`, `state != 'failed'`)
+runner's `runtime_inputs` (`kind = 'github_mention'`, `state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`)
 before context assembly, screening, or session resolution/wake, advancing only
 the surface cursor past the new `updated_at` without touching any thread cursor
 or claiming the todo. Per-surface `ETag` validators in runner's
