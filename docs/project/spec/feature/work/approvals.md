@@ -113,7 +113,7 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
   mention (`runner`'s lock-free `is_mention_handed_over` query over
   `runtime_inputs` where `kind = 'github_mention'`,
   `input_id = "github-mention:<todo_id>:<comment_key>"`, and
-  `state IN ('accepted', 'entered')`),
+  `state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`),
   not to have already recorded a decision on this todo (`stamps.source_comment_key`),
   and to be live-verified on GitHub right now (outside `state/writer.lock` and
   `reflection.lock`) as existing, still

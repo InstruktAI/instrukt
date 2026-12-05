@@ -845,8 +845,8 @@ active-turn input identity for turn-provenance checks, while `input_id` =
 `github-mention:<todo_id>:<comment_key>` and `assignment` carry immutable
 mention provenance metadata; partial index `runtime_inputs_github_mention_id`
 on `(input_id) WHERE kind = 'github_mention'` added by v49 supports lock-free
-cross-session waking deduplication (`state != 'failed'`) and lock-free
-earlier-cited mention admission (`state IN ('accepted', 'entered')`) without
+cross-session waking deduplication (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) and lock-free
+earlier-cited mention admission (`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) without
 any separate per-comment receipt table), native message identity when
 available, acceptance and entry evidence with its runtime source and
 observation time, and last failure. Each item retains its own source identity;

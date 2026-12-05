@@ -90,8 +90,10 @@ pub fn input_id(todo_id: &str, comment_key: &str) -> String {
 }
 
 /// Lock-free WAL check whether `(todo_id, comment_key)` was delivered to a
-/// runtime session (`state IN ('accepted', 'entered')`), gating earlier-cited
-/// `--github-comment` admission (`SC-5`, `F-1`).
+/// runtime session (`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL
+/// OR entered_run IS NOT NULL`), gating earlier-cited `--github-comment`
+/// admission (`SC-5`, `F-1`) even if a later interrupted-turn replay was refused
+/// and transitioned the row to `failed`.
 pub fn is_mention_handed_over(
     home: &Home,
     todo_id: &str,
@@ -104,7 +106,11 @@ pub fn is_mention_handed_over(
                 SELECT 1 FROM runtime_inputs
                 WHERE kind = 'github_mention'
                   AND input_id = ?1
-                  AND state IN ('accepted', 'entered')
+                  AND (
+                      state IN ('accepted', 'entered')
+                      OR accepted_at IS NOT NULL
+                      OR entered_run IS NOT NULL
+                  )
              )",
             params![key],
             |row| row.get::<_, bool>(0),
@@ -114,10 +120,11 @@ pub fn is_mention_handed_over(
     Ok(found.unwrap_or(false))
 }
 
-/// Lock-free WAL check whether `(todo_id, comment_key)` already has a
-/// non-failed `github_mention` row in `runtime_inputs` (`state != 'failed'`),
-/// deduplicating typo edits and rollover races before waking or screening
-/// (`SC-8`, `F-4`).
+/// Lock-free WAL check whether `(todo_id, comment_key)` already has a live or
+/// historically delivered `github_mention` row in `runtime_inputs`
+/// (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`),
+/// deduplicating typo edits and rollover races before waking or screening while
+/// keeping never-delivered `failed` rows retryable (`SC-6`, `SC-8`, `F-4`).
 pub fn is_mention_already_enqueued(
     home: &Home,
     todo_id: &str,
@@ -130,7 +137,11 @@ pub fn is_mention_already_enqueued(
                 SELECT 1 FROM runtime_inputs
                 WHERE kind = 'github_mention'
                   AND input_id = ?1
-                  AND state != 'failed'
+                  AND (
+                      state != 'failed'
+                      OR accepted_at IS NOT NULL
+                      OR entered_run IS NOT NULL
+                  )
              )",
             params![key],
             |row| row.get::<_, bool>(0),
@@ -152,7 +163,11 @@ pub(crate) fn is_mention_already_enqueued_in_tx(
             SELECT 1 FROM runtime_inputs
             WHERE kind = 'github_mention'
               AND input_id = ?1
-              AND state != 'failed'
+              AND (
+                  state != 'failed'
+                  OR accepted_at IS NOT NULL
+                  OR entered_run IS NOT NULL
+              )
          )",
         params![input_id],
         |row| row.get::<_, bool>(0),
@@ -593,23 +608,49 @@ mod tests {
         assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:1").unwrap());
         assert!(!is_mention_already_enqueued(&home, todo_id, "issue-comment:1").unwrap());
 
-        let states = [
-            ("issue-comment:1", "pending"),
-            ("issue-comment:2", "selected"),
-            ("issue-comment:3", "accepted"),
-            ("issue-comment:4", "entered"),
-            ("issue-comment:5", "failed"),
-            ("issue-comment:6", "set_aside"),
+        let rows: [(&str, &str, Option<&str>, Option<&str>); 9] = [
+            ("issue-comment:1", "pending", None, None),
+            ("issue-comment:2", "selected", None, None),
+            (
+                "issue-comment:3",
+                "accepted",
+                Some("2026-12-05T10:00:05Z"),
+                None,
+            ),
+            (
+                "issue-comment:4",
+                "entered",
+                Some("2026-12-05T10:00:05Z"),
+                Some("run-4"),
+            ),
+            ("issue-comment:5", "failed", None, None),
+            ("issue-comment:6", "set_aside", None, None),
+            // Exact `entered -> failed` interrupted-replay-refused row (`F-1`):
+            (
+                "issue-comment:7",
+                "failed",
+                Some("2026-12-05T10:01:00Z"),
+                Some("run-7"),
+            ),
+            // Historically accepted then failed row:
+            (
+                "issue-comment:8",
+                "failed",
+                Some("2026-12-05T10:01:00Z"),
+                None,
+            ),
+            // Historical `entered_run` alone:
+            ("issue-comment:9", "failed", None, Some("run-9")),
         ];
         state
             .write::<_, StateError>(|tx| {
                 let path = state::db_path(tx);
-                for (comment_key, row_state) in states {
+                for (comment_key, row_state, accepted_at, entered_run) in rows {
                     tx.execute(
                         "INSERT INTO runtime_inputs
-                            (runtime, session, input_id, kind, arrived_at, intent, content, state, waiting, watch_run)
-                         VALUES ('t3', 's1', ?1, 'github_mention', '2026-12-05T10:00:00Z', 'asap', '{}', ?2, 0, 0)",
-                        params![input_id(todo_id, comment_key), row_state],
+                            (runtime, session, input_id, kind, arrived_at, intent, content, state, accepted_at, entered_run, waiting, watch_run)
+                         VALUES ('t3', 's1', ?1, 'github_mention', '2026-12-05T10:00:00Z', 'asap', '{}', ?2, ?3, ?4, 0, 0)",
+                        params![input_id(todo_id, comment_key), row_state, accepted_at, entered_run],
                     )
                     .map_err(state::sql(&path))?;
                 }
@@ -617,20 +658,56 @@ mod tests {
             })
             .unwrap();
 
-        // Only `accepted` and `entered` count as handed over for earlier-cited stamps.
+        // Delivered (`accepted`/`entered`) AND historically delivered `failed` rows
+        // (`accepted_at IS NOT NULL OR entered_run IS NOT NULL`) count as handed over.
         assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:1").unwrap());
         assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:2").unwrap());
         assert!(is_mention_handed_over(&home, todo_id, "issue-comment:3").unwrap());
         assert!(is_mention_handed_over(&home, todo_id, "issue-comment:4").unwrap());
         assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:5").unwrap());
         assert!(!is_mention_handed_over(&home, todo_id, "issue-comment:6").unwrap());
+        assert!(is_mention_handed_over(&home, todo_id, "issue-comment:7").unwrap());
+        assert!(is_mention_handed_over(&home, todo_id, "issue-comment:8").unwrap());
+        assert!(is_mention_handed_over(&home, todo_id, "issue-comment:9").unwrap());
 
-        // Every state except `failed` counts as already enqueued for typo-edit dedup.
+        // Every non-failed row PLUS historically delivered `failed` rows count as
+        // already enqueued; only never-delivered `failed` rows remain retryable.
         assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:1").unwrap());
         assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:2").unwrap());
         assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:3").unwrap());
         assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:4").unwrap());
         assert!(!is_mention_already_enqueued(&home, todo_id, "issue-comment:5").unwrap());
         assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:6").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:7").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:8").unwrap());
+        assert!(is_mention_already_enqueued(&home, todo_id, "issue-comment:9").unwrap());
+
+        // Transactional check agrees on both never-delivered and historically delivered `failed` rows.
+        state
+            .write::<_, StateError>(|tx| {
+                let path = state::db_path(tx);
+                assert!(!is_mention_already_enqueued_in_tx(
+                    tx,
+                    &path,
+                    &input_id(todo_id, "issue-comment:5")
+                )?);
+                assert!(is_mention_already_enqueued_in_tx(
+                    tx,
+                    &path,
+                    &input_id(todo_id, "issue-comment:7")
+                )?);
+                assert!(is_mention_already_enqueued_in_tx(
+                    tx,
+                    &path,
+                    &input_id(todo_id, "issue-comment:8")
+                )?);
+                assert!(is_mention_already_enqueued_in_tx(
+                    tx,
+                    &path,
+                    &input_id(todo_id, "issue-comment:9")
+                )?);
+                Ok(())
+            })
+            .unwrap();
     }
 }
