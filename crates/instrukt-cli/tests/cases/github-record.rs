@@ -2336,14 +2336,38 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
 
     {
         let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-        let (state, accepted_at, entered_run): (String, Option<String>, Option<String>) = db
+        let (waiting, watch_run, accepted_at, entered_run, replayed_run, failure): (
+            bool,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = db
             .query_row(
-                "SELECT state, accepted_at, entered_run FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+                "SELECT waiting, watch_run, accepted_at, entered_run, replayed_run, failure
+                 FROM runtime_inputs WHERE session=?1 AND input_id=?2",
                 [&native_s1, &v3_interrupted_input_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .unwrap();
-        assert_eq!(state, "failed");
+        assert!(
+            !waiting,
+            "refused interrupted replay must not hold the waiting slot"
+        );
+        assert!(
+            !watch_run,
+            "refused interrupted replay must stop watching the interrupted run"
+        );
         assert!(
             accepted_at.is_some(),
             "refused interrupted replay must retain accepted_at"
@@ -2351,6 +2375,14 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         assert!(
             entered_run.is_some(),
             "refused interrupted replay must retain entered_run"
+        );
+        assert_eq!(
+            replayed_run, entered_run,
+            "refused interrupted replay must record the interrupted run as replayed_run"
+        );
+        assert!(
+            failure.as_deref().is_some_and(|s| !s.is_empty()),
+            "refused interrupted replay must record a non-empty failure reason"
         );
     }
 
@@ -2490,8 +2522,14 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         .success();
     let after_v3 = show_json("gr8-todo");
     assert_eq!(
-        after_v3["ledger"]["gates"]["prd_approval"]["status"],
-        "approved"
+        after_v3["ledger"]["gates"]["prd_approval"],
+        serde_json::to_value(instrukt_todos::workflow::ApprovalStatus::Approved {
+            by: instrukt_todos::evidence::ApprovedBy::Human,
+            target_digest: instrukt_todos::evidence::ContentDigest::of(
+                "Version 3 PRD awaiting human approval.",
+            ),
+        })
+        .unwrap()
     );
     let after_v3_stamps = stamps_in_db();
     let (_, _, v3_actor, _, v3_source_key) = after_v3_stamps.last().unwrap();
