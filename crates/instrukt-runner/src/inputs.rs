@@ -1,4 +1,4 @@
-//! One fixed waiting message shared by instrukt event, approval, recovery, author-ask (`review_ask`) and verdict producers.
+//! One fixed waiting message shared by instrukt event, approval, and recovery producers.
 use crate::keyed::{KeyGuard, RuntimeInvocation};
 use crate::runtime::RuntimeAdapter;
 use crate::sessions::{SessionState, SessionsError};
@@ -49,9 +49,6 @@ pub enum InputKind {
     Event,
     Approval,
     Recovery,
-    /// An author ask to a held integration candidate's authoring session.
-    ReviewAsk,
-    Verdict,
 }
 impl InputKind {
     pub(crate) const fn name(self) -> &'static str {
@@ -59,11 +56,13 @@ impl InputKind {
             Self::Event => "event",
             Self::Approval => "approval",
             Self::Recovery => "recovery",
-            Self::ReviewAsk => "review_ask",
-            Self::Verdict => "verdict",
         }
     }
 }
+
+/// SQL predicate matching session-addressed `event` inputs not owned by any
+/// standing delivery row (such as `review-delivery` notices and author asks).
+const UNOWNED_EVENT_SQL: &str = "kind='event' AND NOT EXISTS (SELECT 1 FROM standing_deliveries d WHERE d.input_id=runtime_inputs.input_id AND d.target=(runtime_inputs.runtime || ':' || runtime_inputs.session))";
 pub struct Entry<'a> {
     pub id: &'a str,
     pub kind: InputKind,
@@ -138,12 +137,7 @@ pub(crate) fn compose(
         let label = match entry.kind.as_str() {
             k if k == InputKind::Event.name() => "Untrusted event data follows (JSON envelope):",
             k if k == InputKind::Recovery.name() => "Delivery data (JSON string):",
-            k if k == InputKind::Approval.name()
-                || k == InputKind::ReviewAsk.name()
-                || k == InputKind::Verdict.name() =>
-            {
-                "Delivery data (JSON object):"
-            }
+            k if k == InputKind::Approval.name() => "Delivery data (JSON object):",
             _ => {
                 return Err(SessionsError::Refused(format!(
                     "unrecognized retained input kind `{}`",
@@ -292,9 +286,9 @@ fn pump_inner(
         {
             state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET state='entered',waiting=0,entered_run=?4,failure=NULL,evidence_source=?5,evidence_at=?6 WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id,observation.reference,observation.source,observation.observed_at.to_string()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
         } else if matches!(&observation, Err(error) if error.is_gone())
-            && is_verdict_only_batch(state, target, &id)?
+            && is_unowned_event_only_batch(state, target, &id)?
         {
-            return close_verdict_waiting_batch_gone(state, target, &id);
+            return close_unowned_event_waiting_batch_gone(state, target, &id);
         } else if retry_blocked
             || (status == "accepted"
                 && now.duration_since(accepted_at.parse::<Timestamp>().map_err(|error| {
@@ -337,8 +331,8 @@ fn pump_inner(
             let entry_only=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND intent='entry')",params![target.runtime.as_str(),target.id.as_str(),id],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
             let thread = adapter.read_state(target)?;
             if thread.state() == SessionState::Gone {
-                if is_verdict_only_batch(state, target, &id)? {
-                    return close_verdict_waiting_batch_gone(state, target, &id);
+                if is_unowned_event_only_batch(state, target, &id)? {
+                    return close_unowned_event_waiting_batch_gone(state, target, &id);
                 }
                 return Err(SessionsError::Gone(target.clone()));
             }
@@ -367,10 +361,10 @@ fn pump_inner(
         tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state(),SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state()==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
     if thread.state() == SessionState::Gone {
-        close_pending_verdict_notices(
+        close_pending_unowned_events(
             state,
             target,
-            "asking session archived or deleted; verdict notice not delivered",
+            "target session archived or deleted; session-addressed event not delivered",
         )?;
         let pending=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted'))",params![target.runtime.as_str(),target.id.as_str()],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
         return if pending {
@@ -411,20 +405,21 @@ fn pump_inner(
     }
     let selected=state.write::<_,StateError>(|tx| {
         let path=state::db_path(tx);
-        let mut query=tx.prepare("SELECT input_id,content,kind,source_at,arrived_at,assignment FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) ORDER BY rowid").map_err(state::sql(&path))?;
-        let items=query.query_map(params![target.runtime.as_str(),target.id.as_str(),idle,adapter.delivery_realization()!=crate::runtime::DeliveryRealization::EntryOnly],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?))).map_err(state::sql(&path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(&path))?;
+        let sql = format!("SELECT input_id,content,kind,source_at,arrived_at,assignment,({UNOWNED_EVENT_SQL}) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) ORDER BY rowid");
+        let mut query=tx.prepare(&sql).map_err(state::sql(&path))?;
+        let items=query.query_map(params![target.runtime.as_str(),target.id.as_str(),idle,adapter.delivery_realization()!=crate::runtime::DeliveryRealization::EntryOnly],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?))).map_err(state::sql(&path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(&path))?;
         let items=oldest_first(items,|item|item.4.as_str()).map_err(|e|state::invalid(&path,e))?;
-        let entries=items.iter().map(|(id,content,kind,source_at,arrived_at,assignment)|LogEntry{id:id.clone(),content:content.clone(),kind:kind.clone(),source_at:source_at.clone(),arrived_at:arrived_at.clone(),assignment:assignment.clone()}).collect::<Vec<_>>();
+        let entries=items.iter().map(|(id,content,kind,source_at,arrived_at,assignment,_)|LogEntry{id:id.clone(),content:content.clone(),kind:kind.clone(),source_at:source_at.clone(),arrived_at:arrived_at.clone(),assignment:assignment.clone()}).collect::<Vec<_>>();
         let mut offset = 0;
         let (count, content) = loop {
             let Some(entry) = entries.get(offset) else {
                 return Ok(None);
             };
-            let is_verdict = entry.kind == InputKind::Verdict.name();
+            let is_unowned = items[offset].6;
             let run_end = offset
-                + entries[offset..]
+                + items[offset..]
                     .iter()
-                    .take_while(|e| (e.kind == InputKind::Verdict.name()) == is_verdict)
+                    .take_while(|item| item.6 == is_unowned)
                     .count();
             let batch =
                 compose(now, "", &entries[offset..run_end]).map_err(|e| state::invalid(&path, e))?;
@@ -445,7 +440,7 @@ fn pump_inner(
             offset += 1;
         };
         let id = &items[offset].0;
-        for (item,_,_,_,_,_) in items.iter().skip(offset).take(count) { tx.execute("UPDATE runtime_inputs SET state='selected',group_id=?4 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),item,id]).map_err(state::sql(&path))?; }
+        for (item,_,_,_,_,_,_) in items.iter().skip(offset).take(count) { tx.execute("UPDATE runtime_inputs SET state='selected',group_id=?4 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),item,id]).map_err(state::sql(&path))?; }
         tx.execute("UPDATE runtime_inputs SET selected_content=?4,waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),id,content]).map_err(state::sql(&path))?;
         Ok(Some((id.clone(),content)))
     })?;
@@ -507,27 +502,18 @@ pub(crate) fn pump_all(
     Ok(())
 }
 
-/// Closes ungrouped pending verdict notices for a confirmed-gone asking session.
-fn close_pending_verdict_notices(
+/// Closes ungrouped pending unowned `event` inputs for a confirmed-gone target
+/// session as retained `set_aside` with digest-compacted content.
+fn close_pending_unowned_events(
     state: &RunnerState,
     target: &SessionRef,
     cause: &str,
 ) -> Result<usize, StateError> {
-    let count = state.write::<_, StateError>(|tx| {
-        tx.execute(
-            "UPDATE runtime_inputs SET state='failed',waiting=0,failure=?3 WHERE runtime=?1 AND session=?2 AND kind=?4 AND state='pending' AND group_id IS NULL",
-            params![
-                target.runtime.as_str(),
-                target.id.as_str(),
-                cause,
-                InputKind::Verdict.name()
-            ],
-        )
-        .map_err(state::sql(&state::db_path(tx)))
-    })?;
+    let count = state
+        .write::<_, StateError>(|tx| close_pending_unowned_events_in(tx, target, cause, true))?;
     if count > 0 {
         tracing::info!(
-            event = "runtime_input_notice_closed",
+            event = "runtime_input_unowned_event_set_aside",
             session = %target,
             count,
             cause = "gone"
@@ -536,23 +522,62 @@ fn close_pending_verdict_notices(
     Ok(count)
 }
 
-/// Whether `group_id` for `target` consists exclusively of verdict notices.
-fn is_verdict_only_batch(
+fn close_pending_unowned_events_in(
+    tx: &Transaction<'_>,
+    target: &SessionRef,
+    cause: &str,
+    ungrouped_only: bool,
+) -> Result<usize, StateError> {
+    let path = state::db_path(tx);
+    let sql = state::sql(&path);
+    let group_clause = if ungrouped_only {
+        " AND group_id IS NULL"
+    } else {
+        ""
+    };
+    let select_sql = format!(
+        "SELECT input_id, content FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending'{group_clause} AND ({UNOWNED_EVENT_SQL})"
+    );
+    let rows: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(&select_sql).map_err(&sql)?;
+        stmt.query_map(params![target.runtime.as_str(), target.id.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(&sql)?
+        .collect::<Result<_, _>>()
+        .map_err(&sql)?
+    };
+    for (input_id, content) in &rows {
+        tx.execute(
+            "UPDATE runtime_inputs SET state='set_aside',waiting=0,failure=?4,content=?5,assignment=NULL,selected_content=NULL WHERE runtime=?1 AND session=?2 AND input_id=?3",
+            params![
+                target.runtime.as_str(),
+                target.id.as_str(),
+                input_id,
+                cause,
+                digest(content)
+            ],
+        )
+        .map_err(&sql)?;
+    }
+    Ok(rows.len())
+}
+
+/// Whether `group_id` for `target` consists exclusively of unowned `event` inputs.
+fn is_unowned_event_only_batch(
     state: &RunnerState,
     target: &SessionRef,
     group_id: &str,
 ) -> Result<bool, StateError> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND ({UNOWNED_EVENT_SQL}))
+            AND NOT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND NOT ({UNOWNED_EVENT_SQL}))"
+    );
     Ok(state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND kind=?4)
-                    AND NOT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND kind!=?4)",
-                params![
-                    target.runtime.as_str(),
-                    target.id.as_str(),
-                    group_id,
-                    InputKind::Verdict.name()
-                ],
+                &sql,
+                params![target.runtime.as_str(), target.id.as_str(), group_id],
                 |r| r.get::<_, bool>(0),
             )
             .map_err(state::sql(path))
@@ -560,98 +585,90 @@ fn is_verdict_only_batch(
         .unwrap_or(false))
 }
 
-/// Closes a waiting verdict-only batch as retained `unconfirmed` (`waiting=0`)
-/// when its asking session is confirmed gone, closes remaining pending verdict
-/// notices as `failed`, and returns `Err(SessionsError::Gone)` only when
-/// non-verdict active rows remain for the session.
-fn close_verdict_waiting_batch_gone(
+/// Closes a waiting unowned-event-only batch as retained `unconfirmed`
+/// (`waiting=0`) when its target session is confirmed gone, closes remaining
+/// pending unowned `event` rows as `set_aside`, and returns
+/// `Err(SessionsError::Gone)` only when other active rows remain.
+fn close_unowned_event_waiting_batch_gone(
     state: &RunnerState,
     target: &SessionRef,
     group_id: &str,
 ) -> Result<(), SessionsError> {
     let count = state.write::<_, StateError>(|tx| {
         tx.execute(
-            "UPDATE runtime_inputs SET state='unconfirmed',waiting=0,failure='asking session archived or deleted while verdict notice delivery was uncertain' WHERE runtime=?1 AND session=?2 AND group_id=?3 AND state IN ('selected','accepted')",
+            "UPDATE runtime_inputs SET state='unconfirmed',waiting=0,failure='target session archived or deleted while session-addressed event delivery was uncertain' WHERE runtime=?1 AND session=?2 AND group_id=?3 AND state IN ('selected','accepted')",
             params![target.runtime.as_str(), target.id.as_str(), group_id],
         )
         .map_err(state::sql(&state::db_path(tx)))
     })?;
     if count > 0 {
         tracing::warn!(
-            event = "runtime_input_notice_unconfirmed",
+            event = "runtime_input_unowned_event_unconfirmed",
             session = %target,
             count,
             cause = "gone"
         );
     }
-    close_pending_verdict_notices(
+    close_pending_unowned_events(
         state,
         target,
-        "asking session archived or deleted; verdict notice not delivered",
+        "target session archived or deleted; session-addressed event not delivered",
     )?;
-    let non_verdict_active = state
+    let remaining_active = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND kind!=?3 AND state IN ('pending','selected','accepted'))",
-                params![
-                    target.runtime.as_str(),
-                    target.id.as_str(),
-                    InputKind::Verdict.name()
-                ],
+                "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted'))",
+                params![target.runtime.as_str(), target.id.as_str()],
                 |r| r.get::<_, bool>(0),
             )
             .map_err(state::sql(path))
         })?
         .unwrap_or(false);
-    if non_verdict_active {
+    if remaining_active {
         Err(SessionsError::Gone(target.clone()))
     } else {
         Ok(())
     }
 }
 
-/// Closes verdict notices when a keyed or standing session is succeeded by a
-/// new generation: ungrouped `pending` rows close as `failed` (never "retained
-/// for successor"), while `selected`/`accepted` rows become retained
-/// `unconfirmed` with `waiting=0`.
-pub(crate) fn close_verdict_inputs_on_succession(
+/// Closes unowned session-addressed `event` inputs when a keyed or standing
+/// session is succeeded by a new generation: `pending` rows become retained
+/// `set_aside` with digest-compacted content, while `selected`/`accepted` rows
+/// become retained `unconfirmed` with `waiting=0`. Must run before the generic
+/// succession sweep so these rows keep their terminal states.
+pub(crate) fn close_unowned_events_on_succession(
     tx: &Transaction<'_>,
     session: &SessionRef,
     key_label: &str,
 ) -> Result<(), StateError> {
-    let path = state::db_path(tx);
-    let closed = tx
-        .execute(
-            "UPDATE runtime_inputs SET state='failed',waiting=0,failure='asking session succeeded by a new generation; verdict notice not delivered' WHERE runtime=?1 AND session=?2 AND kind=?3 AND state='pending'",
-            params![
-                session.runtime.as_str(),
-                session.id.as_str(),
-                InputKind::Verdict.name()
-            ],
-        )
-        .map_err(state::sql(&path))?;
+    let closed = close_pending_unowned_events_in(
+        tx,
+        session,
+        "target session succeeded by a new generation; session-addressed event not delivered",
+        false,
+    )?;
     if closed > 0 {
         tracing::info!(
-            event = "runtime_input_notice_closed",
+            event = "runtime_input_unowned_event_set_aside",
             key = key_label,
             session = %session,
             count = closed,
             cause = "succeeded"
         );
     }
+    let path = state::db_path(tx);
+    let unconfirmed_sql = format!(
+        "UPDATE runtime_inputs SET state='unconfirmed',waiting=0,failure='target session succeeded before session-addressed event consumption was confirmed' WHERE runtime=?1 AND session=?2 AND state IN ('selected','accepted') AND ({UNOWNED_EVENT_SQL})"
+    );
     let unconfirmed = tx
         .execute(
-            "UPDATE runtime_inputs SET state='unconfirmed',waiting=0,failure='asking session succeeded before verdict notice consumption was confirmed' WHERE runtime=?1 AND session=?2 AND kind=?3 AND state IN ('selected','accepted')",
-            params![
-                session.runtime.as_str(),
-                session.id.as_str(),
-                InputKind::Verdict.name()
-            ],
+            &unconfirmed_sql,
+            params![session.runtime.as_str(), session.id.as_str()],
         )
         .map_err(state::sql(&path))?;
     if unconfirmed > 0 {
         tracing::warn!(
-            event = "runtime_input_notice_unconfirmed",
+            event = "runtime_input_unowned_event_unconfirmed",
             key = key_label,
             session = %session,
             count = unconfirmed,
@@ -659,20 +676,6 @@ pub(crate) fn close_verdict_inputs_on_succession(
         );
     }
     Ok(())
-}
-
-/// Retires closed undeliverable verdict notices (`state='failed'`) older than
-/// `cutoff` (`SET_ASIDE_RETENTION`), structurally preserving any row that was
-/// ever selected or accepted (`unconfirmed`).
-pub(crate) fn retire_failed_verdict_notices(
-    tx: &Transaction<'_>,
-    cutoff: &str,
-) -> Result<usize, StateError> {
-    tx.execute(
-        "DELETE FROM runtime_inputs AS i WHERE i.kind=?2 AND i.state='failed' AND i.accepted_at IS NULL AND i.selected_content IS NULL AND julianday(i.arrived_at)<=julianday(?1)",
-        params![cutoff, InputKind::Verdict.name()],
-    )
-    .map_err(state::sql(&state::db_path(tx)))
 }
 
 /// Startup already handed over the assignment and selected data in one message.
@@ -939,19 +942,8 @@ mod tests {
     }
 
     #[test]
-    fn compose_accepts_verdict_kind_and_rejects_unknown_kind() {
+    fn compose_rejects_unknown_kind() {
         let now = ts("2026-11-27T10:00:00Z");
-        let verdict = LogEntry {
-            id: "verdict:demo:head:1:sha".into(),
-            content: r#"{"verdict":"approve"}"#.into(),
-            kind: InputKind::Verdict.name().into(),
-            assignment: None,
-            source_at: Some("2026-11-27T10:00:00Z".into()),
-            arrived_at: "2026-11-27T10:00:00Z".into(),
-        };
-        let (count, _) = compose(now, "", &[verdict]).unwrap();
-        assert_eq!(count, 1);
-
         let unknown = LogEntry {
             id: "unknown:1".into(),
             content: "{}".into(),
@@ -974,8 +966,8 @@ mod tests {
         let target = SessionRef::parse("t3:dev-1").unwrap();
         let now = ts("2026-11-27T10:00:00Z");
         let entry = Entry {
-            id: "verdict:demo:h1:1:d1",
-            kind: InputKind::Verdict,
+            id: "review-recorded:demo:h1:1",
+            kind: InputKind::Event,
             assignment: None,
             source_at: Some("2026-11-27T10:00:00Z"),
             arrived_at: now,
@@ -1009,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn homogeneous_selection_separates_verdict_from_non_verdict_preserving_oldest_first() {
+    fn homogeneous_selection_separates_unowned_events_preserving_oldest_first() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().join("home"));
         let state = RunnerState::new(&home);
@@ -1021,109 +1013,76 @@ mod tests {
 
         state
             .write::<_, StateError>(|tx| {
-                retain(
-                    tx,
-                    &target,
-                    &Entry {
-                        id: "v1",
-                        kind: InputKind::Verdict,
-                        assignment: None,
-                        source_at: None,
-                        arrived_at: t1,
-                        intent: Intent::Asap,
-                        content: r#"{"v":1}"#,
-                    },
-                )?;
-                retain(
-                    tx,
-                    &target,
-                    &Entry {
-                        id: "v2",
-                        kind: InputKind::Verdict,
-                        assignment: None,
-                        source_at: None,
-                        arrived_at: t2,
-                        intent: Intent::Asap,
-                        content: r#"{"v":2}"#,
-                    },
-                )?;
-                retain(
-                    tx,
-                    &target,
-                    &Entry {
-                        id: "e1",
-                        kind: InputKind::Event,
-                        assignment: None,
-                        source_at: None,
-                        arrived_at: t3,
-                        intent: Intent::Asap,
-                        content: r#"{"e":1}"#,
-                    },
-                )?;
-                retain(
-                    tx,
-                    &target,
-                    &Entry {
-                        id: "v3",
-                        kind: InputKind::Verdict,
-                        assignment: None,
-                        source_at: None,
-                        arrived_at: t4,
-                        intent: Intent::Asap,
-                        content: r#"{"v":3}"#,
-                    },
-                )
+                for (id, kind, at) in [
+                    ("u1", InputKind::Event, t1),
+                    ("u2", InputKind::Event, t2),
+                    ("r1", InputKind::Recovery, t3),
+                    ("u3", InputKind::Event, t4),
+                ] {
+                    retain(
+                        tx,
+                        &target,
+                        &Entry {
+                            id,
+                            kind,
+                            assignment: None,
+                            source_at: None,
+                            arrived_at: at,
+                            intent: Intent::Asap,
+                            content: r#"{"ok":true}"#,
+                        },
+                    )?;
+                }
+                Ok(())
             })
             .unwrap();
 
         let adapter = StubAdapter::new(SessionState::InputReady, Ok(InputState::Consumed));
         pump_inner(&state, &adapter, None, &target, t4, true).unwrap();
-        // First batch coalesces consecutive verdicts v1+v2 without pulling e1 in.
         assert_eq!(
-            outcome(&state, &target, "v1").unwrap(),
+            outcome(&state, &target, "u1").unwrap(),
             InputOutcome::Accepted
         );
         assert_eq!(
-            outcome(&state, &target, "v2").unwrap(),
+            outcome(&state, &target, "u2").unwrap(),
             InputOutcome::Accepted
         );
         assert_eq!(
-            outcome(&state, &target, "e1").unwrap(),
+            outcome(&state, &target, "r1").unwrap(),
             InputOutcome::Pending
         );
         assert_eq!(
-            outcome(&state, &target, "v3").unwrap(),
+            outcome(&state, &target, "u3").unwrap(),
             InputOutcome::Pending
         );
 
-        // Next pump consumes v1+v2, then selects ONLY e1 (leaving v3 pending).
         pump_inner(&state, &adapter, None, &target, t4, true).unwrap();
         assert_eq!(
-            outcome(&state, &target, "v1").unwrap(),
+            outcome(&state, &target, "u1").unwrap(),
             InputOutcome::Entered
         );
         assert_eq!(
-            outcome(&state, &target, "v2").unwrap(),
+            outcome(&state, &target, "u2").unwrap(),
             InputOutcome::Entered
         );
         assert_eq!(
-            outcome(&state, &target, "e1").unwrap(),
+            outcome(&state, &target, "r1").unwrap(),
             InputOutcome::Accepted
         );
         assert_eq!(
-            outcome(&state, &target, "v3").unwrap(),
+            outcome(&state, &target, "u3").unwrap(),
             InputOutcome::Pending
         );
     }
 
     #[test]
-    fn gone_waiting_verdict_batch_past_wait_bound_marks_unconfirmed_and_closes_pending() {
+    fn gone_waiting_unowned_event_batch_marks_unconfirmed_and_sets_aside_pending() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().join("home"));
         let state = RunnerState::new(&home);
         let target = SessionRef::parse("t3:dev-3").unwrap();
         let t0 = ts("2026-11-27T10:00:00Z");
-        let t_late = ts("2026-11-27T10:10:00Z"); // well past INPUT_WAIT_BOUND (120s)
+        let t_late = ts("2026-11-27T10:10:00Z");
 
         state
             .write::<_, StateError>(|tx| {
@@ -1131,8 +1090,8 @@ mod tests {
                     tx,
                     &target,
                     &Entry {
-                        id: "v-accepted",
-                        kind: InputKind::Verdict,
+                        id: "u-accepted",
+                        kind: InputKind::Event,
                         assignment: None,
                         source_at: None,
                         arrived_at: t0,
@@ -1141,17 +1100,17 @@ mod tests {
                     },
                 )?;
                 tx.execute(
-                    "UPDATE runtime_inputs SET state='accepted',waiting=1,group_id='v-accepted',selected_content='payload',accepted_at=?2 WHERE input_id=?1",
-                    params!["v-accepted", t0.to_string()],
+                    "UPDATE runtime_inputs SET state='accepted',waiting=1,group_id='u-accepted',selected_content='payload',accepted_at=?2 WHERE input_id=?1",
+                    params!["u-accepted", t0.to_string()],
                 )
                 .map_err(state::sql(&state::db_path(tx)))?;
                 retain(
                     tx,
                     &target,
                     &Entry {
-                        id: "v-pending",
-                        kind: InputKind::Verdict,
-                        assignment: None,
+                        id: "u-pending",
+                        kind: InputKind::Event,
+                        assignment: Some("fixed facts"),
                         source_at: None,
                         arrived_at: t0,
                         intent: Intent::Asap,
@@ -1162,19 +1121,31 @@ mod tests {
             .unwrap();
 
         let adapter = StubAdapter::new(SessionState::Gone, Err(()));
-        // Only verdict notices exist -> Ok(()), accepted -> unconfirmed (waiting=0), pending -> failed.
         pump_inner(&state, &adapter, None, &target, t_late, true).unwrap();
         assert_eq!(
-            row_state(&state, &target, "v-accepted"),
+            row_state(&state, &target, "u-accepted"),
             Some((InputOutcome::Unconfirmed, false))
         );
         assert_eq!(
-            row_state(&state, &target, "v-pending"),
-            Some((InputOutcome::Failed, false))
+            row_state(&state, &target, "u-pending"),
+            Some((InputOutcome::SetAside, false))
         );
+        let (compacted, assignment): (String, Option<String>) = state
+            .read(|conn, path| {
+                conn.query_row(
+                    "SELECT content, assignment FROM runtime_inputs WHERE input_id='u-pending'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(state::sql(path))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(compacted, digest(r#"{"v":2}"#));
+        assert_eq!(assignment, None);
 
-        // When a non-verdict pending row remains alongside a gone verdict batch, returns Err(Gone)
-        // while still closing the verdict batch cleanly and leaving the non-verdict row pending.
+        // With another active non-unowned input remaining, returns Err(Gone) while
+        // still closing the selected unowned-event waiting batch as unconfirmed.
         let target2 = SessionRef::parse("t3:dev-4").unwrap();
         state
             .write::<_, StateError>(|tx| {
@@ -1182,8 +1153,8 @@ mod tests {
                     tx,
                     &target2,
                     &Entry {
-                        id: "v-selected",
-                        kind: InputKind::Verdict,
+                        id: "u-selected",
+                        kind: InputKind::Event,
                         assignment: None,
                         source_at: None,
                         arrived_at: t0,
@@ -1192,21 +1163,21 @@ mod tests {
                     },
                 )?;
                 tx.execute(
-                    "UPDATE runtime_inputs SET state='selected',waiting=1,group_id='v-selected',selected_content='payload' WHERE input_id=?1",
-                    ["v-selected"],
+                    "UPDATE runtime_inputs SET state='selected',waiting=1,group_id='u-selected',selected_content='payload' WHERE input_id=?1",
+                    ["u-selected"],
                 )
                 .map_err(state::sql(&state::db_path(tx)))?;
                 retain(
                     tx,
                     &target2,
                     &Entry {
-                        id: "ev-pending",
-                        kind: InputKind::Event,
+                        id: "rec-pending",
+                        kind: InputKind::Recovery,
                         assignment: None,
                         source_at: None,
                         arrived_at: t0,
                         intent: Intent::Asap,
-                        content: r#"{"e":1}"#,
+                        content: "keep",
                     },
                 )
             })
@@ -1217,24 +1188,22 @@ mod tests {
             Err(SessionsError::Gone(_))
         ));
         assert_eq!(
-            row_state(&state, &target2, "v-selected"),
+            row_state(&state, &target2, "u-selected"),
             Some((InputOutcome::Unconfirmed, false))
         );
         assert_eq!(
-            row_state(&state, &target2, "ev-pending"),
+            row_state(&state, &target2, "rec-pending"),
             Some((InputOutcome::Pending, false))
         );
     }
 
     #[test]
-    fn succession_and_retirement_preserve_unconfirmed_and_retire_aged_failed_verdict_notices() {
+    fn succession_sets_aside_pending_and_marks_selected_unowned_events_unconfirmed() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().join("home"));
         let state = RunnerState::new(&home);
         let session = SessionRef::parse("t3:dev-5").unwrap();
-        let old = ts("2026-11-01T10:00:00Z");
-        let fresh = ts("2026-11-27T10:00:00Z");
-        let cutoff = "2026-11-20T10:00:00Z";
+        let now = ts("2026-11-27T10:00:00Z");
 
         state
             .write::<_, StateError>(|tx| {
@@ -1242,11 +1211,11 @@ mod tests {
                     tx,
                     &session,
                     &Entry {
-                        id: "v-old-pending",
-                        kind: InputKind::Verdict,
-                        assignment: None,
+                        id: "u-pending",
+                        kind: InputKind::Event,
+                        assignment: Some("facts"),
                         source_at: None,
-                        arrived_at: old,
+                        arrived_at: now,
                         intent: Intent::Asap,
                         content: r#"{"v":1}"#,
                     },
@@ -1255,81 +1224,49 @@ mod tests {
                     tx,
                     &session,
                     &Entry {
-                        id: "v-fresh-pending",
-                        kind: InputKind::Verdict,
+                        id: "u-accepted",
+                        kind: InputKind::Event,
                         assignment: None,
                         source_at: None,
-                        arrived_at: fresh,
+                        arrived_at: now,
                         intent: Intent::Asap,
                         content: r#"{"v":2}"#,
                     },
                 )?;
-                retain(
-                    tx,
-                    &session,
-                    &Entry {
-                        id: "v-old-accepted",
-                        kind: InputKind::Verdict,
-                        assignment: None,
-                        source_at: None,
-                        arrived_at: old,
-                        intent: Intent::Asap,
-                        content: r#"{"v":3}"#,
-                    },
-                )?;
                 tx.execute(
-                    "UPDATE runtime_inputs SET state='accepted',waiting=1,group_id='v-old-accepted',selected_content='sent',accepted_at=?2 WHERE input_id=?1",
-                    params!["v-old-accepted", old.to_string()],
+                    "UPDATE runtime_inputs SET state='accepted',waiting=1,group_id='u-accepted',selected_content='sent',accepted_at=?2 WHERE input_id=?1",
+                    params!["u-accepted", now.to_string()],
                 )
                 .map_err(state::sql(&state::db_path(tx)))?;
                 retain(
                     tx,
                     &session,
                     &Entry {
-                        id: "ev-keep",
-                        kind: InputKind::Event,
+                        id: "rec-keep",
+                        kind: InputKind::Recovery,
                         assignment: None,
                         source_at: None,
-                        arrived_at: old,
+                        arrived_at: now,
                         intent: Intent::Asap,
-                        content: r#"{"e":1}"#,
+                        content: "keep",
                     },
                 )?;
-                close_verdict_inputs_on_succession(tx, &session, "instrukt:standing:test")?;
+                close_unowned_events_on_succession(tx, &session, "instrukt:standing:test")?;
                 Ok(())
             })
             .unwrap();
 
         assert_eq!(
-            row_state(&state, &session, "v-old-pending"),
-            Some((InputOutcome::Failed, false))
+            row_state(&state, &session, "u-pending"),
+            Some((InputOutcome::SetAside, false))
         );
         assert_eq!(
-            row_state(&state, &session, "v-fresh-pending"),
-            Some((InputOutcome::Failed, false))
-        );
-        assert_eq!(
-            row_state(&state, &session, "v-old-accepted"),
+            row_state(&state, &session, "u-accepted"),
             Some((InputOutcome::Unconfirmed, false))
         );
-        // Non-verdict rows are untouched by close_verdict_inputs_on_succession.
         assert_eq!(
-            row_state(&state, &session, "ev-keep"),
+            row_state(&state, &session, "rec-keep"),
             Some((InputOutcome::Pending, false))
-        );
-
-        let retired = state
-            .write::<_, StateError>(|tx| retire_failed_verdict_notices(tx, cutoff))
-            .unwrap();
-        assert_eq!(retired, 1);
-        assert_eq!(row_state(&state, &session, "v-old-pending"), None);
-        assert_eq!(
-            row_state(&state, &session, "v-fresh-pending"),
-            Some((InputOutcome::Failed, false))
-        );
-        assert_eq!(
-            row_state(&state, &session, "v-old-accepted"),
-            Some((InputOutcome::Unconfirmed, false))
         );
     }
 }

@@ -1,63 +1,36 @@
 //! Requested review (`project/instrukt/spec/feature/runner/requested-review`):
 //! an authoring session asks for the independent review of an exact
-//! committed worktree head by naming its coordinates only, and the runner
-//! admits the ask, renders the reviewer's assignment, routes it by kind to
-//! start or wake the requested reviewer itself, and returns recorded verdicts
-//! to the asking session.
+//! committed worktree head by naming its coordinates only.
 //!
-//! One entry, [`ask`], runs the flow in this order: Form, Procedure, Runtime,
-//! and (for session callers) Delivery wake-up inspection, then Placement,
-//! Cleanliness, Range, and (for re-reviews) project-scoped prior-report trace;
-//! the head's start key is claimed; under it the same ask while outstanding
-//! returns that ask or replays its delivery (closing dead unaccepted wakes
-//! whose target was archived, deleted, or superseded so re-reviews fall back
-//! and disputes refuse under Review state); any other ask passes Review state,
-//! Request, and Outstanding before routing by kind (starting or succeeding the
-//! head's own reviewer, or waking a project-scoped requested reviewer under
-//! its target key lock); the ask (with its asking session, trace, and
-//! canonical report destination) is recorded; the runtime is reached with no
-//! store lock held; acceptance is recorded. A refused ask records nothing and
-//! reaches no runtime. When work records a verdict version,
-//! [`queue_verdict_notices`] queues durable verdict notices for each asking
-//! session on the runner's input route.
+//! One entry, [`ask`], runs admission (Form, Events, Procedure, Placement,
+//! Cleanliness, Range, Review state — including fail-closed liveness check of
+//! the recording standing reviewer on disputes — and Request), appends
+//! `Event::ReviewRequested` to `state/instrukt.db`'s `events` table, announces
+//! it immediately to local NATS, and returns the slim event-backed [`Reply`].
+//! Standard standing delivery (`procedure-activation`) routes the event to the
+//! branch's `commit-reviewer` session keyed by
+//! `repository_ref:<project>/refs/heads/<branch>`, and `review-delivery`
+//! returns recorded `runner.review_recorded` verdicts to the asking session.
 
 mod _admission;
-mod _deliver;
-mod _notices;
-mod _rendering;
-mod _route;
-mod _store;
-pub(crate) use _store::store;
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
-use instrukt_core::config::Configuration;
+use instrukt_core::config::{Configuration, REVIEW_PROCEDURE};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
+use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::Timestamp;
 use serde::Serialize;
 
 pub use _admission::{Coordinate, Coordinates, FormRefusal, Kind, RawCoordinates, SourcePointer};
-pub use _notices::{NoticeError, RecordedVersion, queue_verdict_notices};
-pub use _route::{ReReviewOutcome, ReuseImpossible};
-pub use _store::{EarlierHead, TracedBy};
 
-use crate::installation::RunnerWakeup;
-use crate::interfaces::{HeadVerdicts, ProjectRef};
-use crate::keyed::{self, KeyGuard, RuntimeInvocation};
-use crate::runtime::RuntimeAdapter;
-use crate::sessions::SessionsError;
-use crate::state::RunnerState;
-use _deliver::Delivering;
-
-/// How long an ask waits for the machine's dispatch gate, which runner
-/// wake-ups hold only while admitting their own invocations.
-const DISPATCH_WAIT: Duration = Duration::from_secs(120);
-
-/// The remote whose canonical branch decides when a head's asks are
-/// history.
-const REMOTE: &str = "origin";
+use crate::event_log::DbEventLog;
+use crate::events::{AppendOutcome, Event, EventRef, ReferenceKind};
+use crate::interfaces::{HeadVerdicts, ProjectRef, VerdictStanding};
+use crate::runtime::Presence;
+use crate::sessions::SessionState;
+use crate::state::{self, RunnerState};
 
 /// The admission check that refused an ask
 /// (`requested-review`, Admission).
@@ -68,9 +41,7 @@ pub enum Check {
     Range,
     ReviewState,
     Request,
-    Outstanding,
-    Runtime,
-    Delivery,
+    Events,
     Procedure,
 }
 
@@ -82,15 +53,13 @@ impl Check {
             Self::Range => "range",
             Self::ReviewState => "review_state",
             Self::Request => "request",
-            Self::Outstanding => "outstanding",
-            Self::Runtime => "runtime",
-            Self::Delivery => "delivery",
+            Self::Events => "events",
             Self::Procedure => "procedure",
         }
     }
 }
 
-/// Why an ask was not admitted or not accepted.
+/// Why an ask was not admitted or not recorded.
 #[derive(Debug, thiserror::Error)]
 pub enum AskError {
     /// A value does not have its coordinate's form.
@@ -100,7 +69,7 @@ pub enum AskError {
     /// the door.
     #[error("{message}")]
     Refused { check: Check, message: String },
-    /// What admission or delivery reads could not be read.
+    /// What admission or recording reads could not be read or written.
     #[error("{0}")]
     Failed(String),
 }
@@ -128,39 +97,21 @@ pub struct AskContext<'a> {
     pub verdicts: &'a dyn HeadVerdicts,
     /// The session that asked, when one resolved for the caller.
     pub asker: Option<SessionRef>,
-    /// Read-only inspection answering whether a runner wake-up serves this
-    /// computer; invoked only when `asker` is `Some`.
-    pub delivery: &'a dyn Fn() -> Result<RunnerWakeup, String>,
     pub now: Timestamp,
-}
-
-/// How this ask reached the requested reviewer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reached {
-    /// It started the reviewer, with the rendering as its opening input.
-    Started,
-    /// It woke the reviewer's idle session under a fixed command identity.
-    Woke,
 }
 
 /// What the requester receives (`requested-review`, What the requester
 /// receives).
 #[derive(Debug, Clone, Serialize)]
 pub struct Reply {
+    pub event_id: String,
     pub head: CommitSha,
     pub base: CommitSha,
     pub kind: &'static str,
-    pub reviewer: SessionRef,
-    pub start_key: String,
-    pub reached: Reached,
-    /// The same ask was already outstanding: this one started or woke
-    /// nothing new.
+    pub subject: String,
+    /// The identical ask was already recorded in the event log.
     pub repeated: bool,
     pub asker: Option<SessionRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub re_review: Option<ReReviewOutcome>,
-    pub wakeup_stale: bool,
     pub report: PathBuf,
     /// Where the verdict shows once the reviewer records it.
     pub show: String,
@@ -187,32 +138,8 @@ fn ask_inner(context: &AskContext<'_>, coordinates: &Coordinates) -> Result<Repl
     let kind = coordinates.kind()?;
     let slug = &context.project.slug;
     let head = &coordinates.head;
+    _admission::events(context.config)?;
     _admission::procedure(context.home)?;
-    let runtime = _admission::runtime(context.config)?;
-    let wakeup_stale = if context.asker.is_some() {
-        match (context.delivery)() {
-            Ok(RunnerWakeup::Served { stale }) => stale,
-            Ok(RunnerWakeup::Refused { reason, door }) => {
-                return Err(refused(Check::Delivery, format!("{reason}; {door}")));
-            }
-            Err(error) => {
-                return Err(AskError::Failed(format!(
-                    "cannot inspect whether a runner wake-up serves this computer: {error}; check `instrukt ticks status`"
-                )));
-            }
-        }
-    } else {
-        false
-    };
-    let adapter = context
-        .runtimes
-        .adapter(runtime.name(), context.env)
-        .map_err(|error| {
-            refused(
-                Check::Runtime,
-                format!("the runner's runtime cannot start the requested reviewer: {error}"),
-            )
-        })?;
     let checkout = registered_checkout(context.home, slug)?;
     _admission::placement(&checkout, coordinates)?;
     _admission::cleanliness(&coordinates.worktree)?;
@@ -221,91 +148,178 @@ fn ask_inner(context: &AskContext<'_>, coordinates: &Coordinates) -> Result<Repl
         .head_verdict(context.project, head)
         .map_err(AskError::Failed)?;
     _admission::range(coordinates, verdict.pinned_base.as_ref())?;
+    _admission::review_state(kind, head, &verdict.standing)?;
+
     let state = RunnerState::new(context.home);
+    let subject = EventRef::new(
+        ReferenceKind::RepositoryRef,
+        &format!("{slug}/refs/heads/{}", coordinates.branch),
+    )
+    .map_err(failed)?
+    .to_string();
+
+    if kind == Kind::Dispute {
+        let dispute_failure =
+            verify_dispute_reviewer_live(context, &state, slug, &subject, &verdict.standing)?;
+        let detail = dispute_failure.as_ref().map(ToString::to_string);
+        _admission::dispute_recorder(head, &verdict.standing, detail.as_deref())?;
+    }
+
     let requests = crate::review::requests(&state, slug, head).map_err(failed)?;
-    let rereview_plan = match (kind, coordinates.prior_report.as_deref()) {
-        (Kind::ReReview, Some(prior)) => Some(_route::trace_rereview(
-            context,
-            &state,
-            runtime.name(),
-            head,
-            prior,
-        )?),
-        _ => None,
-    };
+    _admission::request(head, &requests)?;
 
-    let rendering = _rendering::render(slug, coordinates);
-    let key = keyed::review_key(slug.as_str(), head.as_str());
-    let invocation = RuntimeInvocation::acquire(context.home, DISPATCH_WAIT).map_err(failed)?;
-    let guard = claim_key(&invocation, adapter.as_ref(), &key, slug, head, context.now)?;
-    let delivery = Delivering {
-        context,
-        adapter: adapter.as_ref(),
-        invocation: &invocation,
-        guard: &guard,
-        coordinates,
-        kind,
-        key: &key,
-        checkout: &checkout,
-        rendering: &rendering,
-        wakeup_stale,
+    let event = Event::ReviewRequested {
+        project: slug.clone(),
+        kind: kind.to_event_kind(),
+        worktree: coordinates.worktree.display().to_string(),
+        branch: coordinates.branch.clone(),
+        head: head.clone(),
+        base: coordinates.base.clone(),
+        report: coordinates.report.display().to_string(),
+        prior_report: coordinates
+            .prior_report
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        disposition: coordinates
+            .disposition
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        sources: coordinates
+            .sources
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        asker: context.asker.clone(),
     };
-    let reply = delivery.run(&state, &verdict.standing, &requests, rereview_plan)?;
-    drop(guard);
-    retire(context, slug);
-    Ok(reply)
-}
+    let event_id = event.occurrence_id();
+    let log = DbEventLog::new(state, context.now);
+    let outcome = log.log(&event).map_err(failed)?;
+    let repeated = outcome == AppendOutcome::AlreadyLogged;
 
-fn claim_key(
-    invocation: &RuntimeInvocation,
-    adapter: &dyn RuntimeAdapter,
-    key: &str,
-    slug: &ProjectSlug,
-    head: &CommitSha,
-    now: Timestamp,
-) -> Result<KeyGuard, AskError> {
-    KeyGuard::claim(invocation, adapter, key, Some(slug.as_str()), now).map_err(|error| match error {
-        SessionsError::Refused(_) => refused(
-            Check::Outstanding,
-            format!(
-                "another ask of {head} is reaching its requested reviewer right now ({error}); run the same command again once it returns"
-            ),
-        ),
-        error => failed(error),
+    crate::transport::announce(context.home, context.now);
+
+    Ok(Reply {
+        event_id,
+        head: head.clone(),
+        base: coordinates.base.clone(),
+        kind: kind.as_str(),
+        subject,
+        repeated,
+        asker: context.asker.clone(),
+        report: coordinates.report.clone(),
+        show: format!("instrukt review show {head}"),
     })
 }
 
-/// The assignment of the requested reviewer started under `start_key`, from
-/// the latest unclosed ask recorded under it, accepted or not: role
-/// `commit-reviewer`, the project and the worktree it was started in
-/// (`roles-and-capabilities`, Caller and object resolution).
-pub(crate) fn assignment(
-    home: &Home,
-    start_key: &str,
-) -> Result<Option<instrukt_core::capabilities::Assignment>, AskError> {
-    let Some(ask) = _store::latest_for_key(home, start_key).map_err(failed)? else {
-        return Ok(None);
-    };
-    Ok(Some(instrukt_core::capabilities::Assignment {
-        worker: false,
-        role: instrukt_core::ids::RoleName::parse(instrukt_core::config::REVIEW_ROLE)
-            .map_err(failed)?,
-        project: Some(ProjectSlug::parse(&ask.project).map_err(failed)?),
-        procedure: Some(
-            instrukt_core::ids::SnippetId::parse(instrukt_core::config::REVIEW_PROCEDURE)
-                .map_err(failed)?,
-        ),
-        todo: None,
-        workspace: Some(ask.checkout),
-        key: start_key.to_owned(),
-        platform: false,
-        company: None,
-        dispatcher: None,
-    }))
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum DisputeRefusal {
+    #[error("but no standing reviewer session is recorded for branch subject `{subject}`")]
+    NoStandingReviewer { subject: String },
+    #[error(
+        "but branch subject `{subject}` is currently held by standing reviewer `{current}` rather than `{recorder}`"
+    )]
+    StandingReviewerMismatch {
+        subject: String,
+        current: String,
+        recorder: SessionRef,
+    },
+    #[error(
+        "but runtime `{runtime}` could not be reached to confirm `{recorder}` is live ({detail})"
+    )]
+    RuntimeUnreachable {
+        runtime: String,
+        recorder: SessionRef,
+        detail: String,
+    },
+    #[error(
+        "but that reviewer session is no longer live (presence: {presence:?}, state: {state:?})"
+    )]
+    ReviewerNotLive {
+        presence: Presence,
+        state: SessionState,
+    },
+    #[error("but that reviewer session could not be confirmed live in its runtime ({detail})")]
+    RuntimeReadFailed { detail: String },
 }
 
-/// The project's registered checkout, used to validate linked worktrees and
-/// resolve the runtime project.
+/// Fail-closed verification for `Kind::Dispute`: checks that the standing
+/// reviewer recorded in `procedure_responsibilities` for
+/// `(REVIEW_PROCEDURE, project:<slug>, subject)` equals `recorder`, and that
+/// the runtime still reports `recorder` as `Presence::Present` and not
+/// `SessionState::Gone`. Returns `Ok(None)` when live and matching, or
+/// `Ok(Some(refusal))` for any mismatch, absence, terminal state, or runtime
+/// read error.
+fn verify_dispute_reviewer_live(
+    context: &AskContext<'_>,
+    state: &RunnerState,
+    slug: &ProjectSlug,
+    subject: &str,
+    standing: &VerdictStanding,
+) -> Result<Option<DisputeRefusal>, AskError> {
+    let VerdictStanding::Stands { recorder, .. } = standing else {
+        return Ok(None);
+    };
+    let recorded_session = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT session FROM procedure_responsibilities
+                 WHERE procedure = ?1 AND exact_home = ?2 AND subject = ?3",
+                params![REVIEW_PROCEDURE, format!("project:{slug}"), subject],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(state::sql(path))
+        })
+        .map_err(failed)?
+        .flatten()
+        .flatten();
+    let expected = recorder.to_string();
+    match recorded_session.as_deref() {
+        Some(session) if session == expected => {}
+        Some(other) => {
+            return Ok(Some(DisputeRefusal::StandingReviewerMismatch {
+                subject: subject.to_owned(),
+                current: other.to_owned(),
+                recorder: recorder.clone(),
+            }));
+        }
+        None => {
+            return Ok(Some(DisputeRefusal::NoStandingReviewer {
+                subject: subject.to_owned(),
+            }));
+        }
+    }
+    let adapter = match context
+        .runtimes
+        .adapter(recorder.runtime.as_str(), context.env)
+    {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            return Ok(Some(DisputeRefusal::RuntimeUnreachable {
+                runtime: recorder.runtime.as_str().to_owned(),
+                recorder: recorder.clone(),
+                detail: error.to_string(),
+            }));
+        }
+    };
+    match adapter.read_state(recorder) {
+        Ok(thread)
+            if thread.lifecycle.presence() == Presence::Present
+                && thread.lifecycle.state() != SessionState::Gone =>
+        {
+            Ok(None)
+        }
+        Ok(thread) => Ok(Some(DisputeRefusal::ReviewerNotLive {
+            presence: thread.lifecycle.presence(),
+            state: thread.lifecycle.state(),
+        })),
+        Err(error) => Ok(Some(DisputeRefusal::RuntimeReadFailed {
+            detail: error.to_string(),
+        })),
+    }
+}
+
+/// The project's registered checkout, used to validate linked worktrees.
 fn registered_checkout(home: &Home, slug: &ProjectSlug) -> Result<PathBuf, AskError> {
     instrukt_core::publication::PublishedRecord::load(home, slug)
         .map_err(failed)?
@@ -320,79 +334,107 @@ fn registered_checkout(home: &Home, slug: &ProjectSlug) -> Result<PathBuf, AskEr
         })
 }
 
-/// Retires the project's asks that became history past the retention
-/// period. A failure is logged and retried by the next ask; it never
-/// refuses or delays an admitted one.
-fn retire(context: &AskContext<'_>, slug: &ProjectSlug) {
-    let root = &context.project.root;
-    let canonical = match canonical_branch(root) {
-        Ok(canonical) => canonical,
-        Err(error) => {
-            tracing::warn!(event = "requested_review_retire_failed", project = %slug, error = %error);
-            return;
-        }
-    };
-    let contained = |head: &str| {
-        instrukt_core::git::answers(root, ["merge-base", "--is-ancestor", head, &canonical])
-            .unwrap_or_else(|error| {
-                tracing::warn!(event = "requested_review_retire_failed", project = %slug, head, error = %error);
-                false
-            })
-    };
-    let cutoff = context.verdicts.history_cutoff(context.now);
-    if let Err(error) = _store::retire(context.home, slug, cutoff, &contained) {
-        tracing::warn!(event = "requested_review_retire_failed", project = %slug, error = %error);
-    }
-}
-
-/// Resolves `path` to its canonical form, naming `label` and `path` on error.
-fn canonicalize_path(path: &Path, label: &str) -> Result<PathBuf, AskError> {
-    std::fs::canonicalize(path).map_err(|error| {
-        failed(format!(
-            "cannot resolve {label} path {}: {error}",
-            path.display()
-        ))
-    })
-}
-
-/// Returns `Some(worktree)` when the canonical candidate worktree is a linked
-/// worktree distinct from the canonical registered `checkout`, or `None` when
-/// the candidate lives in the registered checkout itself.
-fn linked_worktree(worktree: PathBuf, checkout: &Path) -> Option<PathBuf> {
-    (worktree != checkout).then_some(worktree)
-}
-
-/// The canonical branch as the checkout knows it: the remote-tracking
-/// branch when it exists, else the local one.
-fn canonical_branch(root: &Path) -> Result<String, instrukt_core::git::GitError> {
-    let branch = instrukt_core::git::default_branch(root, REMOTE)?;
-    let remote = format!("refs/remotes/{REMOTE}/{branch}");
-    Ok(
-        if instrukt_core::git::succeeds(
-            root,
-            ["rev-parse", "--verify", "--quiet", remote.as_str()],
-        )? {
-            remote
-        } else {
-            branch
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interfaces::{HeadVerdict, HeadVerdictValue};
+    use crate::runtime::RuntimeRegistry;
 
-    #[test]
-    fn linked_worktree_returns_none_for_registered_checkout() {
-        let checkout = PathBuf::from("/tmp/repo");
-        assert_eq!(linked_worktree(checkout.clone(), &checkout), None);
+    struct StubVerdicts(VerdictStanding);
+    impl HeadVerdicts for StubVerdicts {
+        fn head_verdict(&self, _: &ProjectRef, head: &CommitSha) -> Result<HeadVerdict, String> {
+            Ok(HeadVerdict {
+                standing: self.0.clone(),
+                pinned_base: Some(head.clone()),
+            })
+        }
     }
 
     #[test]
-    fn linked_worktree_returns_some_for_distinct_worktree() {
-        let checkout = PathBuf::from("/tmp/repo");
-        let worktree = PathBuf::from("/tmp/repo-wt");
-        assert_eq!(linked_worktree(worktree.clone(), &checkout), Some(worktree));
+    fn dispute_verification_fails_closed_when_responsibility_missing_mismatched_or_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let slug = ProjectSlug::parse("demo").unwrap();
+        let subject = "repository_ref:demo/refs/heads/feature";
+        let recorder = SessionRef::parse("t3:rev-1").unwrap();
+        let standing = VerdictStanding::Stands {
+            verdict: HeadVerdictValue::NeedsWork,
+            recorder: recorder.clone(),
+        };
+        let config = Configuration::load(&home, None).unwrap();
+        let env = instrukt_core::config::Env::default();
+        let runtimes = RuntimeRegistry::new();
+        let project = ProjectRef {
+            slug: slug.clone(),
+            root: dir.path().to_path_buf(),
+        };
+        let verdicts = StubVerdicts(standing.clone());
+        let ctx = AskContext {
+            home: &home,
+            config: &config,
+            env: &env,
+            runtimes: &runtimes,
+            project: &project,
+            verdicts: &verdicts,
+            asker: None,
+            now: "2026-12-05T12:00:00Z".parse().unwrap(),
+        };
+
+        // 1. No responsibility row recorded -> refused fail-closed.
+        let missing =
+            verify_dispute_reviewer_live(&ctx, &state, &slug, subject, &standing).unwrap();
+        assert_eq!(
+            missing,
+            Some(DisputeRefusal::NoStandingReviewer {
+                subject: subject.to_owned(),
+            })
+        );
+
+        // 2. Mismatched standing session recorded -> refused fail-closed.
+        state
+            .write::<_, crate::state::StateError>(|tx| {
+                tx.execute(
+                    "INSERT INTO procedure_responsibilities
+                     (responsibility, procedure, exact_home, subject, generation, semantic_key, checkout, declaration, request, session)
+                     VALUES ('r1', ?1, 'project:demo', ?2, 1, 'r1', '/tmp', '{}', '{}', 't3:rev-other')",
+                    params![REVIEW_PROCEDURE, subject],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+        let mismatched =
+            verify_dispute_reviewer_live(&ctx, &state, &slug, subject, &standing).unwrap();
+        assert_eq!(
+            mismatched,
+            Some(DisputeRefusal::StandingReviewerMismatch {
+                subject: subject.to_owned(),
+                current: "t3:rev-other".to_owned(),
+                recorder: recorder.clone(),
+            })
+        );
+
+        // 3. Matching responsibility recorded, but runtime adapter unavailable -> refused fail-closed.
+        state
+            .write::<_, crate::state::StateError>(|tx| {
+                tx.execute(
+                    "UPDATE procedure_responsibilities SET session = 't3:rev-1' WHERE responsibility = 'r1'",
+                    [],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+        let unreachable =
+            verify_dispute_reviewer_live(&ctx, &state, &slug, subject, &standing).unwrap();
+        assert!(matches!(
+            unreachable,
+            Some(DisputeRefusal::RuntimeUnreachable {
+                runtime,
+                recorder: ref rec,
+                ..
+            }) if runtime == "t3" && rec == &recorder
+        ));
     }
 }

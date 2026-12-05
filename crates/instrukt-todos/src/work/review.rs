@@ -939,7 +939,7 @@ pub struct Exported {
 /// Writes one snapshot of `project`'s review evidence that stands here to
 /// `to` and hands its verdicts off (`instrukt review export`). The file is
 /// complete on disk before the hand-off commits, all under
-/// `state/review.lock`.
+/// `state/writer.lock`.
 pub fn export(
     home: &Home,
     project: &ProjectSlug,
@@ -1092,7 +1092,7 @@ fn derived_of_export(
 }
 
 /// Takes in the export at `file` (`instrukt review import`), commit by
-/// commit, under `state/review.lock`. Two different verdicts of one commit
+/// commit, under `state/writer.lock`. Two different verdicts of one commit
 /// refuse the import whole unless `statement` says which stands.
 pub fn import(
     home: &Home,

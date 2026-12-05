@@ -7,12 +7,14 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use instrukt_core::config::REVIEW_PROCEDURE;
+use instrukt_core::config::{Configuration, Module, REVIEW_PROCEDURE, REVIEW_ROLE};
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, SessionRef, SnippetId};
+use instrukt_core::subscription::subscriber_patterns;
 
 use super::{AskError, Check};
+use crate::events::RequestedReviewKind;
 use crate::interfaces::{HeadVerdictValue, VerdictStanding};
 use crate::review::{Request, Standing};
 
@@ -144,6 +146,14 @@ impl Kind {
             Self::Review => "review",
             Self::ReReview => "re-review",
             Self::Dispute => "dispute",
+        }
+    }
+
+    pub fn to_event_kind(self) -> RequestedReviewKind {
+        match self {
+            Self::Review => RequestedReviewKind::Review,
+            Self::ReReview => RequestedReviewKind::ReReview,
+            Self::Dispute => RequestedReviewKind::Dispute,
         }
     }
 }
@@ -317,8 +327,20 @@ fn failed(error: impl std::fmt::Display) -> AskError {
     AskError::Failed(error.to_string())
 }
 
-/// Procedure: the review procedure is active in the published set and
-/// declares the `commit-reviewer` role.
+/// Events: the project enables `modules.events` so `runner.review_requested`
+/// and `runner.review_recorded` travel over the runner's NATS event spine.
+pub(super) fn events(config: &Configuration) -> Result<(), AskError> {
+    if config.module_enabled(Module::Events).map_err(failed)? {
+        return Ok(());
+    }
+    Err(refused(
+        Check::Events,
+        "requested reviews require `modules.events` to be enabled; set `modules.events: true` in project or global configuration and run `instrukt install`",
+    ))
+}
+
+/// Procedure: the review procedure is active in the published set, declares
+/// the `commit-reviewer` role, and subscribes to `runner.review_requested`.
 pub(super) fn procedure(home: &Home) -> Result<SnippetId, AskError> {
     let id = SnippetId::parse(REVIEW_PROCEDURE).map_err(failed)?;
     let entry = crate::launch::procedure(home, &id).map_err(|error| {
@@ -328,34 +350,44 @@ pub(super) fn procedure(home: &Home) -> Result<SnippetId, AskError> {
         )
     })?;
     match entry.role.as_deref() {
-        Some(instrukt_core::config::REVIEW_ROLE) => Ok(id),
-        Some(role) => Err(refused(
-            Check::Procedure,
-            format!(
-                "the published review procedure {REVIEW_PROCEDURE} declares the role `{role}`, not `{}`",
-                instrukt_core::config::REVIEW_ROLE
-            ),
-        )),
-        None => Err(refused(
-            Check::Procedure,
-            format!(
-                "the published review procedure {REVIEW_PROCEDURE} declares no role; it answers requested reviews under `{}`",
-                instrukt_core::config::REVIEW_ROLE
-            ),
-        )),
+        Some(REVIEW_ROLE) => {}
+        Some(role) => {
+            return Err(refused(
+                Check::Procedure,
+                format!(
+                    "the published review procedure {REVIEW_PROCEDURE} declares the role `{role}`, not `{REVIEW_ROLE}`"
+                ),
+            ));
+        }
+        None => {
+            return Err(refused(
+                Check::Procedure,
+                format!(
+                    "the published review procedure {REVIEW_PROCEDURE} declares no role; it answers requested reviews under `{REVIEW_ROLE}`"
+                ),
+            ));
+        }
     }
-}
-
-/// Runtime: the runner's selected runtime resolves to an adapter.
-pub(super) fn runtime(
-    config: &instrukt_core::config::Configuration,
-) -> Result<&'static instrukt_core::config::RuntimeDeclaration, AskError> {
-    config.runner_runtime().map_err(|error| {
+    let patterns = subscriber_patterns(&entry).map_err(|error| {
         refused(
-            Check::Runtime,
-            format!("the runner's runtime cannot start the requested reviewer: {error}"),
+            Check::Procedure,
+            format!(
+                "the published review procedure {REVIEW_PROCEDURE} is not an active event subscriber: {error}"
+            ),
         )
-    })
+    })?;
+    if !patterns
+        .iter()
+        .any(|pattern| pattern.matches("runner.review_requested"))
+    {
+        return Err(refused(
+            Check::Procedure,
+            format!(
+                "the published review procedure {REVIEW_PROCEDURE} does not subscribe to `runner.review_requested`; add `runner.review_requested` to its subscriptions and run `instrukt sync`"
+            ),
+        ));
+    }
+    Ok(id)
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, std::io::Error> {
@@ -595,20 +627,21 @@ pub(super) fn review_state(
     }
 }
 
-/// Review state of a dispute: the verdict's current version was recorded by a
-/// requested reviewer of the asking project
-/// (`instrukt:review:<encoded-project>:*`).
+/// Review state of a dispute: the verdict's current version was recorded by
+/// this branch's live standing reviewer (`procedure_responsibilities.session`),
+/// which is still present and not gone in its runtime. Refuses fail-closed on
+/// mismatch, absence, terminal state, or runtime read failure.
 pub(super) fn dispute_recorder(
     head: &CommitSha,
     standing: &VerdictStanding,
-    is_project_reviewer: bool,
+    reason: Option<&str>,
 ) -> Result<(), AskError> {
-    match standing {
-        VerdictStanding::Stands { .. } if is_project_reviewer => Ok(()),
-        VerdictStanding::Stands { verdict, recorder } => Err(refused(
+    match (standing, reason) {
+        (VerdictStanding::Stands { .. }, None) => Ok(()),
+        (VerdictStanding::Stands { verdict, recorder }, Some(detail)) => Err(refused(
             Check::ReviewState,
             format!(
-                "{}, which is not a requested reviewer of this project; a dispute reaches only the requested reviewer that recorded the verdict, so a revised head is the way forward",
+                "{}, {detail}; a dispute reaches only the live reviewer session ({recorder}) that recorded the verdict, so a revised head is the way forward",
                 standing_verdict(head, *verdict, recorder),
             ),
         )),
