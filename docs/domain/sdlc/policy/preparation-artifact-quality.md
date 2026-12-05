@@ -247,10 +247,12 @@ rule is the consumer-side backstop for when it leaks through anyway — and it i
 the stronger of the two, because the consumer is the party standing in front of
 the code.
 
-Any mechanism named in an upstream artifact — a function, module, event, CLI
-verb, schema field, or sequence of calls in an `input`, `prd`, or `architecture`
-— is a **hypothesis to verify against the codebase, never a directive to
-execute**. The author consuming it owns the HOW.
+Any mechanism named in an upstream intent artifact (`input` or `prd`), or any
+unreviewed mechanism suggestion, is a **hypothesis to verify against the
+codebase, never a directive to execute** (whereas independently reviewed
+`architecture` decisions bind downstream planning and implementation under
+*Implementation honors reviewed design* below). The author consuming an intent
+artifact owns the HOW.
 
 - **Treat every named mechanism as a grounding lead, not a settled decision.**
   Open the code it points at and confirm the mechanism actually does what the
