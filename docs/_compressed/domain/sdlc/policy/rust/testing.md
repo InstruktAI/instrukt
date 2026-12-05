@@ -15,7 +15,7 @@ model: gpt-6.2-sol
 - 6. PREFER `Arc<dyn Trait>` for swappable I/O; generics (`<T: Trait>`) only benchmark-proven dynamic dispatch hot-path cost | compile-time enforcement is purpose.
 ## Pure functions
 - 7. MUST extract pure logic before DI, test directly without mocks; I/O wrapper tests behavior.
-- 8. MUST keep most logic pure; DI for I/O glue; methods not touching service dependencies become standalone same-module functions.
+- 8. PREFER most logic in pure functions; DI for I/O glue; if a service struct has many methods not touching its dependencies, PREFER extracting them as standalone same-module functions.
 ## Location
 - 9. MUST colocate unit tests in `#[cfg(test)] mod tests` at source-file bottom.
 - 10. MUST put integration tests in `crates/<service>/tests/`, separate compilation unit exercising crate public API.
@@ -58,4 +58,4 @@ model: gpt-6.2-sol
 - MUST pass `cargo test` and `cargo clippy` on pre-commit, harness owns flags/scope.
 - review rejects service `lazy_static`/`OnceCell`, visibility widening to `pub(crate)` for tests, unjustified Container (<2 binaries or <5 shared services).
 - MAY use real infrastructure (`docker-compose`-managed Postgres, Redis) instead of `sqlx::test` only in `tests/e2e/` -- fidelity vs isolation.
-- MAY enforce per-crate coverage threshold for genuinely high-coverage service (security-sensitive), not default.
+- MAY enforce per-crate coverage threshold when a service genuinely needs high coverage (security-sensitive code), not default.
