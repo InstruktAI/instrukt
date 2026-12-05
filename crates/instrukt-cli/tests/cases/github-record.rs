@@ -3546,6 +3546,19 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         .assert()
         .success();
     project.rt.archive("s2");
+    // Add a second (iceboxed) child to `gr17-holder` before the reflection tick so `gr17-holder`
+    // has two deterministically ordered reflected child issues (`gr17-child` < `gr17-second-child`).
+    project.todo([
+        "create",
+        "gr17-second-child",
+        "Second child item.",
+        "--kind",
+        "change",
+        "--group",
+        "gr17-holder",
+        "--icebox",
+        "--approved",
+    ]);
     project.tick();
 
     let started_before_non_waking = project.rt.started_count();
@@ -3587,11 +3600,28 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         mentions_before_non_waking,
         "held todo with live claim must still post fixed reply and never hand over"
     );
+    let child_issue = issue_num_of("gr17-child");
+    let second_child_issue = issue_num_of("gr17-second-child");
+    assert!(
+        child_issue < second_child_issue,
+        "gr17-child must reflect before gr17-second-child for deterministic child ordering"
+    );
     let mut non_waking_sections = Vec::new();
     for slug in cases {
         let num = issue_num_of(slug);
         let replies = project_bot_comments(num);
-        non_waking_sections.push(format!("{slug}:\n{}", replies.join("\n")));
+        let rendered = if slug == "gr17-holder" {
+            replies
+                .join("\n")
+                .replace(&format!("#{child_issue}"), "#<gr17-child-issue>")
+                .replace(
+                    &format!("#{second_child_issue}"),
+                    "#<gr17-second-child-issue>",
+                )
+        } else {
+            replies.join("\n")
+        };
+        non_waking_sections.push(format!("{slug}:\n{rendered}"));
     }
 
     // 6g. 7th non-waking state: withheld by `runner.autostart` (`Tracked::new(false)`).

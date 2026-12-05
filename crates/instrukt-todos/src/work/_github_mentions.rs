@@ -28,10 +28,11 @@ use super::_github_surfaces::{
     compare_entry_timestamps, entry_timestamp,
 };
 use super::_mentions::{
-    ContextTrust, NonWakingReason, RawContextComment, SelectedContextWindow, WriterClass,
-    classify_context_trust, classify_writers, collaborators_only_marker, fixed_reply_marker,
-    format_collaborators_only_reply, format_non_waking_reply, format_screening_escalation_notice,
-    mentions_handle, screening_escalation_marker, select_context_window, strip_html_comments,
+    ContextTrust, NonWakingReason, RawContextComment, SelectedContextWindow, StructuralHolderChild,
+    WriterClass, classify_context_trust, classify_writers, collaborators_only_marker,
+    fixed_reply_marker, format_collaborators_only_reply, format_non_waking_reply,
+    format_screening_escalation_notice, mentions_handle, screening_escalation_marker,
+    select_context_window, strip_html_comments,
 };
 use super::_mentions_store::{
     MentionOutcome, MentionsStore, SeenReceipt, SurfaceKey, SurfaceValidator,
@@ -276,7 +277,7 @@ pub(super) fn collect_mention_candidates(
                     WriterClass::Bot => (CandidateAction::IgnoredBot, false),
                     WriterClass::NonCollaborator => (CandidateAction::CollaboratorsOnly, false),
                     WriterClass::TrustedCollaborator { owners_only } => {
-                        match classify_todo_standing(&item, standing) {
+                        match classify_todo_standing(&item, &pass.session.items, standing) {
                             StandingDecision::Wake => {
                                 let cursor = mentions_store.thread_cursor(
                                     &project,
@@ -674,10 +675,36 @@ enum StandingDecision {
     Defer,
 }
 
-fn classify_todo_standing(item: &LocalItem, standing: &MentionStandingMap) -> StandingDecision {
+fn classify_todo_standing(
+    item: &LocalItem,
+    items: &[LocalItem],
+    standing: &MentionStandingMap,
+) -> StandingDecision {
     match item.record.status {
         TodoStatus::StructuralHolder => {
-            return StandingDecision::FixedReply(NonWakingReason::StructuralHolder);
+            let mut children: Vec<StructuralHolderChild> = items
+                .iter()
+                .filter(|other| {
+                    other.record.status != TodoStatus::Removed
+                        && other
+                            .record
+                            .group
+                            .as_ref()
+                            .is_some_and(|group| group.id == item.record.id)
+                })
+                .map(|other| StructuralHolderChild {
+                    slug: other.record.slug.clone(),
+                    issue_number: other.reflection.issue.map(|issue| issue.number),
+                })
+                .collect();
+            children.sort_by(|a, b| {
+                (a.issue_number.is_none(), a.issue_number, a.slug.as_str()).cmp(&(
+                    b.issue_number.is_none(),
+                    b.issue_number,
+                    b.slug.as_str(),
+                ))
+            });
+            return StandingDecision::FixedReply(NonWakingReason::StructuralHolder { children });
         }
         TodoStatus::Iceboxed => return StandingDecision::FixedReply(NonWakingReason::Iceboxed),
         TodoStatus::Delivered | TodoStatus::Removed => return StandingDecision::Defer,

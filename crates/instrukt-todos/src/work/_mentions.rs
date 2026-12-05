@@ -78,15 +78,29 @@ pub struct SelectedContextWindow {
     pub comments: Vec<SelectedContextComment>,
 }
 
+/// One child todo of a structural holder, with its locally recorded reflected
+/// GitHub issue number when already reflected (`SC-9`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuralHolderChild {
+    pub slug: TodoSlug,
+    pub issue_number: Option<u64>,
+}
+
 /// Why an admitted collaborator mention does not wake any model and instead
 /// receives a deterministic fixed reply from the project App (`SC-9`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NonWakingReason {
-    Held { reason: Option<String> },
+    Held {
+        reason: Option<String>,
+    },
     Iceboxed,
-    StructuralHolder,
+    StructuralHolder {
+        children: Vec<StructuralHolderChild>,
+    },
     WaitingOnPrerequisites(Vec<TodoSlug>),
-    AutostartWithheld { kind: TodoKind },
+    AutostartWithheld {
+        kind: TodoKind,
+    },
     ScheduledTask,
     Finalized,
 }
@@ -527,9 +541,25 @@ pub fn format_non_waking_reply(
         NonWakingReason::Iceboxed => format!(
             "Todo `{slug}` is parked in the icebox, so its agent was not woken. Reactivate the todo first."
         ),
-        NonWakingReason::StructuralHolder => format!(
-            "Todo `{slug}` is a structural holder rather than executable work, so it has no agent to wake."
-        ),
+        NonWakingReason::StructuralHolder { children } => {
+            if children.is_empty() {
+                format!(
+                    "Todo `{slug}` is a parent group (structural holder) with no agent of its own, and has no child todos yet."
+                )
+            } else {
+                let refs: Vec<String> = children
+                    .iter()
+                    .map(|child| match child.issue_number {
+                        Some(number) => format!("#{number} (`{}`)", child.slug),
+                        None => format!("`{}`", child.slug),
+                    })
+                    .collect();
+                format!(
+                    "Todo `{slug}` is a parent group (structural holder) with no agent of its own; continue on its child issues: {}.",
+                    refs.join(", ")
+                )
+            }
+        }
         NonWakingReason::WaitingOnPrerequisites(unmet) => {
             let names: Vec<&str> = unmet.iter().map(TodoSlug::as_str).collect();
             format!(
