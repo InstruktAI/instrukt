@@ -33,12 +33,37 @@ has one durable reader, `<name>-<computer>`, on each event stream it reads; two
 consumers are separate readers, never competing for one. The
 procedure-activation matcher is one consumer, not one reader per procedure.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 New readers start at the present, prepared before relevant producers. A reader
 holds one message in flight: a pending or retried message is offered again
 before anything newer, also after a crash, and later messages wait. Each handler
 is serialized across its streams; consumers run independently. A bounded tick
 gives each reader an opportunity and retains unresolved work across
 invocations.
+<!-- change:route-company-inbound-via-nats -->
+New readers start at the present, prepared before relevant producers. Two
+delivery concurrency modes are supported on the shared consumer runtime:
+
+- **Serialized single-in-flight mode (default for event-procedure reactions):**
+  a reader holds one message in flight; a pending or retried message is offered
+  again before anything newer, also after a crash, and later messages wait. Each
+  handler is serialized across its streams; consumers run independently.
+- **Keyed-concurrency mode (for interactive keyed workloads such as company
+  conversations):** a reader may hold multiple messages in flight across
+  distinct keys concurrently so a slow, waiting, or failing key never blocks
+  unrelated keys, while enforcing strict per-key arrival order (at most one
+  in-flight message per key at a time). Each message is delivered individually
+  for single-turn framing rather than batched across messages, acknowledged only
+  once its handler settles it, and retried or dead-lettered independently of
+  other keys. Company conversation traffic stays isolated from the
+  procedure-activation consumer so wildcard (`*`) or general event procedure
+  subscriptions never activate on conversation messages
+  (`project/instrukt/spec/feature/company/conversations`,
+  `project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+
+A bounded tick gives each reader an opportunity and retains unresolved work
+across invocations.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 A repeat of an occurrence ID is dropped by the stream before any reader sees
 it (`project/instrukt/spec/feature/runner/event-transport`, Retention
@@ -211,6 +236,17 @@ Then that procedure's agent takes the event up
 And if the agent has closed, its successor takes the next event up
 And the developer can read that procedure and sees the broken entry named in the reading and in status
 ```
+
+<!-- planned:route-company-inbound-via-nats -->
+### UC-EC14: Process independent keyed messages concurrently while preserving per-key order
+
+```gherkin
+Given a developer has a keyed-concurrency consumer handling messages partitioned by key
+When a message for a first key is slow or blocked and messages arrive for a second key and again for the first key
+Then the second key's message is handled and acknowledged without waiting for the first key
+And the later message for the first key waits until the earlier message for that same key completes
+```
+<!-- /planned:route-company-inbound-via-nats -->
 
 ## Known caveats
 

@@ -323,6 +323,7 @@ while it was not connected:
   If Slack reports replies without a latest reply time, the connector reads
   those replies within the window. A connection still delivers live messages
   while read-back pages through Slack.
+<!-- planned-change:route-company-inbound-via-nats -->
 - A thread Slack reports missing ends its listing. An unavailable channel
   leaves a saved coverage gap and the scan continues with other channels.
   Later scans retry that channel, even if Slack omits it from the listing.
@@ -350,6 +351,32 @@ while it was not connected:
   written within the answering bound is admitted like a live one; an older one is
   not admitted and is named to the operator
   (`project/instrukt/spec/feature/company/conversations`).
+<!-- change:route-company-inbound-via-nats -->
+- A thread Slack reports missing ends its listing. An unavailable channel or
+  other listing error is reported visibly to the operator and leaves the
+  connector's reconnect watermark unadvanced so a later reconnect scan retries
+  it (with no per-channel gap-repair tables, retired-gap ledgers, or mid-scan
+  page-cursor persistence).
+- A broadcast reply uses its own timestamp and its parent thread, wherever
+  Slack lists it. A request the outside gate answers with a wait — Slack's
+  retry time, or the pause after Slack could not be reached — waits until the
+  wait's moment; operator status shows the wait. If the runner restarts before
+  the scan completes, the next reconnect scan starts from the unadvanced
+  watermark.
+- The window starts at the connector's minimal saved reconnect watermark in the
+  primary state database, less its overlap margin (and bounded by the answering
+  window when no prior scan completed,
+  `project/instrukt/spec/feature/company/conversations`). Only a read-back that
+  completes advances the watermark; a failed, partial, or interrupted one leaves
+  the watermark unchanged.
+- Every message read goes through the rules of "What reaches the agent" and "Who
+  is answered". Addressed messages written within the answering bound are
+  published onto the runner's NATS JetStream conversation lane under
+  deterministic provider message identities so JetStream native deduplication
+  drops repeats across overlapping or restarted scans; an addressed message
+  older than the answering bound is not published for answering and is named to
+  the operator (`project/instrukt/spec/feature/company/conversations`).
+<!-- /planned-change:route-company-inbound-via-nats -->
 - Slack's retention, the app's access and Slack's rate limits are its only
   limits; in a large workspace it runs long, in the background.
 
