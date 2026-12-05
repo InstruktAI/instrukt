@@ -1,6 +1,6 @@
 ---
 source_sha256: 427aa481f1c658015d590fddff7dc433c603621ebea8dfe497e12a23d62fade9
-model: antigravity
+model: gemini-4-neon
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
 ### System archetypes and cheapest honest oracles
@@ -10,11 +10,10 @@ model: antigravity
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges; no dedicated live-verification workflow in `.github/workflows/`).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.
-- MUST isolate per `project/instrukt/policy/testing` and `project/instrukt/spec/feature/publication/agent-entrypoints`:
-  - isolate `INSTRUKT_HOME`, `INSTRUKT_LOG_DIR`, T3 root, scheduler roots (`SYSTEMD_UNIT_PATH`, `INSTRUKT_LAUNCH_AGENTS_DIR`, `INSTRUKT_CRONTAB_FILE`), and only the six relocatable native runtime homes (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `OPENCODE_CONFIG_DIR`, `FX_HOME`, `KIRO_HOME`, `PI_CODING_AGENT_DIR`) inside per-slot temp directories paired with a temp git repository.
-  - inherit `HOME`, broad XDG base directories, and `TMPDIR` unchanged (`sdlc/policy/testing`).
-  - hold each slot under `scripts/with-runtime-homes.py` (creates one Python `tempfile.TemporaryDirectory`, points every isolated root into it, puts scheduler-command stubs first on `PATH`, runs command, removes directory when command ends including `SIGTERM`); holder = one long-lived command initializing temp git repo with candidate binary (`init`), printing slot env for Driver, waiting bounded time; Driver runs candidate binary with that env and keeps raw evidence in slot directory for Checker.
-  - teardown = stop process group of any daemon or NATS server started for slot, then `SIGTERM` holder (removes slot and raw evidence, `general/policy/shared-machine-resources`); NEVER manually delete slot directory.
+- MUST isolate `INSTRUKT_HOME`, `INSTRUKT_LOG_DIR`, T3 root, scheduler roots (`SYSTEMD_UNIT_PATH`, `INSTRUKT_LAUNCH_AGENTS_DIR`, `INSTRUKT_CRONTAB_FILE`), and only the six relocatable native runtime homes (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `OPENCODE_CONFIG_DIR`, `FX_HOME`, `KIRO_HOME`, `PI_CODING_AGENT_DIR`) inside per-slot temp directories paired with a temp git repository (`project/instrukt/policy/testing`, `project/instrukt/spec/feature/publication/agent-entrypoints`).
+- MUST inherit `HOME`, broad XDG base directories, and `TMPDIR` unchanged (`sdlc/policy/testing`).
+- MUST hold each slot under `scripts/with-runtime-homes.py` (creates one Python `tempfile.TemporaryDirectory`, points every isolated root into it, puts scheduler-command stubs first on `PATH`, runs command, removes directory when command ends including `SIGTERM`); holder = one long-lived command initializing temp git repo with candidate binary (`init`), printing slot env for Driver, waiting bounded time; Driver runs candidate binary with that env and keeps raw evidence in slot directory for Checker.
+- MUST tear down by stopping process group of any daemon or NATS server started for slot, then sending `SIGTERM` to holder (removes slot and raw evidence, `general/policy/shared-machine-resources`); NEVER manually delete slot directory.
 - max parallel concurrency = 4 isolated slots per host; container stack = none (`verification/Dockerfile.verify` omitted).
 ### External sandbox credential-pool references
 - org-level sandbox Slack workspace and GitHub App test installation secrets referenced by secret name via `instrukt secrets` or CI secrets; NEVER put secret values in repo files.
