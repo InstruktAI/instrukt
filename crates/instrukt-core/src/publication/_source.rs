@@ -266,7 +266,7 @@ impl Committed {
         let mut rest = output.as_slice();
         for (object, path) in wanted {
             let (contents, after) =
-                next_blob(rest).ok_or_else(|| PublicationError::UnreadableObject {
+                git::next_batch_blob(rest).ok_or_else(|| PublicationError::UnreadableObject {
                     object: object.clone(),
                     path: path.clone(),
                 })?;
@@ -749,31 +749,9 @@ pub(super) fn ordinary_entry(root: &Path, path: &Path) -> bool {
     )
 }
 
-/// Splits one `cat-file --batch` record off `output`: its contents and
-/// what follows it.
-fn next_blob(output: &[u8]) -> Option<(&[u8], &[u8])> {
-    let newline = output.iter().position(|b| *b == b'\n')?;
-    let header = std::str::from_utf8(output.get(..newline)?).ok()?;
-    let size: usize = header.rsplit(' ').next()?.parse().ok()?;
-    let start = newline + 1;
-    let contents = output.get(start..start + size)?;
-    let after = output.get(start + size + 1..)?;
-    Some((contents, after))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn batch_output_splits_into_blobs() {
-        let output = b"aaa blob 3\nabc\nbbb blob 0\n\n";
-        let (first, rest) = next_blob(output).unwrap();
-        assert_eq!(first, b"abc");
-        let (second, rest) = next_blob(rest).unwrap();
-        assert_eq!(second, b"");
-        assert!(rest.is_empty());
-    }
 
     #[test]
     fn a_link_above_the_folder_is_recorded_and_nothing_behind_it_is_walked() {

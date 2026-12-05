@@ -336,7 +336,7 @@ fn materialize_staged_docs(root: &Path) -> Result<tempfile::TempDir, RepositoryE
     let output = git::run_with_input(root, ["cat-file", "--batch"], input.as_bytes())?;
     let mut rest = output.as_slice();
     for (object, rel) in wanted {
-        let (contents, after) = next_batch_blob(rest).ok_or_else(|| {
+        let (contents, after) = git::next_batch_blob(rest).ok_or_else(|| {
             RepositoryError::Publication(publication::PublicationError::UnreadableObject {
                 object,
                 path: rel.clone(),
@@ -365,16 +365,6 @@ fn materialize_staged_docs(root: &Path) -> Result<tempfile::TempDir, RepositoryE
         })?;
     }
     Ok(staged)
-}
-
-fn next_batch_blob(output: &[u8]) -> Option<(&[u8], &[u8])> {
-    let newline = output.iter().position(|b| *b == b'\n')?;
-    let header = std::str::from_utf8(output.get(..newline)?).ok()?;
-    let size: usize = header.rsplit(' ').next()?.parse().ok()?;
-    let start = newline + 1;
-    let contents = output.get(start..start + size)?;
-    let after = output.get(start + size + 1..)?;
-    Some((contents, after))
 }
 
 /// The author of an attributed commit: the verified bot of the acting
