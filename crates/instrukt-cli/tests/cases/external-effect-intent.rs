@@ -13,8 +13,7 @@ use instrukt_core::home::{Home, Opening};
 use instrukt_core::state_db::StoreError;
 use instrukt_core::state_db::rusqlite::Connection;
 use instrukt_runner::effect_intent::{
-    EffectIntent, EffectIntentError, EffectIntentStore, EffectKey, NewEffectIntent, Settlement,
-    SettlementSource, get,
+    EffectIntent, EffectIntentError, EffectIntentStore, EffectKey, NewEffectIntent, Settlement, get,
 };
 use jiff::Timestamp;
 
@@ -301,7 +300,7 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
     .unwrap()
     .with_scope_key("repo:owner/repo")
     .unwrap();
-    {
+    let seeded_settled = {
         let mut store = EffectIntentStore::open(&backup_home).unwrap();
         store.begin(&backed_up_intent, t1).unwrap();
         store
@@ -310,8 +309,8 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
                 &Settlement::direct(Some("gh-comment-710"), None).unwrap(),
                 t2,
             )
-            .unwrap();
-    }
+            .unwrap()
+    };
 
     env_backup
         .run(env_backup.home(), ["backup", "run"])
@@ -333,23 +332,17 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
     let extracted_home = Home::at_user_home(extract_dir.path().to_path_buf());
     std::fs::create_dir_all(extracted_home.state_dir()).unwrap();
     std::fs::write(extracted_home.effect_intents_db_file(), archived_db_bytes).unwrap();
-    let restored_intent = get(&extracted_home, &backed_up_key)
-        .unwrap()
-        .expect("archived store must preserve seeded settled intent");
-    match restored_intent {
-        EffectIntent::Settled(settled) => {
-            assert_eq!(settled.source, SettlementSource::Direct);
-            assert_eq!(settled.external_id.as_deref(), Some("gh-comment-710"));
-            assert_eq!(settled.settled_at, t2);
-        }
-        other => panic!("expected Settled intent in archive, got {other:?}"),
-    }
+    assert_eq!(
+        get(&extracted_home, &backed_up_key).unwrap(),
+        Some(EffectIntent::Settled(seeded_settled.clone()))
+    );
 
     // 4. Live-home `instrukt backup restore --yes` while `state/effect-intents.lock` is held
     //    refuses before modifying the live home, naming the busy lock.
-    let live_secrets = std::fs::read_to_string(backup_home.secrets_file()).unwrap();
-    let mutated_secrets = format!("{live_secrets}LIVE_MARKER=untouched\n");
-    std::fs::write(backup_home.secrets_file(), &mutated_secrets).unwrap();
+    let live_secrets_bytes = std::fs::read(backup_home.secrets_file()).unwrap();
+    let mut mutated_secrets_bytes = live_secrets_bytes.clone();
+    mutated_secrets_bytes.extend_from_slice(b"LIVE_MARKER=untouched\n");
+    std::fs::write(backup_home.secrets_file(), &mutated_secrets_bytes).unwrap();
     {
         let _held = LockGuard::try_acquire(&backup_home.effect_intents_lock_file())
             .unwrap()
@@ -379,12 +372,13 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
         );
     }
     assert_eq!(
-        std::fs::read_to_string(backup_home.secrets_file()).unwrap(),
-        mutated_secrets
+        std::fs::read(backup_home.secrets_file()).unwrap(),
+        mutated_secrets_bytes
     );
 
-    // Removing the lock file and running a live-home restore succeeds and re-creates
-    // `state/effect-intents.lock` from `FIXED_STATE_LOCKS` even when absent beforehand.
+    // Removing the lock file and running a live-home restore succeeds, re-creates
+    // `state/effect-intents.lock` from `FIXED_STATE_LOCKS`, and preserves the exact
+    // archived external-effect intent record.
     std::fs::remove_file(backup_home.effect_intents_lock_file()).unwrap();
     env_backup
         .run(
@@ -400,7 +394,11 @@ fn upgrade_boundary_schema_guards_backup_and_restore_lock_protection() {
         .success();
     assert!(backup_home.effect_intents_lock_file().exists());
     assert_eq!(
-        std::fs::read_to_string(backup_home.secrets_file()).unwrap(),
-        live_secrets
+        std::fs::read(backup_home.secrets_file()).unwrap(),
+        live_secrets_bytes
+    );
+    assert_eq!(
+        get(&backup_home, &backed_up_key).unwrap(),
+        Some(EffectIntent::Settled(seeded_settled))
     );
 }
