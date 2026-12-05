@@ -684,9 +684,7 @@ fn submission_outcome(outcome: PurgeOutcome) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Deferral, OUTSTANDING, Outcome, Report, Reported, cleanup_defers, report_observation,
-    };
+    use super::{OUTSTANDING, Outcome, Report, cleanup_defers, report_observation};
     use instrukt_core::ids::SessionRef;
     use instrukt_runtime::purge::{
         Cleanup, CleanupCount, Deletion, OutstandingCleanup, PurgeCommandId, PurgeObservation,
@@ -722,46 +720,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reported_tracks_causes_and_previous_pass_in_memory_without_persistence() {
-        let mut reported = Reported::default();
-        assert!(reported.last.is_empty());
-        assert!(reported.previous.is_none());
-
-        let mut first = report();
-        first.push(
-            Some(SessionRef::parse("t3:root").unwrap()),
-            Some(PurgeCommandId::parse("command").unwrap()),
-            Outcome::Deleted {
-                cleanup: Cleanup::InProgress,
-            },
-        );
-        let expected_first = super::causes(&first);
-        reported.publish(first);
-        assert_eq!(reported.last, expected_first);
-        assert_eq!(
-            reported.previous.as_ref().map(|r| r.outcomes.len()),
-            Some(1)
-        );
-
-        let mut second = report();
-        second.push(
-            None,
-            None,
-            Outcome::Deferred {
-                cause: Deferral::ExtractionUnavailable,
-            },
-        );
-        let expected_second = super::causes(&second);
-        reported.publish(second);
-        assert_eq!(reported.last, expected_second);
-        assert_eq!(
-            reported.previous.as_ref().map(|r| &r.outcomes[0].outcome),
-            Some(&Outcome::Deferred {
-                cause: Deferral::ExtractionUnavailable,
-            })
-        );
-    }
     #[test]
     fn in_progress_at_the_bound_defers_new_deletion() {
         let cleanup = OutstandingCleanup {

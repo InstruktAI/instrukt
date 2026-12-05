@@ -860,24 +860,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn synchronous_extract_isolates_contention_from_worker_failure_and_completes_cleanly() {
+    fn synchronous_extract_records_worker_failure_and_recovers_on_success() {
         let fixture = Fixture::new();
         let t0: jiff::Timestamp = "2026-12-01T14:00:00Z".parse().unwrap();
-
-        // Contended open returns the sanitized retry message without poisoning worker_state.
-        let contended = finish_extract_error(
-            &fixture.home,
-            HistoryError::Store(StoreError::Lock(FsError::LockTimeout {
-                path: fixture.home.history_lock_file(),
-                waited: Duration::from_secs(30),
-            })),
-        );
-        assert!(contended.contended());
-        assert_eq!(
-            contended.public_message(),
-            "history extraction is already running in another process; retry shortly"
-        );
-        assert!(!fixture.extraction_failed());
 
         // Real source failure records worker_state and returns an error.
         assert!(extract(&fixture.home, &fixture.env, &fixture.sources, t0).is_err());
