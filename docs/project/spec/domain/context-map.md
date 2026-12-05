@@ -288,6 +288,7 @@ and brings every try through the host-supplied outside gate
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → screening | Customer / Supplier | Admitted global `llm.screening` settings (withheld alone when invalid so other capabilities run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
+
 Machine channel-gated self-update adds these crossings; their contracts are
 `project/instrukt/spec/feature/runner/self-update`,
 `project/instrukt/spec/feature/configuration/layered-configuration`,
