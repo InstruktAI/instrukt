@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-expression: "conversation.join(\"\\n---\\n\").replace(prefix, \"<prefix>\")"
+expression: "conversation.join(\"\\n---\\n\")"
 ---
 instrukt-test: [instrukt record · nested-lists · rev 1 on rev 0]
 <!-- instrukt:work-record:v2:{} -->
@@ -10,8 +10,10 @@ maintainer: Should tables keep their depth too?
 ---
 contributor: Only lists, I think.
 ---
-maintainer: /instrukt approve prd <prefix>
+maintainer: @instruktai-author Please confirm list depth scope.
 ---
-instruktai[bot]: @maintainer: recorded your approval of prd `<prefix>`.
-
-<!-- instrukt:command-reply:1021 -->
+outsider: @instruktai-author Can you add YAML too?
+---
+instruktai[bot]: @outsider This agent answers project collaborators with write access only.
+---
+instruktai-author[bot]: Confirmed — scoped to nested lists only.

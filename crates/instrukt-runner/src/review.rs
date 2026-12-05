@@ -8,7 +8,6 @@ mod _asks;
 mod _eligibility;
 mod _held;
 mod _observation;
-pub(crate) use _observation::store as observation_store;
 mod _presence;
 mod _proposals;
 mod _requests;
@@ -144,7 +143,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
     }
     let mut interval = None;
     let listed = _observation::open_pulls(
-        pass.home,
+        pass.state,
         project,
         pass.api_url,
         pass.repository,
@@ -180,7 +179,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         _proposals::hand_off(pass, company, &pulls);
         _proposals::report(pass, company);
     }
-    if let Err(error) = pass.port.publish(
+    let recognised = match pass.port.publish(
         project,
         pass.repository,
         &eligible,
@@ -188,8 +187,12 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         pass.now,
         pass.clock,
     ) {
-        tracing::warn!(event = "review_publication_failed", project = %project, error = %error);
-    }
+        Ok(recognised) => recognised,
+        Err(error) => {
+            tracing::warn!(event = "review_publication_failed", project = %project, error = %error);
+            BTreeSet::new()
+        }
+    };
     // The candidate's coverage is derived before any pull request's head is
     // asked for: a covered candidate carries its derived approval, so a pull
     // request at the same head starts no review of it (`github-apps`,
@@ -200,19 +203,18 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
     };
     let mut owed = BTreeSet::new();
     for (head, mut at_head) in heads {
-        if pass.port.carries_verdict(project, &head)? {
+        if recognised.contains(&head) || pass.port.carries_verdict(project, &head)? {
             continue;
         }
         owed.insert(head.clone());
         let requests = requests(pass.state, project, &head).map_err(|e| e.to_string())?;
-        if requests.iter().any(_requests::live) || !_requests::due(&requests, pass.now) {
+        if !requests.is_empty() {
             continue;
         }
         at_head.sort_by_key(|eligible| eligible.number);
-        emit(pass, &head, Some(&at_head[0]), requests.len(), &mut fetched)?;
+        emit(pass, &head, Some(&at_head[0]), &mut fetched)?;
     }
     _requests::end_unowed(pass.state, project, &owed).map_err(|error| error.to_string())?;
-    _asks::sync(pass.state, project, pass.now).map_err(|error| error.to_string())?;
     match (pass.candidate, &finding) {
         (Some(candidate), Some(crate::interfaces::CandidateFinding::Held(held))) => {
             _asks::act(pass, candidate, held)?;
@@ -223,9 +225,6 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         // A derivation that finds no held candidate, or no candidate at all.
         (_, Some(_)) | (None, None) => _asks::presence_status(pass.home, project, None),
         (Some(_), None) => {}
-    }
-    if let Err(error) = _asks::retire(pass.state, project, &pass.project.root, REMOTE) {
-        tracing::warn!(event = "review_ask_retirement_failed", project = %project, error = %error);
     }
     if let Some(owed) = owed_candidates(pass.candidate, finding.as_ref()) {
         _requests::end_unowed_candidates(pass.state, project, &owed).map_err(|e| e.to_string())?;
@@ -297,8 +296,8 @@ fn derive_candidate(
     Ok(Some(finding))
 }
 
-/// Asks for an uncovered candidate (`pull-request-review`, Candidate
-/// requests), unless a request of it is live or the next is not due yet.
+/// Asks once for an uncovered candidate (`pull-request-review`, Candidate
+/// requests) if no request has been emitted for it yet.
 fn ask_candidate(
     pass: &ReviewPass<'_>,
     candidate: &CommitSha,
@@ -306,20 +305,19 @@ fn ask_candidate(
 ) -> Result<(), String> {
     let requests =
         requests(pass.state, &pass.project.slug, candidate).map_err(|e| e.to_string())?;
-    if !requests.iter().any(_requests::live) && _requests::due(&requests, pass.now) {
-        emit(pass, candidate, None, requests.len(), fetched)?;
+    if requests.is_empty() {
+        emit(pass, candidate, None, fetched)?;
     }
     Ok(())
 }
 
-/// Emits the next review request of `head`: addressed to `pull` for a pull
+/// Emits the review request of `head`: addressed to `pull` for a pull
 /// request's head, to the integration branch for a candidate. The project's
 /// checkout is fetched once per pass first.
 fn emit(
     pass: &ReviewPass<'_>,
     head: &CommitSha,
     pull: Option<&_eligibility::Eligible>,
-    previous: usize,
     fetched: &mut bool,
 ) -> Result<(), String> {
     let project = &pass.project.slug;
@@ -334,7 +332,6 @@ fn emit(
         tracing::info!(event = "review_request_unpinned", project = %project, head = %head, "no merge base with the canonical branch or the pull request's base branch");
         return Ok(());
     };
-    let number = previous as u64 + 1;
     let request = Event::ReviewNeeded {
         project: project.clone(),
         pull_request: pull.map(|pull| pull.number),
@@ -342,10 +339,10 @@ fn emit(
         base_branch: base_branch.map(str::to_owned),
         head: head.clone(),
         base,
-        request: number,
+        request: 1,
     };
     pass.log.log(&request).map_err(|error| error.to_string())?;
-    tracing::info!(event = "review_request_emitted", project = %project, head = %head, pull = pull.map(|p| p.number), request = number);
+    tracing::info!(event = "review_request_emitted", project = %project, head = %head, pull = pull.map(|p| p.number), request = 1);
     Ok(())
 }
 

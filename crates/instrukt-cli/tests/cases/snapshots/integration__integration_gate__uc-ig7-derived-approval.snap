@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/integration-gate.rs
+assertion_line: 873
 expression: "work ::\nredact(&\nString::from_utf8(shown.get_output().stdout.clone()).unwrap().replace(&oneoff,\n\"<one-off commit>\"))"
 ---
 derived approval: <digest 1> moment <time>, against canonical head <commit 1>, recorded by this computer's tick <time>
@@ -29,4 +30,3 @@ derived approval: <digest 1> moment <time>, against canonical head <commit 1>, r
     |     }
     |   ]
     | }
-publication: review status of <digest 1> <time>: shown

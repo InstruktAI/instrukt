@@ -197,6 +197,38 @@ impl State {
         );
         Some(id)
     }
+    pub(super) fn create_pull_comment(
+        &mut self,
+        repo: &str,
+        pull: u64,
+        login: &str,
+        association: &str,
+        body: &str,
+        in_reply_to_id: Option<u64>,
+    ) -> Option<u64> {
+        let id = self.next_id();
+        let now = self.now();
+        let r = self.repo(repo);
+        if !r.issues.get(&pull).is_some_and(|i| i.pull.is_some()) {
+            return None;
+        }
+        r.pull_comments.insert(
+            id,
+            PullComment {
+                id,
+                pull,
+                in_reply_to_id,
+                path: "src/lib.rs".into(),
+                line: 1,
+                body: body.to_owned(),
+                login: login.to_owned(),
+                association: association.to_owned(),
+                created_at: now.clone(),
+                updated_at: now,
+            },
+        );
+        Some(id)
+    }
 }
 
 pub(super) struct Repo {
@@ -208,12 +240,23 @@ pub(super) struct Repo {
     next_number: u64,
     pub(super) issues: BTreeMap<u64, Issue>,
     pub(super) comments: BTreeMap<u64, Comment>,
+    pub(super) pull_comments: BTreeMap<u64, PullComment>,
     pub(super) labels: BTreeMap<String, Label>,
     pub(super) branches: BTreeMap<String, String>,
     /// The repository's default branch.
     pub(super) default_branch: String,
     /// Each collaborator added, with the permission they were given.
     pub(super) collaborators: BTreeMap<String, String>,
+    /// Explicit collaborator permission overrides (`admin`, `write`, `read`, `none`).
+    pub(super) permissions: BTreeMap<String, String>,
+    /// GraphQL `userContentEdits` editor histories keyed by `node_id`.
+    /// `None` represents a deleted/null editor.
+    pub(super) comment_edits: BTreeMap<String, Vec<Option<String>>>,
+    /// Optional page size for GraphQL `userContentEdits` pagination tests.
+    pub(super) comment_edits_page_size: Option<usize>,
+    /// GraphQL `PullRequestReview.updatedAt` overrides recorded by `edit_review`
+    /// without mutating REST `submitted_at` (matching GitHub's API behavior).
+    pub(super) review_updated_at: BTreeMap<u64, String>,
     /// A bare repository whose branches GitHub serves, as when pushes to it
     /// reach GitHub; `branches` answers for the ones it does not hold.
     pub(super) branch_source: Option<std::path::PathBuf>,
@@ -305,11 +348,24 @@ impl Pull {
 }
 
 pub(super) struct Comment {
-    id: u64,
+    pub(super) id: u64,
     pub(super) issue: u64,
     pub(super) body: String,
     pub(super) login: String,
     /// GitHub's `author_association` for the comment's author.
+    pub(super) association: String,
+    created_at: String,
+    pub(super) updated_at: String,
+}
+
+pub(super) struct PullComment {
+    pub(super) id: u64,
+    pub(super) pull: u64,
+    pub(super) in_reply_to_id: Option<u64>,
+    pub(super) path: String,
+    pub(super) line: u64,
+    pub(super) body: String,
+    pub(super) login: String,
     pub(super) association: String,
     created_at: String,
     pub(super) updated_at: String,
@@ -405,10 +461,15 @@ impl Repo {
             next_number: 0,
             issues: BTreeMap::new(),
             comments: BTreeMap::new(),
+            pull_comments: BTreeMap::new(),
             labels: BTreeMap::new(),
             branches: BTreeMap::new(),
             default_branch: "main".to_owned(),
             collaborators: BTreeMap::new(),
+            permissions: BTreeMap::new(),
+            comment_edits: BTreeMap::new(),
+            comment_edits_page_size: None,
+            review_updated_at: BTreeMap::new(),
             branch_source: None,
             statuses: BTreeMap::new(),
             check_runs: BTreeMap::new(),
@@ -613,6 +674,7 @@ impl Comment {
             "id": self.id,
             "node_id": format!("IC_{}", self.id),
             "url": format!("{base}/repos/{full}/issues/comments/{}", self.id),
+            "html_url": format!("https://github.test/{full}/issues/{}#issuecomment-{}", self.issue, self.id),
             "issue_url": format!("{base}/repos/{full}/issues/{}", self.issue),
             "body": self.body,
             "user": actor(&self.login),
@@ -620,6 +682,29 @@ impl Comment {
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         })
+    }
+}
+
+impl PullComment {
+    pub(super) fn json(&self, base: &str, full: &str) -> Value {
+        let mut obj = json!({
+            "id": self.id,
+            "node_id": format!("PRRC_{}", self.id),
+            "url": format!("{base}/repos/{full}/pulls/comments/{}", self.id),
+            "html_url": format!("https://github.test/{full}/pull/{}#discussion_r{}", self.pull, self.id),
+            "pull_request_url": format!("{base}/repos/{full}/pulls/{}", self.pull),
+            "path": self.path,
+            "line": self.line,
+            "body": self.body,
+            "user": actor(&self.login),
+            "author_association": self.association,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        });
+        if let Some(reply_to) = self.in_reply_to_id {
+            obj["in_reply_to_id"] = reply_to.into();
+        }
+        obj
     }
 }
 

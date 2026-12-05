@@ -9,11 +9,13 @@ use std::time::Duration;
 use serde_json::json;
 use serde_yaml_ng::Value;
 
+use super::_effective::effective_value;
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_interpolate::{join, key_text};
-use super::_layer::{Layer, inspected, read};
+use super::_layer::{Layer, inspected, read, read_project_usable, read_usable};
 use super::_schema::{KeyFinding, LayerKind, non_blank_pattern, secret_reference};
 use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
+use super::_validate::effective_todos_on;
 use crate::home::Home;
 
 /// The top-level global-layer key holding purpose-scoped LLM endpoint settings.
@@ -311,13 +313,144 @@ fn check_endpoint(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     }
 }
 
-fn needs_secret_snapshot(raw: &Value) -> bool {
+pub(super) fn needs_secret_snapshot(raw: &Value) -> bool {
     raw.as_mapping()
         .and_then(|map| map.get(LLM_SCREENING_KEY))
         .and_then(Value::as_mapping)
         .and_then(|ep| ep.get("api_key"))
         .and_then(Value::as_str)
         .is_some_and(|s| reference(s).is_some())
+}
+
+/// Checks whether `global` provides a valid `llm.screening` configuration
+/// (including optional `${NAME}` secret resolution against `home`). Returns
+/// `None` when ready, or a `TodosNeedScreening` finding at `modules.todos`
+/// naming the repair doors without disclosing secret values.
+pub(super) fn todos_screening_finding(home: &Home, global: Option<&Value>) -> Option<KeyFinding> {
+    let Some(raw) = global
+        .and_then(|doc| doc.get(LLM_KEY))
+        .filter(|v| !v.is_null())
+    else {
+        return Some(KeyFinding::new(
+            "modules.todos",
+            FindingKind::TodosNeedScreening,
+            "todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
+        ));
+    };
+    let mut findings = Vec::new();
+    check(raw, LLM_KEY, &mut findings);
+    let screening_raw = raw
+        .as_mapping()
+        .and_then(|map| map.get(LLM_SCREENING_KEY))
+        .filter(|v| !v.is_null());
+    if findings.is_empty() && screening_raw.is_none() {
+        return Some(KeyFinding::new(
+            "modules.todos",
+            FindingKind::TodosNeedScreening,
+            "todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
+        ));
+    }
+    if needs_secret_snapshot(raw) {
+        let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
+        check_secrets(raw, &secrets, &mut findings);
+    }
+    if !findings.is_empty() {
+        let detail = findings
+            .iter()
+            .map(|f| format!("{}: {}", f.key, f.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Some(KeyFinding::new(
+            "modules.todos",
+            FindingKind::TodosNeedScreening,
+            format!(
+                "todos require a valid global `llm.screening` configuration ({detail}); fix it with `instrukt config patch --global` or `instrukt secrets set <NAME>`"
+            ),
+        ));
+    }
+    None
+}
+
+/// Whether `finding` withholds todos admission while leaving the rest of the
+/// global layer admitted.
+pub fn withholds_todos(finding: &Finding) -> bool {
+    finding.kind == FindingKind::TodosNeedScreening
+}
+
+/// Checks whether `modules.todos` has its required valid global `llm.screening`
+/// configuration for `(home, repo_root)`. Returns `None` when todos are off or
+/// `llm.screening` is ready; otherwise returns the `TodosNeedScreening` finding.
+pub fn validate_todos_screening(
+    home: &Home,
+    repo_root: Option<&std::path::Path>,
+) -> Result<Option<Finding>, ConfigError> {
+    let global = match super::_admitted::served(home) {
+        Some(admitted) => admitted.global_layer().cloned(),
+        None => read_usable(home, &Layer::Global)?,
+    };
+    let project = match repo_root {
+        Some(root) => read_project_usable(home, root, global.as_ref())?,
+        None => None,
+    };
+    let effective = effective_value(global.as_ref(), project.as_ref())?;
+    if !effective_todos_on(&effective) {
+        return Ok(None);
+    }
+    let Some(finding) = todos_screening_finding(home, global.as_ref()) else {
+        return Ok(None);
+    };
+    let document = repo_root
+        .map(|root| root.join(super::CONFIG_FILE_NAME))
+        .unwrap_or_else(|| home.global_config());
+    Ok(Some(Finding {
+        document,
+        key: finding.key,
+        kind: finding.kind,
+        message: finding.message,
+    }))
+}
+
+/// Whether global document `global` already triggers `TodosNeedScreening`
+/// (either via global `modules.todos: true` or via any published project whose
+/// effective `modules.todos` is `true`).
+pub(super) fn global_todos_need_screening(
+    home: &Home,
+    global: &Value,
+) -> Result<bool, ConfigError> {
+    let effective = effective_value(Some(global), None)?;
+    let mut todos_active = effective_todos_on(&effective);
+    if !todos_active {
+        for project_value in published_project_layers(home, global, false)? {
+            let selected = effective_value(Some(global), project_value.as_ref())?;
+            if effective_todos_on(&selected) {
+                todos_active = true;
+                break;
+            }
+        }
+    }
+    Ok(todos_active && todos_screening_finding(home, Some(global)).is_some())
+}
+
+pub(super) fn published_project_layers(
+    home: &Home,
+    global: &Value,
+    strict: bool,
+) -> Result<Vec<Option<Value>>, ConfigError> {
+    let records = crate::publication::PublishedRecord::load_all(home).map_err(|error| {
+        ConfigError::InvalidValue {
+            key: "modules.todos".into(),
+            message: error.to_string(),
+        }
+    })?;
+    let mut layers = Vec::new();
+    for record in records.into_iter().filter(|p| p.checkout.is_dir()) {
+        match read_project_usable(home, &record.checkout, Some(global)) {
+            Ok(layer) => layers.push(layer),
+            Err(error) if strict => return Err(error),
+            Err(_) => {}
+        }
+    }
+    Ok(layers)
 }
 
 /// Checks at call entry that an optional `llm.screening.api_key` `${NAME}`

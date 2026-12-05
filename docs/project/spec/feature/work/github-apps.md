@@ -43,8 +43,8 @@ login/account association or runtime permission mode.
 
 | Profile reference | Shipped identity | Responsibility |
 | --- | --- | --- |
-| `project` | `instruktai[bot]` | Issues, their artifacts, bugs and the board; roles without a specific mapping. |
-| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests and bot-authored commits. |
+| `project` | `instruktai[bot]` | Issues, their artifacts, bugs, the board, code's fixed mention replies and safety-screening escalation notices; roles without a specific mapping. |
+| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-orchestrator` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
 | `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles and their native GitHub reviews. |
 
 The shipped role compositions live in the shipped `agents.yaml` defaults under
@@ -67,10 +67,13 @@ carried in a configuration report, repo file or assignment brief.
 
 Setup verifies the App installation reaches the project's repository and has
 the permissions required by the operation: issues/artifacts and board
-maintenance, code/pull-request authoring, or reviews/check observation as
-applicable. Missing installation, permissions or an API capability remains an
-explicit incomplete setup with its repair door. No personal token or `gh`
-login is silently substituted for the selected App.
+maintenance (`Operation::Record`: `issues: write`, `contents: read`,
+`pull_requests: read`), code/pull-request authoring and orchestrator mention
+replies (`Operation::Author`: `contents: write`, `pull_requests: write`,
+`issues: write`), or reviews/check observation as applicable. Missing
+installation, permissions (including missing `issues: write` on the author App)
+or an API capability remains an explicit incomplete setup with its repair door.
+No personal token or `gh` login is silently substituted for the selected App.
 
 ### Installation credentials
 
@@ -209,20 +212,13 @@ recorded, and `instrukt review show` names each by its number.
 
 The session that recorded the current version of a commit's verdict that
 stands here is that commit's reviewer of record. Work answers it with the
-commit's verdict, and `instrukt review show` names it. Work also answers, for a
-project, which commit's verdict standing here has a version whose report has a
-given digest (Verdict publication names a version by that digest). A verdict this computer
-handed off or set aside has no reviewer of record here. The runner wakes a
-reviewer of record to review later work
-(`project/instrukt/spec/feature/runner/requested-review`). A wake records
-nothing of the commit's evidence and changes nothing of who may record a
-version (Admission of review evidence, Settlement): a verdict the woken session
-records for another commit is that commit's own and admitted as that commit's.
-Once `instrukt review record` has recorded a version, it hands the version to
-the runner, which queues the verdict notices of that head's requested reviews
-and delivers them on its own wake-ups
-(`project/instrukt/spec/feature/runner/requested-review`). The recording waits
-only for that queuing, never for a delivery, and is not undone when it fails. A
+commit's verdict, and `instrukt review show` names it. A verdict this computer
+handed off or set aside has no reviewer of record here. Inside the same
+`state/instrukt.db` transaction that records a verdict version,
+`instrukt review record` appends `runner.review_recorded` to `events` and
+announces it to local NATS after commit so the runner's NATS event spine
+delivers it to asking sessions and subscribed procedures without a separate
+verdict-notice writer (`project/instrukt/spec/feature/runner/requested-review`). A
 revision whose verdict equals the current one is admitted on the same terms as
 one that changes it (Admission of review evidence, Settlement). A reviewer
 records each dispute it judges as a revision
@@ -393,15 +389,21 @@ every other alike. One that becomes eligible at that head later is owed it
 then, and so is one that was closed or made a draft before its review was
 written and is eligible at the same head again.
 
-An unavailable GitHub leaves a publication outstanding with its cause, and the
-next tick retries it. A destination GitHub refuses, such as a pull request
-closed before its review was written, is recorded as refused with its cause and
-is not retried while what was observed of it holds; the refusal ends when the
-destination is owed again.
+Publication and recognition operate directly through `octocrab` using
+conditional HTTP requests (`If-None-Match`) backed by `state/instrukt.db`'s
+`request_validators` table (so unchanged commits and pull requests return `304
+Not Modified` at zero rate quota), writing missing pull-request reviews and
+commit statuses directly without a local pre-effect publication mirror
+(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and retry
+on the next tick; permanent 4xx refusals on one destination log a warning and
+proceed to other destinations. Rare crash-window duplicates between GitHub
+accepting a write and the process crashing are tolerated.
 
 A computer that holds no evidence for an eligible head recognises the verdict
-the reviewer bot published last for that commit. It reads the reviewer bot's
-own publications for exactly that commit, each verified by the bot's identity.
+the reviewer bot published last for that commit via those same conditional
+`octocrab` reads, returning recognised commits in memory for that pass so
+observation asks no review for them without persisting a separate local
+recognition mirror.
 
 | Read | Counts when |
 | --- | --- |
@@ -456,72 +458,41 @@ and a head with none that counts is owed its review.
 
 ### Review evidence storage
 
-| Store | Holds | Written by | Write-isolation unit |
-| --- | --- | --- | --- |
-| `state/review.db` | The head verdicts recorded on or imported to this computer, each with its versions, their reports and their moments, and with whether it stands here, was handed off by an export or was set aside by an import; exemptions; and imported derived approvals. | `instrukt review record`, `exempt`, `export` and `import`, and `instrukt repo commit` for the exemption its author's no-review choice records, only: commands their caller waits on. | `state/review.lock` |
-| `state/review-publication.db` | The derived approvals the tick recorded, with their coverage; each withdrawal of a derived approval, of one an import brought as well, with the commit found uncovered and when it was withdrawn; per current verdict and destination what GitHub shows of it, with the cause of an outstanding or refused one; and the verdicts recognised as already published, each with its state, name, moment and review body. | The tick only. | `state/review-publication.lock` |
+All authoritative local review evidence lives in `state/instrukt.db` under
+`state/writer.lock` using short WAL transactions (never held across Git, GitHub
+or runtime I/O), and readers take no lock
+(`project/instrukt/spec/feature/work/state-database`,
+`sdlc/policy/state-storage`):
 
-No background work writes the evidence store and no command a caller waits on
-writes the publication store, so no command waits behind a tick
-(`sdlc/policy/state-storage`). Neither store takes the state database's writer
-lock, and readers take no lock. The publication store refers to evidence by
-commit and version and shares no transaction with the evidence store. What it
-holds of GitHub is held with the name and the moment GitHub shows, so a
-verdict whose moment an import moved is owed again at each destination. It is
-read again when it is missing, and whether the integration
-head is covered now is derived again. Two things in it are obtained from
-nowhere else and are kept there until they are retired: the derived approval
-of a candidate the canonical branch has since taken, and each withdrawal with
-the commit found uncovered. Whether a derived approval was withdrawn is read
-from there by every reader of a commit's current verdict. Which head verdict
-of a commit is current is read from the evidence store alone.
+| Tables in `state/instrukt.db` | Holds |
+| --- | --- |
+| `review_settlements`, `review_versions` | Head verdicts recorded on or imported to this computer, each with its versions, reports, moments, and standing (`stands`, `handed_off`, or `set_aside`). |
+| `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
+| `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
 
-A withdrawal is the record of what one tick did and why, and that tick's write
-is its only copy. A later derivation answers another question: whether the
-integration head of its own tick is covered by the evidence of its own tick.
-That is another candidate once the integration branch has moved and other
-evidence once a head was revised. No derivation returns that an approval was
-withdrawn, when, or for which commit. The tick writes the withdrawal as the
-act itself: the approval is withdrawn from that write on. It is history from
-then and is retired like other history, and it stays on the computer whose
-tick recorded it: an export carries no withdrawn approval and no withdrawal.
-Losing a withdrawal loses that account and causes no publication: an approval
-that reads as not withdrawn again and that GitHub does not show is derived
-again before anything of it is written.
+No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
+exist. Conditional ETag validators for GitHub publication and recognition reads
+live in `state/instrukt.db`'s `request_validators` table and are pruned alongside
+retired evidence history.
 
-Evidence is current for as long as it can still admit something. The head
-verdict that stands here is current, in its current version, while the
-canonical branch does not contain the commit, whether or not a branch still
-reaches it: the status GitHub keeps for the commit admits it wherever it is
-proposed again. An exemption is current while the canonical branch does not
-contain the commit and a branch of the project still does; an outstanding
-publication until it is published or refused; a derived approval while its
-candidate is the integration head and it was not withdrawn. Everything else
-is history: replaced versions, withdrawn derived approvals, a verdict an
-export handed off or an import set aside, evidence of a commit the canonical
-branch contains, an exemption of a commit no branch reaches any more, and
-completed publications. History is retired after a retention period. Current
-evidence and outstanding publications are never retired by age, so the
-evidence store keeps one current verdict for every reviewed commit that has
-not reached the canonical branch. A current head verdict rests on no history:
-its current version carries its own verdict, report, reviewing session,
-pinned base and moment from the write that recorded or imported it, so
-retiring the version it replaced, or a verdict it was chosen over, changes
-nothing of it. The evidence store retires its history inside a recording
-command and reads nothing of the publication store for it; the publication
-store retires its history inside a tick.
+Evidence is current for as long as it can still admit something: a standing
+head verdict while the canonical branch does not contain the commit; an
+exemption while the canonical branch does not contain the commit and a branch
+still reaches it; a derived approval while its candidate is the integration
+head and it was not withdrawn. Everything else is history (replaced versions,
+withdrawn derived approvals, handed-off or set-aside verdicts, merged-commit
+evidence, unreachable exemptions) and is retired after the retention period.
 
 ### Evidence when the serving computer changes
 
-Both stores belong to one computer. GitHub carries the two publications and no
-evidence, so review evidence reaches another computer through an export and an
-import of the evidence store and through nothing else. A transfer runs one
-way: from the computer that writes the file to the one that imports it.
+Review evidence belongs to one computer's `state/instrukt.db`. GitHub carries
+the two publications and no evidence, so review evidence reaches another
+computer through `instrukt review export` and `instrukt review import` alone.
 
 | Command | Contract |
 | --- | --- |
-| `instrukt review export --to <file>` | Writes one snapshot of the project's review evidence that stands on this computer: the current version of every head verdict that stands here, as it was recorded and with its moment; every current exemption; and every derived approval it keeps that was not withdrawn; with what is not yet published and what concerns commits GitHub does not have. It holds `state/review.lock`, so a recording command falls wholly before the snapshot or wholly after it. The file declares the digest of its content. It is complete on disk before the hand-off is committed, and with that commit the exported verdicts are handed off. |
-| `instrukt review import <file>` | Takes in an export, holding `state/review.lock`, commit by commit. A file whose content does not match the digest it declares is refused whole. It removes nothing the importing computer holds. |
+| `instrukt review export --to <file>` | Writes one snapshot of the project's review evidence that stands on this computer: the current version of every head verdict that stands here, as it was recorded and with its moment; every current exemption; and every derived approval in `review_derived_approvals` that was not withdrawn; with what is not yet published and what concerns commits GitHub does not have. It reads and commits the hand-off in `state/instrukt.db` under `state/writer.lock`, so a recording command falls wholly before the snapshot or wholly after it. The file declares the digest of its content. It is complete on disk before the hand-off is committed, and with that commit the exported verdicts are handed off. |
+| `instrukt review import <file>` | Takes in an export into `state/instrukt.db` under `state/writer.lock`, commit by commit. A file whose content does not match the digest it declares is refused whole. It removes nothing the importing computer holds. |
 | `instrukt review import <file> --standing imported\|held` | The same, and states which verdict stands for every commit of which the file and this computer hold two different ones. |
 
 A handed-off verdict is history on the exporting computer. That computer
@@ -579,12 +550,10 @@ until GitHub is found to show them or they are written. Evidence of a commit
 the importing repository does not hold is kept and is published once GitHub
 has the commit.
 
-Neither command needs the project to be opted in, waits for GitHub or takes
-the publication lock. An export reads the derived approvals the tick recorded,
-and which of them were withdrawn, from the publication store as every reader
-of it does, without a lock. An import reads the file and the evidence store
-alone. Both write the evidence store alone, under `state/review.lock`: an
-import keeps there the derived approvals a file carried.
+Neither command needs the project to be opted in or waits for GitHub. Both
+read and write Work's review tables (`review_settlements`, `review_versions`,
+`review_exemptions`, and `review_derived_approvals`) in `state/instrukt.db`
+under `state/writer.lock` in short WAL transactions.
 
 A computer that starts serving a project without an import holds no evidence.
 It recognises what the reviewer bot already published on eligible heads

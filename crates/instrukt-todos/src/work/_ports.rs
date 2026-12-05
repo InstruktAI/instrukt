@@ -5,9 +5,10 @@
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
-    AutomaticHolds, ClaimOutcome, Claimant, Claims, Firing, FleetRecord, HoldCause,
-    OpenWorkSessions, Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass,
-    ReflectionReport, RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings,
+    ActiveTodoSummary, AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover,
+    Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention,
+    Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass, ReflectionReport,
+    RefreshedMention, RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings,
     TaskOutcome, TaskTiming, TodoKind, WorkInterfaceError,
 };
 use jiff::Timestamp;
@@ -79,6 +80,32 @@ impl Pickup for Work {
                 todo: record.slug,
             })
             .collect())
+    }
+
+    fn active_unheld_todos(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError> {
+        let s = Session::open_read(self, project)?;
+        let mut out = Vec::new();
+        for item in &s.items {
+            let record = &item.record;
+            if record.status != TodoStatus::Active || record.hold.is_some() {
+                continue;
+            }
+            if s.store.withdrawal_intent(&record.id)?.is_some() {
+                continue;
+            }
+            out.push(ActiveTodoSummary {
+                id: record.id.as_str().to_owned(),
+                slug: record.slug.clone(),
+                kind: record.kind,
+                agent: record.agent.clone(),
+                claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
+                has_claim: record.claim.is_some(),
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -818,7 +845,7 @@ impl SessionBindings for Work {
             {
                 let sequence = record.next_sequence();
                 record.stamps.push(StampRecord {
-            source_comment:None,
+            source_comment_key: None,
                     fact: StampFact::TaskFiringStarted { occurrence },
                     at: now,
                     actor,
@@ -837,8 +864,18 @@ impl SessionBindings for Work {
 }
 
 impl ReflectionPass for ReflectionSession<'_> {
-    fn pull_inbound(&mut self) -> Result<(), WorkInterfaceError> {
-        ReflectionSession::pull_inbound(self)?;
+    fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError> {
+        Ok(ReflectionSession::pull_inbound(self, standing)?)
+    }
+
+    fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError> {
+        ReflectionSession::confirm_mention_handovers(self, confirmed)?;
         Ok(())
     }
 
@@ -853,6 +890,22 @@ impl Reflection for Work {
         project: &ProjectRef,
     ) -> Result<Box<dyn ReflectionPass + 'a>, WorkInterfaceError> {
         Ok(Box::new(ReflectionSession::begin(self, project)?))
+    }
+
+    fn refresh_mention(
+        &self,
+        project: &ProjectRef,
+        todo_id: &str,
+        comment_key: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkInterfaceError> {
+        Ok(Work::refresh_mention(
+            self,
+            project,
+            todo_id,
+            comment_key,
+            now,
+        )?)
     }
 }
 
@@ -884,7 +937,7 @@ impl TaskFirings for Work {
                 .map(|b| b.role.clone());
             let sequence = record.next_sequence();
             record.stamps.push(StampRecord {
-                source_comment: None,
+                source_comment_key: None,
                 fact: StampFact::TaskFiringStarted { occurrence },
                 at: now,
                 actor,

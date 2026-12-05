@@ -54,6 +54,9 @@ pub enum WorkError {
     /// GitHub").
     #[error("{}", instrukt_core::github::todos_need_github(reason))]
     CodeNotOnGitHub { reason: String },
+    /// Todos require valid global `llm.screening` configuration.
+    #[error("{reason}")]
+    TodosScreeningNotReady { reason: String },
     #[error("{project} has no todo `{todo}`; list the project's work with `instrukt todo list`")]
     UnknownTodo {
         project: ProjectSlug,

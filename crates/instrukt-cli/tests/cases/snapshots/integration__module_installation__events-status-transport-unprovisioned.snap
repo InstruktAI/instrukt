@@ -1,0 +1,30 @@
+---
+source: crates/instrukt-cli/tests/cases/module-installation.rs
+expression: "redact_machine(&unprovisioned[\"transport\"])"
+---
+[
+  {
+    "consumer": "procedure-activation",
+    "scope": "local",
+    "reachable": true,
+    "stream": "INSTRUKT_LOCAL",
+    "reader": null,
+    "dead_letters": null
+  },
+  {
+    "consumer": "procedure-activation",
+    "scope": "cluster",
+    "reachable": true,
+    "stream": "INSTRUKT_EVENTS",
+    "reader": null,
+    "dead_letters": null
+  },
+  {
+    "consumer": "review-delivery",
+    "scope": "local",
+    "reachable": true,
+    "stream": "INSTRUKT_LOCAL",
+    "reader": null,
+    "dead_letters": null
+  }
+]

@@ -1,43 +1,14 @@
-//! Where the next read of an issue's people's controls starts
-//! (`github-record`, Reading GitHub): the comment and event positions a read
-//! leaves. A position never passes a control that was read and not yet
-//! applied or answered, so a restart or a retry reads it again; controls
-//! applied before it are recognized by their identities and never applied
-//! twice.
-
-use jiff::Timestamp;
+//! Where the next read of an issue's `on-hold` label events starts
+//! (`github-record`, Reading GitHub): a position never passes a control that
+//! was read and not yet applied, so a restart or a retry reads it again;
+//! controls applied before it are recognized by their identities and never
+//! applied twice.
 
 /// One event read from an issue: (page, identity, outstanding).
 pub(crate) type EventRead = (u64, u64, bool);
 
 /// How many events one page of an issue's events holds.
 pub(crate) const EVENTS_PAGE: u64 = 100;
-
-/// The comment position a read leaves: the latest update time among the
-/// comments read, when every control among them was applied or answered;
-/// otherwise the latest update time before the first control still
-/// outstanding. Never earlier than `current`.
-///
-/// `read` holds each comment read as (update time, outstanding).
-pub(crate) fn next_comments_since(
-    current: Option<Timestamp>,
-    read: &[(Timestamp, bool)],
-) -> Option<Timestamp> {
-    let first_outstanding = read
-        .iter()
-        .filter(|(_, outstanding)| *outstanding)
-        .map(|(at, _)| *at)
-        .min();
-    let passed = read
-        .iter()
-        .map(|(at, _)| *at)
-        .filter(|at| first_outstanding.is_none_or(|first| *at < first))
-        .max();
-    match (current, passed) {
-        (Some(current), Some(passed)) => Some(current.max(passed)),
-        (current, passed) => current.or(passed),
-    }
-}
 
 /// Whether a read of the events from the stored `page` resumes there:
 /// that page still holds `last`, the last event read, or it is the first
@@ -67,41 +38,6 @@ pub(crate) fn next_events_position(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
-    }
-
-    #[test]
-    fn comments_read_with_nothing_outstanding_move_the_position_to_the_latest() {
-        let read = [
-            (at("2026-11-01T10:00:00Z"), false),
-            (at("2026-11-01T12:00:00Z"), false),
-        ];
-        assert_eq!(
-            next_comments_since(Some(at("2026-11-01T09:00:00Z")), &read),
-            Some(at("2026-11-01T12:00:00Z"))
-        );
-    }
-
-    #[test]
-    fn an_outstanding_command_stops_the_comment_position_before_it() {
-        let read = [
-            (at("2026-11-01T10:00:00Z"), false),
-            (at("2026-11-01T11:00:00Z"), true),
-            (at("2026-11-01T12:00:00Z"), false),
-        ];
-        assert_eq!(
-            next_comments_since(None, &read),
-            Some(at("2026-11-01T10:00:00Z"))
-        );
-        let first = [(at("2026-11-01T11:00:00Z"), true)];
-        assert_eq!(
-            next_comments_since(Some(at("2026-11-01T09:00:00Z")), &first),
-            Some(at("2026-11-01T09:00:00Z"))
-        );
-        assert_eq!(next_comments_since(None, &first), None);
-    }
 
     #[test]
     fn events_resume_at_a_page_that_still_holds_the_last_event_read() {

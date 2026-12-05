@@ -111,6 +111,24 @@ impl Event {
                 pull_request,
                 ..
             } => review_subject(project, *pull_request)?,
+            Self::ReviewRequested {
+                project,
+                branch,
+                routing_subject,
+                ..
+            } => match routing_subject {
+                Some(subject) => EventRef::parse(subject)?,
+                None => EventRef::new(
+                    ReferenceKind::RepositoryRef,
+                    &format!("{project}/refs/heads/{branch}"),
+                )?,
+            },
+            Self::ReviewRecorded { project, head, .. } => {
+                EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
+            }
+            Self::ReviewDecisionNeeded {
+                project, commit, ..
+            } => EventRef::new(ReferenceKind::Commit, &format!("{project}/{commit}"))?,
             Self::ProposalApproved {
                 project,
                 pull_request,
@@ -145,7 +163,20 @@ impl Event {
         if let Self::WorktreeSubmitted {
             session: Some(session),
             ..
+        }
+        | Self::ReviewRequested {
+            asker: Some(session),
+            ..
         } = self
+        {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
+        }
+        if let Self::ReviewRecorded {
+            reviewer: session, ..
+        }
+        | Self::ReviewDecisionNeeded { session, .. } = self
         {
             producer
                 .related

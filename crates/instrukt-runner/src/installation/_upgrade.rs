@@ -19,6 +19,7 @@ use instrukt_core::home::Home;
 use instrukt_core::state_db::{self, Store, StoreDb, StoreError};
 use jiff::Timestamp;
 
+use super::_legacy_review::{self, LegacyReviewFiles};
 use super::{InstallationError, Report, Request};
 
 /// A step of writing the pre-migration backup.
@@ -123,6 +124,7 @@ struct RetiredRunnerStore {
 struct Pending {
     configuration: MachineMigration,
     stores: Vec<(Store, u32, u32)>,
+    legacy_review: LegacyReviewFiles,
     retired_runner_stores: Vec<RetiredRunnerStore>,
     legacy_proposal_stores: Vec<crate::interfaces::LegacyProposalStore>,
     /// Stores this build cannot migrate: newer than it knows, or below their
@@ -134,6 +136,7 @@ impl Pending {
     fn is_empty(&self) -> bool {
         self.configuration.is_empty()
             && self.stores.is_empty()
+            && self.legacy_review.is_empty()
             && self.retired_runner_stores.is_empty()
             && self.legacy_proposal_stores.is_empty()
     }
@@ -152,16 +155,11 @@ pub struct Upgraded {
 /// contexts declare, deduplicated by file.
 fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
     let mut seen = BTreeSet::new();
-    [
-        Store::state(home),
-        crate::history::store(home),
-        crate::requested_review::store(home),
-        crate::review::observation_store(home),
-    ]
-    .into_iter()
-    .chain(module_stores.iter().cloned())
-    .filter(|store| seen.insert(store.file.clone()))
-    .collect()
+    [Store::state(home), crate::history::store(home)]
+        .into_iter()
+        .chain(module_stores.iter().cloned())
+        .filter(|store| seen.insert(store.file.clone()))
+        .collect()
 }
 
 fn inspect_retired_runner_stores(home: &Home) -> Result<Vec<RetiredRunnerStore>, MigrationError> {
@@ -252,6 +250,7 @@ fn inspect(
             Err(error) => return Err(error.into()),
         }
     }
+    let legacy_review = LegacyReviewFiles::detect(home)?;
     let retired_runner_stores = inspect_retired_runner_stores(home)?;
     let legacy_proposal_stores = match company {
         Some(company) => company.pending_legacy_proposal_stores(home)?,
@@ -260,6 +259,7 @@ fn inspect(
     Ok(Pending {
         configuration,
         stores: pending,
+        legacy_review,
         retired_runner_stores,
         legacy_proposal_stores,
         refused,
@@ -303,6 +303,23 @@ pub(super) fn findings(
             format!(
                 "schema version {found} is older than this build's {known}; run `instrukt install` to back it up and migrate it"
             ),
+        );
+    }
+    for (name, path) in &pending.legacy_review.dbs {
+        report.finding(
+            format!("{name} ({})", path.display()),
+            "retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+        );
+    }
+    for path in pending
+        .legacy_review
+        .sidecars
+        .iter()
+        .chain(pending.legacy_review.locks.iter())
+    {
+        report.finding(
+            format!("legacy review artifact ({})", path.display()),
+            "retired review file awaiting cleanup; run `instrukt install` to remove it",
         );
     }
     for retired in &pending.retired_runner_stores {
@@ -496,6 +513,9 @@ fn migrate_each(
         }
         completed.push(migrated_store(store, *found, *known));
     }
+    if !pending.legacy_review.is_empty() {
+        completed.push(_legacy_review::consolidate(home, &pending.legacy_review)?);
+    }
     if let Some(company_ports) = company {
         for legacy in &pending.legacy_proposal_stores {
             let migrated = company_ports.migrate_legacy_proposal_store(home, &legacy.company)?;
@@ -623,6 +643,13 @@ fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, Mi
             .stores
             .iter()
             .map(|(store, _, _)| (store.name, store.file.clone())),
+    );
+    databases.extend(
+        pending
+            .legacy_review
+            .dbs
+            .iter()
+            .map(|(name, path)| (*name, path.clone())),
     );
     databases.extend(
         pending
