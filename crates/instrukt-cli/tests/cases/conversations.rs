@@ -3852,9 +3852,14 @@ fn a_stopped_runner_revokes_its_token_and_leaves_no_readiness_row() {
     clock.advance_seconds(270);
     wait("the failed refresh in status", || c.readiness_failing());
     assert!(!common::t3_readiness::revoked(&c.env, &first));
+    // Hold the next renewal attempt in flight so SIGTERM aborts it
+    // concurrently with the stop hook clearing the readiness failure file.
+    c.runtime.flag("hold-issue", true);
+    wait("the in-flight renewal", || c.runtime.held_issue_running(1));
     // Stopped as a service manager stops it, the runner revokes its token
     // before it ends, and its readiness worker is no longer shown.
     c.stop_runner();
+    assert!(!c.runtime.held_issue_running(1));
     assert!(common::t3_readiness::revoked(&c.env, &first));
     assert!(!c.readiness_failing());
 }
