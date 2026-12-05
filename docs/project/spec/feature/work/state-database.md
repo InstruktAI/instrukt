@@ -314,12 +314,21 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 | `todo_id`, `sequence` | The todo and record order. |
 | `fact` | The fact kind, in snake case (`preparation_verdict`, `build_verdict`, `approval`, `intent_checked`, `kickback`, `build_started`, `build_complete`, `role_complete`, `verification_disposition`, `finalize_ready`, `task_firing_started`, `task_outcome`, …). |
 | `at`, `actor` | Time and acting session, GitHub account or person. |
+<!-- planned-change:github-mention-todo-agent -->
 | `source_comment` | GitHub decision occurrence, or `NULL` for other stamp forms. Unique per todo when present; so reading the issue again never reapplies the same decision. |
+<!-- change:github-mention-todo-agent -->
+| `source_comment` | Legacy numeric GitHub decision comment ID (retained for historical `/instrukt` stamps and numeric compatibility), or `NULL`. Unique per todo when present. |
+| `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. |
+<!-- /planned-change:github-mention-todo-agent -->
 | `role` | The role the acting session played, or `NULL`. |
 | `model`, `model_version`, `model_provenance` | Model identity, or `NULL` with `outside_session` or `unknown`. |
 | `eval_fingerprint` | The published fingerprint copied at write time. |
 | `human_involved` | The audit-only declaration, or `NULL`. |
+<!-- planned-change:github-mention-todo-agent -->
 | `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition and follow-up todo). |
+<!-- change:github-mention-todo-agent -->
+| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, and for GitHub decisions: `words`, `source_comment_url` and `writers`). |
+<!-- /planned-change:github-mention-todo-agent -->
 
 
 **`holds`** — the current dispatch hold and the ordered hold audit. Row order
@@ -369,13 +378,21 @@ reflection. Key: `todo_id`.
 | `pull_number` | The linked pull request. |
 | `published_head` | The work-branch commit the last publication left on the remote; `NULL` before the first. |
 | `publication_outstanding` | Why the work branch's local head is not on the remote — the remote branch moved where the local one cannot fast-forward it, or no remote is tracked — as the last publication found it; `NULL` once a publication leaves the local head there or none is owed. |
+<!-- planned-change:github-mention-todo-agent -->
 | `etag` | The issue's `ETag` at its last read, for conditional reads. |
 | `comments_since` | The latest update time among the issue's comments read before the first control still outstanding — an approval or change request not yet applied or answered — or among all of them when none is: the next read asks only for comments updated after it. `NULL` reads the conversation once in full. |
+<!-- change:github-mention-todo-agent -->
+| `etag` | The issue's `ETag` at its last read, for conditional reads. |
+| `comments_since` | The latest update time among the issue's comments read before the first mention still outstanding (waiting, unscreened, unposted or unhanded-over), or among all of them when none is: the next read asks only for comments updated after it. `NULL` reads the conversation once in full. |
+| `pr_etag` | The linked pull request's `ETag` at its last read, for conditional reads; `NULL` when no pull request exists or a read stays outstanding. |
+| `pr_comments_since`, `pr_review_comments_since` | Update-time watermarks for pull-request conversation comments and pull-request inline review comments, never advanced past an outstanding mention. |
+<!-- /planned-change:github-mention-todo-agent -->
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first hold-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
 | `issue_id`, `pull_outstanding`, `pull_closed`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
 
 
+<!-- planned-change:github-mention-todo-agent -->
 **`inbound_commands`** — processed `/instrukt` comment identities and their
 confirmation replies. Key: `(todo_id, comment_id)`. `reply` retains the fixed
 response and `reply_pending` distinguishes a committed decision from its remote
@@ -384,6 +401,45 @@ gave it. Their acceptance commits with any stamp and pending attention.
 Retries reconcile the source-comment reply marker among the issue's comments
 updated since `commanded_at` before posting again; a row without it is
 reconciled against the whole conversation.
+<!-- change:github-mention-todo-agent -->
+**`inbound_commands`** (retired in schema v46) — retained for forward migration
+only; schema v46 migrates historical `(todo_id, comment_id)` entries into
+`github_mentions_seen` as `issue-comment:<comment_id>` and stops all new writes
+and pre-effect command-reply queueing.
+
+**`github_mentions_seen`** — work-owned durable handover and fixed-reply
+receipts for GitHub mentions (operational work state, WAL SQLite under
+`state/writer.lock`, cascaded with `todos.id`). Key: `(todo_id, comment_key)`.
+Columns: `todo_id`, `comment_key` (`issue-comment:<id>`, `pr-review:<id>`, or
+`pr-review-comment:<id>`), `target_number`, `thread_key`, `outcome`
+(`handed_over`, `fixed_reply`, or `ignored`), `comment_created_at`,
+`recorded_at`. Written only AFTER either the runner retains the mention in
+`runtime_inputs` (`handed_over`) or GitHub accepts the project-App fixed reply
+(`fixed_reply`), with zero pre-effect intent table. Also serves as the
+authoritative handed-over-mention check for `instrukt todo stamp --github-comment`.
+
+**`github_mention_cursors`** — work-owned per-thread boundary tracking the
+previous handed-over mention for bounded thread-context assembly (rebuildable
+operational state; loss falls back cleanly to the bounded recent window on the
+next mention). Key: `(todo_id, thread_key)` where `thread_key` is
+`issue:<number>`, `pr:<number>`, or `pr-thread:<number>:<top_level_comment_id>`.
+Columns: `todo_id`, `thread_key`, `last_comment_key`, `last_comment_at`,
+`updated_at`. Updated in the same transaction as `github_mentions_seen`
+(`handed_over`).
+
+**`github_collaborator_refusals`** — work-owned once-per-person-per-issue/PR
+receipt for collaborators-only fixed replies (operational state; loss is
+reconciled by the verified project-App `<!-- instrukt:collaborators-only:<login> -->`
+marker on GitHub before posting). Key: `(todo_id, target_number, login)` with
+lowercased `login`. Columns: `todo_id`, `target_number`, `login`, `replied_at`.
+
+**`github_screening_escalations`** — work-owned once-per-flagged-comment
+receipt for deterministic safety-screening escalation notices posted as the
+project App (operational state; loss is reconciled by the verified project-App
+`<!-- instrukt:screening-escalation:<comment_key> -->` marker on GitHub before
+posting). Key: `(todo_id, comment_key)`. Columns: `todo_id`, `target_number`,
+`comment_key`, `author_login`, `escalated_at`.
+<!-- /planned-change:github-mention-todo-agent -->
 
 **`github_label_actions`** — applied inbound hold-label actions. Key:
 `(project, issue_number, action_id)`. Retains todo ID, add/remove, acting GitHub
@@ -423,11 +479,20 @@ with its claim as it was, or unclaimed when it had none. A change of the todo's
 record committed while the row exists is refused, naming its doors:
 `instrukt todo remove <slug>`, which completes the withdrawal, or the command
 run again once it has ended. What reflection learns of its own receipts is
+<!-- planned-change:github-mention-todo-agent -->
 still kept while the row exists. A runner reflection read of the issue while
 the row exists answers no `/instrukt` command and applies no label action it
 finds there: each stays outstanding. An answer to a command, or a label
 action recorded as ignored, is recorded only while the todo's live record is
 still the one it was decided on and no row exists, in the transaction that
+<!-- change:github-mention-todo-agent -->
+still kept while the row exists. A runner reflection read of the issue or pull
+request while the row exists hands over no GitHub mention, posts no fixed reply
+or escalation notice, and applies no label action it finds there: each stays
+outstanding. A mention receipt, fixed-reply receipt, or label action recorded
+as ignored is recorded only while the todo's live record is still the one it
+was decided on and no row exists, in the transaction that
+<!-- /planned-change:github-mention-todo-agent -->
 records it; one decided on a record that changed before it was recorded, such
 as an active record the withdrawal committed over meanwhile, is not recorded
 and stays outstanding. A read position never moves past a command or label
@@ -718,6 +783,7 @@ activation waits on an unresolved manual reservation; it never adopts its unknow
 session or initiates a competing generation. These record-only reservations
 are distinct from instrukt-owned `runtime_starts`.
 
+<!-- planned-change:github-mention-todo-agent -->
 **`runtime_inputs`** — durable inputs to a native target session, shared across
 procedure events, approvals, requested-review verdict notices, author asks and
 runner-owned recovery inputs. Key:
@@ -725,6 +791,20 @@ runner-owned recovery inputs. Key:
 references and immutable selected content, pending/selected/accepted/entered/
 failed outcome, native message identity when available, acceptance and entry
 evidence with its runtime source and observation time, and last failure. Each item retains its own source identity; event entries are always supplied as a bounded ordered batch. One waiting
+<!-- change:github-mention-todo-agent -->
+**`runtime_inputs`** — durable inputs to a native target session, shared across
+procedure events, approvals, requested-review verdict notices, author asks,
+GitHub todo mentions (`kind = 'github_mention'`) and runner-owned recovery
+inputs. Key: `(runtime, session, input_id)`. Retains intent (`asap` or
+`entry`), entry kind, source and arrival timestamps, ordered item references
+and immutable selected content, pending/selected/accepted/entered/failed
+outcome, `dispatch_command_id` (indexed nullable column populated for
+`github_mention` deliveries sent via `adapter.dispatch_send`, correlating
+1-to-1 with `Thread::active_turn().input_id` for turn-provenance checks, with
+`assignment` carrying immutable mention provenance metadata), native message
+identity when available, acceptance and entry evidence with its runtime source
+and observation time, and last failure. Each item retains its own source identity; event entries are always supplied as a bounded ordered batch (while each `github_mention` entry is delivered alone as a single-entry turn). One waiting
+<!-- /planned-change:github-mention-todo-agent -->
 accepted message per target is permitted. A selected or uncertain send reserves
 that slot too, so concurrent senders cannot exceed it. New items stay pending;
 verified consumption normally clears the slot. Evidence retains the runtime

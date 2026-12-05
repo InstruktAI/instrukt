@@ -71,9 +71,18 @@ runner owns dispatch, and the configured runtime owns conversations.
   artifacts, work branch and pull request — from the work record, which holds
   the only copy of the todo. Nothing reflected is read back as work state.
 
+<!-- planned-change:github-mention-todo-agent -->
 **People's control**
 : An approval, a change request or a hold a person exercises on a todo's
   issue, entering the record as that person's attributed change, once.
+<!-- change:github-mention-todo-agent -->
+**People's control**
+: A comment addressing the todo's orchestrator on a todo's reflected issue or
+  pull request (handed over once with bounded, HTML-stripped, safety-screened
+  thread context, from which the orchestrator records any owner-only approval
+  or change request) or an `on-hold` label action on its issue, each entering
+  the record as that person's attributed change, once.
+<!-- /planned-change:github-mention-todo-agent -->
 
 **Eval fingerprint**
 : The identity of the process-document set in force when evidence is stamped.
@@ -134,6 +143,7 @@ runner owns dispatch, and the configured runtime owns conversations.
   status and conversation storage, or documentation publication. Those
   capabilities consume or supply this context's evidence through their own
   boundaries.
+<!-- planned-change:github-mention-todo-agent -->
 - **Published contracts:** the `instrukt todo` record and artifact surfaces,
   `instrukt todo update <slug> --unclaim` for releasing the execution claim,
   `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo stamp <slug> --build-started`,
@@ -142,6 +152,19 @@ runner owns dispatch, and the configured runtime owns conversations.
   with `--by human [--session <runtime:id>]`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
+<!-- change:github-mention-todo-agent -->
+- **Published contracts:** the `instrukt todo` record and artifact surfaces,
+  `instrukt todo update <slug> --unclaim` for releasing the execution claim,
+  `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo reply <slug> --comment <comment-key>`
+  for author-App orchestrator replies on GitHub, `instrukt todo stamp <slug> --build-started`,
+  `--finalize-ready`, verdict stamps, verification disposition stamps
+  (`--verification`), `--prd-approved` / `--task-approved` with `--by human
+  [--session <runtime:id>]` (refused during GitHub-mention turns), and
+  `--prd-approved` / `--task-approved` / `--request-changes <prd|task>` with
+  `--github-comment <comment-key>`; evidence read capabilities for workflow, and
+  `instrukt eval report`. Workflow-driving subcommands belong to the workflow
+  contract even though they share the todo namespace.
+<!-- /planned-change:github-mention-todo-agent -->
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
   published eval provenance, and the projects a home publishes with their
   checkout paths, which the evaluation report reads; workflow and runner record evidence through

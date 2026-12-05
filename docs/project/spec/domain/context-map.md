@@ -288,6 +288,24 @@ and brings every try through the host-supplied outside gate
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → screening | Customer / Supplier | Admitted global `llm.screening` settings (withheld alone when invalid so other capabilities run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
+<!-- planned:github-mention-todo-agent -->
+
+GitHub mention routing and safety-screened thread context add these crossings;
+their contracts are `project/instrukt/spec/feature/work/github-record`,
+`project/instrukt/spec/feature/work/approvals`,
+`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/domain/screening`,
+`project/instrukt/spec/feature/runner/work-dispatch`, and
+`project/instrukt/spec/feature/runner/procedure-event-delivery`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` (including resolved optional `api_key` secret) whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
+| screening → work | Customer / Supplier | Internal stateless per-comment safety screening (`instrukt-screening::is_safe` with `CallerWait::Within(Duration::ZERO)` via the host-supplied outside gate, invoked outside every lock) for outside GitHub thread context comments |
+| workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
+| runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
+| work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work committing its handover receipt and thread context cursor once retained |
+<!-- /planned:github-mention-todo-agent -->
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator
