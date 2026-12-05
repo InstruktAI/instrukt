@@ -170,7 +170,6 @@
       "UC-SC2": 2
     },
     "project/instrukt/spec/feature/work/approvals": {
-      "UC-AP1": 2,
       "UC-AP3": 2
     },
     "project/instrukt/spec/feature/work/dependencies-and-holds": {

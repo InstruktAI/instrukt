@@ -519,7 +519,10 @@ fn follow_up_of(
 }
 
 /// The evidence gate `gate` approves: the current prd, or a task's plan.
-fn approval_target(record: &TodoRecord, gate: ApprovalGate) -> Result<ContentDigest, WorkError> {
+pub(super) fn approval_target(
+    record: &TodoRecord,
+    gate: ApprovalGate,
+) -> Result<ContentDigest, WorkError> {
     match gate {
         ApprovalGate::Prd => current(record, artifact_names::PRD),
         ApprovalGate::Task => {

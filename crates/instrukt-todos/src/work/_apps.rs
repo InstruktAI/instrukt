@@ -162,7 +162,7 @@ impl GitHubAccess {
         }
         Ok(logins)
     }
-    pub fn author_client(
+    pub(crate) fn author_client(
         &self,
         repository: &str,
         role: Option<&str>,
@@ -174,6 +174,20 @@ impl GitHubAccess {
             Operation::Author,
             clock,
         )
+    }
+    pub(crate) fn record_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        let clock = Clock::starting(clock());
+        self.with_apps(|apps| {
+            let credential = apps.issue(repository, None, Operation::Record, clock)?;
+            Ok(
+                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
+                    .with_gate(apps.gate.clone()),
+            )
+        })
     }
     pub(crate) fn review_client(
         &self,
