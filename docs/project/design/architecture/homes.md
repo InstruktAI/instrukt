@@ -133,5 +133,5 @@ listed here is reported to the dispatcher.
 
 ## See Also
 
-- `project/instrukt/adr/0003-two-store-sqlite-ceiling-and-direct-external-handoffs`
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling`
 - `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`

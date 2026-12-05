@@ -1,5 +1,5 @@
 ---
-source_sha256: 912effdbc5f9ce9bae4b4a35c89ede705540e4930747d41e9a46f3b499389678
+source_sha256: 2e8ea4cf118a1d77df50d0c29cd5a9ef651b0deaf73fa1311961a939672cbfd0
 model: gemini-4-neon
 ---
 - home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.
