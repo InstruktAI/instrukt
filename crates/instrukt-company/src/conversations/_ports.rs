@@ -8,19 +8,17 @@ use jiff::Timestamp;
 use std::sync::{Arc, Mutex};
 
 use super::_intake::admitted_demand;
-use super::_relay::{Accepted, RelayWorkers, relay, relay_state};
+use super::_relay::{RelayWorkers, relay, relay_state};
 use super::_status::status_at;
 use super::_store::outstanding;
 use super::read_back;
 
 /// The company's ports as the runner hosts it: built by the CLI with its
 /// registry's connector builders, it builds the kinds when the runner starts
-/// hosting and keeps the directory they make, and the answer pieces accepted
-/// but not yet recorded, for its own relay.
+/// hosting and keeps the directory they make for its own relay.
 pub struct Ports {
     builders: Vec<crate::BuildKind>,
     hosted: Mutex<Option<Arc<RelayWorkers>>>,
-    accepted: std::sync::Arc<Accepted>,
 }
 
 impl Ports {
@@ -28,7 +26,6 @@ impl Ports {
         Self {
             builders,
             hosted: std::sync::Mutex::default(),
-            accepted: std::sync::Arc::default(),
         }
     }
 
@@ -153,7 +150,6 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             start.home,
             start.current,
             directory,
-            std::sync::Arc::clone(&self.accepted),
             start.wake,
             start.supervise,
         )
@@ -173,7 +169,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let Some(workers) = self.hosted() else {
             return Ok(());
         };
-        relay(home, admitted, adapter, &workers, &self.accepted, pass).map_err(company_error)
+        relay(home, admitted, adapter, &workers, pass).map_err(company_error)
     }
 
     fn outstanding(&self, home: &Home) -> Result<bool, instrukt_runner::interfaces::CompanyError> {

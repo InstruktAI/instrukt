@@ -342,14 +342,7 @@ async fn deliver_notice(connection: &Connection, notice: &conversations::Notice)
         }
     };
     let step = block_in_place(|| {
-        conversations::notice_step(
-            home,
-            company,
-            key,
-            notice,
-            &connection.accepted,
-            connection.connectors.now(),
-        )
+        conversations::notice_step(home, company, key, notice, connection.connectors.now())
     });
     let result = match step {
         Ok(conversations::NoticeStep::Post) => {
