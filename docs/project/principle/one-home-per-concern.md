@@ -35,6 +35,14 @@ costs: a source declaration and a procedure.
 - The map lists the known divergences. A change inside one keeps its current
   shape and adds no state to it. Report a divergence that is not listed to
   whoever dispatched you.
+- Local authoritative operational state lives in `state/instrukt.db` (plus
+  optional `state/history.db` for searchable history indexing). Never introduce
+  a new per-feature or per-concern SQLite database, and never build a local
+  pre-effect outbox for third-party SDK, CLI, or broker writes
+  (`sdlc/policy/state-storage`).
+- NATS JetStream is the single messaging spine for reactive runner features:
+  external connectors are thin protocol adapters translating external traffic
+  to and from internal NATS events, never feature-local queues or retry loops.
 
 ## Tensions
 
@@ -42,3 +50,8 @@ costs: a source declaration and a procedure.
   build than extending a home. The cost arrives with the next feature.
 - **Uniform against native.** Inside a todo the runtime already carries the
   work between an orchestrator and its workers. Events do not replace it.
+
+## See Also
+
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling-and-direct-external-handoffs`
+- `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`
