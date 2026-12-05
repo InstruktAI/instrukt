@@ -372,6 +372,8 @@ or event.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling-and-direct-external-handoffs` — two-store SQLite ceiling (`state/instrukt.db` + optional `state/history.db`) and direct third-party SDK/CLI/broker handoffs without local pre-effect outboxes.
+- `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner` — NATS JetStream as the single messaging spine for reactive `instrukt-runner` features, with external connectors as thin protocol adapters.
 ## Ubiquitous language
 
 Context and module identities and relationship labels are defined in
