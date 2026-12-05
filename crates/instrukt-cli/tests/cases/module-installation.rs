@@ -2426,6 +2426,39 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         "thread-retention.db",
         "CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);PRAGMA user_version=1;",
     );
+    let legacy_review_db = seed(
+        "review.db",
+        "PRAGMA user_version = 2;
+         CREATE TABLE settlements (id INTEGER PRIMARY KEY, project TEXT NOT NULL, head TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL);
+         CREATE TABLE versions (settlement INTEGER NOT NULL, number INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, report TEXT NOT NULL, reviewer TEXT NOT NULL, entered_by TEXT, base TEXT NOT NULL, base_on_canonical INTEGER NOT NULL, request INTEGER, unattributed TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL, PRIMARY KEY (settlement, number));
+         CREATE TABLE exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, declared_by TEXT, names_session INTEGER NOT NULL, recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+         CREATE TABLE imported_approvals (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, imported_at TEXT NOT NULL, PRIMARY KEY (project, candidate));
+         INSERT INTO settlements VALUES (7, 'demo', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'stands', NULL, '2026-12-01T10:00:00Z');
+         INSERT INTO versions VALUES (7, 1, 'approve', 'sha256:mi17', '# OK', 't3:rev-1', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, NULL, '[]', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', 'm1');
+         INSERT INTO exemptions VALUES ('demo', 'cccccccccccccccccccccccccccccccccccccccc', 'typo fix', 't3:auth-1', 1, '2026-12-01T10:00:00Z', 'm1');",
+    );
+    let legacy_pub_db = seed(
+        "review-publication.db",
+        "PRAGMA user_version = 1;
+         CREATE TABLE derived (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, withdrawn_at TEXT, uncovered TEXT, imported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project, candidate));
+         INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', NULL, NULL, 0);",
+    );
+    let legacy_obs_db = seed(
+        "review-observation.db",
+        "CREATE TABLE pages(project TEXT, page INTEGER);PRAGMA user_version=1;",
+    );
+    let legacy_req_db = seed(
+        "requested-review.db",
+        "CREATE TABLE asks(id INTEGER PRIMARY KEY);PRAGMA user_version=1;",
+    );
+    for lock in [
+        "review.lock",
+        "review-publication.lock",
+        "review-observation.lock",
+        "requested-review.lock",
+    ] {
+        std::fs::write(state.join(lock), b"").unwrap();
+    }
     let global = c.env.instrukt_home().join("instrukt.yaml");
     let older_global =
         "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {history: true}\n"
@@ -2456,12 +2489,32 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 9 is older than this build's 12; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 48; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 49; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 4; run `instrukt install` to back it up and migrate it",
   "the history extraction-request store ([REQUESTS]): schema version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it",
+  "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "the legacy pull-request observation store ([HOME]/state/review-observation.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "the legacy requested-review store ([HOME]/state/requested-review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "legacy review artifact ([HOME]/state/review.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "legacy review artifact ([HOME]/state/review-publication.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "legacy review artifact ([HOME]/state/review-observation.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "legacy review artifact ([HOME]/state/requested-review.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
   "runner service: no live service process; run instrukt install"
 ]
 "#);
+    for legacy in [
+        &legacy_review_db,
+        &legacy_pub_db,
+        &legacy_obs_db,
+        &legacy_req_db,
+    ] {
+        assert!(
+            legacy.is_file(),
+            "--check must leave {} untouched",
+            legacy.display()
+        );
+    }
     let versions =
         |paths: &[&std::path::Path]| paths.iter().map(|p| state_version(p)).collect::<Vec<_>>();
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
@@ -2546,6 +2599,10 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         backup.join("state/instrukt.db"),
         backup.join("state/history.db"),
         backup.join("state/history-requests.db"),
+        backup.join("state/review.db"),
+        backup.join("state/review-publication.db"),
+        backup.join("state/review-observation.db"),
+        backup.join("state/requested-review.db"),
     ];
     for file in &saved_dbs {
         instrukt_core::state_db::quick_check(file).unwrap();
@@ -2557,13 +2614,50 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(backup), 0o700);
-    for file in [
-        backup.join("instrukt.yaml"),
-        saved_dbs[0].clone(),
-        saved_dbs[1].clone(),
-        saved_dbs[2].clone(),
-    ] {
+    for file in std::iter::once(backup.join("instrukt.yaml")).chain(saved_dbs.iter().cloned()) {
         assert_eq!(mode(&file), 0o600);
+    }
+    for retired in [
+        "review.db",
+        "review-publication.db",
+        "review-observation.db",
+        "requested-review.db",
+        "review.lock",
+        "review-publication.lock",
+        "review-observation.lock",
+        "requested-review.lock",
+    ] {
+        assert!(
+            !state.join(retired).exists(),
+            "retired review file {retired} must be unlinked after consolidation"
+        );
+    }
+    {
+        let migrated_db = Connection::open(&db_file).unwrap();
+        let imported_verdict: String = migrated_db
+            .query_row(
+                "SELECT v.verdict FROM review_versions v JOIN review_settlements s ON s.id = v.settlement_id WHERE s.commit_id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported_verdict, "approve");
+        let imported_exemption: String = migrated_db
+            .query_row(
+                "SELECT basis FROM review_exemptions WHERE commit_id = 'cccccccccccccccccccccccccccccccccccccccc'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported_exemption, "typo fix");
+        let imported_derived: String = migrated_db
+            .query_row(
+                "SELECT name FROM review_derived_approvals WHERE candidate = 'dddddddddddddddddddddddddddddddddddddddd'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported_derived, "sha256:d1");
     }
     let current = instrukt_core::state_db::schema_version();
     assert_eq!(

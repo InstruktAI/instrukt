@@ -225,6 +225,29 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
         .success();
 
     project.tick();
+    // Second tick observes the post-publish GitHub state and caches its ETags without reposting.
+    project.tick();
+    let before_unchanged = project.github.requests().len();
+    project.tick();
+    let unchanged_requests = &project.github.requests()[before_unchanged..];
+    assert!(
+        unchanged_requests
+            .iter()
+            .any(|req| req.method == "GET" && req.path.ends_with("/pulls") && req.status == 304),
+        "unchanged PR listing reuses ETag (304): {unchanged_requests:?}"
+    );
+    assert!(
+        unchanged_requests.iter().any(|req| req.method == "GET"
+            && req.path.ends_with(&format!("/commits/{head}/statuses"))
+            && req.status == 304),
+        "unchanged commit statuses read reuses ETag (304): {unchanged_requests:?}"
+    );
+    assert!(
+        unchanged_requests.iter().any(|req| req.method == "GET"
+            && req.path.ends_with(&format!("/pulls/{pull}/reviews"))
+            && req.status == 304),
+        "unchanged PR reviews read reuses ETag (304): {unchanged_requests:?}"
+    );
     let later = project.push("feature", "two.txt");
     project.tick();
 
