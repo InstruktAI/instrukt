@@ -1,0 +1,59 @@
+---
+source_sha256: cc2165d5569e59cdad5c748893584977fde6479e8c1fa79b3b151146b97d9548
+model: gpt-6.2-astra
+---
+- scope = all repository Rust: services, binaries, infrastructure, tests, build scripts.
+- MUST 1. Return `Result` | `Option` and propagate via `?` in production; `unwrap()` permitted freely in tests, examples, benchmarks, or at binary `main()` startup for intentionally fatal unmet invariants.
+- NEVER 2. Substitute `expect("...")` for `unwrap()`; same exceptions for `expect()`. Propagate contextual typed errors; binary `main` decides print/exit.
+- NEVER 3. Use `panic!()` in libraries; return errors. Binaries may panic only at startup on unmet invariants. `unreachable!()` permitted for genuinely unreachable exhaustive-enum arms.
+- MUST 4. Justify every `unsafe` block with safety comment naming invariants and why they hold; permitted for FFI wrappers or fundamental abstractions requiring it. Prefer safe `std`, `bytes`, `parking_lot`; reject unjustified additions.
+- MUST 5. Represent discriminated data by enums, e.g. `enum LifecyclePhase { Intake, Drafting, Review, ... }`; no magic strings (`phase: String`) or boolean flags.
+- MUST 6. Use `Option<T>` for absence, `Result<T, E>` for failure; never encode errors as `Option`.
+- MUST 7. Define identifier newtypes once in shared workspace module: `SessionId(Uuid)`, `Slug(String)`, `ProjectId(Uuid)` -- prevent identifier mixups.
+- PREFER 8. Accept `&str` over `String`; return owned constructions -- caller controls allocation.
+- MUST 9. Use `thiserror` in libraries; explicit matchable variants with consumer-relevant context.
+- MAY 10. Use `anyhow` at binary top level in `main()` and command handlers without typed-error needs; never in library service public signatures.
+- MUST 11. Wrap errors with context via `.context("description")` | `.map_err(|e| WorkflowError::...)`; avoid context-losing bare `?`.
+- NEVER 12. Silently discard a `Result` with `let _ = result;`; genuine disregard requires debug-or-higher logging and explanation.
+- PREFER 13. Borrow `&T` parameters; return owned `T` for constructed values, else `&T` bound to input lifetime.
+- MUST 14. Reserve `Arc<T>` for genuinely concurrent shared ownership across tasks/threads; heap without sharing uses `Box<T>`.
+- PREFER 15. `Arc<T>` over `Rc<T>` in async -- `tokio::task::spawn` requires `Send`.
+- MUST 16. Ground each `.clone()` in correct second ownership; cheap `Arc::clone` or small copies fine, deep large-struct clones need justification.
+- MUST 17. Pin Tokio runtime `tokio` with `["full"]` at workspace level; alternatives (`async-std`, `smol`) require explicit justification.
+- NEVER 18. Manually implement `Future` except rare infrastructure code -- `async fn` returns `impl Future`.
+- MUST 19. Use `tokio::spawn` for fire-and-forget; `tokio::join!` | `tokio::try_join!` to await concurrent tasks.
+- NEVER 20. Block async functions with `std::thread::sleep`, blocking I/O or CPU-heavy synchronous work; offload blocking work via `tokio::task::spawn_blocking`.
+- MUST 21. Use `async_trait` for async trait methods until native async traits stabilize for object-safe trait objects.
+- MUST 22. Restrict `#[tokio::main]` to binary `main()`; libraries use `async fn` with caller-provided runtime.
+- NEVER 23. Add traits without test double need or two real implementations (`sdlc/policy/rust/testing`); marker traits (`Send`, `Sync`) and stdlib trait implementations exempt.
+- PREFER 24. `Arc<dyn Trait>` for swappable I/O; generics (`<T: Trait>`) only for benchmarked dispatch bottleneck or enforced compile-time type contract.
+- MUST 25. Keep traits small and focused; 12 methods rarely appropriate -> decompose or reconsider abstraction.
+- MUST 26. Put `Send + Sync` on trait definition for objects crossing task boundaries; most service dependencies (`EventBus`) qualify.
+- MUST 27. Re-export public types/functions in `lib.rs`; implementation in submodules only.
+- MUST 28. Prefix internal modules with underscore (`mod _state;`, `mod _internal;`).
+- MUST 29. Omit underscore from public API modules (`pub mod models;`, `pub mod events;`).
+- NEVER 30. Use `mod.rs`; parent-level `<name>.rs`, nested `<name>/<submodule>.rs` (Rust 2018+).
+- NEVER 31. Star import (`use crate::foo::*;`); use explicit or grouped imports (`use crate::foo::{a, b, c};`).
+- MUST 32. Group file-top imports: std -> external crates -> internal crates -> current crate; `cargo fmt` orders within groups.
+- MUST 33. Name crates snake_case (`event_bus`, `workflow`).
+- MUST 34. Name binaries kebab-case (`cargo-nextest`, `rust-analyzer`).
+- MUST 35. Name types PascalCase (`Todo`, `EventEnvelope`).
+- MUST 36. Name functions/methods snake_case (`list_todos`).
+- MUST 37. Name constants SCREAMING_SNAKE_CASE (`const MAX_RETRIES: u32 = 3;`).
+- MUST 38. Name lifetimes briefly, meaningfully, lowercase (`'a`, `'src`, `'tx`).
+- MUST 39. Run `cargo fmt` pre-commit; `cargo fmt --check` rejects unformatted commits.
+- MUST 40. Run `cargo clippy --all-targets -- -D warnings` pre-commit; warnings block commit; each `#[allow(...)]` suppresses individual lint with explanatory comment.
+- MUST 41. Declare shared dependencies once in root `Cargo.toml` under `[workspace.dependencies]`; member uses `workspace = true`.
+- MUST 42. Pin major versions (`tokio = "1"`, never `tokio = "*"`); commit `Cargo.lock` for binaries, omit for externally intended libraries.
+- NEVER 43. Use `dbg!()` or print logging in production; diagnostics via `tracing`, command stdout via one writer; pre-commit rejects committed `dbg!()`.
+- NEVER 44. Leave `TODO`/`FIXME` without issue link; build deferral -> task in `deferrals`, otherwise todo with slug linked from `TODO`; no drive-by `// TODO: fix this later`.
+- NEVER 45. Use service singletons via `lazy_static` or `OnceCell`; binary explicitly wires dependencies via constructor injection.
+- NEVER 46. Substitute `Mutex<HashMap>` for durable/shared storage; restart survival -> database/files, cross-process visibility -> shared store; rare in-process sharing needs justification.
+- NEVER 47. Mix `async` and blocking down one call tree except explicit `spawn_blocking` bridge.
+- NEVER 48. Expose `Box<dyn Error>` in library public signatures; use `thiserror` typed errors; internal catch-all allowed.
+- NEVER 49. Return `impl Trait` from public library API when caller must name type; return nameable type.
+- PREFER 50. Take ownership and return modified value over `&mut` when transfer expresses intent better.
+- MUST 51. Root `Cargo.toml`: `[profile.dev]` sets `debug = "line-tables-only"`, `[profile.dev.package."*"]` sets `debug = 0`; omit test-profile `debug` override. Workspace code in program/tests retains file/line backtraces, dependencies no debug info. Build-only units (scripts, proc macros, their exclusive dependencies) may lack debug info regardless of membership; size savings specific to measured build.
+- MUST 52. Give each live worktree a separate target directory; never share `CARGO_TARGET_DIR` -- shared lock serializes builds and last writer determines executable.
+- MAY 53. Accelerate cold builds across separate targets with local `sccache` via `RUSTC_WRAPPER`, bounded by `SCCACHE_CACHE_SIZE`. Only cacheable compilations with matching keys reuse; absolute paths can miss, normalization per installed version's vendor docs. System-linking crates (binaries, procedural macros) uncached; incremental crates (dev workspace members/path dependencies) uncached by default.
+- MUST run `cargo test --workspace` pre-commit; reviewers reject unjustified production `unwrap()`, `expect()`, `panic!()`, `unsafe`, service `lazy_static`/`OnceCell`, or `mod.rs` files.

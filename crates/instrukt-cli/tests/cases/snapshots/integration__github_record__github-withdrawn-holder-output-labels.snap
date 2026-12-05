@@ -1,0 +1,10 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: issue_label_names(holder_issue)
+---
+[
+  "instrukt",
+  "kind:change",
+  "status:removed",
+  "team-owned"
+]

@@ -14,61 +14,14 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - MUST compose from it at a released version and route improvements and divergences through it -- it is the project's own code, not a stranger's.
 - MUST apply that policy's enforcement in review with `InstruktAI/workflows` as the existing path for generic pipeline logic -- reviewers judge by it.
 
-## Deployment Authority — Policy
+## project/instrukt/policy/deployment-authority
 
-### Rules
-
-- Release binaries come from CI release automation, the one place that
-  compiles with release build identity (`INSTRUKT_RELEASE_BUILD=1` on the
-  release profile). Every other build, local `cargo build --release`
-  included, is a development build.
-- Local runs and verification use development builds through
-  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`; a development build
-  keeps itself off the live home and the installed binary
-  (`project/instrukt/spec/feature/configuration/owned-files`: a development
-  build refuses the live home and cannot write into it).
-- A machine's installed binary changes by running the installer, then
-  `instrukt install`, the boundary that backs the home up, migrates it and
-  restarts the runner service onto it
-  (`project/instrukt/spec/feature/runner/module-installation`). Work in this
-  repository leaves the installed binary, the live home and the host services
-  to that path, and reports a broken host to the human operator, whose
-  direction for that incident is the recovery.
-
-### Rationale
-
-A build that reaches the live home outside that path skips review, CI
-verification and the pre-migration backup. One unreviewed local build run
-against a live home can move `~/.instrukt/state/instrukt.db` or owned
-configuration to an unreleased schema, leaving the installed binary unable to
-read the machine's own work record and its services unable to run. Keeping
-release identity in CI, migration at `instrukt install`, and development builds
-on isolated homes keeps live operational state with the releases that can read
-it.
-
-### Scope
-
-Every agent session, developer workflow and script operating in this
-repository or on a machine running `instrukt`.
-
-### Enforcement
-
-- The binary enforces the development side: a development build refuses to
-  target the live home and cannot write into the live home or the installed
-  binary (`project/instrukt/spec/feature/configuration/owned-files`), and the
-  build script fails a release identity requested on a non-release profile.
-- Review holds agent instructions, procedures and tooling to these Rules.
-
-### Exceptions
-
-- Recovery the human operator directs on a broken host, for that incident.
-
-### See Also
-
-- general/policy/commits
-- project/instrukt/spec/feature/runner/module-installation
-- project/instrukt/spec/feature/configuration/owned-files
-- project/instrukt/spec/feature/work/state-database
+- release binaries = exclusively CI release automation, compiles with `INSTRUKT_RELEASE_BUILD=1` on release profile; every other build incl. local `cargo build --release` = development.
+- MUST use development builds for local runs/verification through `scripts/dev-instrukt` | isolated `INSTRUKT_HOME`; keep off live home/installed binary (`project/instrukt/spec/feature/configuration/owned-files`).
+- MUST change installed binary via installer then `instrukt install`, boundary backing up home, migrating and restarting runner service onto it (`project/instrukt/spec/feature/runner/module-installation`); repo work leaves installed binary, live home and host services to that path; report broken host to human operator whose incident direction is recovery -- protects reviewed CI release and pre-migration backup, prevents unreleased schema of `~/.instrukt/state/instrukt.db` or owned config disabling installed binary/services.
+- scope = every agent session, developer workflow and script in this repo or on machine running `instrukt`.
+- enforcement = dev binary refuses live home and cannot write live home or installed binary; build script fails release identity on non-release profile; review holds agent instructions, procedures and tooling to rules.
+- exception = recovery human operator directs on broken host, for that incident.
 
 ## project/instrukt/principle/one-home-per-concern
 
@@ -81,6 +34,8 @@ repository or on a machine running `instrukt`.
 - NEVER bring a table, queue, schedule or module of the feature's own for a concern that has a home -- a second mechanism is the coupling this principle removes.
 - MUST return a spec that prescribes such a mechanism: it is the defect.
 - MUST keep a change inside a known divergence the map lists in its current shape, adding no state to it; MUST report an unlisted divergence to the dispatcher.
+- local authoritative operational state lives in `state/instrukt.db` (+ optional `state/history.db` for searchable history indexing); NEVER introduce a new per-feature/per-concern SQLite database or build a local pre-effect outbox for third-party SDK/CLI/broker writes (`sdlc/policy/state-storage`).
+- NATS JetStream = single messaging spine for reactive runner features; external connectors = thin protocol adapters translating external traffic to/from internal NATS events, NEVER feature-local queues or retry loops.
 - fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
 - uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.
 

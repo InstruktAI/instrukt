@@ -515,20 +515,7 @@ impl Work {
                 (intent, true)
             }
         };
-        let released = match release(&checkout, slug, &store, intent, fresh) {
-            Ok(released) => released,
-            Err(err) => {
-                if store.withdrawal_intent(&id)?.is_none() {
-                    super::_github_mentions::clear_mention_etags(
-                        &self.home,
-                        project.slug.as_str(),
-                        id.as_str(),
-                        s.now,
-                    );
-                }
-                return Err(err);
-            }
-        };
+        let released = release(&checkout, slug, &store, intent, fresh)?;
         match store.complete_withdrawal(&id, s.now, released.branch, released.worktrees)? {
             Completed::Withdrawn(row) => s.take_written(index, *row, "removed"),
             Completed::NotLive(row) => {
@@ -544,12 +531,6 @@ impl Work {
             }
         }
         drop(withdrawing);
-        super::_github_mentions::cleanup_retired_todo(
-            &self.home,
-            project.slug.as_str(),
-            id.as_str(),
-            s.now,
-        );
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -597,22 +578,21 @@ impl Work {
             )));
         }
         let id = s.items[index].record.id.clone();
-        let now = s.now;
-        s.commit("reactivated", |s| {
-            let record = &mut s.items[index].record;
-            let from = record
-                .removal
-                .take()
-                .map_or(TodoStatus::Active, |removal| removal.from);
-            record.status = from;
-            Ok(())
-        })?;
-        super::_github_mentions::clear_mention_etags(
-            &self.home,
-            project.slug.as_str(),
-            id.as_str(),
-            now,
-        );
+        let db_path = self.home.state_db_file();
+        s.commit_with(
+            "reactivated",
+            |s| {
+                let record = &mut s.items[index].record;
+                let from = record
+                    .removal
+                    .take()
+                    .map_or(TodoStatus::Active, |removal| removal.from);
+                record.status = from;
+                s.items[index].reflection.etag = None;
+                Ok(())
+            },
+            |tx| super::_mentions_db::clear_surface_etags_in_tx(tx, &db_path, id.as_str()),
+        )?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -647,22 +627,21 @@ impl Work {
         let actor = s.actor()?;
         let now = s.now;
         let id = s.items[index].record.id.clone();
-        s.commit("delivered", |s| {
-            let record = &mut s.items[index].record;
-            record.delivery = Some(Delivery {
-                commit: commit.clone(),
-                at: now,
-                by: actor,
-            });
-            record.status = TodoStatus::Delivered;
-            Ok(())
-        })?;
-        super::_github_mentions::cleanup_retired_todo(
-            &self.home,
-            project.slug.as_str(),
-            id.as_str(),
-            now,
-        );
+        let db_path = self.home.state_db_file();
+        s.commit_with(
+            "delivered",
+            |s| {
+                let record = &mut s.items[index].record;
+                record.delivery = Some(Delivery {
+                    commit: commit.clone(),
+                    at: now,
+                    by: actor,
+                });
+                record.status = TodoStatus::Delivered;
+                Ok(())
+            },
+            |tx| super::_mentions_db::prune_todo_mentions_in_tx(tx, &db_path, id.as_str()),
+        )?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),

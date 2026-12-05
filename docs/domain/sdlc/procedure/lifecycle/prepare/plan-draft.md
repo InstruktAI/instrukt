@@ -12,11 +12,15 @@ parameters:
 
 ## Required reads
 
-- sdlc
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
-- [sdlc/principle/module-depth](../../../principle/module-depth.md)
+- [sdlc/policy/no-semantic-validators](../../../policy/no-semantic-validators.md)
+- [sdlc/policy/code-quality](../../../policy/code-quality.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/version-control-safety](../../../policy/version-control-safety.md)
 
 ## Goal
 
@@ -208,7 +212,7 @@ states:
   meaningful deferral trigger;
 - the observable outcome the plan's tasks must deliver.
 
-Apply the same four open shaping questions used for a PRD, but never use the
+Apply the same six open shaping focuses from `sdlc/policy/preparation-artifact-quality`, but never use the
 plan to acquire product authority the input does not carry. A discovered
 product outcome beyond the authorized horizon returns to the feature intent
 path. For a bug, betterment may make the root-cause removal coherent and
@@ -282,9 +286,9 @@ to consolidate the rule into its established owner and adapt existing
 consumers is causal completion, not adjacent refactoring. Moving an adjacent
 owner's rule into the bug's current context is still scope and ownership creep.
 
-### 2d. Reserve scenario test bindings in preparation when the project has tests
+### 2d. Reserve scenario test bindings in preparation
 
-Before drafting the tasks in a project that opts into tests, reserve every
+Unless the project opts out under `sdlc/policy/testing`, reserve every
 feature-spec scenario the plan will bind so concurrent work does not bind
 the same scenario. Read the
 current scenario inventory on main and in `<slug>/work` for each feature spec the plan touches — the
@@ -453,13 +457,14 @@ policy. Structure the plan as an ordered task list. Each task must include:
 - **Why**: the rationale for the approach. This prevents the builder from taking shortcuts.
   If the plan says "use adapter pattern" but doesn't say why, the builder may inline the
   logic instead. The "why" is the guard against drift.
-- **Test binding, where the project opts into tests**: the scenario-bound test
+- **Test binding** (unless the project opts out under `sdlc/policy/testing`): the scenario-bound test
   the task will add or update under the project's testing contract. Do not
   prescribe logger/config/native-shape/private-helper/wiring assertions as
   substitutes for behavior.
 
 - **Referenced files**: exact file paths the grounded plan expects to create or
-  modify. These are used by the fact provider for grounding and staleness detection.
+  modify, listed inside the ` ```referenced-paths ` block below (which is the
+  sole code-drift surface the fact provider reads).
 - **Referenced paths contract**: author exactly one machine-readable
   ` ```referenced-paths ` fenced block in the plan body, listing every file
   the grounded plan expects the work to create or modify, one path per line. The
@@ -474,7 +479,7 @@ derived in step 2c. Where a preparatory deepening meets its five conditions —
 behavior-preserving, owner-local, contract-preserving, one coherent reviewable
 commit, within the todo's cost cap — add it as its own task before the
 behavioral task it prepares, anchored to the module it deepens per
-`sdlc/policy/substrate-anchoring`. Where it does not, record the deepening candidate and
+`sdlc/policy/substrate-anchoring` and `sdlc/principle/module-depth`. Where it does not, record the deepening candidate and
 the reason for deferral in the plan, so deferral processing decides it rather
 than losing it. A plan with neither on a change path that carries structural debt
 is incomplete.
@@ -516,7 +521,7 @@ the briefing instead.
 A bug plan removes the diagnosed mechanism (`diagnosis#mechanism`) where the
 diagnosis places it — the reproducing site and, for a shared-contract root,
 every entry in its implementation census — with the smallest change that does
-so, plus a scenario-bound regression test where the project opts into tests.
+so, plus a scenario-bound regression test unless the project opts out under `sdlc/policy/testing`.
 The family census (`diagnosis#family-census`) stays a record in the diagnosis;
 its sites outside that boundary are outside the plan, and a family site enters
 the lifecycle only on evidence of its own (`sdlc/concept/defect-evidence`,

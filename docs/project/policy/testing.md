@@ -1,15 +1,15 @@
 ---
-description: Instrukt opts into test authorship with isolated real-binary CLI tests and spec-bound behavior.
+description: Instrukt applies the SDLC testing policy with isolated real-binary CLI tests and spec-bound behavior.
 ---
 # Testing — Policy
 
 ## Rules
 
-### Project opt-in and scope
+### Project scope
 
-This repository authors new tests under the opt-in doctrine in
-`sdlc/policy/testing`. It adapts the generic Rust discipline in
-`sdlc/policy/rust/testing` to instrukt's CLI and repository boundaries.
+This repository applies `sdlc/policy/testing` and adapts the generic Rust
+discipline in `sdlc/policy/rust/testing` to instrukt's CLI and repository
+boundaries.
 
 - Pure logic has colocated unit tests: frontmatter, interpolation, runtime
   selection, index patching and configuration-layer validation. These are the

@@ -1,0 +1,21 @@
+---
+source_sha256: 34155008da15b12b9b28609de3d0e0bc16fabb2b10ccdbd8487dbc4c2c963028
+model: gpt-6.2-sol
+---
+- MUST enable all strict compiler options; handle `null` and `undefined` explicitly; declare every function return type.
+- NEVER use `any`; use proper types or `unknown` when truly unknown.
+- MUST narrow with type guards (`typeof`, `instanceof`, `in`).
+- MUST use `interface` for object shapes, `type` for unions, intersections, mapped types; tagged unions with literal discriminants for state; `as const` for readonly literal types.
+- MUST group fixed related identifiers in one `as const` object | string-literal union; reference members, NEVER inline literals at call sites (`code-quality-practices`, State and Data).
+- NEVER use enum; use const objects or string literal unions.
+- NEVER default exports; use named exports -- refactorability.
+- NEVER class-based namespacing; use modules/objects.
+- NEVER non-null assertions (!.); handle null explicitly.
+- MUST use `'prop' in obj` for guards/narrowing -- inference; `obj.prop` for simple truthy checks without narrowing.
+- MUST use `Promise.all()` for concurrent operations, `Promise.allSettled()` when failures should not block; type async returns `Promise<T>`.
+- NEVER shell out (`child_process.exec`, `child_process.spawn`, `execSync`, `spawnSync`, Bun's `$` shell) when runtime-native solution exists; use `fs`/`fs/promises` and `path` for filesystem, project helpers for git.
+- MAY invoke child processes only without runtime API or project helper; MUST comment every invocation explaining why native approach is not viable.
+- MUST follow project's tsconfig.json strictly, match existing absolute vs relative import patterns and type organization.
+- MUST narrow types or refactor on type errors until type-safe.
+- scope = all repository TypeScript; explicit behavior, safe refactors.
+- exceptions = none; required deviation needs documented rationale and explicit approval.

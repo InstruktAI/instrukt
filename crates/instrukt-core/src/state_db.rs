@@ -1028,6 +1028,59 @@ mod tests {
             )
             .unwrap();
         assert_eq!(idx_exists, 2);
+
+        // Consolidated `work`-owned mention tables exist with CHECK and ON DELETE CASCADE.
+        let mention_tables: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'github_mention_surfaces',
+                    'github_mentions_seen',
+                    'github_mention_cursors',
+                    'github_mention_dedupe'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mention_tables, 4);
+
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "INSERT INTO github_mention_surfaces (todo_id, surface_kind, target_number, etag, since_ts, updated_at)
+             VALUES ('t1', 'issue_comments', 7, '\"e1\"', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
+             INSERT INTO github_mentions_seen (todo_id, comment_key, target_number, thread_key, outcome, comment_created_at, recorded_at)
+             VALUES ('t1', 'issue-comment:1', 7, 'issue:7', 'handed_over', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
+             INSERT INTO github_mention_cursors (todo_id, thread_key, last_comment_key, last_comment_at, updated_at)
+             VALUES ('t1', 'issue:7', 'issue-comment:1', '2026-11-01T00:01:00Z', '2026-11-01T00:01:00Z');
+             INSERT INTO github_mention_dedupe (todo_id, kind, target_number, dedupe_key, recorded_at)
+             VALUES ('t1', 'collaborators_only', 7, 'outsider', '2026-11-01T00:01:00Z');",
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO github_mention_dedupe (todo_id, kind, target_number, dedupe_key, recorded_at)
+                 VALUES ('t1', 'other', 7, 'outsider', '2026-11-01T00:01:00Z')",
+                [],
+            )
+            .is_err(),
+            "CHECK constraint must reject invalid github_mention_dedupe kind"
+        );
+        conn.execute("DELETE FROM todos WHERE id = 't1'", [])
+            .unwrap();
+        for table in [
+            "github_mention_surfaces",
+            "github_mentions_seen",
+            "github_mention_cursors",
+            "github_mention_dedupe",
+        ] {
+            let remaining: u64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                remaining, 0,
+                "deleting todos row must ON DELETE CASCADE {table}"
+            );
+        }
     }
 
     #[test]

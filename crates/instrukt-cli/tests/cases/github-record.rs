@@ -1398,6 +1398,89 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         record_status_on_board(&project.github, "acme", 1, &node),
         "held"
     );
+
+    // Structural-holder status label (`status:holder`) is an output label:
+    // steady-state reads do not falsely detect drift or duplicate it, manual
+    // edits to it are restored, and withdrawing the holder removes it while
+    // keeping collaborator-owned labels.
+    project.todo([
+        "create",
+        "holder-parent",
+        "Group parent for structural-holder label reflection.",
+        "--kind",
+        "change",
+        "--approved",
+        "--hold",
+        "--reason",
+        "waiting",
+    ]);
+    project.tick();
+    let holder_issue = project
+        .github
+        .issues(REPOSITORY)
+        .into_iter()
+        .find(|issue| issue["title"].as_str() == Some("holder-parent"))
+        .and_then(|issue| issue["number"].as_u64())
+        .unwrap();
+    project
+        .github
+        .edit_issue(REPOSITORY, holder_issue, |issue| {
+            issue.labels.push("team-owned".into());
+        });
+    project.todo([
+        "create",
+        "holder-child",
+        "Child item that turns holder-parent into a structural holder.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "holder-parent",
+        "--hold",
+        "--reason",
+        "waiting",
+    ]);
+    project.tick();
+    let holder_path = format!("/issues/{holder_issue}");
+    let holder_patches_after_conversion = project.github.requests_to("PATCH", &holder_path).len();
+    // Next tick performs a non-304 read (flush cleared ETag); with
+    // `status:holder` recognized as an output label, no drift is detected
+    // and no second PATCH is sent.
+    project.tick();
+    assert_eq!(
+        project.github.requests_to("PATCH", &holder_path).len(),
+        holder_patches_after_conversion,
+        "steady-state read of a structural holder must not detect output-label drift or re-patch"
+    );
+    let issue_label_names = |number: u64| {
+        project.github.issue(REPOSITORY, number).unwrap()["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // Collaborator tampering with `status:holder` is restored on the next tick.
+    project
+        .github
+        .edit_issue(REPOSITORY, holder_issue, |issue| {
+            issue.labels.retain(|l| l != "status:holder");
+            issue.labels.push("status:delivered".into());
+        });
+    project.tick();
+    insta::assert_json_snapshot!(
+        "github-holder-output-labels",
+        issue_label_names(holder_issue)
+    );
+    // Withdrawing the structural holder replaces `status:holder` with
+    // `status:removed` while preserving collaborator-owned labels.
+    project.todo(["remove", "holder-parent"]);
+    project.tick();
+    insta::assert_json_snapshot!(
+        "github-withdrawn-holder-output-labels",
+        issue_label_names(holder_issue)
+    );
 }
 // spec: project/instrukt/spec/feature/work/github-record UC-GR8
 // spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
@@ -3313,7 +3396,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     insta::assert_snapshot!("gr17-author-replies", pr_author_replies.join("\n---\n"));
 
     // (5) Non-collaborator mention: zero handover, zero new screening calls, once-per-person-per-issue/PR
-    // collaborators-only reply via `EffectIntentStore` (`SC-3`, `F2-1`)!
+    // collaborators-only reply deduplicated in `github_mention_dedupe` + same-tick batch (`SC-3`, `F2-1`)!
     let screen_before_outsider = stub.request_count();
     project.github.seed_comment(
         FLAVOR_REPO,
@@ -3563,6 +3646,17 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
 
     let started_before_non_waking = project.rt.started_count();
     let mentions_before_non_waking = mention_count();
+    let cursors_before_non_waking: Vec<(String, String, Option<String>)> = {
+        let mut stmt = db
+            .prepare(
+                "SELECT todo_id, thread_key, last_comment_key FROM github_mention_cursors ORDER BY todo_id, thread_key",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
     let all_issues = project.github.issues(FLAVOR_REPO);
     let issue_num_of = |slug: &str| -> u64 {
         all_issues
@@ -3599,6 +3693,21 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         mention_count(),
         mentions_before_non_waking,
         "held todo with live claim must still post fixed reply and never hand over"
+    );
+    let cursors_after_non_waking: Vec<(String, String, Option<String>)> = {
+        let mut stmt = db
+            .prepare(
+                "SELECT todo_id, thread_key, last_comment_key FROM github_mention_cursors ORDER BY todo_id, thread_key",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        cursors_after_non_waking, cursors_before_non_waking,
+        "non-waking fixed replies must never advance github_mention_cursors"
     );
     let child_issue = issue_num_of("gr17-child");
     let second_child_issue = issue_num_of("gr17-second-child");
@@ -3670,9 +3779,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
 #[test]
 fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_holds_closed() {
     use crate::fixtures::flavor::{REPOSITORY as FLAVOR_REPO, Tracked};
-    use instrukt_core::home::Home;
     use instrukt_core::state_db::rusqlite::Connection;
-    use instrukt_runner::effect_intent::{EffectIntentStore, EffectKey, NewEffectIntent};
 
     let stub = MentionScreeningStub::start(StubScreeningMode::Flagged(
         "ADVERSARIAL-REASON-DO-NOT-LEAK".to_owned(),
@@ -3805,9 +3912,10 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "subsequent mention must not duplicate the escalation notice"
     );
 
-    // (2) Crash-recovery `AlreadyPending` reconciliation without duplicate posting:
-    // pre-record a `pending` escalation intent in `state/effect-intents.db` AND seed the
-    // already-posted comment on GitHub, then trigger a new collaborator mention!
+    // (2) Same-tick multi-mention escalation dedupe + consolidated `state/instrukt.db` persistence:
+    // two collaborator mentions arriving in the same tick that both see a newly flagged outside
+    // comment must post at most ONE escalation notice and record ONE `github_mention_dedupe` row,
+    // without creating any satellite SQLite databases.
     let flagged_2 = project.github.seed_comment(
         FLAVOR_REPO,
         issue_num,
@@ -3816,49 +3924,57 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "Second unsafe payload do-not-leak-2",
     );
     let flagged_2_key = format!("issue-comment:{flagged_2}");
-    let marker_2 = format!("<!-- instrukt:screening-escalation:{flagged_2_key} -->");
-    let target_surface = format!("issue-comments:{FLAVOR_REPO}#{issue_num}");
-    {
-        let home = Home::at_user_home(project.env.instrukt_home().parent().unwrap().to_path_buf());
-        let mut store = EffectIntentStore::open(&home).unwrap();
-        let key = EffectKey::new(
-            "github",
-            &format!("{FLAVOR_REPO}#{issue_num}"),
-            "work.github_screening_escalation",
-            &flagged_2_key,
-        )
-        .unwrap();
-        let scope = format!("demo:{todo_id}");
-        let intent = NewEffectIntent::new(key, &marker_2, &target_surface)
-            .unwrap()
-            .with_scope_key(&scope)
-            .unwrap();
-        store
-            .begin(&intent, "2026-11-06T10:00:00Z".parse().unwrap())
-            .unwrap();
-    }
-    // Simulate the prior process having posted the notice right before crashing.
-    project.github.seed_comment(
-        FLAVOR_REPO,
-        issue_num,
-        "instruktai[bot]",
-        "NONE",
-        &format!("Prior crash-recovered notice for @outsider2.\n\n{marker_2}"),
-    );
     project.rt.consume("s1");
     project.github.seed_comment(
         FLAVOR_REPO,
         issue_num,
         "alice",
         "OWNER",
-        "@instruktai-author Trigger reconciliation after crash.",
+        "@instruktai-author First same-tick mention seeing outsider2.",
+    );
+    project.github.seed_comment(
+        FLAVOR_REPO,
+        issue_num,
+        "alice",
+        "OWNER",
+        "@instruktai-author Second same-tick mention seeing outsider2.",
     );
     project.tick();
     assert_eq!(
         project_bot_comments().len(),
         2,
-        "AlreadyPending intent must reconcile against target_surface without duplicate posting"
+        "two same-tick collaborator mentions seeing the same flagged comment must post at most one escalation notice"
     );
+    let dedupe_2_rows: i64 = db
+        .query_row(
+            "SELECT count(*) FROM github_mention_dedupe WHERE todo_id=?1 AND kind='screening_escalation' AND target_number=?2 AND dedupe_key=?3",
+            instrukt_core::state_db::rusqlite::params![&todo_id, issue_num as i64, &flagged_2_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        dedupe_2_rows, 1,
+        "screening escalation dedupe receipt must persist in consolidated state/instrukt.db"
+    );
+    assert!(
+        !project
+            .env
+            .instrukt_home()
+            .join("state/github-mentions.db")
+            .exists(),
+        "mention bookkeeping must stay in state/instrukt.db (no satellite github-mentions.db)"
+    );
+    assert!(
+        !project
+            .env
+            .instrukt_home()
+            .join("state/effect-intents.db")
+            .exists(),
+        "project-App replies post directly via octocrab (no effect-intents.db)"
+    );
+    // Drain the second same-tick mention from the single-entry runtime queue before step (3).
+    project.rt.consume("s1");
+    project.tick();
 
     // (3) Screening `503` (`Waiting`) holds mention + watermark without delivering unscreened text
     // or dropping it, then delivers cleanly after stub recovers!
@@ -3898,9 +4014,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         mentions_during_outage, mentions_before_outage,
         "503 screening outage must hold mention closed without delivering unscreened text"
     );
-    let mentions_db =
-        Connection::open(project.env.instrukt_home().join("state/github-mentions.db")).unwrap();
-    let seen_during_outage: i64 = mentions_db
+    let seen_during_outage: i64 = db
         .query_row(
             "SELECT count(*) FROM github_mentions_seen WHERE comment_key=?1",
             [&format!("issue-comment:{after_outage_id}")],

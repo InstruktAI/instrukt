@@ -12,11 +12,11 @@ parameters:
 
 ## Required reads
 
+- [sdlc/procedure/lifecycle/review](../review.md)
+- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/principle/design-fundamentals](../../../principle/design-fundamentals.md)
-
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [sdlc/procedure/lifecycle/work/review-build](../work/review-build.md)
 - [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
 
 ## Goal
@@ -50,9 +50,8 @@ First read the sdlc principles that apply to this work, as listed in the `sdlc` 
   documentation (`sdlc/procedure/lifecycle/prepare/architecture`, step 1a).
   This is the baseline step 3 judges the design against.
 - In the same pass, before any design material, classify each piece of
-  durable state the PRD's outcomes require under `sdlc/policy/state-storage`
-  and place it: nature, owner, loss cost, medium, write isolation, scope and
-  lifecycle. Step 2 compares the design against this classification.
+  durable state the PRD's outcomes require under `sdlc/policy/state-storage`.
+  Step 2 compares the design against this classification.
 - `instrukt todo artifacts read {slug} architecture` — the delivery reasoning
   under review.
 - Discover the complete documentation change set directly from the worktree's
@@ -129,10 +128,11 @@ These are Critical findings even when the code would sit in the correct
 architectural layer or match an adjacent implementation pattern.
 
 Reject durable state the design leaves unclassified, and storage that breaks
-`sdlc/policy/state-storage`. Durable state that has no persisted home, or lives
-inside a derived store, is Critical. Any other breach is Important: a medium
-that does not fit the state's shape, a write-isolation unit shared with a path
-people or agents wait on, or an undeclared scope, bound or transfer.
+`sdlc/policy/state-storage` or `sdlc/policy/substrate-anchoring`. Durable state
+with no persisted home, durable state inside a derived store, or an unwarranted
+local outbox, pre-effect intent store, shadow mirror, or additional database for
+an external handoff is Critical. Any other storage breach (mismatched medium or
+undeclared scope, bound, or transfer) is Important.
 
 Verify that documentation edits stay within `architecture`'s structural-design
 ownership (`sdlc/procedure/lifecycle/prepare/architecture`): consequential

@@ -807,12 +807,6 @@ impl<'w> Session<'w> {
                 self.items.remove(index);
                 self.bases.remove(&id);
                 if deleted {
-                    super::_github_mentions::cleanup_retired_todo(
-                        self.home(),
-                        self.project.slug.as_str(),
-                        id.as_str(),
-                        now,
-                    );
                     tracing::info!(
                         event = "work_purged",
                         project = %self.project.slug,

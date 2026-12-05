@@ -362,11 +362,16 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     // Golden forward migration from v48 to v49: a pre-v49 reader refuses with
     // `instrukt install`, and the upgrade boundary migrates `stamps.source_comment`
     // -> `source_comment_key`, drops `inbound_commands` and `comments_since`,
-    // adds `runtime_inputs.dispatch_command_id`, and keeps `state/github-mentions.db` ready.
+    // adds `runtime_inputs.dispatch_command_id`, and creates the 4 consolidated
+    // `github_mention_*` tables directly in `state/instrukt.db` (with zero satellite DBs).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
+        "DROP TABLE IF EXISTS github_mention_dedupe;
+         DROP TABLE IF EXISTS github_mention_cursors;
+         DROP TABLE IF EXISTS github_mentions_seen;
+         DROP TABLE IF EXISTS github_mention_surfaces;
+         DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
          ALTER TABLE runtime_inputs DROP COLUMN dispatch_command_id;
          ALTER TABLE reflections ADD COLUMN comments_since TEXT;
          CREATE TABLE inbound_commands (todo_id TEXT NOT NULL, comment_id INTEGER NOT NULL, reply TEXT, reply_pending INTEGER NOT NULL DEFAULT 0, commanded_at TEXT, PRIMARY KEY (todo_id, comment_id));
@@ -397,9 +402,34 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         .unwrap(),
         0
     );
-    let home = Home::at_user_home(env.home().to_path_buf());
-    let mentions_store = instrukt_todos::work::mentions_store(&home);
-    let _ = mentions_store.read(home.opening().store_access()).unwrap();
+    for table in [
+        "github_mention_surfaces",
+        "github_mentions_seen",
+        "github_mention_cursors",
+        "github_mention_dedupe",
+    ] {
+        let present: u32 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            present, 1,
+            "v49 migration must create {table} inside state/instrukt.db"
+        );
+    }
+    assert!(
+        !env.instrukt_home()
+            .join("state/github-mentions.db")
+            .exists(),
+        "mention state lives in state/instrukt.db, never a satellite github-mentions.db"
+    );
+    assert!(
+        !env.instrukt_home().join("state/effect-intents.db").exists(),
+        "effect-intents.db must not be created"
+    );
 
     // A database from a newer release is reported with the installer
     // command, configuration still shown, and a write against it refused.

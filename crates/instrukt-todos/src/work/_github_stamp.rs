@@ -6,7 +6,7 @@
 //!   child binding).
 //!
 //! All runtime provenance queries, GitHub REST/GraphQL reads/writes, and
-//! `state/github-mentions.db` reads happen outside `state/writer.lock`.
+//! `state/instrukt.db` reads happen outside `state/writer.lock`.
 
 use std::collections::BTreeMap;
 
@@ -22,7 +22,7 @@ use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_github_surfaces::{CollaboratorRole, CommentKey, CommentWriter, FetchedComment};
 use super::_mentions::{WriterClass, classify_writers, mentions_handle, strip_html_comments};
-use super::_mentions_store::MentionsStore;
+use super::_mentions_db;
 use super::_model::TodoRecord;
 use super::_ops::Outcome;
 use super::_session::Session;
@@ -216,7 +216,7 @@ impl Work {
     /// `--task-approved`, or `--request-changes <prd|task>`) under two-part
     /// owner-only admission (`approvals`, `github-record`).
     ///
-    /// Performs all runtime provenance reads, `state/github-mentions.db` reads,
+    /// Performs all runtime provenance reads, `state/instrukt.db` WAL reads,
     /// and live GitHub REST/GraphQL verification outside `state/writer.lock`,
     /// then commits atomically under `state/writer.lock` with ZERO
     /// `approval_attention` rows (`F-2`).
@@ -364,11 +364,8 @@ impl Work {
             )?;
             verified_trigger
         } else {
-            let handed_over = MentionsStore::new(self.home.clone()).is_handed_over(
-                project.slug.as_str(),
-                todo_id.as_str(),
-                &cited_key_str,
-            )?;
+            let handed_over =
+                _mentions_db::is_handed_over(&self.home, todo_id.as_str(), &cited_key_str)?;
             if !handed_over {
                 return Err(WorkError::refused(format!(
                     "comment `{cited_key_str}` was never handed over as a mention for `{slug}`"

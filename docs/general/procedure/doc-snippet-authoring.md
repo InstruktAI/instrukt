@@ -300,14 +300,16 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     (`general/policy/commits`, `general/policy/documentation-discipline`).
 
 **Compressed units of the sources you change.** A source selected by its
-position's compression scope may have a unit under the placement contract in
-`general/spec/snippet-authoring-schema`. Changing the source leaves its unit
-stale, so rendering holds that source in prose until renewal. Renewal in the
-same change is optional and follows
-`general/procedure/compressed-unit-authoring`; otherwise the repository's
-post-merge automation renews it. A deletion or move removes or moves the unit
-with its source. A scope or selection change removes a unit whose source is no
-longer in scope, domain sources included. `instrukt docs units` names leftover orphaned units.
+position's compression scope carries a compressed unit under the placement
+contract in `general/spec/snippet-authoring-schema`. Changing a source makes
+its unit stale; the authoring change renews every stale or missing unit (and
+removes every orphaned unit) in the same worktree using
+`general/procedure/compressed-unit-authoring` before commit review. For a todo
+carrying pending documentation, run `instrukt docs units --target <slug>` in
+`<slug>/work` so the unit matches the delivered source. A deletion or move
+removes or moves the unit with its source, and a scope or selection change
+removes any unit whose source left scope (`instrukt docs units` names stale,
+missing, and orphaned units).
 
 ## Outputs
 

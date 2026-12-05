@@ -3,5 +3,3 @@ source: crates/instrukt-cli/tests/cases/work-dispatch.rs
 expression: "done_replies.join(\"\\n---\\n\")"
 ---
 instruktai[bot]: Todo `done-item` is finalized and awaiting integration, so its agent was not woken.
-
-<!-- instrukt:mention-reply:issue-comment:1027 -->

@@ -201,8 +201,9 @@ wait the part received; it is not a second report.
   received in its own durable record and does not try before it.
 - **An adapter classifies a defect as temporary:** the gate waits it out, and
   the report shows the reason; the adapter is corrected.
-- **A call whose repetition is not safe fails with its effect unknown:** the
-  part receives the wait from an attempt and reconciles through its own record
-  of the effect (`sdlc/policy/state-storage`).
+- **A call fails with its effect unknown:** the part receives the wait from the
+  attempt and relies on the external service's native idempotency, broker
+  delivery, or benign duplicate tolerance rather than introducing a local
+  pre-effect intent store (`sdlc/policy/state-storage`).
 - **The caller's wait is shorter than the outage:** the caller receives the
   wait within it (`sdlc/principle/architectural-defaults`).

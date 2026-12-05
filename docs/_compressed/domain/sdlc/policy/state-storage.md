@@ -1,0 +1,22 @@
+---
+source_sha256: 52ec884bbfc92fc8785788321688e22aae569286058737fd85a0342c80d0ac32
+model: gpt-6.2-sol
+---
+- MUST classify before giving state home: nature = authoritative (source of fact) | derived (cache/projection/working copy rebuilt from named source) | external bookkeeping (compact remote correlation e.g. conditional-read validators/cursors) | transient (in-flight operation); owner = one writing component (`sdlc/principle/architectural-defaults`, State has a single owner), logical single writer per concern not dedicated DB; loss cost = nothing | recompute | conditional cold re-read | lost authoritative intent.
+- MUST owner persist authoritative local facts held nowhere else when learned, survive restart/upgrade/crash; MAY persist compact conditional-read validators/cursors when needed for bounded remote reads, remote stays authoritative.
+- MUST external handoffs (external API, issue tracker, chat, mail, broker, external runtime) via service SDK, CLI or message broker (`sdlc/policy/substrate-anchoring`); pass native idempotency key if offered, else accept rare crash-window duplicate over pre-effect intent persistence/local outbox/custom retry queue -- no bespoke distributed transaction around transport/retry/deduplication that cannot prove uncertain remote success.
+- MUST pre-effect persistence only when approved intent explicitly requires preventing duplicate irreversible financial, legal or destructive side effects.
+- MUST external systems remain own source of truth; SDK conditional reads, never shadow mirrors -- stale copies/reconciliation bugs.
+- MUST derived store declare rebuild source/method/cost; never store other nature there -- rebuild destroys it.
+- state file = small bounded, single writer, whole/by-key reads, never queried across; one document per owner and scope, whole atomic write beside prior version then rename over it.
+- database = unbounded growth | frequent partial updates | multiple writing processes | queried/indexed | multi-record transaction.
+- MUST local authoritative state + compact external bookkeeping in existing primary store; short local transactions never span external network I/O -- contention solved by short off-network transactions, not multiplying DBs.
+- MAY additional durable store only for distinct workload with incompatible storage/retention lifecycle primary cannot serve cleanly (e.g. independently pruned large full-text archive).
+- consolidation scope = new placement/deliberate consolidation; unrelated existing store touch does not force wholesale migration on unrelated delivery.
+- MUST declare scope per state: machine | project | home | cluster; state for mobile responsibility moves with it via defined transfer.
+- MUST growing store declare bound and entry retirement; separate current state from history/logs, retention prunes history never still-current durable state.
+- scope = all durable state introduced, relocated or changed in every project.
+- MUST architecture record each durable state against rules (`sdlc/procedure/lifecycle/prepare/architecture`); architecture review verify (`sdlc/procedure/lifecycle/prepare/review-architecture`).
+- MUST work lacking reviewed architecture carry same record in plan -- storage placement structural decision (`sdlc/policy/preparation-artifact-quality`, Structural decisions carry architecture review).
+- MUST build/commit review reject undeclared durable state, unwarranted local outboxes/pre-effect intent for third-party handoffs, shadow mirrors, unjustified separate DBs (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit assessment).
+- exceptions = none.

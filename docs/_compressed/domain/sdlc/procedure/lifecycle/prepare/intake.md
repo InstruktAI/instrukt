@@ -1,0 +1,87 @@
+---
+source_sha256: 54018277b2bdc272d544ebf3c18c32946cf5c7ad987687884516e7113d01ef28
+model: gpt-6.2-sol
+---
+- MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
+- MUST situate premise against observable product behavior, credible intended state, todo landscape; internal shapes only for avoiding duplicates/later reconciliation, never veto betterment.
+- scope = `kind=feature` only; confirm observer-visible behavior (human/agent/operator) before authoring; mismatch -> `change`, prepare routing, no feature-lane artifacts.
+- `prd` workflow.artifact = ephemeral delivery guidance (MoSCoW scope, Why, actors, risks, brownfield context), stays `workflow.artifacts`, retires after delivery; required every confirmed feature.
+- MUST author/enrich durable feature spec(s) at `docs/project/spec/feature/<context>/<concept-name>.md` for every confirmed behavioral feature incl agent/operator CLI/event/structured runtime; business value, prose behavioral contract, Gherkin only admitted user goals per `sdlc/procedure/feature-spec-authoring`; classify use case before drafting scenarios, may need no Gherkin, no separate test-specs phase; pending carriers per `general/procedure/doc-snippet-authoring`.
+- MUST note domain spec touchpoints (aggregates/events/invariants), CLI-surface/architecture docs in PRD Scope / "Docs to author or update" when affected; architecture authors actual updates.
+- MUST reconcile landscape per 1.6: dependency `after` edges, overlap descoped or surfaced to PO, supersession escalated; halt building only on certainty.
+- MUST identify pillars from `project/<slug>/spec/domain/context-map` and per-context specs during grounding.
+- single pillar -> regular one todo, feature spec under touched context.
+- independent multi-pillar slices -> container first, one child/pillar via `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <container>`; read full parent scope first; children together partition all existing scope, no new functional/business scope (extra scope = NEW todo); each owns feature specs 1:1 (never shared), own slice PRD, independent delivery.
+- multi-pillar slices must land together -> one todo, multiple per-context commits; independence discriminator; grouping agent decision no human approval gate.
+- container = feature identity/frozen source input, no own lifecycle state, projects delivered when all children deliver.
+- PO = human in conversation, sole product input authority and final `prd_approved` owner; stop when needed input unavailable, never substitute.
+- Preconditions = todo `kind=feature` (other kinds prepare overview), human presence read from conversation.
+### Configured runtime operations
+- MUST apply configured action values to identified assignment/session.
+<!-- @config: runtime.message_peer -->
+### 1. Establish mode and orient
+- MUST apply artifact discovery per `sdlc/policy/preparation-artifact-quality` first: `instrukt todo artifacts list {slug}`; walk governing contracts/existing specs before PRD or feature-spec draft; ground existing behavioral contracts/use cases; re-entry read relevant existing artifacts incl `architecture`, `implementation-plan`, `log`.
+- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); clear intent/scope/success -> skip needless elicitation, continue applicable prepare; sparse/ambiguous -> elicit human before writing; human absent -> no PRD, surface gap against `@input` and stop.
+- no `input`, human present -> elicit PO directly; no slug -> create before writing artifacts.
+### 1.5 Confirm behavioral feature intent (hard gate before authoring)
+- MUST before PRD/feature spec ground observer and changed observable outcome from input/current contract; silence not classification; genuinely intent-owned residue -> one focused question.
+- human-facing capability/outcome experienced by end user/customer/operator -> continue and author/enrich feature spec.
+- agent/operator-facing CLI verb, service contract, logged/structured decision, event, invariant, validation outcome, default -> continue and author/enrich spec with typed actor; NEVER skip for non-human observer.
+- non-behavioral refactor/migration/dependency/build tooling/backfill/infrastructure reshape with no observer-visible contract delta -> `instrukt todo update {slug} --kind change`, leave intake/re-enter prepare, no PRD/feature spec.
+- behavioral contract need vs use-case need = distinct; apply `sdlc/procedure/feature-spec-authoring` to stakeholder goal before Gherkin; validation/default/event MAY be prose only.
+- MUST derive `<concept-name>` from durable domain noun as PO roadmap capability (short noun-shaped user benefit stable across deliveries), NEVER todo slug; equals/contains/obvious rewording -> rederive; no capability after grounding observer/outcome = evidence kind mismatch.
+- MUST treat input-prescribed doc path at most hint, classify actual work/concept; input authors must not prescribe doc paths (`preparation-artifact-quality`).
+- MUST strip HOW (paths/mechanisms/edit/step instructions) and doc-layer prescriptions, rehome implementation HOW as plan hypotheses to verify, record divergence per `preparation-artifact-quality`; routing from work shape.
+- NEVER carry "author an ADR" input instruction; `general/policy/adr-discipline` default none, never by process step, assessed by plan reviewer; pervasive HOW with no discernible WHAT/WHY fails viability -> escalate, no mining scope.
+### 1.6 Situate the premise in the existing todo landscape
+- MUST before scoping scan active/prepared-unclaimed only via `instrukt todo list` (exclude delivered/removed/iceboxed); cheap slug then `input`, deeper artifacts only genuinely related.
+- overlap direction = precedence default, intent override.
+- this premise yields -> earlier todo authoritative; descope overlap in PRD Scope; true intent duplicate -> PO explicit decision, neither silently proceed nor drop.
+- this premise supersedes -> replaces/broadens/obsoletes older work, precedence displaced; action targets other todo, higher stakes.
+- undeclared dependency = needs deliverable without declared `after`.
+- MUST for dependency/handoff to living orchestrator (active prepare/work) with missing context send one best-effort informational configured runtime message, substance only no ack/echo; absent/flaky move on, never block.
+- MUST for dormant prepared/unclaimed dependency record `instrukt todo update {slug} --after {dep}`; unmet edge gates dispatch until satisfied, reliable backbone vs best-effort message.
+- supersession judgment = hypothesis not verdict; obsoleting human call unless unambiguous; never halt running work except certainty.
+- dormant prepared/unclaimed superseded -> surface human; MAY reversible freeze (`instrukt todo freeze`) pending decision.
+- claimed still prepare -> hand to living orchestrator via configured runtime message and surface human, obsolete call human's.
+- claimed building/delivering -> only 100%-sure/extremely-confident truly superseded/obsolete: freeze before commit to main, signal worker stand down, surface human; below bar never halt, surface human and let proceed unless human pulls.
+- MUST fold overlap into PRD Scope and "Docs to author or update" where boundary shifts doc ownership; capability dependencies into product context, related work with owners (`sdlc/policy/preparation-artifact-quality`).
+### 2. Shape the product target
+- MUST organize PRD by four open questions, not conversational form.
+- 1. Authorized horizon = one inferred sentence of authorized outcome, from intent/situation not kind alone.
+- 2. Product target = supported outcome/constraints and clarification for coherence.
+- 3. Reconciliation need = what changes vs current system/credible intended state to preserve better target.
+- 4. Observable success = observable world difference at achievement.
+- MUST form target against human intent, observable reality, scale/phase, credible intended state, domain knowledge; knowledge supplies shapes not authority by commonness.
+- MUST test consequential unsupported product/business detail: another reasonable realization can omit/vary -> open human-owned decision | exclude scope; technical safe/correct delivery choices belong plan/build/reviews not PRD.
+- MUST route attention through earned focused perspectives (security/ops/usability/migration/etc), not standing panel; current session default, isolate only unanchored judgment materially changes scope; named framework only when question warrants, never default sequence.
+- MUST answer "why here?" for consequential recommendations with inspectable premise | labeled assumption only when currently uninspectable (`general/policy/grounding`, `sdlc/policy/preparation-artifact-quality`); assumption orients investigation/open decision, never supplies absent product/business intent.
+- MUST consider failure pressure (cost/unsafe at scale) and opportunity (unusually valuable/cheap); generic enterprise-grade/best practice not reason.
+- MUST look to plausible destination before selecting present slice; future consideration only if constrains today's choice or meaningful deferral trigger; exclusions bound accepted outcome, no ledger of plainly inapplicable ideas.
+- PRD natural sections = Authorized horizon (outcome), Goal and why (better target/need), Affected actors (users/operators/systems/services), Scope (inclusions/exclusions and situated reasons), Success criteria (observable outcomes under stable `#### SC-N` header, never mechanism/concrete proof), Premises and assumptions (facts/inferences), Current and intended context (product reality/credible trajectory, not internal shape constraining intent), Risks, deferrals, and open decisions (meaningful triggers/genuine human judgments).
+- MUST carry accepted reasoning not drafting transcript; no framework report, perspective checklist, per-requirement metadata form, implementation outline.
+### 3. Steward, don't quiz
+- MUST BA state routing in PO register, never offload technical choices; novice goals/outcomes vs expert compressed technical terms.
+### 4. Assess size and skip decisions for downstream phases
+- small (single-file/copy edit/simple modification) -> BA MAY stamp `architecture_skipped` with reason at intake end, PRD straight to plan.
+- standard -> PRD then Architecture then Plan.
+- large/epic -> BA decides breakdown per `sdlc/policy/definition-of-ready`, orient PO in plain register before action (`general/policy/leadership`); container then child/part via `instrukt todo create <child> "<content>" --kind <k> --approved --group <container>`; own prepare/work each; `work_split` stamps reference child slugs.
+- MUST skip stamp `reason` field explain phase not needed.
+### 5. Write the PRD artifact
+- MUST when coherent write `instrukt todo artifacts write {slug} prd <content>` per shaping structure at earned depth, inspectable horizon/consequential scope reasons, assumptions, observable outcomes without concrete proof selection.
+- MUST after every write stamp `instrukt todo stamp {slug} --role-complete` and stop for `todo-orchestrator` factual ledger; new digest requires new independent review before human approval except literal owner correction per `sdlc/policy/preparation-artifact-quality#owner-directed-literal-prd-corrections`.
+### 6. PRD review and approval
+- MUST `todo-orchestrator` after `intaker` completes inspect `instrukt todo show {slug}`, dispatch independent `sdlc/procedure/lifecycle/prepare/review-prd` before human approval.
+- MUST reviewer read input/PRD, check product/business scope within input, rerun shaping questions for omissions, complete `prd-review-findings` report every verdict incl clean, stamp digest-bound `prd_review`.
+- `needs_work` -> intake reads `prd-review-findings`, applies validation/disposition/evidence-recording per `sdlc/procedure/lifecycle/fix-review-findings`; intake retains authoring/advancement, established fixes only, preserve unaffected intent, recheck PRD/feature reflection; unsupported product intent demand -> owner not remediation; revision invalidates review.
+- `approve` -> present reviewed PRD/horizon sentence/genuine human decisions; human approves/refines, refinement rewrites and reruns review; if current review says prior human approval carries (`sdlc/procedure/lifecycle/overview`), no presentation, claimant records carry and stamps `prd_approved`.
+- NEVER agent reviews/approves own draft; human sole intent authority, carry records only prior decided intent.
+- exact literal owner correction + explicit approval direction under policy exception -> active prepare claimant writes ONLY replacement, stamps `prd_review=approve` corrected digest, no `sdlc/procedure/lifecycle/prepare/review-prd` dispatch; if human also approves corrected PRD record `prd_approved`, advance normally.
+### 7. Final step -- complete and return to `todo-orchestrator`
+- MUST after PRD and applicable `architecture_skipped` written stamp `instrukt todo stamp {slug} --role-complete`, return to `todo-orchestrator`; it reads `instrukt todo show {slug} --json`, routes `prd-reviewer`, presents reviewed PRD for human approval (unclaim waiting, runner wakes on approval), advance architecture/planning/build once approved.
+### Recovery
+- human returns to draft without them -> draft/review findings visible in session, human stamps `prd_approved` | refines.
+- sparse/contradictory input -> BA specific gaps, targeted human questions, no invention; unresolvable gaps Open questions in PRD.
+- PO contradicts standing wishes -> BA names contradiction in conversation and captures in PRD Constraints section.
+- no human answers elicitation -> `input` only authorized basis, no unsupported PRD content, record gap Open question and stop.
+- related session down/flaky (1.6) -> never block on best-effort message, record `after` edge and proceed.

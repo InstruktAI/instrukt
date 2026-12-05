@@ -24,8 +24,6 @@
 //! - [`reclamation`] — worktree reclamation: declared regenerable output
 //!   from idle todo worktrees, and delivered todos' worktrees.
 //! - [`thread_retention`] — archiving long-quiet finished runtime threads.
-//! - [`effect_intent`] — durable pre-effect intent and settlement receipts for
-//!   bounded external effects other than starting a session.
 #![cfg_attr(
     test,
     allow(
@@ -42,7 +40,6 @@ pub mod computer_fleet;
 pub mod consumers;
 pub mod control;
 pub mod dispatch;
-pub mod effect_intent;
 pub mod event_log;
 pub mod events;
 pub mod executions;

@@ -1,0 +1,21 @@
+---
+source_sha256: bb4a0d9d780db387bb995a9881c69cc2e4d645d7462e606b574128d01b54c50f
+model: gpt-6.2-sol
+---
+- NEVER relax quality-defining config in authoring session without explicit approval of specific relaxation (rule, ignore, suppression, strictness, first-party exemption) by independent deep reviewer with no stake in blocked work; MAY tighten; third-party accommodation stanzas targeting external packages exempt.
+- MUST make every agent-facing check block or remove it; warnings configured as errors or rule deleted; NEVER warn-and-pass flag -- passive warnings accumulate noise and hide defects (`sdlc/principle/design-fundamentals`).
+- MUST block human-judgment findings with explicit auditable override using applicable tool/language narrow suppression or declared exception in diff with reason; NEVER passive warning or validation bypass; non-gating output only pure status/progress with nothing to act on.
+- MUST fix all lint and type-check errors before commit.
+- NEVER suppress lint errors unless explicitly approved and documented.
+- MUST follow language import placement/dependency rules; no unused imports, variables, arguments per native tooling.
+- MUST respect configured formatter/linter defaults, no overriding project config.
+- MUST preserve type soundness; language policy owns unknown-value handling, prohibited escape types, return-type, parameter-type and inference requirements.
+- MUST use fully specified generic/parametric types.
+- MAY use exceptions only for third-party limitation or transitional migration, with concise comment explaining reason and scope; temporary removal tracked within build as deferred task in `deferrals` | otherwise todo referenced by comment.
+- standing exceptions and first-party path allowlists = project-owned policy, never generic contract.
+- PREFER smallest viable suppression, single line when unavoidable; NEVER hide real defects (unused code, unreachable branches).
+- MUST centralize lint config, no ad hoc per-file overrides; pin versions to project config; invoke lint/typecheck through language tooling policy's runner.
+- MUST centralize project guard directives and temporary path exceptions in project config/policy and ratchet down.
+- scope = all repo languages with configured linters/typecheckers.
+- enforcement = pre-commit and CI block merges on errors; reviewers reject unjustified suppressions.
+- MAY allow scoped suppressions for third-party constraints or legacy code with documented follow-ups.

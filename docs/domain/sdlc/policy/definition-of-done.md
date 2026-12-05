@@ -45,9 +45,10 @@ deferral. No delivery may introduce or worsen a principle violation.
 - [ ] Pre-commit hooks pass
 - [ ] Browser-based frontend or web UI changes pass live browser verification (`sdlc/policy/live-verification` — or an applicable build/CI browser smoke check on `HOTFIX_DEFERRED` or ad-hoc commits)
 
-Apply the scenario-binding and test-quality checks below only where the project
-opts into test authorship. Existing tests in a project that keeps a frozen
-corpus still run under that project's ruling.
+Apply the scenario-binding and test-quality checks below by default unless the
+project explicitly opts out of test authorship under `sdlc/policy/testing`.
+Existing tests in a project that keeps a frozen corpus still run under that
+project's ruling.
 
 - [ ] All tests pass
 - [ ] Every in-scope added or changed scenario is bound (functional or smoke); no binding is stale

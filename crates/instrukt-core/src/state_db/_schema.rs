@@ -91,8 +91,11 @@ fn drop_delivery_bookkeeping(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result
 /// Version 49: retire `/instrukt` issue commands (`inbound_commands`,
 /// `reflections.comments_since`, numeric `stamps.source_comment`), backfill
 /// canonical `stamps.source_comment_key`, normalize pre-v49 `approval` and
-/// `changes_requested` `evidence` JSON rows in place, and add
-/// `runtime_inputs.dispatch_command_id` for idempotent GitHub-mention sends.
+/// `changes_requested` `evidence` JSON rows in place, add
+/// `runtime_inputs.dispatch_command_id` for idempotent GitHub-mention sends,
+/// and add the four consolidated `work`-owned GitHub-mention bookkeeping tables
+/// (`github_mention_surfaces`, `github_mentions_seen`, `github_mention_cursors`,
+/// `github_mention_dedupe`).
 fn migrate_v49_github_mentions(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
@@ -136,6 +139,41 @@ fn migrate_v49_github_mentions(tx: &rusqlite::Transaction<'_>) -> rusqlite::Resu
          ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
          CREATE INDEX runtime_inputs_dispatch_command
             ON runtime_inputs (runtime, session, dispatch_command_id)
-          WHERE dispatch_command_id IS NOT NULL;",
+          WHERE dispatch_command_id IS NOT NULL;
+         CREATE TABLE github_mention_surfaces (
+             todo_id       TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             surface_kind  TEXT NOT NULL,
+             target_number INTEGER NOT NULL,
+             etag          TEXT,
+             since_ts      TEXT,
+             updated_at    TEXT NOT NULL,
+             PRIMARY KEY (todo_id, surface_kind)
+         );
+         CREATE TABLE github_mentions_seen (
+             todo_id            TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             comment_key        TEXT NOT NULL,
+             target_number      INTEGER NOT NULL,
+             thread_key         TEXT NOT NULL,
+             outcome            TEXT NOT NULL,
+             comment_created_at TEXT NOT NULL,
+             recorded_at        TEXT NOT NULL,
+             PRIMARY KEY (todo_id, comment_key)
+         );
+         CREATE TABLE github_mention_cursors (
+             todo_id          TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             thread_key       TEXT NOT NULL,
+             last_comment_key TEXT NOT NULL,
+             last_comment_at  TEXT NOT NULL,
+             updated_at       TEXT NOT NULL,
+             PRIMARY KEY (todo_id, thread_key)
+         );
+         CREATE TABLE github_mention_dedupe (
+             todo_id       TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             kind          TEXT NOT NULL CHECK (kind IN ('collaborators_only', 'screening_escalation')),
+             target_number INTEGER NOT NULL,
+             dedupe_key    TEXT NOT NULL,
+             recorded_at   TEXT NOT NULL,
+             PRIMARY KEY (todo_id, kind, target_number, dedupe_key)
+         );",
     )
 }

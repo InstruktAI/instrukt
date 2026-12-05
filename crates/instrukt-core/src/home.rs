@@ -490,33 +490,6 @@ impl Home {
         self.state_dir().join("requested-review.db")
     }
 
-    /// `~/.instrukt/state/effect-intents.db` — durable pre-effect intent and
-    /// settlement receipts for bounded external effects other than starting a
-    /// session (`project/instrukt/spec/feature/runner/external-effect-intent`).
-    pub fn effect_intents_db_file(&self) -> PathBuf {
-        self.state_dir().join("effect-intents.db")
-    }
-
-    /// `~/.instrukt/state/effect-intents.lock` — write-isolation lock for
-    /// [`Home::effect_intents_db_file`], never shared with `writer.lock` or
-    /// `runner.lock`.
-    pub fn effect_intents_lock_file(&self) -> PathBuf {
-        self.state_dir().join("effect-intents.lock")
-    }
-
-    /// `~/.instrukt/state/github-mentions.db` — write-isolated GitHub mention
-    /// observation validators, seen receipts, and per-thread context cursors
-    /// owned by `work` (`project/instrukt/spec/feature/work/state-database`).
-    pub fn github_mentions_db_file(&self) -> PathBuf {
-        self.state_dir().join("github-mentions.db")
-    }
-
-    /// `~/.instrukt/state/github-mentions.lock` — write-isolation lock for
-    /// [`Home::github_mentions_db_file`], never shared with `writer.lock`.
-    pub fn github_mentions_lock_file(&self) -> PathBuf {
-        self.state_dir().join("github-mentions.lock")
-    }
-
     /// `~/.instrukt/state/company-replies.db` — write-isolated explicit reply
     /// outbox written by `instrukt company reply` and ingested by the runner.
     pub fn company_replies_db_file(&self) -> PathBuf {
@@ -644,8 +617,6 @@ mod tests {
             home.runner_admission_file(),
             home.requested_review_db_file(),
             home.requested_review_lock_file(),
-            home.effect_intents_db_file(),
-            home.effect_intents_lock_file(),
             home.company_replies_db_file(),
             home.company_replies_lock_file(),
             home.company_turn_status_dir(),
