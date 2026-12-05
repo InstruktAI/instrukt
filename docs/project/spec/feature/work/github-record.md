@@ -52,6 +52,7 @@ working on a todo find it, discuss it and decide on it.
 A computer reads GitHub only for the todos in its record. No listing ever
 fetches, and no command has a `--refresh` flag.
 
+<!-- planned-change:github-mention-todo-agent -->
 On each runner tick, each computer reads, with conditional requests, the
 issues of the todos in its record that are neither delivered nor withdrawn,
 so that what a person does on GitHub (an approval, a change request, a hold)
@@ -69,9 +70,84 @@ Todo commands never read GitHub, never flush reflection and open no GitHub App
 client or token: they read and write this computer's local record alone, so
 inbound human controls take effect and local writes appear on GitHub at
 runner-tick cadence.
+<!-- change:github-mention-todo-agent -->
+On each runner tick, each computer reads, with conditional requests, the
+reflected issues — and, where a reflected pull request exists, the reflected
+pull requests — of the todos and structural holders in its record that are
+neither delivered nor withdrawn, so that `on-hold` label changes and comments
+addressing the todo's orchestrator reach the todo whether or not it is claimed.
+An issue or pull request GitHub reports unchanged (conditional `ETag` `304`) is
+not read further. When a reflected issue or pull request has changed, reading
+fetches issue comments, pull-request conversation comments, native pull-request
+reviews (bodies), pull-request review threads (inline diff comments grouped by
+top-level thread root), and complete paginated GraphQL `userContentEdits` edit
+histories for every candidate comment, plus per-pass cached repository
+collaborator permissions and admin role via
+`GET /repos/{owner}/{repo}/collaborators/{login}/permission` (failing closed on
+any null, deleted, or unresolvable editor). Watermarks (`comments_since`,
+`pr_comments_since`, `pr_review_comments_since`) and conditional `ETag`s never
+advance past an unscreened, waiting, unposted, or unhanded-over mention or
+unapplied hold-label action. A lost position costs one complete read and hands
+no mention over twice and applies no control twice. A list read follows pages
+up to its page limit; reaching it with a full last page is stated as an
+incomplete read, never passed off as the whole list.
+
+HTML comment stripping, mention matching, context assembly and screening follow
+deterministic syntax and lock-ordering rules:
+
+- **HTML comments (`<!-- ... -->`)**: code inspects raw GitHub bodies first for
+  its own verified project-App reconciliation markers
+  (`<!-- instrukt:mention-reply:<comment_key> -->`,
+  `<!-- instrukt:collaborators-only:<login> -->`,
+  `<!-- instrukt:screening-escalation:<comment_key> -->`), then strips all HTML
+  comments outside CommonMark/GFM fenced code blocks (```` ``` ```` / `~~~`)
+  and inline code spans (`` `...` ``) — including abrupt-closing `<!-->` /
+  `<!--->` and unclosed `<!--` through EOF (failing closed against hidden
+  smuggling) — before mention matching, safety screening, envelope assembly or
+  retaining decision words.
+- **Mention matching**: after HTML comment stripping, matches `@<author_slug>`
+  (case-insensitive, with the author App's slug read from configuration via
+  `roles.todo-orchestrator.github_app` -> `github.apps.<profile>.slug`, never
+  hardcoded) with non-username boundaries outside fenced code blocks, inline
+  code spans and Markdown blockquote lines (`>`).
+- **Bounded context assembly**: for each admitted waking mention, selects prior
+  comments from that thread (`issue:<number>`, `pr:<number>`, or
+  `pr-thread:<number>:<top_level_comment_id>`) strictly after the thread's
+  previous handed-over mention cursor (`github_mention_cursors`), or up to the
+  most recent `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments on a first mention,
+  capped to `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking oldest-first when
+  needed to keep the delivered runtime input within 64 KiB) with omission
+  explicitly noted. Outside context comments whose text is empty or
+  whitespace-only after HTML comment stripping carry no visible words, are
+  omitted without calling `instrukt-screening::is_safe`, and produce no
+  escalation.
+- **Lock-free screening & idempotent project-App posting**: `reflection.lock`
+  and `state/writer.lock` are released before invoking
+  `instrukt_screening::is_safe` (one try per tick via
+  `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate).
+  `Waiting` holds the mention and watermark for retry on the next tick without
+  delivering unscreened text or dropping the mention; non-transient
+  `CallDefect` logs visibly and holds the mention without failing open. Project-App
+  fixed replies, collaborators-only refusals and safety-screening escalation
+  notices are posted directly without a pre-effect intent table, checking local
+  receipts (`github_mentions_seen`, `github_collaborator_refusals`,
+  `github_screening_escalations`) first and settling any unknown prior write
+  against verified project-App reconciliation markers in the fetched GitHub
+  comments before posting, recording the local receipt only after GitHub accepts
+  the write.
+
+Work-record reflection remains tick-only under `reflection.lock`: ordinary
+`todo` commands never flush reflection and never acquire `reflection.lock`. The
+two explicit GitHub-mention orchestrator commands — `instrukt todo reply`
+(posting as the author App via `Operation::Author`) and `instrukt todo stamp
+--github-comment` (performing a targeted read-only verification of the cited
+comment and its writers via `Operation::Record`) — run their bounded GitHub
+requests outside both `reflection.lock` and `state/writer.lock`.
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### Issues and visible work
 
+<!-- planned-change:github-mention-todo-agent -->
 Every todo, including a task, an iceboxed todo and a structural holder, is
 reflected as an issue in its project's GitHub repository. The issue shows the
 current intent, kind where applicable, the record's status (active, iceboxed,
@@ -80,6 +156,17 @@ group relationships and prerequisites, and beside each open approval gate a
 short prefix of the current evidence digest. Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
+<!-- change:github-mention-todo-agent -->
+Every todo, including a task, an iceboxed todo and a structural holder, is
+reflected as an issue in its project's GitHub repository. The issue shows the
+current intent, kind where applicable, the record's status (active, iceboxed,
+held, delivered or withdrawn; never a workflow phase), hold or icebox state,
+group relationships and prerequisites, and beside each open approval gate a
+short prefix of the current evidence digest (without instructing approvers to
+type retired `/instrukt approve` commands). Delivery closes it as completed and
+names the delivery evidence; removal closes it as withdrawn; restoration
+reopens it.
+<!-- /planned-change:github-mention-todo-agent -->
 
 <!-- planned-change:github-mention-todo-agent -->
 The issue's conversation belongs to the people working on the todo. It holds
@@ -463,9 +550,15 @@ access releases the current dispatch hold (including an automatic build-entry
 hold, recording build-entry release evidence) and attributes that release to
 the removing login. Neither action changes the claim, artifacts, prerequisites
 or work already running. Structural holders keep their existing no-hold rule.
+<!-- planned-change:github-mention-todo-agent -->
 Label actions from a login without write access change no work record; unlike
 approval commands, authorized hold changes need no membership in
 `github.approvers`.
+<!-- change:github-mention-todo-agent -->
+Label actions from a login without write access change no work record; unlike
+gate approvals (which belong to project owners only), authorized hold changes
+need only repository write access.
+<!-- /planned-change:github-mention-todo-agent -->
 
 Reading the issue reads attributable `on-hold` label changes and applies each
 accepted change once, in source order, retaining its GitHub action identity.

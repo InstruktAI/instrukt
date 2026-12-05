@@ -99,9 +99,17 @@ Use `instrukt <command> -h` for individual commands.
    the `task-plan`, ask in your thread, and unclaim
    (`instrukt todo update {slug} --unclaim`) while the approval is pending.
    A human authorizes every task plan. There is no separate reviewer verdict.
+<!-- planned-change:github-mention-todo-agent -->
    Record the human's authorization through
    `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`;
    GitHub approvals arrive by pull. Authorization binds `task_plan.digest` through
+<!-- change:github-mention-todo-agent -->
+   Record a local human's authorization through
+   `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`,
+   and an owner's GitHub mention authorization through
+   `instrukt todo stamp {slug} --task-approved --github-comment <comment-key>`
+   (refused as `--by human` during a GitHub-mention turn). Authorization binds `task_plan.digest` through
+<!-- /planned-change:github-mention-todo-agent -->
    `task_approved.target_digest` and retains `task_approved.by`; writing the plan never authorizes it.
 
    When scheduling is requested, retain the input's timing on the task record

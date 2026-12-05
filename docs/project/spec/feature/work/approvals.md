@@ -72,6 +72,7 @@ rows of the state database's `stamps` table with `fact` `approval` or
 (`project/instrukt/spec/feature/work/state-database`). An approval stamp records a human's decision and retains
 the source attribution above even when an agent records the decision.
 
+<!-- planned-change:github-mention-todo-agent -->
 Approval commands are `instrukt todo stamp <slug> --prd-approved --by human
 [--session <runtime:id>]` and `instrukt todo stamp <slug> --task-approved
 --by human [--session <runtime:id>]`. No command records a peer approval, and
@@ -80,6 +81,42 @@ observed source session; GitHub approvals arrive through the runner's
 reflection pass with GitHub attribution.
 Carry retains the earlier attribution and evidence under the current independent
 reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
+<!-- change:github-mention-todo-agent -->
+Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
+--by human [--session <runtime:id>]` and `instrukt todo stamp <slug>
+--task-approved --by human [--session <runtime:id>]`. GitHub-attributed gate
+decisions are recorded by the todo's orchestrator through
+`instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <prd|task> --github-comment <comment-key>`
+(with optional `--digest <prefix-or-full>` currency guard) instead of by the
+runner's reflection pass. No command records a peer approval, and an approval
+states no reason (a GitHub approval retains the owner's HTML-comment-stripped
+comment words from GitHub, never agent-authored text).
+
+Code enforces two turn-origin boundaries at `instrukt todo stamp`:
+
+- **Blocking `Human statement in a session` and `--carry-from` on GitHub-mention
+  turns:** when the caller runs in a session (or a child binding of a todo whose
+  bound `todo-orchestrator`) currently executing a `github_mention` delivery
+  turn observed via `runner`'s active-turn provenance query (`read_state_within`
+  + `active_turn.input_id` against `runtime_inputs`, failing closed if
+  provenance is unobservable while a `github_mention` delivery is live on that
+  session), `--by human` and `--carry-from` are refused. Local-session human
+  statements outside GitHub-mention turns remain unaffected.
+- **Two-part owner-only admission for `--github-comment <comment-key>`:** code
+  requires (1) the caller's active turn to be a `github_mention` turn for this
+  todo whose triggering comment is live-verified on GitHub as owner-only
+  addressed, AND (2) the cited `<comment-key>` to belong to this todo's
+  reflected issue or pull request, to have been handed over as an addressed
+  mention (`github_mentions_seen.outcome = 'handed_over'`), not to have already
+  recorded a decision on this todo, and to be live-verified on GitHub right now
+  (outside `state/writer.lock`) as existing, still addressing the configured
+  author App handle after HTML comment stripping, and having only non-bot
+  project owners (repository admins or listed `github.approvers`, each with
+  write access) among its author and every GraphQL `userContentEdits` editor.
+  The stamp records `Actor::GitHub { login }`, `source_comment_key`,
+  `source_comment_url`, all `writers`, and the HTML-comment-stripped words read
+  directly from GitHub.
+<!-- /planned-change:github-mention-todo-agent -->
 
 ## Use cases
 

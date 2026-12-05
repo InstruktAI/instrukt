@@ -1,6 +1,48 @@
 # Upgrading instrukt
 
 ## 0.1.0
+### Talking to a todo's agent on GitHub by mention
+
+This release replaces `/instrukt approve` and `/instrukt request-changes` issue
+commands with natural-language GitHub mentions (`@<author-app-slug>`) routed to
+the todo's orchestrator alongside HTML-stripped, safety-screened thread context.
+Four operator-visible transitions apply on upgrade:
+
+1. **Require valid global `llm.screening` whenever `modules.todos` is enabled.**
+   Because todo mention handling screens outside GitHub thread context comments
+   through `instrukt-screening`, valid global `llm.screening` configuration (and
+   resolution of any optional `${NAME}` `api_key` reference in
+   `~/.instrukt/secrets.env`) is now required whenever `modules.todos` is
+   effectively on (which defaults on in adopted projects). Before running todos
+   on this release, configure `llm.screening` in `~/.instrukt/instrukt.yaml`
+   via `instrukt config patch --global` (and store any referenced secret with
+   `instrukt secrets set <NAME>`), or explicitly opt out with
+   `modules.todos: false`. While absent or invalid, `instrukt config validate`
+   and `instrukt install --check` report a finding at `modules.todos` and
+   `todos` admission is withheld (leaving unrelated modules running).
+2. **Grant `issues: write` to the author GitHub App on existing repository installations.**
+   The todo orchestrator now answers GitHub mentions on issues and pull-request
+   conversations as the author App (`instruktai-author[bot]`, or your
+   configured `roles.todo-orchestrator.github_app` profile). Update the author
+   App's repository permissions to include **Issues: Read and write** alongside
+   its existing **Contents: Read and write** and **Pull requests: Read and write**,
+   and accept the updated permission request on each installed repository.
+3. **Retirement of `/instrukt approve` and `/instrukt request-changes` issue commands.**
+   Lines starting with `/instrukt approve` or `/instrukt request-changes` are no
+   longer parsed or applied as commands; mention the author App's handle in
+   plain language instead. Decisions already recorded from earlier commands keep
+   their attribution and source.
+4. **Repository admins are automatically project owners.**
+   Anyone holding GitHub's `admin` role on the repository is now automatically
+   a project owner able to approve gates and request changes by mentioning the
+   todo's agent on GitHub, alongside any logins listed in `github.approvers`
+   (who must also hold write access). Write access alone does not grant
+   ownership.
+
+Run `instrukt install` after upgrading to apply the state-database forward
+migration (schema v46) before resuming runner operations, and verify with
+`instrukt config validate` and `instrukt install --check`.
+
 ### Unified company and domain skill publication
 
 This release serves companies from the ordinary company model. Prepare a

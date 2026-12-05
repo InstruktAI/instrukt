@@ -35,7 +35,11 @@ changes this map in the same delivery.
 | Saying which procedure reacts to which event | The procedure's frontmatter. | `project/instrukt/spec/feature/runner/procedure-subscription-routing` |
 | Starting a session, and replacing one that is gone | The runner's keyed start and rollover. | `project/instrukt/spec/feature/runner/session-continuity` |
 | Handing an event to a session | The runner's input log. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+<!-- planned-change:github-mention-todo-agent -->
 | Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round. | `project/instrukt/spec/feature/runner/work-dispatch` |
+<!-- change:github-mention-todo-agent -->
+| Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round; an admitted GitHub mention on an active, unheld todo waiting at a human approval gate wakes or rolls over its bound orchestrator through the same keyed pickup path and hands the mention over through the runner's input log without requiring `modules.events`. | `project/instrukt/spec/feature/runner/work-dispatch`, `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+<!-- /planned-change:github-mention-todo-agent -->
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
@@ -56,9 +60,17 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 - One home per concern. A second table, queue, schedule or module for a
   concern in the map is a defect, also when a spec prescribes it.
+<!-- planned-change:github-mention-todo-agent -->
 - A fact reaches an orchestrator or a standing agent from outside its own
   thread as an event. The runner's one recovery input is the only other
   entry.
+<!-- change:github-mention-todo-agent -->
+- A fact reaches a standing agent from outside its own thread as an event.
+  A fact for a todo's orchestrator reaches it as an event when `modules.events`
+  carries it, or through the runner's pickup and input log for `modules.todos`-local
+  inputs (an admitted GitHub mention or the runner's one recovery input),
+  without adding a feature-owned queue, retry schedule or pre-effect intent table.
+<!-- /planned-change:github-mention-todo-agent -->
 - The orchestrator and its workers use the runtime. Events do not carry what
   the runtime already carries inside a todo.
 - A home is used through its published contract. A feature does not write

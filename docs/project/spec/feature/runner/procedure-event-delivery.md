@@ -96,11 +96,36 @@ The composer places the message composition time at the top. Each delivery is
 one entry, ordered by arrival from oldest at the top to newest at the bottom.
 Metadata identities are escaped onto one line; the JSON envelope retains the producer's original identity and subject without granting them assignment authority. Entries are ordered by their recorded arrival instant even when different producers resolve the target later, preserving acceptance order on tied instants.
 
+<!-- planned-change:github-mention-todo-agent -->
 Every entry retains its source identity, kind (`event`, `approval`, `verdict`, `review_ask` or `recovery`), source occurrence time and arrival time. An unavailable
 source time is explicitly unknown; the arrival time never substitutes for it.
 Event entries mark their envelopes as untrusted data. Structured entries use JSON objects, keeping payload lines distinct from
 log metadata. Native child results and agent messages bypass this composer. Combining preserves every
 entry and its timestamps; a retry retains the exact composed log and time.
+<!-- change:github-mention-todo-agent -->
+Every entry retains its source identity, kind (`event`, `approval`, `verdict`,
+`review_ask`, `github_mention` or `recovery`), source occurrence time and
+arrival time. An unavailable source time is explicitly unknown; the arrival
+time never substitutes for it. Event entries mark their envelopes as untrusted
+data. Structured entries use JSON objects, keeping payload lines distinct from
+log metadata. Native child results and agent messages bypass this composer.
+Combining preserves every entry and its timestamps; a retry retains the exact
+composed log and time.
+
+A `github_mention` entry is never combined with another `github_mention` or
+with any other input kind: each admitted GitHub mention is selected as a
+single-entry turn and delivered through `adapter.dispatch_send` under its
+recorded `dispatch_command_id` (correlating 1-to-1 with
+`Thread::active_turn().input_id` for turn-provenance checks, while keeping
+`assignment` as immutable mention provenance metadata). Its framed content uses
+the platform's registered boundary-token envelopes
+(`general/policy/message-identity-headers`): an optional
+`[Instrukt GitHub Context (<boundary>)]` data-only envelope (carrying prior
+thread comments with speaker, timestamp, own-reply marker, safe-screened
+outside comments, raw-text-free/reason-free withheld markers and truncation
+omission note) followed by `[GitHub Mention (<todo> · <target> · comment=<key> · url=<url> · author=@<author> · writers=<list> · owners_only=<bool> · <time> · <boundary>)]`
+with the HTML-comment-stripped addressed body and closing `<boundary>` token.
+<!-- /planned-change:github-mention-todo-agent -->
 
 Every log ends with exactly this composer-owned line, shared by all delivery kinds:
 
@@ -328,6 +353,18 @@ Examples:
 | ongoing | resume the interrupted work after handling |
 | no ongoing | finish after handling the entries |
 ```
+
+<!-- planned:github-mention-todo-agent -->
+### UC-PED17: Isolate each admitted GitHub mention into its own turn with separated context and addressed envelopes
+
+```gherkin
+Given a todo's orchestrator has pending GitHub mention inputs alongside other pending inputs or another GitHub mention
+When the runner selects the next input for delivery
+Then each GitHub mention is delivered alone in its own runtime turn via dispatch_send under a recorded dispatch command identity
+And any accompanying prior thread context is framed inside a boundary-delimited Instrukt GitHub Context data envelope separate from the boundary-delimited GitHub Mention envelope
+And the active turn's input identity correlates uniquely to that single GitHub mention's provenance
+```
+<!-- /planned:github-mention-todo-agent -->
 
 ## Known caveats
 

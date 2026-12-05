@@ -1642,6 +1642,20 @@ For home backup of living workspaces, workspace supplies the durable
 (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/domain/workspace`).
 
+<!-- planned:github-mention-todo-agent -->
+For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
+local state so reflection and dispatch distinguish non-waking states from
+todos in their orchestrator's hands; work hands admitted, HTML-stripped and
+safety-screened mentions to runner during the tick; runner wakes or rolls over
+a bound orchestrator waiting at `waiting_for_human_approval` when needed and
+delivers each mention alone in its own runtime turn through `runtime_inputs`
+(`kind = 'github_mention'`, `dispatch_send`, `[Instrukt GitHub Context]` +
+`[GitHub Mention]` envelopes); and runner supplies `instrukt todo stamp` with
+the active-turn provenance query (`read_state_within` + `active_turn.input_id`)
+for owner-only GitHub gate admission and `Human statement in a session`
+blocking during GitHub-mention turns (`project/instrukt/spec/domain/context-map`).
+<!-- /planned:github-mention-todo-agent -->
+
 ## Known caveats
 
 - The target delivery contract requires durable acceptance, bounded batch
