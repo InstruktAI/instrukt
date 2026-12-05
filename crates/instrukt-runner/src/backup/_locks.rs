@@ -116,11 +116,6 @@ pub(super) fn acquire_live_home_locks(
         let company_rel = Path::new("companies").join(name);
         // Always confine relative to resolved_home (never pass company dir as root).
         let _ = confine_path(resolved_home, &company_rel)?;
-        home_rels.insert(
-            company_rel
-                .join(".instrukt")
-                .join("knowledge-proposals.lock"),
-        );
 
         if let Ok(slug) = ProjectSlug::parse(name) {
             if let Some(lock_name) = SecretSource::Company(slug.clone())

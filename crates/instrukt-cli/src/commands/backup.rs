@@ -113,10 +113,16 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 identity,
                 yes: restore_args.yes,
             };
-            let report = instrukt_runner::backup::restore(&ctx.home, &options, &|home| {
-                crate::wiring::module_stores(home)
-                    .map_err(instrukt_runner::backup::BackupError::ModuleStores)
-            })?;
+            let company = crate::wiring::company();
+            let report = instrukt_runner::backup::restore(
+                &ctx.home,
+                &options,
+                &|home| {
+                    crate::wiring::module_stores(home)
+                        .map_err(instrukt_runner::backup::BackupError::ModuleStores)
+                },
+                Some(company.as_ref()),
+            )?;
             ctx.out.line(&format!(
                 "restored {} into {} ({} files, {} SQLite databases verified)",
                 report.generation,
