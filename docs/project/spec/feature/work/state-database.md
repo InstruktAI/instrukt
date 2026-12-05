@@ -72,16 +72,6 @@ meaning and the writes of the conversation tables.
   under `state/writer.lock`
   (`project/instrukt/spec/feature/runner/external-effect-intent`).
 
-<!-- planned:github-mention-todo-agent -->
-- **GitHub mention observation bookkeeping stays outside it:** per-surface
-  GitHub comment/review conditional validators (`github_mention_surfaces`),
-  handled mention receipts (`github_mentions_seen`), and per-thread context
-  cursors (`github_mention_cursors`) live in `state/github-mentions.db` under
-  `state/github-mentions.lock` (owned by `work`, baseline schema v1), never
-  under `state/writer.lock`, so background reflection polling never contends
-  with interactive waiting commands (`sdlc/policy/state-storage`).
-<!-- /planned:github-mention-todo-agent -->
-
 
 
 - **No legacy file stores:** directories left by earlier builds
@@ -397,7 +387,7 @@ reflection. Key: `todo_id`.
 | `etag` | The issue's `ETag` at its last read, for conditional reads. |
 | `comments_since` | The latest update time among the issue's comments read before the first control still outstanding — an approval or change request not yet applied or answered — or among all of them when none is: the next read asks only for comments updated after it. `NULL` reads the conversation once in full. |
 <!-- change:github-mention-todo-agent -->
-| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in `state/github-mentions.db`. |
+| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in `github_mention_surfaces` in this database. |
 <!-- /planned-change:github-mention-todo-agent -->
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first hold-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
@@ -418,52 +408,60 @@ reconciled against the whole conversation.
 command tracking completely under `sdlc/policy/backward-compatibility-hygiene`,
 preserving `schema-v45.sql` baseline and shipped migrations v46–v48).
 
-**`state/github-mentions.db`** (outside `state/instrukt.db`, owned by `work`,
-baseline schema v1, write-isolated under `state/github-mentions.lock`, declared
-to runner's backup-first upgrade boundary and included in encrypted home backup;
-`sdlc/policy/state-storage`) holds all background-poller GitHub mention
-observation state so reflection polling never acquires `state/writer.lock` for
-mention bookkeeping:
+GitHub mention observation and deduplication bookkeeping is consolidated into
+`state/instrukt.db` in four compact `work`-owned tables added by schema
+migration v49 (`sdlc/policy/state-storage`, Consolidate into the primary store),
+with no satellite database, no extra lock file, and no pre-effect intent table
+or local outbox. Every reflection read of these tables runs lock-free via WAL
+snapshot, and every write runs in a short local transaction under
+`state/writer.lock` that never spans GitHub REST/GraphQL or LLM screening
+network I/O (`reflection.lock` → `writer.lock`):
 
 - **`github_mention_surfaces`** — Nature: `External bookkeeping`; Owner: `work`;
-  Loss cost: `transfer over the network` (re-reads comment/review lists once).
-  Key: `(project, todo_id, surface_kind)` where `surface_kind` is
+  Loss cost: `a conditional cold re-read`. Key: `(todo_id, surface_kind)` where
+  `todo_id` references `todos (id) ON DELETE CASCADE` and `surface_kind` is
   `issue_comments`, `pr_issue_comments`, `pr_reviews`, or `pr_review_comments`.
-  Columns: `project`, `todo_id`, `surface_kind`, `target_number`, `etag`,
-  `since_ts`, `updated_at`. Scope: per home (`INSTRUKT_HOME`); bounded to active
-  reflected todos and pruned when a todo reaches `delivered` or is purged on
-  withdrawal.
+  Columns: `todo_id`, `surface_kind`, `target_number`, `etag`, `since_ts`,
+  `updated_at`. Scope: per home (`INSTRUKT_HOME`); at most 4 rows per active
+  reflected todo, pruned on todo delivery or withdrawal purge (and cascaded on
+  todo deletion).
 - **`github_mentions_seen`** — Nature: `External bookkeeping`; Owner: `work`;
-  Loss cost: `a repeated external effect` (at worst re-evaluating an unretired
-  mention comment on next read; bounded GitHub replies, refusals, and escalation
-  notices are independently deduplicated in `state/effect-intents.db`, and
-  active-turn stamp admission checks `runtime_inputs` directly). Key:
-  `(project, todo_id, comment_key)` where `comment_key` is
+  Loss cost: `a conditional cold re-read` (at worst re-evaluating an unretired
+  mention comment on next read; active-turn stamp admission checks
+  `runtime_inputs` directly). Key: `(todo_id, comment_key)` where `todo_id`
+  references `todos (id) ON DELETE CASCADE` and `comment_key` is
   `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`. Columns:
-  `project`, `todo_id`, `comment_key`, `target_number`, `thread_key`, `outcome`
-  (`handed_over`, `fixed_reply`, `refused`, or `ignored`), `comment_created_at`,
-  `recorded_at`. Scope: per home (`INSTRUKT_HOME`); bounded to active reflected
-  todos and pruned when a todo reaches `delivered` or is purged on withdrawal.
+  `todo_id`, `comment_key`, `target_number`, `thread_key`, `outcome`
+  (`handed_over`, `fixed_reply`, `collaborators_only`, or `ignored_bot`),
+  `comment_created_at`, `recorded_at`. Scope: per home (`INSTRUKT_HOME`);
+  bounded to active reflected todos and pruned on todo delivery or withdrawal
+  purge (and cascaded on todo deletion).
 - **`github_mention_cursors`** — Nature: `External bookkeeping`; Owner: `work`;
-  Loss cost: `transfer over the network` (falls back to the bounded recent
-  context window on the next mention). Key: `(project, todo_id, thread_key)`
-  where `thread_key` is `issue:<number>`, `pr:<number>`, or
-  `pr-thread:<number>:<top_level_comment_id>`. Columns: `project`, `todo_id`,
-  `thread_key`, `last_comment_key`, `last_comment_at`, `updated_at`. Scope: per
-  home (`INSTRUKT_HOME`); bounded to active reflected todos and pruned when a
-  todo reaches `delivered` or is purged on withdrawal.
-
-Bounded external GitHub writes (fixed mention replies, once-per-person-per-issue/PR
-collaborators-only refusals, and once-per-flagged-comment safety-screening
-escalation notices) persist durable pre-effect intent and settled deduplication
-receipts in runner's shared `state/effect-intents.db` under
-`state/effect-intents.lock` (`project/instrukt/spec/feature/runner/external-effect-intent`),
-keyed per reflected issue or pull request (`target = "<owner>/<repo>#<target_number>"`)
-with `scope_key = "<project>:<todo_id>"` retired on todo delivery or withdrawal
-purge in an independent, idempotent per-store step. Lock ordering never nests
-`state/writer.lock` with `state/github-mentions.lock` or
-`state/effect-intents.lock` (`reflection.lock` → `github-mentions.lock`;
-`reflection.lock` → `effect-intents.lock`; `reflection.lock` → `writer.lock`).
+  Loss cost: `a conditional cold re-read` (falls back to the bounded recent
+  context window on the next mention). Key: `(todo_id, thread_key)` where
+  `todo_id` references `todos (id) ON DELETE CASCADE` and `thread_key` is
+  `issue:<number>`, `pr:<number>`, or
+  `pr-thread:<number>:<top_level_comment_id>`. Columns: `todo_id`, `thread_key`,
+  `last_comment_key`, `last_comment_at`, `updated_at`. Scope: per home
+  (`INSTRUKT_HOME`); bounded to active reflected todos and pruned on todo
+  delivery or withdrawal purge (and cascaded on todo deletion).
+- **`github_mention_dedupe`** — Nature: `External bookkeeping`; Owner: `work`;
+  Loss cost: `a conditional cold re-read` (at worst one rare repeat public
+  notice on an unretired active todo). Key: `(todo_id, kind, target_number,
+  dedupe_key)` where `todo_id` references `todos (id) ON DELETE CASCADE`,
+  `kind` is `collaborators_only` (with `target_number` naming the issue or pull
+  request and `dedupe_key` the lowercased non-collaborator GitHub login,
+  enforcing once-per-person-per-issue/PR refusals under `SC-3`) or
+  `screening_escalation` (with `target_number` naming the issue or pull request
+  and `dedupe_key` the flagged `<comment_key>`, enforcing once-per-flagged-comment
+  safety-screening escalation notices under `SC-10`). Columns: `todo_id`,
+  `kind`, `target_number`, `dedupe_key`, `recorded_at`. Project-App replies and
+  notices post directly through the GitHub SDK (`octocrab`) outside
+  `state/writer.lock` and record their dedupe row in the following short local
+  transaction, tolerating rare crash-window duplicates without a pre-effect
+  intent store or local outbox (`sdlc/policy/state-storage`). Scope: per home
+  (`INSTRUKT_HOME`); bounded to active reflected todos and pruned on todo
+  delivery or withdrawal purge (and cascaded on todo deletion).
 <!-- /planned-change:github-mention-todo-agent -->
 
 **`github_label_actions`** — applied inbound hold-label actions. Key:
@@ -524,43 +522,34 @@ still outstanding rather than being told nothing changed, even when the issue
 has not changed again since.
 <!-- change:github-mention-todo-agent -->
 still kept while the row exists. A runner reflection read of the issue or pull
-request while the row exists hands over no GitHub mention, starts no fixed
-reply or escalation intent, and applies no label action it finds there: each
-stays outstanding. Writes that belong to `state/instrukt.db` — recording a
-label action (`github_label_actions`) or handing an admitted GitHub mention
-into `runtime_inputs` — verify in the same `state/instrukt.db` transaction that
-the todo's live record is still the one it was decided on and that no
-`withdrawal_intents` row exists; one decided on a record that changed before it
-was recorded, such as an active record the withdrawal committed over meanwhile,
-is not recorded and stays outstanding. Because `state/github-mentions.db` and
-`state/effect-intents.db` use independent, non-nested locks and never share a
-cross-database transaction with `state/instrukt.db`
-(`project/instrukt/design/architecture/homes`), reflection checks `todos` and
-`withdrawal_intents` lock-free before opening an intent in
-`state/effect-intents.db` or updating `state/github-mentions.db`; a handover
-receipt (`github_mentions_seen`, `outcome = 'handed_over'`) and cursor
-(`github_mention_cursors`) are written to `state/github-mentions.db` only after
-`runtime_inputs` commits (with `runtime_inputs`'s deterministic
-`github-mention:<todo_id>:<comment_key>` key making replay idempotent on crash),
-and delivery or withdrawal purge retires `state/effect-intents.db`
-(`retire_scope`) and prunes `state/github-mentions.db` in independent,
-idempotent per-store transactions. Read positions (`events_page`/`events_last`
-in `reflections` and per-surface `since_ts` in `state/github-mentions.db`
-`github_mention_surfaces`) never move past a mention or label action left
-outstanding. Whenever one is left outstanding this way, and when the row is
-removed or a withdrawn todo is reactivated, `reflections.etag` is cleared in
-`state/instrukt.db` and the todo's per-surface `etag` values in
-`state/github-mentions.db` (`github_mention_surfaces`) are cleared under
-`state/github-mentions.lock` (idempotently on removal/reactivation or next
-reflection check). Once the withdrawal commits, the todo is withdrawn and the
-runner stops reading its issue and pull request
+request while the row exists hands over no GitHub mention, posts no fixed reply
+or escalation notice, and applies no label action it finds there: each stays
+outstanding. Because `todos`, `withdrawal_intents`, `github_label_actions`,
+`runtime_inputs`, `github_mentions_seen`, `github_mention_cursors`,
+`github_mention_dedupe`, and `github_mention_surfaces` all live in
+`state/instrukt.db`, every short local reflection commit under
+`state/writer.lock` verifies atomically that the todo's live record is still the
+one it was decided on and that no `withdrawal_intents` row exists; one decided
+on a record that changed before it was recorded, such as an active record the
+withdrawal committed over meanwhile, is not recorded and stays outstanding.
+Read positions (`events_page`/`events_last` in `reflections` and per-surface
+`since_ts` in `github_mention_surfaces`) never move past a mention or label
+action left outstanding. Whenever one is left outstanding this way, and when
+the `withdrawal_intents` row is removed or a withdrawn todo is reactivated,
+`reflections.etag` and the todo's per-surface `etag` values in
+`github_mention_surfaces` are cleared together in the same `state/instrukt.db`
+transaction. Once the withdrawal commits, the todo is withdrawn and the runner
+stops reading its issue and pull request
 (`project/instrukt/spec/feature/work/github-record`, Reading GitHub), so
 actions or mentions that arrived meanwhile do not change the withdrawn record;
 if a refusal removes the row and leaves the todo live, or if the todo is later
 reactivated, the cleared `reflections.etag` and `github_mention_surfaces.etag`
 validators ensure the runner's next reflection read finds every outstanding
 label action and mention rather than receiving `304 Not Modified`, even when
-the issue or pull request has not changed again since.
+the issue or pull request has not changed again since. Delivery and withdrawal
+purge likewise prune the todo's rows from `github_mention_surfaces`,
+`github_mentions_seen`, `github_mention_cursors`, and `github_mention_dedupe`
+in the same `state/instrukt.db` transaction.
 <!-- /planned-change:github-mention-todo-agent -->
 Dispatch admission refuses while the row exists, in the same read that
 confirms the reservation, claim and status. The row is updated as each step

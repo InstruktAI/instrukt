@@ -111,10 +111,10 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
   triggering comment is live-verified on GitHub as owner-only addressed, AND (2)
   the cited `<comment-key>` to belong to this todo's reflected issue or pull
   request, to be either that triggering comment or a previously handed-over
-  mention (`state/github-mentions.db` `github_mentions_seen.outcome = 'handed_over'`),
+  mention (`github_mentions_seen.outcome = 'handed_over'` in `state/instrukt.db`),
   not to have already recorded a decision on this todo (`stamps.source_comment_key`),
-  and to be live-verified on GitHub right now (outside `state/writer.lock`,
-  `state/github-mentions.lock`, and `reflection.lock`) as existing, still
+  and to be live-verified on GitHub right now (outside `state/writer.lock` and
+  `reflection.lock`) as existing, still
   addressing the configured author App handle after conforming CommonMark/GFM
   HTML comment stripping, and having only non-bot project owners (repository
   admins or listed `github.approvers`, each with write access) among its author

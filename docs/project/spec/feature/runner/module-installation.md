@@ -123,13 +123,6 @@ the external-effect intent store participates uniformly in lock-free
 `instrukt install --check` inspection, backup-first migration, and behind-schema
 refusal (`project/instrukt/spec/feature/runner/external-effect-intent`).
 
-<!-- planned:github-mention-todo-agent -->
-Work likewise declares `state/github-mentions.db` to this upgrade boundary so
-the write-isolated GitHub mention observation store participates uniformly in
-lock-free `instrukt install --check` inspection, backup-first migration, and
-behind-schema refusal (`project/instrukt/spec/feature/work/state-database`).
-<!-- /planned:github-mention-todo-agent -->
-
 ### Runtime projects of execution roots
 
 A session starts in its execution root only where the selected runtime holds a
