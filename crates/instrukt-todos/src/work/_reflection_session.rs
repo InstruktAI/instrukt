@@ -16,7 +16,10 @@ use std::collections::HashSet;
 use instrukt_core::config::BoardRef;
 use instrukt_core::git;
 use instrukt_core::github;
-use instrukt_runner::interfaces::{GitHubReach, ProjectRef, ReflectionReport};
+use instrukt_runner::interfaces::{
+    ConfirmedMentionHandover, GitHubReach, MentionStandingMap, PendingGitHubMention, ProjectRef,
+    ReflectionReport,
+};
 use jiff::Timestamp;
 
 use super::_apps::Clock;
@@ -53,6 +56,9 @@ pub(super) struct ReflectionSession<'w> {
     /// verified during this pass's `pull_inbound`, so `flush_pass` preserves
     /// their remote `on-hold` label rather than overwriting an unverified edit.
     pub(super) defer_on_hold: HashSet<super::_model::TodoId>,
+    /// Surface watermarks held in memory until every waking mention on those
+    /// surfaces is confirmed handed over into `runtime_inputs`.
+    pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceWatermark>,
 }
 
 impl<'w> ReflectionSession<'w> {
@@ -74,15 +80,27 @@ impl<'w> ReflectionSession<'w> {
             reflection_busy: None,
             board_setup_failure: None,
             defer_on_hold: HashSet::new(),
+            pending_surface_watermarks: Vec::new(),
         })
     }
 
-    /// Reads people's inbound controls (`hold` label actions, `/instrukt`
-    /// commands, and output-label drift) from the issues of live local todos
-    /// before `pickup`, under `reflection.lock`, and releases the lock before
-    /// returning. Carries any command-wide GitHub failure on `self.remote`
-    /// into the subsequent [`Self::flush_pass`].
-    pub(super) fn pull_inbound(&mut self) -> Result<(), WorkError> {
+    pub(super) fn repository(&self) -> &str {
+        &self.repository
+    }
+
+    /// Reads people's inbound controls (`on-hold` label actions, output-label
+    /// drift, and `@<author_slug>` mentions across issue and PR surfaces)
+    /// before `pickup`.
+    ///
+    /// Runs in 3 lock-isolated phases: Phase 1 holds `reflection.lock` while
+    /// reading label controls and collecting unseen mention candidates, then
+    /// drops `reflection.lock`; Phase 2 runs safety screening and
+    /// `EffectIntentStore`-backed bounded project-App writes with zero locks
+    /// held; Phase 3 returns ready mentions for runner handover.
+    pub(super) fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkError> {
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
@@ -95,7 +113,7 @@ impl<'w> ReflectionSession<'w> {
             })
             .collect();
         if live.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let lock = match ReflectionLock::acquire(self.session.home()) {
             Ok(lock) => lock,
@@ -106,19 +124,27 @@ impl<'w> ReflectionSession<'w> {
                     error = %busy,
                     "another reflection holds the reflection lock; skipping inbound pull for this tick"
                 );
-                return Ok(());
+                return Ok(Vec::new());
             }
             Err(error) => return Err(error),
         };
         self.ensure_remote()?;
-        for index in live {
+        for &index in &live {
             if self.down_reason().is_some() {
                 break;
             }
             self.pull_through(&lock, index)?;
         }
+        let phase1 = super::_github_mentions::collect_mention_candidates(self, &live, standing)?;
         drop(lock);
-        Ok(())
+        super::_github_mentions::process_mention_candidates(self, phase1)
+    }
+
+    pub(super) fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkError> {
+        super::_github_mentions::confirm_mention_handovers(self, confirmed)
     }
 
     /// Reloads local items (picking up `pickup`'s writes), publishes work
@@ -174,7 +200,7 @@ impl<'w> ReflectionSession<'w> {
         Ok(())
     }
 
-    fn down_reason(&self) -> Option<PendingReason> {
+    pub(super) fn down_reason(&self) -> Option<PendingReason> {
         match self.remote.as_ref() {
             Some(Remote::Unavailable(reason)) => Some(reason.clone()),
             Some(Remote::Client {

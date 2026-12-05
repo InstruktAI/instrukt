@@ -26,9 +26,11 @@ mod _envelope;
 mod _error;
 mod _fleet;
 mod _github;
+mod _github_mentions;
 mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
+mod _mentions;
 mod _mentions_store;
 mod _model;
 mod _ops;
@@ -90,6 +92,7 @@ pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 /// The work record of this computer.
 pub struct Work {
     github: Arc<GitHubAccess>,
+    pub(crate) screening_gate: instrukt_outside::Gate,
     home: Home,
     env: Env,
     clock: Clock,
@@ -106,11 +109,18 @@ impl Work {
         runtimes: instrukt_runtime::RuntimeRegistry,
     ) -> Self {
         let github = Arc::new(GitHubAccess::new(home.clone()));
+        let gate_clock = Arc::clone(&clock);
+        let screening_gate = instrukt_outside::Gate::new(
+            gate_clock,
+            Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::log(),
+        );
         Self {
             home,
             env,
             clock,
             github,
+            screening_gate,
             runtimes,
         }
     }
