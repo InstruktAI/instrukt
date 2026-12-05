@@ -170,6 +170,11 @@ impl CommitEvidence {
 pub enum ReviewError {
     #[error("{0}")]
     Refused(String),
+    #[error(
+        "legacy review store {} still exists; run `instrukt install` to back up and migrate it into state/instrukt.db",
+        .0.display()
+    )]
+    LegacyStorePresent(PathBuf),
     #[error("the review evidence store holds an unreadable {0}")]
     Record(String),
     #[error(transparent)]

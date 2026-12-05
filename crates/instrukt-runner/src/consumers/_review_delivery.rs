@@ -368,13 +368,13 @@ mod tests {
             .unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].0, "t3:author-1");
-        assert_eq!(rows[0].1, "event");
+        assert_eq!(rows[0].1, InputKind::Event.name());
         assert_eq!(
             rows[0].2.as_deref(),
             Some(format!("report=/tmp/r1-dispute.md; show=instrukt review show {head}").as_str())
         );
         assert_eq!(rows[1].0, "t3:author-2");
-        assert_eq!(rows[1].1, "event");
+        assert_eq!(rows[1].1, InputKind::Event.name());
         assert_eq!(
             rows[1].2.as_deref(),
             Some(format!("report=/tmp/r2.md; show=instrukt review show {head}").as_str())
@@ -407,7 +407,7 @@ mod tests {
         let event = Event::ReviewDecisionNeeded {
             project,
             candidate,
-            commit: commit.clone(),
+            commit,
             session,
         }
         .envelope(&emission_context(now))
@@ -429,13 +429,11 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(kind, "event");
-        let facts = assignment.unwrap();
-        assert!(facts.contains("general/policy/commits"));
-        assert!(facts.contains(&format!(
-            "instrukt review exempt --commit {commit} --basis <basis>"
-        )));
-        assert!(facts.contains("instrukt review start"));
+        assert_eq!(kind, InputKind::Event.name());
+        insta::assert_snapshot!(
+            assignment.unwrap(),
+            @"Commit dddddddddddddddddddddddddddddddddddddddd in integration candidate cccccccccccccccccccccccccccccccccccccccc of project demo needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit dddddddddddddddddddddddddddddddddddddddd --basis <basis>`; if it owes review, run `instrukt review start`."
+        );
     }
 
     #[test]
@@ -505,7 +503,7 @@ mod tests {
             recorded_at: now,
         };
         let rec_env = recorded.envelope(&ctx).unwrap();
-        assert_eq!(rec_env.event_type, "runner.review_recorded");
+        assert_eq!(rec_env.event_type, Event::REVIEW_RECORDED);
         assert_eq!(
             rec_env.subject,
             EventRef::new(ReferenceKind::Commit, &format!("demo/{head}")).unwrap()
@@ -527,7 +525,7 @@ mod tests {
             session: SessionRef::parse("t3:author-1").unwrap(),
         };
         let dec_env = decision.envelope(&ctx).unwrap();
-        assert_eq!(dec_env.event_type, "runner.review_decision_needed");
+        assert_eq!(dec_env.event_type, Event::REVIEW_DECISION_NEEDED);
         assert_eq!(
             dec_env.subject,
             EventRef::new(ReferenceKind::Commit, &format!("demo/{head}")).unwrap()
