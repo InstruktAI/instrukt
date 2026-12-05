@@ -13,8 +13,11 @@ use std::collections::BTreeMap;
 use instrukt_core::config::{Configuration, TODO_ORCHESTRATOR_ROLE};
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::publication::EvalFingerprint;
-use instrukt_runner::github_mention::{TurnProvenance, check_session_provenance};
+use instrukt_runner::github_mention::{
+    TurnProvenance, check_session_provenance, is_mention_handed_over,
+};
 use instrukt_runner::interfaces::{ProjectRef, RefreshedMention};
+use instrukt_runner::state::StateError;
 use jiff::Timestamp;
 use serde_json::json;
 
@@ -22,7 +25,6 @@ use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_github_surfaces::{CollaboratorRole, CommentKey, CommentWriter, FetchedComment};
 use super::_mentions::{WriterClass, classify_writers, mentions_handle, strip_html_comments};
-use super::_mentions_db;
 use super::_model::TodoRecord;
 use super::_ops::Outcome;
 use super::_session::Session;
@@ -364,8 +366,13 @@ impl Work {
             )?;
             verified_trigger
         } else {
-            let handed_over =
-                _mentions_db::is_handed_over(&self.home, todo_id.as_str(), &cited_key_str)?;
+            let handed_over = is_mention_handed_over(&self.home, todo_id.as_str(), &cited_key_str)
+                .map_err(|err| match err {
+                    StateError::Db(db) => WorkError::StateDb(db),
+                    other => WorkError::refused(format!(
+                        "cannot verify prior mention handover for `{cited_key_str}`: {other}"
+                    )),
+                })?;
             if !handed_over {
                 return Err(WorkError::refused(format!(
                     "comment `{cited_key_str}` was never handed over as a mention for `{slug}`"

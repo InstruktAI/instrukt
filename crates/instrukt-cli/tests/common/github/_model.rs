@@ -254,6 +254,9 @@ pub(super) struct Repo {
     pub(super) comment_edits: BTreeMap<String, Vec<Option<String>>>,
     /// Optional page size for GraphQL `userContentEdits` pagination tests.
     pub(super) comment_edits_page_size: Option<usize>,
+    /// GraphQL `PullRequestReview.updatedAt` overrides recorded by `edit_review`
+    /// without mutating REST `submitted_at` (matching GitHub's API behavior).
+    pub(super) review_updated_at: BTreeMap<u64, String>,
     /// A bare repository whose branches GitHub serves, as when pushes to it
     /// reach GitHub; `branches` answers for the ones it does not hold.
     pub(super) branch_source: Option<std::path::PathBuf>,
@@ -466,6 +469,7 @@ impl Repo {
             permissions: BTreeMap::new(),
             comment_edits: BTreeMap::new(),
             comment_edits_page_size: None,
+            review_updated_at: BTreeMap::new(),
             branch_source: None,
             statuses: BTreeMap::new(),
             check_runs: BTreeMap::new(),

@@ -7,14 +7,16 @@
 //! exists (`project/instrukt/spec/feature/repository/attributed-commit`,
 //! Review routing).
 
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::Instant;
 
-use crate::config::{Configuration, Env};
+use crate::config::{CONFIG_FILE_NAME, Configuration, Env, Layer, Module};
+use crate::docs::{self, ValidationRequest};
 use crate::git;
 use crate::home::Home;
 use crate::ids::{CommitSha, TodoSlug};
 use crate::interfaces::{CommitExemption, CoreWiring};
+use crate::publication::{self, RepositoryView, UnitsOutcome};
 
 use super::_error::RepositoryError;
 use super::_git;
@@ -129,17 +131,21 @@ pub fn commit(
     refuse_owned_trailers(&request.message)?;
     let root = _git::root(cwd)?;
     let configuration = Configuration::load(home, Some(&root))?;
-    if configuration.project()?.is_some()
-        && configuration.module_enabled(crate::config::Module::Todos)?
+    let adopted = configuration.project()?.is_some();
+    if adopted
+        && configuration.module_enabled(Module::Todos)?
         && git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)?
     {
         return Err(RepositoryError::CanonicalAuthoring);
     }
     let admitted = admit_routing(
-        configuration.project()?.is_some(),
+        adopted,
         request.routing.as_ref(),
         wiring.commit_exemption.as_deref(),
     )?;
+    if adopted {
+        doc_gate(home, &root, wiring, request.todo.as_ref())?;
+    }
     let author = author(&configuration, env, wiring)?;
     let caller = configuration.caller(env)?;
     let session = caller.as_ref().map(ToString::to_string);
@@ -185,6 +191,180 @@ pub fn commit(
         tracing::debug!(event = "commit_exemption_recorded", sha = %sha);
     }
     Ok(sha)
+}
+
+/// Runs the fail-fast documentation gate against the staged index whenever the
+/// staged diff touches any path under `docs/`: validation, compressed-unit
+/// inspection, and runtime entrypoint budgets in one aggregated pass.
+fn doc_gate(
+    home: &Home,
+    root: &Path,
+    wiring: &CoreWiring,
+    todo: Option<&TodoSlug>,
+) -> Result<(), RepositoryError> {
+    let touched = git::run_bytes(
+        root,
+        ["diff", "--cached", "--name-only", "-z", "--", "docs"],
+    )?;
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let mut diagnostics = Vec::new();
+    let staged = materialize_staged_docs(root)?;
+    if staged.path().join(CONFIG_FILE_NAME).is_file() {
+        crate::config::bring_current(home, &Layer::Project(staged.path().to_path_buf()))?;
+    }
+    let todos = Configuration::load(home, Some(staged.path()))?.module_enabled(Module::Todos)?;
+    let validation_wiring = CoreWiring {
+        todo_existence: wiring.todo_existence.clone().filter(|_| todos),
+        flavor_roles: wiring.flavor_roles.clone().filter(|_| todos),
+        ..wiring.clone()
+    };
+    let validation = docs::validate(&ValidationRequest {
+        repo_root: staged.path(),
+        home,
+        paths: &[],
+        wiring: &validation_wiring,
+    })?;
+    for finding in validation.findings {
+        diagnostics.push(format!("validate: {finding}"));
+    }
+    drop(staged);
+
+    let view = RepositoryView::Index { root, index: None };
+    let units = publication::inspect_units_in_view(view, todo)?;
+    if units.outcome() != UnitsOutcome::NothingToCompress {
+        for item in &units.stale {
+            diagnostics.push(format!(
+                "units: stale {} ({}): renew {} declaring source_sha256 {}",
+                item.source, item.file, item.unit, item.source_sha256
+            ));
+        }
+        for item in &units.missing {
+            diagnostics.push(format!(
+                "units: missing {} ({}): write {} declaring source_sha256 {}",
+                item.source, item.file, item.unit, item.source_sha256
+            ));
+        }
+        for unit in &units.orphaned {
+            diagnostics.push(format!(
+                "units: orphaned {unit}: its source no longer exists or is outside compression scope; remove it"
+            ));
+        }
+        for finding in &units.findings {
+            diagnostics.push(format!("units: {finding}"));
+        }
+    }
+
+    let budget = publication::check_budget_in_view(view, todo)?;
+    if !budget.passed() {
+        for entry in budget
+            .entrypoints
+            .iter()
+            .filter(|entry| entry.over_budget())
+        {
+            diagnostics.push(format!(
+                "budget: {}: {} B / {} B (over budget)",
+                entry.runtime, entry.bytes, entry.cap
+            ));
+        }
+        for finding in &budget.findings {
+            let runtime = finding
+                .runtime
+                .as_deref()
+                .map(|runtime| format!("{runtime}: "))
+                .unwrap_or_default();
+            diagnostics.push(format!(
+                "budget: {runtime}{}: {}: {}",
+                finding.path,
+                finding.kind.code(),
+                finding.kind.detail()
+            ));
+        }
+    }
+
+    tracing::debug!(
+        event = "commit_doc_gate",
+        passed = diagnostics.is_empty(),
+        issues = diagnostics.len(),
+    );
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(RepositoryError::DocGate { diagnostics })
+    }
+}
+
+/// Materializes stage-0 regular files matching `instrukt.yaml` and `docs/`
+/// from the repository's git index into a private temporary directory so
+/// `docs::validate` evaluates exactly what `git commit` will record.
+fn materialize_staged_docs(root: &Path) -> Result<tempfile::TempDir, RepositoryError> {
+    let staged = crate::fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-commit-gate-"))
+        .map_err(|source| RepositoryError::Create {
+            path: std::env::temp_dir(),
+            source,
+        })?;
+    let listing = git::run_on_index(
+        root,
+        None,
+        ["ls-files", "--stage", "-z", "--", CONFIG_FILE_NAME, "docs"],
+        b"",
+    )?;
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let Some((meta, path)) = record.split_once('\t') else {
+            continue;
+        };
+        let mut meta = meta.split(' ');
+        let (Some(mode), Some(object), Some(stage)) = (meta.next(), meta.next(), meta.next())
+        else {
+            continue;
+        };
+        if stage != "0" || !matches!(mode, "100644" | "100755") {
+            continue;
+        }
+        wanted.push((object.to_owned(), path.to_owned()));
+    }
+    if wanted.is_empty() {
+        return Ok(staged);
+    }
+    let input: String = wanted
+        .iter()
+        .map(|(object, _)| format!("{object}\n"))
+        .collect();
+    let output = git::run_with_input(root, ["cat-file", "--batch"], input.as_bytes())?;
+    let mut rest = output.as_slice();
+    for (object, rel) in wanted {
+        let (contents, after) = git::next_batch_blob(rest).ok_or_else(|| {
+            RepositoryError::Publication(publication::PublicationError::UnreadableObject {
+                object,
+                path: rel.clone(),
+            })
+        })?;
+        rest = after;
+        let rel_path = Path::new(&rel);
+        if !rel_path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err(RepositoryError::Publication(
+                publication::PublicationError::UnsafePath { path: rel },
+            ));
+        }
+        let target = staged.path().join(rel_path);
+        if let Some(parent) = target.parent() {
+            crate::fsx::create_dir_all(parent).map_err(|source| RepositoryError::Create {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        crate::fsx::write(&target, contents).map_err(|source| RepositoryError::Create {
+            path: target,
+            source,
+        })?;
+    }
+    Ok(staged)
 }
 
 /// The author of an attributed commit: the verified bot of the acting
@@ -327,6 +507,9 @@ fn todo_trailer(
     wiring: &CoreWiring,
     slug: &TodoSlug,
 ) -> Result<TodoTrailer, RepositoryError> {
+    if !configuration.module_enabled(Module::Todos)? {
+        return Ok(TodoTrailer::Recorded(slug.clone()));
+    }
     let (Some(existence), Some(project)) = (&wiring.todo_existence, configuration.project()?)
     else {
         return Ok(TodoTrailer::Recorded(slug.clone()));

@@ -65,6 +65,7 @@ pub mod thread_retention;
 pub mod ticks;
 pub mod timing;
 pub mod transport;
+pub mod validators;
 pub mod worktree_submission;
 
 pub mod webhooks;

@@ -10,7 +10,7 @@ use instrukt_runner::interfaces::TodoKind;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::_github_surfaces::{CollaboratorRole, CommentWriter};
-use super::_mentions_db::ThreadCursor;
+use super::_mentions_db::MentionCursor;
 
 /// Maximum number of prior comments included in a `[Instrukt GitHub Context]`
 /// envelope.
@@ -422,7 +422,7 @@ pub fn classify_context_trust(
 /// bytes of body text.
 pub fn select_context_window(
     chronological_thread: Vec<RawContextComment>,
-    cursor: Option<&ThreadCursor>,
+    cursor: Option<&MentionCursor>,
     trigger_comment_key: &str,
     trigger_created_at: &str,
 ) -> SelectedContextWindow {

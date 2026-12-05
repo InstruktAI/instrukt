@@ -362,15 +362,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     // Golden forward migration from v48 to v49: a pre-v49 reader refuses with
     // `instrukt install`, and the upgrade boundary migrates `stamps.source_comment`
     // -> `source_comment_key`, drops `inbound_commands` and `comments_since`,
-    // adds `runtime_inputs.dispatch_command_id`, and creates the 4 consolidated
-    // `github_mention_*` tables directly in `state/instrukt.db` (with zero satellite DBs).
+    // adds `runtime_inputs.dispatch_command_id` + `runtime_inputs_github_mention_id`,
+    // and creates the single `github_mention_cursors` table directly in
+    // `state/instrukt.db` (with zero satellite DBs and zero removed tables).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS github_mention_dedupe;
-         DROP TABLE IF EXISTS github_mention_cursors;
-         DROP TABLE IF EXISTS github_mentions_seen;
-         DROP TABLE IF EXISTS github_mention_surfaces;
+        "DROP TABLE IF EXISTS github_mention_cursors;
+         DROP INDEX IF EXISTS runtime_inputs_github_mention_id;
          DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
          ALTER TABLE runtime_inputs DROP COLUMN dispatch_command_id;
          ALTER TABLE reflections ADD COLUMN comments_since TEXT;
@@ -402,22 +401,43 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         .unwrap(),
         0
     );
-    for table in [
+    let cursors_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_mention_cursors'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cursors_present, 1,
+        "v49 migration must create github_mention_cursors inside state/instrukt.db"
+    );
+    let mention_index_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'runtime_inputs_github_mention_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mention_index_present, 1,
+        "v49 migration must create runtime_inputs_github_mention_id inside state/instrukt.db"
+    );
+    for removed in [
         "github_mention_surfaces",
         "github_mentions_seen",
-        "github_mention_cursors",
         "github_mention_dedupe",
     ] {
         let present: u32 = db
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [table],
+                [removed],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(
-            present, 1,
-            "v49 migration must create {table} inside state/instrukt.db"
+            present, 0,
+            "v49 migration must not create collapsed table {removed}"
         );
     }
     assert!(

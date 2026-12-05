@@ -5,18 +5,18 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod _gates;
 mod _project_docs;
 
 use super::_agents::{MergeRefusal, merge_key, targets};
 use super::_editor::{EditorChange, EditorChangeKind, write_editor_schemas};
 use super::_fingerprint;
 use super::_patch::{Claim, Contribution, patch};
-use super::_render::{Renderer, UnitRendering, global_file_text};
+use super::_render::{GlobalFile, Renderer, UnitRendering, global_file_text};
 use super::_source::{self, Committed, Project};
 use super::_tree::{self, ClaimRecord, ProjectClaimRecord};
 use super::_tx::{LinkOutcome, STAGING_PREFIX, Transaction, destination, own_destination, sweep};
-use super::_units;
-use super::{PublicationError, PublishedRecord, record_path};
+use super::{BudgetEntry, PublicationError, PublishedRecord, UnitsReport, record_path};
 use crate::config::{self, Configuration, Layer, Module};
 use crate::docs::{
     self, Corpus, Finding, INDEX_FILE, Notice, NoticeCode, Position, PositionIndex,
@@ -64,10 +64,13 @@ pub enum Refusal {
     /// The committed tree holds a domain folder with a reserved name, by
     /// its repository directory (`docs/domain/general/`).
     ReservedDomain(Vec<String>),
-    /// The committed compressed units of a position the sync publishes, or
-    /// a position itself, have content findings
-    /// (`project/instrukt/spec/domain/publication`, Unit findings).
-    Units(Vec<super::UnitFinding>),
+    /// The committed compressed units have stale, missing, orphaned, or
+    /// structurally invalid entries
+    /// (`project/instrukt/spec/feature/publication/compressed-units`).
+    Units(UnitsReport),
+    /// One or more capped global runtime entrypoints exceed their declared
+    /// `max_bytes` size limit.
+    BudgetOverrun(Vec<BudgetEntry>),
 }
 
 impl fmt::Display for Refusal {
@@ -88,10 +91,18 @@ impl fmt::Display for Refusal {
                     named.join(" and ")
                 )
             }
-            Refusal::Units(findings) => write!(
+            Refusal::Units(report) => write!(
                 f,
-                "the committed compressed units have {} finding(s); fix or remove each unit named, then commit",
-                findings.len()
+                "the committed compressed units are not ready ({} stale, {} missing, {} orphaned, {} finding(s)); renew/write via `instrukt docs units`, remove orphans or fix findings, then commit",
+                report.stale.len(),
+                report.missing.len(),
+                report.orphaned.len(),
+                report.findings.len()
+            ),
+            Refusal::BudgetOverrun(entries) => write!(
+                f,
+                "{} global runtime entrypoint(s) exceed their declared byte cap; trim or compress the always-on selection and verify with `instrukt docs budget` before committing",
+                entries.len()
             ),
         }
     }
@@ -197,9 +208,6 @@ pub enum SyncFinding {
     /// version, persisted without its source digest: its published file
     /// could not be read. It gains one when its owner next publishes it.
     EntryUndigested { id: SnippetId, owner: ProjectSlug },
-    /// A unit the global files hold its source's prose in place of, for its
-    /// finding.
-    UnitInProse { finding: super::UnitFinding },
     /// A published unit of an always-on source the eval fingerprint counts
     /// as none, for its finding.
     FingerprintUnitDegraded { finding: super::UnitFinding },
@@ -430,27 +438,8 @@ fn publish(
         Some(home),
         committed.doc_sources(),
     );
-    {
-        let positions: Vec<Position> = held
-            .iter()
-            .map(Position::of_domain)
-            .chain(
-                committed
-                    .below("docs/project/")
-                    .next()
-                    .map(|_| Position::Project),
-            )
-            .collect();
-        let mut unit_findings = _units::reserved_folders(&committed);
-        unit_findings.extend(_units::published_findings(
-            &committed,
-            &corpus,
-            &positions,
-            Some(&project.slug),
-        ));
-        if !unit_findings.is_empty() {
-            return Ok(refused(Refusal::Units(unit_findings)));
-        }
+    if let Some(refusal) = _gates::check_units(&committed)? {
+        return Ok(refused(refusal));
     }
     if let Some(claim) = ProjectClaimRecord::load(home, &project.slug)?
         && claim.owner != project.slug
@@ -503,22 +492,38 @@ fn publish(
         values: &values,
         units: UnitRendering::Compressed,
     };
+    let holds_general = held
+        .iter()
+        .any(|d| Position::of_domain(d) == Position::General);
+    let cached_globals = if holds_general {
+        match _gates::check_global_budgets(home, &renderer)? {
+            Ok(cached) => cached,
+            Err(refusal) => return Ok(refused(refusal)),
+        }
+    } else {
+        BTreeMap::new()
+    };
     let GlobalPlan {
         global,
         copies,
         settings,
         links,
         findings,
-    } = if !home.is_development()
-        && held
-            .iter()
-            .any(|d| Position::of_domain(d) == Position::General)
-    {
+    } = if !home.is_development() && holds_general {
         let answer = wiring
             .configured_runtimes
             .as_ref()
             .map(|runtimes| runtimes.configured(home, &config::Env::from_process()));
-        global_files(home, &renderer, answer)?
+        match global_files(home, &renderer, answer, cached_globals) {
+            Ok(plan) => plan,
+            Err(PublicationError::UnitFindings { findings }) => {
+                return Ok(refused(Refusal::Units(UnitsReport {
+                    findings,
+                    ..UnitsReport::default()
+                })));
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         GlobalPlan::default()
     };
@@ -721,6 +726,7 @@ fn global_files(
     home: &Home,
     renderer: &Renderer<'_>,
     answer: Option<Answer>,
+    mut rendered: BTreeMap<String, GlobalFile>,
 ) -> Result<GlobalPlan, PublicationError> {
     let mut plan = GlobalPlan::default();
     let instances = match answer {
@@ -747,7 +753,6 @@ fn global_files(
     );
     // One rendering per runtime, with the references it keeps: every file
     // written from it is named with them.
-    let mut rendered = BTreeMap::new();
     let prose = Renderer {
         units: UnitRendering::Prose,
         ..*renderer
@@ -758,16 +763,7 @@ fn global_files(
         let global = match rendered.entry(file.runtime.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let global = renderer.global_file(&file.runtime)?;
-                for finding in &global.fallbacks {
-                    let finding = SyncFinding::UnitInProse {
-                        finding: finding.clone(),
-                    };
-                    if !plan.findings.contains(&finding) {
-                        plan.findings.push(finding);
-                    }
-                }
-                entry.insert(global)
+                entry.insert(renderer.global_file(&file.runtime)?)
             }
         };
         let copy = home

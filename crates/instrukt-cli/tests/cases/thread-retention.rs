@@ -34,7 +34,7 @@ fn retaining() -> (Crew, NatsServer) {
     std::fs::write(
         crew.project.env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', purge_finished_after: 90d}}\nmodules: {{events: true}}\n{}",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', purge_finished_after: 90d}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\nmodules: {{events: true}}\n{}",
             crew.project.github.url(),
             nats.declaration(&crew.project.env, None)
         ),

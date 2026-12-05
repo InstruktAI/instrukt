@@ -72,7 +72,10 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     let repo = env.git_repo("migrating");
     let project = "# yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json\nschema_version: 7\nproject: migrating\n# who approves\napprovals: {prd: peer}\n";
     repo.write("instrukt.yaml", project)
-        .write("docs/project/index.yaml", "expanded: [project/migrating/policy/kept]\n")
+        .write(
+            "docs/project/index.yaml",
+            "compression: off\nexpanded: [project/migrating/policy/kept]\n",
+        )
         .write(
             "docs/project/policy/kept.md",
             "---\ndescription: A policy kept across the upgrade.\n---\n# Kept — Policy\n\n## Rules\n\n- Keep it.\n\n## Rationale\n\nIt holds.\n\n## Scope\n\nHere.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n",

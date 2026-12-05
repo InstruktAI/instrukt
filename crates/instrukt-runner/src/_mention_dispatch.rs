@@ -17,9 +17,9 @@ use crate::github_mention::{self, MentionPayload};
 use crate::inputs::{self, Entry, InputKind, Intent, MentionDeliveryGate, MentionGateOutcome};
 use crate::interfaces::{
     AcceptedDispatch, ActiveTodoSummary, ClaimOutcome, Claimant, ConfirmedMentionHandover,
-    DispatchReservation, Lane, MentionStanding, MentionStandingMap, PendingGitHubMention,
-    ProjectRef, RefreshedMention, SessionBinding, WorkPorts, WorkflowAssignments,
-    WorkflowMentionStanding,
+    DispatchReservation, HandoverDisposition, Lane, MentionStanding, MentionStandingMap,
+    PendingGitHubMention, ProjectRef, RefreshedMention, SessionBinding, WorkPorts,
+    WorkflowAssignments, WorkflowMentionStanding,
 };
 use crate::launch;
 use crate::runner::considered;
@@ -115,8 +115,8 @@ pub(crate) fn build_mention_standing(
 
 /// Hands ready GitHub mentions over into `runtime_inputs`, waking or rolling
 /// over `waiting_for_human_approval` orchestrators when needed, and returns
-/// only those mentions durably committed to `runtime_inputs` so work can commit
-/// `github_mentions_seen` + cursors + surface watermarks afterward.
+/// confirmed handovers (newly enqueued or already-enqueued deduplicated) so
+/// work can finalize `github_mention_cursors` and `request_validators` ETags.
 pub(crate) fn hand_over_mentions(
     cx: &DispatchContext<'_>,
     config: &Configuration,
@@ -183,51 +183,100 @@ pub(crate) fn hand_over_mentions(
         if live_todo.id != mention.todo_id {
             continue;
         }
-        let Some(target_session) = resolve_target_session(&env, live_todo) else {
-            continue;
-        };
-
-        let payload = MentionPayload::from_pending(project.slug.as_str(), &mention);
-        let assignment = payload.assignment();
-        let Ok(payload_json) = serde_json::to_string(&payload) else {
-            continue;
-        };
-        let Ok(assignment_json) = serde_json::to_string(&assignment) else {
-            continue;
-        };
-        let input_id = github_mention::input_id(&mention.todo_id, &mention.comment_key);
-        let entry = Entry {
-            id: &input_id,
-            kind: InputKind::GitHubMention,
-            assignment: Some(&assignment_json),
-            source_at: Some(&mention.comment_created_at),
-            arrived_at: cx.now,
-            intent: Intent::Asap,
-            content: &payload_json,
-        };
-        if let Err(err) = cx
-            .state
-            .write::<_, StateError>(|tx| inputs::retain(tx, &target_session, &entry))
+        if let Some(handover) =
+            hand_over_one_mention(cx.home, cx.state, &project.slug, cx.now, mention, || {
+                resolve_target_session(&env, live_todo)
+            })
         {
+            confirmed.push(handover);
+        }
+    }
+    confirmed
+}
+
+fn hand_over_one_mention(
+    home: &Home,
+    state: &crate::state::RunnerState,
+    project: &instrukt_core::ids::ProjectSlug,
+    now: Timestamp,
+    mention: PendingGitHubMention,
+    resolve_session: impl FnOnce() -> Option<SessionRef>,
+) -> Option<ConfirmedMentionHandover> {
+    // Pre-wake lock-free dedup check (`F-4`): an already-enqueued waking
+    // mention (for instance, a typo edit or crash-window retry) must never
+    // claim, wake, or roll over an orchestrator session.
+    match github_mention::is_mention_already_enqueued(home, &mention.todo_id, &mention.comment_key)
+    {
+        Ok(true) => {
+            return Some(ConfirmedMentionHandover {
+                todo_id: mention.todo_id,
+                comment_key: mention.comment_key,
+                target_number: mention.target_number,
+                thread_key: mention.thread_key,
+                comment_created_at: mention.comment_created_at,
+                effective_at: mention.effective_at,
+                surface_kind: mention.surface_kind,
+                disposition: HandoverDisposition::AlreadyEnqueued,
+            });
+        }
+        Ok(false) => {}
+        Err(err) => {
             tracing::warn!(
-                event = "github_mention_retain_failed",
-                project = %project.slug,
+                event = "github_mention_dedup_check_failed",
+                project = %project,
                 todo = %mention.todo_slug,
                 comment_key = %mention.comment_key,
                 error = %err
             );
-            continue;
+            return None;
         }
-        confirmed.push(ConfirmedMentionHandover {
-            todo_id: mention.todo_id,
-            comment_key: mention.comment_key,
-            target_number: mention.target_number,
-            thread_key: mention.thread_key,
-            comment_created_at: mention.comment_created_at,
-            surface_kind: mention.surface_kind,
-        });
     }
-    confirmed
+    let target_session = resolve_session()?;
+
+    let payload = MentionPayload::from_pending(project.as_str(), &mention);
+    let assignment = payload.assignment();
+    let payload_json = serde_json::to_string(&payload).ok()?;
+    let assignment_json = serde_json::to_string(&assignment).ok()?;
+    let input_id = github_mention::input_id(&mention.todo_id, &mention.comment_key);
+    let entry = Entry {
+        id: &input_id,
+        kind: InputKind::GitHubMention,
+        assignment: Some(&assignment_json),
+        source_at: Some(&mention.comment_created_at),
+        arrived_at: now,
+        intent: Intent::Asap,
+        content: &payload_json,
+    };
+    let disposition = match state.write::<_, StateError>(|tx| {
+        let path = crate::state::db_path(tx);
+        if github_mention::is_mention_already_enqueued_in_tx(tx, &path, &input_id)? {
+            return Ok(HandoverDisposition::AlreadyEnqueued);
+        }
+        inputs::retain(tx, &target_session, &entry)?;
+        Ok(HandoverDisposition::Enqueued)
+    }) {
+        Ok(disposition) => disposition,
+        Err(err) => {
+            tracing::warn!(
+                event = "github_mention_retain_failed",
+                project = %project,
+                todo = %mention.todo_slug,
+                comment_key = %mention.comment_key,
+                error = %err
+            );
+            return None;
+        }
+    };
+    Some(ConfirmedMentionHandover {
+        todo_id: mention.todo_id,
+        comment_key: mention.comment_key,
+        target_number: mention.target_number,
+        thread_key: mention.thread_key,
+        comment_created_at: mention.comment_created_at,
+        effective_at: mention.effective_at,
+        surface_kind: mention.surface_kind,
+        disposition,
+    })
 }
 
 struct HandoverEnv<'a> {
@@ -640,5 +689,101 @@ impl MentionDeliveryGate for RunnerMentionGate<'_> {
             StandingCheck::Waking(_) => Ok(()),
             StandingCheck::Blocked(reason) | StandingCheck::Deferred(reason) => Err(reason),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::ids::ProjectSlug;
+    use std::cell::Cell;
+
+    fn sample_pending(comment_key: &str, effective_at: &str) -> PendingGitHubMention {
+        PendingGitHubMention {
+            todo_id: "t1".into(),
+            todo_slug: TodoSlug::parse("alpha").unwrap(),
+            target_label: "issue #1".into(),
+            comment_key: comment_key.into(),
+            comment_url: "https://github.test/acme/demo/issues/1#issuecomment-1".into(),
+            author_login: "alice".into(),
+            writers: vec!["alice".into()],
+            owners_only: true,
+            comment_created_at: "2026-12-05T10:00:00Z".into(),
+            effective_at: effective_at.into(),
+            stripped_body: "@instruktai-author hi".into(),
+            context: None,
+            thread_key: "issue:1".into(),
+            target_number: 1,
+            surface_kind: "issue_comments".into(),
+        }
+    }
+
+    #[test]
+    fn already_enqueued_mention_short_circuits_before_session_resolution_and_handles_atomic_race() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = crate::state::RunnerState::new(&home);
+        let project = ProjectSlug::parse("demo").unwrap();
+        let now: Timestamp = "2026-12-05T10:05:00Z".parse().unwrap();
+        let session = SessionRef::parse("t3:s1").unwrap();
+
+        // 1. Fresh mention invokes session resolution and returns Enqueued.
+        let resolved = Cell::new(0usize);
+        let first = hand_over_one_mention(
+            &home,
+            &state,
+            &project,
+            now,
+            sample_pending("issue-comment:1", "2026-12-05T10:00:00Z"),
+            || {
+                resolved.set(resolved.get() + 1);
+                Some(session.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved.get(), 1);
+        assert_eq!(first.disposition, HandoverDisposition::Enqueued);
+
+        // 2. Typo-edited already-enqueued mention returns AlreadyEnqueued WITHOUT
+        //    ever calling resolve_session (no wake, no claim, no rollover).
+        let second = hand_over_one_mention(
+            &home,
+            &state,
+            &project,
+            now,
+            sample_pending("issue-comment:1", "2026-12-05T10:04:00Z"),
+            || panic!("resolve_session must never be invoked for an already-enqueued mention"),
+        )
+        .unwrap();
+        assert_eq!(second.disposition, HandoverDisposition::AlreadyEnqueued);
+        assert_eq!(second.effective_at, "2026-12-05T10:04:00Z");
+
+        // 3. Concurrent race: another writer enqueues between pre-check and write tx;
+        //    atomic defense-in-depth returns AlreadyEnqueued without duplicate retain.
+        let raced = hand_over_one_mention(
+            &home,
+            &state,
+            &project,
+            now,
+            sample_pending("issue-comment:2", "2026-12-05T10:01:00Z"),
+            || {
+                let id = github_mention::input_id("t1", "issue-comment:2");
+                let entry = Entry {
+                    id: &id,
+                    kind: InputKind::GitHubMention,
+                    assignment: None,
+                    source_at: Some("2026-12-05T10:00:00Z"),
+                    arrived_at: now,
+                    intent: Intent::Asap,
+                    content: "{}",
+                };
+                state
+                    .write::<_, StateError>(|tx| inputs::retain(tx, &session, &entry))
+                    .unwrap();
+                Some(session.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(raced.disposition, HandoverDisposition::AlreadyEnqueued);
     }
 }

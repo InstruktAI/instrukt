@@ -1,0 +1,41 @@
+---
+source: crates/instrukt-core/src/publication/_render/tests.rs
+assertion_line: 171
+expression: "(stale_plan.findings, missing_plan.findings, orphan_plan.findings,)"
+---
+(
+    [
+        RenderFinding {
+            path: "AGENTS.md",
+            kind: UnitStale {
+                work: UnitWork {
+                    source: "project/demo/policy/style",
+                    file: "docs/project/policy/style.md",
+                    unit: "docs/_compressed/project/policy/style.md",
+                    source_sha256: "0f7a82bbff758dd41a93eb21cc9d4484a03cfe64d7406e27d984dbc2673aa5ee",
+                },
+            },
+        },
+    ],
+    [
+        RenderFinding {
+            path: "AGENTS.md",
+            kind: UnitMissing {
+                work: UnitWork {
+                    source: "project/demo/policy/style",
+                    file: "docs/project/policy/style.md",
+                    unit: "docs/_compressed/project/policy/style.md",
+                    source_sha256: "0f7a82bbff758dd41a93eb21cc9d4484a03cfe64d7406e27d984dbc2673aa5ee",
+                },
+            },
+        },
+    ],
+    [
+        RenderFinding {
+            path: "AGENTS.md",
+            kind: UnitOrphaned {
+                unit: "docs/_compressed/project/policy/orphan.md",
+            },
+        },
+    ],
+)

@@ -578,7 +578,6 @@ impl Work {
             )));
         }
         let id = s.items[index].record.id.clone();
-        let db_path = self.home.state_db_file();
         s.commit_with(
             "reactivated",
             |s| {
@@ -591,7 +590,7 @@ impl Work {
                 s.items[index].reflection.etag = None;
                 Ok(())
             },
-            |tx| super::_mentions_db::clear_surface_etags_in_tx(tx, &db_path, id.as_str()),
+            |tx| super::_mentions_db::clear_surface_etags_in_tx(tx, &project.slug, id.as_str()),
         )?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
@@ -640,7 +639,14 @@ impl Work {
                 record.status = TodoStatus::Delivered;
                 Ok(())
             },
-            |tx| super::_mentions_db::prune_todo_mentions_in_tx(tx, &db_path, id.as_str()),
+            |tx| {
+                super::_mentions_db::prune_todo_mentions_in_tx(
+                    tx,
+                    &db_path,
+                    &project.slug,
+                    id.as_str(),
+                )
+            },
         )?;
         Ok(Outcome {
             value: s.items[index].record.clone(),

@@ -82,7 +82,7 @@ mod _fold;
 mod _frontmatter;
 mod _identity;
 mod _index_check;
-pub(crate) use _index_check::position_index_findings;
+pub(crate) use _index_check::{position_index_findings, position_index_findings_in_lens};
 mod _markers;
 mod _position;
 mod _refs;

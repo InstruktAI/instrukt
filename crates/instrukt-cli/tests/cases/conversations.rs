@@ -570,6 +570,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     std::thread::scope(|scope| {
         scope.spawn(notice_epochs_and_reconciliation);
         scope.spawn(a_mixed_notice_epoch_waits_for_the_final_answer_piece);
+        scope.spawn(an_answer_can_post_while_its_notice_is_being_reconciled);
         scope.spawn(successful_empty_turns_rearm_notices);
         scope.spawn(the_notice_minute_starts_when_a_slow_start_fails);
         scope.spawn(working_status_stays_visible_during_a_slow_start);
@@ -609,7 +610,8 @@ fn one_conversation_opens_while_another_start_is_being_verified() {
 
     c.finish_turn("s1", 0, "The release is in the wiki.");
     wait("the first conversation gets its own answer", || {
-        c.slack.posts_beginning("The release is in the wiki.") == 1 && answers_recorded(&c)
+        c.slack.posts_beginning("The release is in the wiki.") == 1
+            && posted_answer_recorded(&c, "The release is in the wiki.")
     });
     assert_eq!(c.runtime.message_count("s1"), 1);
     assert_eq!(c.runtime.message_count("s2"), 1);
@@ -897,7 +899,8 @@ fn a_busy_conversation_releases_an_unresolved_send() {
     assert!(!c.input(&session, 2).contains("Is the draft in the drive?"));
     c.finish_turn(&session, 2, "The notes are saved.");
     wait_for_answer_fixture("the later question's answer is recorded", || {
-        c.slack.posts_beginning("The notes are saved.") == 1 && answers_recorded(&c)
+        c.slack.posts_beginning("The notes are saved.") == 1
+            && posted_answer_recorded(&c, "The notes are saved.")
     });
     // The native runtime finally exposes the original input and its answer.
     c.runtime.person_sends(&c.env, &session, &original);
@@ -928,7 +931,8 @@ fn failed_work_is_retried_after_a_restart() {
     let session = started(&c, &[]);
     c.finish_turn(&session, 0, "Ready to review.");
     wait_for_answer_fixture("the opening answer is recorded", || {
-        c.slack.posts_beginning("Ready to review.") == 1 && answers_recorded(&c)
+        c.slack.posts_beginning("Ready to review.") == 1
+            && posted_answer_recorded(&c, "Ready to review.")
     });
     c.runtime.hold_show_after_send(&session);
     let first = c
@@ -988,9 +992,9 @@ fn failed_work_is_retried_after_a_restart() {
             .message(&session, 2)
             .contains("What is the version?")
     );
-    // Queue the explicit reply while the turn runs, then archive the thread
-    // before the relay posts it. The archived thread's reply still posts and
-    // the failed question still waits when it becomes eligible for redelivery.
+    // Post the explicit reply while the turn runs, then archive the thread.
+    // The reply posts directly and the failed question still waits when it
+    // becomes eligible for redelivery.
     c.reply(&session, None, "Version two.");
     c.runtime.archive(&session);
     c.runtime.set_status(&session, "idle");
@@ -998,7 +1002,7 @@ fn failed_work_is_retried_after_a_restart() {
         "the other member's completed answer posts from the archived thread",
         || {
             c.slack.posts_beginning("Version two.") == 1
-                && answers_recorded(&c)
+                && posted_answer_recorded(&c, "Version two.")
                 && c.slack.status(channel, &other).is_none()
         },
     );
@@ -1049,7 +1053,7 @@ fn failed_work_is_retried_after_a_restart() {
         "the recovered answer closes the first member's outage",
         || {
             c.slack.posts_beginning("Ship on Friday.") == 1
-                && answers_recorded(&c)
+                && posted_answer_recorded(&c, "Ship on Friday.")
                 && notice_state(&c, &format!("{channel}/{parent}"), "USTEVEN").is_none()
         },
     );
@@ -1157,7 +1161,8 @@ fn answered_conversation_with_logs(
     }
     c.finish_turn(&session, 0, "The old report is ready.");
     wait_for_answer_fixture("the earlier answer recorded", || {
-        c.slack.posts_beginning("The old report is ready.") == 1 && answers_recorded(&c)
+        c.slack.posts_beginning("The old report is ready.") == 1
+            && posted_answer_recorded(&c, "The old report is ready.")
     });
     if settle_opening {
         set_clock(
@@ -1214,7 +1219,10 @@ fn held_runtime_checks_leave_another_conversation_free() {
     c.finish_turn(&session, 1, "The changes are in the appendix.");
     wait_for_answer_fixture(
         "the lost acknowledgment reconciles without another send",
-        || c.slack.posts_beginning("The changes are in the appendix.") == 1 && answers_recorded(&c),
+        || {
+            c.slack.posts_beginning("The changes are in the appendix.") == 1
+                && posted_answer_recorded(&c, "The changes are in the appendix.")
+        },
     );
     assert_eq!(c.runtime.message_count(&session), 2);
 
@@ -1395,17 +1403,6 @@ fn a_member_can_follow_the_status_of_an_unanswered_message() {
     });
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV16
-#[test]
-fn an_interrupted_answer_is_reconciled_and_the_member_can_keep_asking() {
-    std::thread::scope(|scope| {
-        scope.spawn(a_successful_answer_without_timestamp_needs_no_read_back);
-        scope.spawn(an_answer_can_post_while_its_notice_is_being_reconciled);
-        scope.spawn(the_status_tracks_a_slow_answer_and_its_receipt);
-        scope.spawn(an_answer_whose_post_was_tried_before_a_restart_shows_the_unavailable_text);
-    });
-}
-
 // spec: project/instrukt/spec/feature/company/conversations UC-CV18
 #[test]
 fn a_member_can_keep_asking_after_the_assistant_fails_to_answer() {
@@ -1544,8 +1541,9 @@ fn unavailable_status_clears_when_the_source_or_post_recovers() {
         [WORKING, UNAVAILABLE, WORKING, ""]
     );
 
-    // The turn completed, but its answer cannot be posted: the status stays,
-    // with the unavailable text, until the answer is posted.
+    // The turn completed without an explicit reply, and posting the terminal
+    // standard error reply fails: the status stays unavailable until posting
+    // recovers and settles the message.
     let before = c.sessions();
     projected(&c);
     let unposted = c
@@ -1556,19 +1554,21 @@ fn unavailable_status_clears_when_the_source_or_post_recovers() {
         c.slack.status(channel, &unposted).as_deref() == Some(WORKING)
     });
     c.slack
-        .fate("Grace owns billing.", Fate::Refused, usize::MAX);
-    c.finish_turn(&session, 0, "Grace owns billing.");
+        .fate(STANDARD_ERROR_REPLY, Fate::Refused, usize::MAX);
+    c.finish_idle_without_reply(&session, None);
     wait("the unavailable text", || {
         c.slack.status(channel, &unposted).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, interval_at(&c, &unposted) + minute());
     wait(
-        "the notice while the completed answer cannot be posted",
+        "the notice while the terminal error reply cannot be posted",
         || notices(&c, "USTEVEN") == 1,
     );
     assert_eq!(answers(&c), 1);
     c.slack.clear_fates();
-    wait("the answer once posts are taken", || answers(&c) == 2);
+    wait("the terminal error reply once posts are taken", || {
+        c.slack.posts_beginning(STANDARD_ERROR_REPLY) == 1
+    });
     wait("the status cleared", || {
         shown(&c, channel, &unposted).last().map(String::as_str) == Some("")
     });
@@ -1627,6 +1627,36 @@ fn interval_clock(clock: &std::path::Path) -> jiff::Timestamp {
     std::fs::read_to_string(clock).unwrap().parse().unwrap()
 }
 
+fn fail_relay_passes(c: &Company) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    db.execute_batch(
+        "INSERT OR REPLACE INTO conversation_context_receipts(company,connector,conversation,message,delivery,retired_at)
+         VALUES ('__relay_fault__','__relay_fault__','__relay_fault__','__relay_fault__','__relay_fault__','1970-01-01T00:00:00.000000000Z');
+         CREATE TRIGGER IF NOT EXISTS hold_relay_prune
+         BEFORE DELETE ON conversation_context_receipts
+         WHEN OLD.company = '__relay_fault__'
+         BEGIN
+             SELECT RAISE(ABORT, 'forced conversation relay failure');
+         END;",
+    )
+    .unwrap();
+}
+
+fn clear_relay_failure(c: &Company) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    db.execute_batch(
+        "DROP TRIGGER IF EXISTS hold_relay_prune;
+         DELETE FROM conversation_context_receipts WHERE company = '__relay_fault__';",
+    )
+    .unwrap();
+}
+
 fn notice_epochs_and_reconciliation() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     c.runtime.flag("separate-completion", true);
@@ -1635,12 +1665,7 @@ fn notice_epochs_and_reconciliation() {
     let other = "UANNA";
     projected(&c);
     c.runner_dies();
-    let database = c.env.instrukt_home().join("state/company-replies.db");
-    let away = database.with_extension("away");
-    if database.exists() {
-        std::fs::rename(&database, &away).unwrap();
-    }
-    std::fs::create_dir_all(&database).unwrap();
+    fail_relay_passes(&c);
     c.run();
     let first_at = interval_clock(&clock);
     wait("the relay cannot acquire the source", || {
@@ -1700,10 +1725,7 @@ fn notice_epochs_and_reconciliation() {
     c.runtime.flag("start-failure", false);
 
     c.runner_dies();
-    std::fs::remove_dir(&database).unwrap();
-    if away.exists() {
-        std::fs::rename(&away, &database).unwrap();
-    }
+    clear_relay_failure(&c);
     c.run();
     let session = started(&c, &[]);
     wait("the first input accepted", || {
@@ -1792,7 +1814,7 @@ fn a_successful_answer_without_timestamp_needs_no_read_back() {
     c.finish_turn(&session, 0, "Ready.");
     wait(
         "the successful response confirmed without a timestamp",
-        || c.slack.posts_beginning("Ready.") == 1 && answers_recorded(&c),
+        || c.slack.posts_beginning("Ready.") == 1 && posted_answer_recorded(&c, "Ready."),
     );
     assert_eq!(c.slack.metadata_reads(), metadata_reads_before);
     assert_eq!(interval(&c, &event), None);
@@ -1804,12 +1826,7 @@ fn a_mixed_notice_epoch_waits_for_the_final_answer_piece() {
     c.runtime.flag("separate-completion", true);
     projected(&c);
     c.runner_dies();
-    let database = c.env.instrukt_home().join("state/company-replies.db");
-    let hidden = database.with_extension("away");
-    if database.exists() {
-        std::fs::rename(&database, &hidden).unwrap();
-    }
-    std::fs::create_dir_all(&database).unwrap();
+    fail_relay_passes(&c);
     c.run();
     wait("T3 unavailable while both questions arrive", || {
         retained_conversations(&c).relay_failure.is_some()
@@ -1829,32 +1846,56 @@ fn a_mixed_notice_epoch_waits_for_the_final_answer_piece() {
     wait("one notice for the waiting member", || {
         notices(&c, member) == 1
     });
-    std::fs::remove_dir(&database).unwrap();
-    if hidden.exists() {
-        std::fs::rename(&hidden, &database).unwrap();
-    }
+    clear_relay_failure(&c);
     let session = started(&c, &[]);
     c.finish_turn(&session, 0, "Noted.");
     wait("the report question handed over after the NOOP", || {
         c.runtime.message_count(&session) == 2
     });
+    // Direct multi-piece reply returns the provider error immediately when a
+    // later piece fails, without settling the turn.
     c.slack.fate("Final line.", Fate::Refused, usize::MAX);
-    c.finish_turn(
-        &session,
-        1,
-        &format!("{}Final line.", "x".repeat(SLACK_MESSAGE_LIMIT)),
+    let native = c.runtime.native_id(&session);
+    let refused_reply = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", &native)
+        .args([
+            "company",
+            "reply",
+            "--text",
+            &format!("{}Final line.", "x".repeat(SLACK_MESSAGE_LIMIT)),
+        ])
+        .assert()
+        .failure();
+    let refused_err = String::from_utf8_lossy(&refused_reply.get_output().stderr)
+        .replace(clock.to_str().unwrap(), "[CLOCK]");
+    insta::assert_snapshot!(
+        refused_err.trim(),
+        @"
+    instrukt: clock overridden to the time in [CLOCK]
+    instrukt: conversation: Slack chat.postMessage: not_in_channel
+    "
     );
+    assert_eq!(c.slack.posts_beginning("xxxxxxxx"), 1);
+
+    // Finishing idle without a settled reply while Slack refuses the terminal
+    // error reply opens a new outage for the second question; recovery closes
+    // the mixed epoch.
+    c.slack
+        .fate(STANDARD_ERROR_REPLY, Fate::Refused, usize::MAX);
+    c.finish_idle_without_reply(&session, None);
     let opened = interval_at(&c, &second);
     wait(
-        "the first piece confirmed and the final piece rejected",
+        "the terminal error reply refused and recorded on status",
         || {
             retained_conversations(&c).conversations.iter().any(|row| {
-                row.pending_answers == 1
+                row.pending_messages == 1
                     && row
                         .failures
                         .iter()
                         .any(|cause| cause.contains("not_in_channel"))
-            }) && c.slack.posts_beginning("xxxxxxxx") == 1
+            })
         },
     );
     observe_notice_pass(&c, &clock, opened + minute());
@@ -1863,9 +1904,9 @@ fn a_mixed_notice_epoch_waits_for_the_final_answer_piece() {
     });
     c.slack.clear_fates();
     wait(
-        "the final piece confirmed and the mixed epoch closed",
+        "the terminal error reply confirmed and the mixed epoch closed",
         || {
-            c.slack.posts_beginning("Final line.") == 1
+            c.slack.posts_beginning(STANDARD_ERROR_REPLY) == 1
                 && notice_state(&c, channel, member).is_none()
         },
     );
@@ -2142,7 +2183,7 @@ fn an_answer_can_post_while_its_notice_is_being_reconciled() {
     common::wait_until(
         "the answer posted during the read",
         std::time::Duration::from_secs(12),
-        || c.slack.posts_beginning("Ada signed.") == 1 && answers_recorded(&c),
+        || c.slack.posts_beginning("Ada signed.") == 1 && posted_answer_recorded(&c, "Ada signed."),
     );
     wait("recovery clears the notice attempt", || {
         notice_state(&c, channel, sender).is_none()
@@ -2279,134 +2320,6 @@ fn observing_a_running_turn_again_clears_its_and_the_queued_status() {
     wait("both direct answers", || c.slack.posts().len() == posts + 2);
 }
 
-fn the_status_tracks_a_slow_answer_and_its_receipt() {
-    let done_at = "2026-11-19T10:00:00Z".parse().unwrap();
-    let (mut c, clock) = status_company(done_at);
-    let channel = "C1";
-
-    // A turn completes while its answer's post is slow and then fails. While
-    // the post is under way nothing keeps the answer from the member: the
-    // working text shows and no interval is open. Once the post fails, the
-    // status says the assistant is unavailable, counted from the turn's end.
-    let posts = c.slack.posts().len();
-    let before = c.sessions();
-    projected(&c);
-    let slowly = c
-        .slack
-        .mention(channel, "USTEVEN", "<@UAGENT> Where is the contract?", None);
-    let session = started(&c, &before);
-    wait("the working text", || {
-        c.slack.status(channel, &slowly).as_deref() == Some(WORKING)
-    });
-    c.slack.hold_posts_to_fail();
-    let held_before = c.slack.held_failing_posts();
-    let answer = "In the [shared drive](https://example.com/contract?review=1&share=2).";
-    c.slack.render_post(
-        answer,
-        "In the <https://example.com/contract?review=1&amp;share=2|shared drive>.",
-    );
-    c.finish_turn(&session, 0, answer);
-    wait("the answer's post under way", || {
-        c.slack.held_failing_posts() > held_before
-    });
-    assert_eq!(c.slack.status(channel, &slowly).as_deref(), Some(WORKING));
-    assert_eq!(interval(&c, &slowly), None);
-    set_clock(&clock, done_at + jiff::SignedDuration::from_secs(30));
-    // Retries fail too until the failure is seen, so the answer stays kept
-    // from the person.
-    c.slack.fail_posts();
-    c.slack.fail_held_posts();
-    wait("the unavailable text once the post failed", || {
-        c.slack.status(channel, &slowly).as_deref() == Some(UNAVAILABLE)
-    });
-    assert_eq!(interval(&c, &slowly), Some(done_at.to_string()));
-    // Fault the interval write after Slack accepts the answer. The database
-    // must either keep both changes pending or commit both together.
-    let state = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    state
-        .execute_batch(&format!(
-            "CREATE TRIGGER hold_interval_close BEFORE UPDATE OF unavailable_since ON conversation_messages
-             WHEN OLD.message='{slowly}' AND OLD.unavailable_since IS NOT NULL AND NEW.unavailable_since IS NULL
-             BEGIN SELECT RAISE(ABORT, 'forced interval closure failure'); END"
-        ))
-        .unwrap();
-    c.slack.accept_posts();
-    wait("the answer once posts are taken", || {
-        c.slack.posts().len() == posts + 1
-    });
-    let closure_failed = |c: &Company| {
-        run_log(c)
-            .matches("forced interval closure failure")
-            .count()
-    };
-    wait("the interval closure write attempted", || {
-        closure_failed(&c) > 0
-    });
-    assert!(
-        !answers_recorded(&c),
-        "the final receipt must stay pending when its interval cannot close"
-    );
-    assert_eq!(interval(&c, &slowly), Some(done_at.to_string()));
-    assert_eq!(
-        shown(&c, channel, &slowly).last().map(String::as_str),
-        Some(UNAVAILABLE)
-    );
-    c.runner_dies();
-    let previous = closure_failed(&c);
-    let status_calls = c.slack.status_calls(channel, &slowly);
-    set_clock(&clock, done_at + minute());
-    c.run();
-    wait("the restarted relay retries the retained answer", || {
-        closure_failed(&c) > previous && c.slack.status_calls(channel, &slowly) > status_calls
-    });
-    assert_eq!(
-        c.slack.posts_beginning(answer),
-        2,
-        "an unrecorded acceptance may be posted again after restart"
-    );
-    assert!(!answers_recorded(&c));
-    state
-        .execute_batch("DROP TRIGGER hold_interval_close")
-        .unwrap();
-    wait("the status cleared", || {
-        shown(&c, channel, &slowly).last().map(String::as_str) == Some("")
-    });
-    assert_eq!(interval(&c, &slowly), None);
-    assert_eq!(c.slack.posts_beginning(answer), 2);
-    assert_eq!(shown(&c, channel, &slowly), [WORKING, UNAVAILABLE, ""]);
-
-    // A slow post that succeeds never shows the unavailable text.
-    let posts = c.slack.posts().len();
-    let before = c.sessions();
-    projected(&c);
-    let patient = c
-        .slack
-        .mention(channel, "USTEVEN", "<@UAGENT> Where is the invoice?", None);
-    let session = started(&c, &before);
-    wait("the working text", || {
-        c.slack.status(channel, &patient).as_deref() == Some(WORKING)
-    });
-    c.slack.hold_posts();
-    let held_before = c.slack.held_posts();
-    c.finish_turn(&session, 0, "In the finance folder.");
-    wait("the answer's post under way", || {
-        c.slack.held_posts() > held_before
-    });
-    set_clock(&clock, done_at + jiff::SignedDuration::from_mins(5));
-    c.slack.release_posts();
-    wait("the slow answer posted", || {
-        c.slack.posts().len() == posts + 1
-    });
-    wait("the status cleared", || {
-        shown(&c, channel, &patient).last().map(String::as_str) == Some("")
-    });
-    assert_eq!(shown(&c, channel, &patient), [WORKING, ""]);
-    assert_eq!(interval(&c, &patient), None);
-}
-
 fn an_answer_to_one_member_does_not_restart_anothers_minute() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     c.runtime.flag("separate-completion", true);
@@ -2438,14 +2351,10 @@ fn an_answer_to_one_member_does_not_restart_anothers_minute() {
     assert_eq!(interval(&c, &next), None);
     assert!(c.slack.posts().is_empty());
     c.runtime.flag("send-failure", true);
-    c.slack.fate("On Friday.", Fate::Refused, usize::MAX);
     c.finish_turn(&session, 0, "On Friday.");
+    assert_eq!(c.slack.posts_beginning("On Friday."), 1);
     let at = interval_at(&c, &next);
     set_clock(&clock, at + jiff::SignedDuration::from_secs(5));
-    c.slack.clear_fates();
-    wait("the first member's answer", || {
-        c.slack.posts_beginning("On Friday.") == 1
-    });
     wait("the first member's interval cleared", || {
         interval(&c, &first).is_none()
     });
@@ -2486,13 +2395,7 @@ fn a_relay_restart_keeps_the_unavailable_interval() {
         c.slack.status(channel, &unread).as_deref() == Some(WORKING)
     });
     c.runner_dies();
-    // Outbox path holds a folder, which fails relay outbox ingestion.
-    let database = c.env.instrukt_home().join("state/company-replies.db");
-    let away = database.with_extension("away");
-    if database.exists() {
-        std::fs::rename(&database, &away).unwrap();
-    }
-    std::fs::create_dir_all(&database).unwrap();
+    fail_relay_passes(&c);
     c.run();
     wait("the unavailable text from the relay's failure", || {
         c.slack.status(channel, &unread).as_deref() == Some(UNAVAILABLE)
@@ -2529,10 +2432,7 @@ fn a_relay_restart_keeps_the_unavailable_interval() {
     // Restored while no runner runs: the next runner reads the source and
     // ends the failure an earlier runner recorded.
     c.runner_dies();
-    std::fs::remove_dir(&database).unwrap();
-    if away.exists() {
-        std::fs::rename(&away, &database).unwrap();
-    }
+    clear_relay_failure(&c);
     c.run();
     wait("the working text once the source is acquired", || {
         c.slack.status(channel, &unread).as_deref() == Some(WORKING)
@@ -2920,7 +2820,9 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
     c.finish_turn(direct, 0, "It is in the wiki.");
     c.finish_turn(thread, 0, "Maintenance finished.");
     wait("both answers are posted", || {
-        c.slack.posts().len() == 2 && answers_recorded(&c)
+        c.slack.posts().len() == 2
+            && posted_answer_recorded(&c, "It is in the wiki.")
+            && posted_answer_recorded(&c, "Maintenance finished.")
     });
     let posts = c.slack.posts();
     let bodies: std::collections::BTreeSet<_> = posts
@@ -3082,7 +2984,8 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
         || {
             c.slack.posts_beginning("The west stairwell.") == 1
                 && c.slack.posts_beginning("Yes, I can see it.") == 1
-                && answers_recorded(&c)
+                && posted_answer_recorded(&c, "The west stairwell.")
+                && posted_answer_recorded(&c, "Yes, I can see it.")
         },
     );
     assert_eq!(c.slack.posts().len(), 4);
@@ -4025,37 +3928,20 @@ fn retained_conversations(c: &Company) -> crate::fixtures::conversing::Conversat
     }
 }
 
-fn answers_recorded(c: &Company) -> bool {
-    retained_conversations(c)
-        .conversations
-        .iter()
-        .all(|conversation| conversation.pending_answers == 0)
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV14
-#[test]
-fn an_answer_accepted_as_the_runner_stopped_is_posted_once() {
-    // History is off, so the conversation relay is the stand-in's only
-    // source reader while the runner runs.
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
-    c.run();
-    c.slack
-        .mention("C1", "USTEVEN", "<@UAGENT> When do we ship?", None);
-    let session = c.session();
-    // Slack accepts the post of the answer, and the runner dies before
-    // Slack's answer reaches it.
-    c.slack.hold_posts();
-    c.finish_turn(&session, 0, "On Friday.");
-    wait("the accepted post", || c.slack.held_posts() == 1);
-    c.runner_dies();
-    c.slack.release_posts();
-    // The retained unconfirmed piece is retried after the response was lost.
-    c.run();
-    wait("the answer's acceptance recorded", || answers_recorded(&c));
-    assert_eq!(
-        destinations(&c),
-        vec![("C1".to_owned(), Some("1700000001.000100".to_owned())); 2]
-    );
+fn posted_answer_recorded(c: &Company, prefix: &str) -> bool {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM conversation_answers
+            WHERE text LIKE ?1 || '%' AND posted_at IS NOT NULL
+        )",
+        [prefix],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap()
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV1
@@ -4081,116 +3967,6 @@ fn a_question_the_connector_takes_before_the_relay_reads_is_answered() {
     c.finish_turn(&session, 0, "On Friday.");
     wait("the answer", || c.slack.posts().len() == 1);
     assert_eq!(destinations(&c), [("C1".to_owned(), Some(question))]);
-}
-
-fn an_answer_whose_post_was_tried_before_a_restart_shows_the_unavailable_text() {
-    let done_at: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
-    let (mut c, clock) = status_company(done_at);
-    let channel = "C1";
-
-    // The runner dies while a post of the answer is under way and not
-    // accepted. The runner started next finds the answer tried and not
-    // posted: the member sees the unavailable text, counted from the turn's
-    // end, while its retry is under way, and nothing once it is posted.
-    projected(&c);
-    let lost = c
-        .slack
-        .mention(channel, "USTEVEN", "<@UAGENT> Where is the invoice?", None);
-    let session = started(&c, &[]);
-    c.slack.hold_posts_to_fail();
-    c.finish_turn(&session, 0, "In the finance folder.");
-    wait("the answer's post under way", || {
-        c.slack.held_failing_posts() == 1
-    });
-    c.runner_dies();
-    c.slack.fail_held_posts();
-    c.slack.hold_posts();
-    set_clock(&clock, done_at + jiff::SignedDuration::from_secs(30));
-    let status_calls = c.slack.status_calls(channel, &lost);
-    c.run();
-    // The retained failed attempt opens status while the retry is under way.
-    // Slack can clear the display when it accepts the retry, even while
-    // the response is still held and the receipt remains pending.
-    wait(
-        "the restarted runner sets unavailable before the retry",
-        || {
-            c.slack
-                .status_texts(channel, &lost)
-                .iter()
-                .skip(status_calls)
-                .any(|status| status == UNAVAILABLE)
-        },
-    );
-    wait("the retry under way", || c.slack.held_posts() == 1);
-    assert_eq!(interval(&c, &lost), Some(done_at.to_string()));
-    // Shown while that first retry is still under way: no post of this
-    // runner has failed, its own timeout included.
-    assert_eq!(c.slack.held_posts(), 1);
-    let status = c.conversations();
-    assert!(
-        status.conversations.iter().all(|x| x.failures.is_empty()),
-        "{:?}",
-        status.conversations
-    );
-    c.slack.release_posts();
-    wait("the status cleared", || {
-        shown(&c, channel, &lost).last().map(String::as_str) == Some("")
-    });
-    assert_eq!(interval(&c, &lost), None);
-    assert_eq!(shown(&c, channel, &lost), [WORKING, UNAVAILABLE, ""]);
-
-    // The runner dies during a post of the answer, and the turn's content
-    // cannot be read once it is back. Slack refuses delivery until the
-    // test releases it. The retained answer can post independently.
-    let posts = c.slack.posts().len();
-    let ended_at = done_at + jiff::SignedDuration::from_mins(10);
-    set_clock(&clock, ended_at);
-    let before = c.sessions();
-    projected(&c);
-    let unread = c
-        .slack
-        .mention(channel, "USTEVEN", "<@UAGENT> Who signed it?", None);
-    let session = started(&c, &before);
-    let held = c.slack.held_failing_posts();
-    c.slack.hold_posts_to_fail();
-    c.finish_turn(&session, 0, "Ada signed it.");
-    wait("the answer's post under way", || {
-        c.slack.held_failing_posts() > held
-    });
-    c.runner_dies();
-    c.slack.fail_held_posts();
-    c.runtime.flag("show-failure", true);
-    c.slack.fate("Ada signed it.", Fate::Refused, usize::MAX);
-    set_clock(&clock, ended_at + jiff::SignedDuration::from_secs(30));
-    c.run();
-    wait(
-        "the runtime remains unreadable and Slack still refuses the saved reply",
-        || {
-            retained_conversations(&c).conversations.iter().any(|x| {
-                x.pending_answers == 1
-                    && x.failures
-                        .iter()
-                        .any(|cause| cause.contains("not_in_channel"))
-            }) && c.slack.status(channel, &unread).as_deref() == Some(UNAVAILABLE)
-        },
-    );
-    assert_eq!(interval(&c, &unread), Some(ended_at.to_string()));
-    assert_eq!(c.slack.posts().len(), posts);
-    c.slack.clear_fates();
-    wait(
-        "Slack accepts the retained answer while the content is still unreadable",
-        || c.slack.posts().len() == posts + 1 && answers_recorded(&c),
-    );
-    wait("the status cleared", || {
-        shown(&c, channel, &unread).last().map(String::as_str) == Some("")
-    });
-    assert_eq!(c.slack.posts_beginning("Ada signed it."), 1);
-    assert_eq!(
-        destinations(&c).last(),
-        Some(&(channel.to_owned(), Some(unread.clone())))
-    );
-    assert_eq!(interval(&c, &unread), None);
-    assert_eq!(shown(&c, channel, &unread), [WORKING, UNAVAILABLE, ""]);
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV22
@@ -4714,11 +4490,52 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         c.slack.status_texts("D1", &dm_ts)
     );
 
-    // 4. Fail the first Slack post to verify outbox retry/recovery, then queue an explicit reply
-    //    via `--text -` (stdin) carrying a company secret, a machine secret and an MCP login token.
+    // 4. Fail the first Slack post to verify direct provider error return
+    //    (posting nothing and creating no company-replies outbox files), then
+    //    send an explicit reply via `--text -` (stdin) carrying a company
+    //    secret, a machine secret and an MCP login token.
     c.slack.fail_next_post("ratelimited");
     let reply = "Pipeline green. Key=secret-company-key-987654 Machine=secret-machine-key-123456 Token=mcp-oauth-token-555555";
-    let queued = c
+    let failed_reply = c
+        .env
+        .instrukt(&here)
+        .env("T3CODE_THREAD_ID", &native_session)
+        .args([
+            "company",
+            "reply",
+            "--conversation",
+            "D1",
+            "--text",
+            "-",
+            "--json",
+        ])
+        .write_stdin(reply)
+        .assert()
+        .failure();
+    let failed_err = String::from_utf8_lossy(&failed_reply.get_output().stderr);
+    insta::with_settings!({
+        filters => vec![(r"next try at \S+", "next try at [TIMESTAMP]")],
+    }, {
+        insta::assert_snapshot!(
+            failed_err.trim(),
+            @"instrukt: conversation: Slack chat.postMessage: ratelimited; slack acme/quiet/bot chat.postMessage rate limited; next try at [TIMESTAMP]"
+        );
+    });
+    assert!(c.slack.posts().is_empty());
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.db")
+            .exists()
+    );
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.lock")
+            .exists()
+    );
+
+    let posted = c
         .env
         .instrukt(&here)
         .env("T3CODE_THREAD_ID", &native_session)
@@ -4734,10 +4551,10 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         .write_stdin(reply)
         .assert()
         .success();
-    // The command's output is the queued reply's summary, not the reply text.
-    // The turn is an identifier generated per queued reply, so it is guarded
-    // as produced and then held as a placeholder.
-    let stdout = String::from_utf8(queued.get_output().stdout.clone()).unwrap();
+    // The command's output is the posted reply's summary, not the reply text.
+    // The turn is an identifier generated per reply, so it is guarded as
+    // produced and then held as a placeholder.
+    let stdout = String::from_utf8(posted.get_output().stdout.clone()).unwrap();
     let mut summary: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(
         summary["turn"]
@@ -4756,10 +4573,22 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
     }
     "#);
 
-    // The reply is accepted while the addressed runtime turn is still active.
-    wait("mid-turn explicit reply accepted", || {
-        !c.slack.posts().is_empty()
-    });
+    // The reply posted directly before `instrukt company reply` returned,
+    // without creating any outbox files, while the addressed runtime turn is
+    // still active and mid-turn `instrukt company status` still succeeds.
+    assert_eq!(c.slack.posts().len(), 1);
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.db")
+            .exists()
+    );
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.lock")
+            .exists()
+    );
     c.env
         .instrukt(&here)
         .env("T3CODE_THREAD_ID", &native_session)
@@ -4777,11 +4606,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
     // 5. Finish the turn with raw internal monologue — explicit frontstage must NEVER post it!
     c.finish_idle_without_reply(&session, Some("INTERNAL MONOLOGUE DO NOT LEAK TO SLACK"));
 
-    // 6. Wait for the runner to retry and post the queued explicit reply to D1.
-    wait("explicit reply delivered to Slack", || {
-        !c.slack.posts().is_empty()
-    });
-    // Wait until the turn is fully settled as answered.
+    // 6. Confirm the turn is settled as answered with no extra post.
     wait("turn settled as answered", || {
         let db = instrukt_core::state_db::rusqlite::Connection::open(
             c.env.instrukt_home().join("state/instrukt.db"),
@@ -4853,14 +4678,12 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         ])
         .assert()
         .success();
-    wait(
-        "idle runner wakes and posts out-of-process explicit reply",
-        || {
-            c.slack
-                .posts()
-                .iter()
-                .any(|post| post.markdown.as_deref() == Some("Idle wake follow-up."))
-        },
+    assert!(
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.markdown.as_deref() == Some("Idle wake follow-up.")),
+        "idle explicit reply must post directly before command return"
     );
 
     // 7. Also verify conversation-scoped sessions include explicit reply & status
@@ -4929,6 +4752,8 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
     );
     assert_eq!(posts2[0].channel, "C1");
     assert_eq!(posts2[0].thread.as_deref(), Some(ch_ts.as_str()));
+
+    a_successful_answer_without_timestamp_needs_no_read_back();
 }
 
 /// The company home's repository on the fake GitHub.
@@ -5006,7 +4831,10 @@ fn knowledge_repository(
     std::fs::create_dir_all(home.join("docs/project/concept")).unwrap();
     std::fs::write(
         home.join("docs/project/index.yaml"),
-        format!("expanded: [{}]\n", knowledge_id("company.md")),
+        format!(
+            "compression: off\nexpanded: [{}]\n",
+            knowledge_id("company.md")
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -5068,7 +4896,7 @@ fn commit_in_turn(
     )
     .unwrap();
     let index = format!(
-        "expanded: [{}, {}]\n",
+        "compression: off\nexpanded: [{}, {}]\n",
         knowledge_id("company.md"),
         knowledge_id(document)
     );
@@ -5441,9 +5269,10 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
         c.runtime.message_count(&session) == 4
     });
     c.fail_turn(&session);
-    wait("standard error reply posted on retry exhaustion", || {
-        error_replies(&c) == 1
-    });
+    wait(
+        "standard error reply posted and settled on retry exhaustion",
+        || error_replies(&c) == 1 && posted_answer_recorded(&c, STANDARD_ERROR_REPLY),
+    );
     let posted_text = c
         .slack
         .posts()
@@ -5531,7 +5360,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 47, older than the 48 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 48, older than the 49 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -5729,7 +5558,29 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
     let session = c.session();
     wait_for_binding(&c.env, &session);
 
-    // 1. Direct email outreach (case-insensitive) posts via user_id without conversations.open.
+    // 1. Direct email outreach (case-insensitive) posts directly via user_id
+    //    without conversations.open or creating outbox files.
+    c.slack.fail_next_post("ratelimited");
+    let failed_outreach = c
+        .message_cmd(
+            Some(&session),
+            "Anna@Example.COM",
+            "Should fail directly.",
+            false,
+        )
+        .assert()
+        .failure();
+    let failed_outreach_err = String::from_utf8_lossy(&failed_outreach.get_output().stderr);
+    insta::with_settings!({
+        filters => vec![(r"next try at \S+", "next try at [TIMESTAMP]")],
+    }, {
+        insta::assert_snapshot!(
+            failed_outreach_err.trim(),
+            @"instrukt: conversation: Slack chat.postMessage: ratelimited; slack acme/slack/bot chat.postMessage rate limited; next try at [TIMESTAMP]"
+        );
+    });
+    assert!(c.slack.posts().is_empty());
+
     let email_out = c
         .message_cmd(
             Some(&session),
@@ -5739,16 +5590,30 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
         )
         .assert()
         .success();
-    let queued: instrukt_company::conversations::QueuedOutreach =
-        serde_json::from_slice(&email_out.get_output().stdout).expect("valid queued outreach");
-    assert!(!queued.turn.is_empty());
+    let posted: instrukt_company::conversations::PostedOutreach =
+        serde_json::from_slice(&email_out.get_output().stdout).expect("valid posted outreach");
+    assert!(!posted.turn.is_empty());
     let queued_rendered =
-        String::from_utf8_lossy(&email_out.get_output().stdout).replace(&queued.turn, "[TURN]");
+        String::from_utf8_lossy(&email_out.get_output().stdout).replace(&posted.turn, "[TURN]");
     insta::assert_snapshot!("outreach-queued-json", queued_rendered);
 
-    wait("email outreach posted to Anna's DM", || {
-        c.slack.posts().len() == 1
-    });
+    assert_eq!(
+        c.slack.posts().len(),
+        1,
+        "direct outreach must post to Slack before returning"
+    );
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.db")
+            .exists()
+    );
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.lock")
+            .exists()
+    );
     assert_eq!(
         c.slack.conversations_open_calls(),
         0,

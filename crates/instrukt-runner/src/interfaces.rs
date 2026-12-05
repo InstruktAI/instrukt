@@ -441,6 +441,9 @@ pub struct PendingGitHubMention {
     pub writers: Vec<String>,
     pub owners_only: bool,
     pub comment_created_at: String,
+    /// Pre-sort effective timestamp used for monotonic surface cursor
+    /// progression (`updated_at` / `max(submitted_at, updatedAt)`).
+    pub effective_at: String,
     pub stripped_body: String,
     pub context: Option<GitHubContextEnvelope>,
     pub thread_key: String,
@@ -448,8 +451,20 @@ pub struct PendingGitHubMention {
     pub surface_kind: String,
 }
 
+/// Whether runner newly enqueued a waking mention into `runtime_inputs` or
+/// short-circuited because a non-failed row already existed (`F-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoverDisposition {
+    /// Newly retained in `runtime_inputs`; advances both `surface:<kind>` and
+    /// `thread:<thread_key>`.
+    Enqueued,
+    /// Already present in `runtime_inputs` (`state != 'failed'`); advances ONLY
+    /// `surface:<kind>` and never mutates `thread:<thread_key>`.
+    AlreadyEnqueued,
+}
+
 /// Confirmation passed back to [`ReflectionPass::confirm_mention_handovers`]
-/// after the runner commits a mention into `runtime_inputs`.
+/// after the runner processes a pending waking mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmedMentionHandover {
     pub todo_id: String,
@@ -457,7 +472,9 @@ pub struct ConfirmedMentionHandover {
     pub target_number: u64,
     pub thread_key: String,
     pub comment_created_at: String,
+    pub effective_at: String,
     pub surface_kind: String,
+    pub disposition: HandoverDisposition,
 }
 
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):

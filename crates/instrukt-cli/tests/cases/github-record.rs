@@ -3199,7 +3199,29 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         redact_delivered_mention(&delivered_for_input_id(&m1_input_id))
     );
 
-    // Post-handover edit of the same comment hands over nothing new (`SC-6`).
+    // Post-handover typo edit of the same comment hands over nothing new (`SC-6`),
+    // advances `surface:issue_comments` past the edit, and leaves `thread:*` untouched (`F-4`).
+    let main_todo_id: String = db
+        .query_row("SELECT id FROM todos WHERE slug='gr17-main'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let surface_before_typo: (String, String) = db
+        .query_row(
+            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
+            [&main_todo_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let thread_scope = format!("thread:issue:{main_issue}");
+    let thread_before_typo: (String, String) = db
+        .query_row(
+            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key=?2",
+            [&main_todo_id, &thread_scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let started_before_typo = project.rt.started_count();
     project.github.edit_comment(
         FLAVOR_REPO,
         unaddressed_edit_id,
@@ -3208,6 +3230,33 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     project.rt.consume("s1");
     project.tick();
     assert_eq!(mention_count(), 1);
+    assert_eq!(
+        project.rt.started_count(),
+        started_before_typo,
+        "typo edit on already-enqueued mention must not wake or roll over a session"
+    );
+    let surface_after_typo: (String, String) = db
+        .query_row(
+            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
+            [&main_todo_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let thread_after_typo: (String, String) = db
+        .query_row(
+            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key=?2",
+            [&main_todo_id, &thread_scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        surface_after_typo.1 > surface_before_typo.1,
+        "surface cursor must advance past already-enqueued typo edit"
+    );
+    assert_eq!(
+        thread_after_typo, thread_before_typo,
+        "already-enqueued typo edit must not mutate thread cursor"
+    );
 
     // (2b) Separated `[Instrukt GitHub Context]` with >20 prior comments + outside comment screened via stub!
     for i in 1..=21 {
@@ -3262,7 +3311,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "OWNER",
         "Prior PR conversation comment before review.",
     );
-    project.github.seed_review(
+    let prior_review_id = project.github.seed_review(
         FLAVOR_REPO,
         pr_num,
         "alice",
@@ -3304,11 +3353,6 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         5,
         "issue + context mention + PR review + PR conversation + PR inline comment must all hand over"
     );
-    let main_todo_id: String = db
-        .query_row("SELECT id FROM todos WHERE slug='gr17-main'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
     let review_input_id = instrukt_runner::github_mention::input_id(
         &main_todo_id,
         &format!("pr-review:{pr_review_id}"),
@@ -3331,6 +3375,24 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     insta::assert_snapshot!(
         "gr17-pr-review-prior-context-bound",
         redact_delivered_mention(&delivered_for_input_id(&review_input_id))
+    );
+
+    // (3b) Edited earlier-submitted PR review (`F-3`): REST `submitted_at` stays older than
+    // `pr_review_id`, while batched GraphQL `PullRequestReview.updatedAt` advances so the
+    // pre-sort step sorts it after the surface cursor and hands it over cleanly.
+    project.github.edit_review(
+        FLAVOR_REPO,
+        pr_num,
+        prior_review_id,
+        Some("alice"),
+        "@instruktai-author Edited earlier PR review body.",
+    );
+    project.rt.consume("s1");
+    project.tick();
+    assert_eq!(
+        mention_count(),
+        6,
+        "editing an earlier-submitted PR review to add @instruktai-author must hand over via GraphQL updatedAt"
     );
 
     // (4) Orchestrator replies via `instrukt todo reply` as `instruktai-author[bot]` on BOTH
@@ -3396,7 +3458,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     insta::assert_snapshot!("gr17-author-replies", pr_author_replies.join("\n---\n"));
 
     // (5) Non-collaborator mention: zero handover, zero new screening calls, once-per-person-per-issue/PR
-    // collaborators-only reply deduplicated in `github_mention_dedupe` + same-tick batch (`SC-3`, `F2-1`)!
+    // collaborators-only reply deduplicated via GitHub bot identity + same-tick batch (`SC-3`, `F2-1`)!
     let screen_before_outsider = stub.request_count();
     project.github.seed_comment(
         FLAVOR_REPO,
@@ -3422,7 +3484,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     project.tick();
     assert_eq!(
         mention_count(),
-        5,
+        6,
         "non-collaborator mentions must never hand over"
     );
     assert_eq!(
@@ -3649,7 +3711,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     let cursors_before_non_waking: Vec<(String, String, Option<String>)> = {
         let mut stmt = db
             .prepare(
-                "SELECT todo_id, thread_key, last_comment_key FROM github_mention_cursors ORDER BY todo_id, thread_key",
+                "SELECT todo_id, scope_key, last_comment_key FROM github_mention_cursors WHERE scope_key LIKE 'thread:%' ORDER BY todo_id, scope_key",
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -3697,7 +3759,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     let cursors_after_non_waking: Vec<(String, String, Option<String>)> = {
         let mut stmt = db
             .prepare(
-                "SELECT todo_id, thread_key, last_comment_key FROM github_mention_cursors ORDER BY todo_id, thread_key",
+                "SELECT todo_id, scope_key, last_comment_key FROM github_mention_cursors WHERE scope_key LIKE 'thread:%' ORDER BY todo_id, scope_key",
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -3707,7 +3769,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     };
     assert_eq!(
         cursors_after_non_waking, cursors_before_non_waking,
-        "non-waking fixed replies must never advance github_mention_cursors"
+        "non-waking fixed replies must never advance thread cursors in github_mention_cursors"
     );
     let child_issue = issue_num_of("gr17-child");
     let second_child_issue = issue_num_of("gr17-second-child");
@@ -3912,18 +3974,17 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "subsequent mention must not duplicate the escalation notice"
     );
 
-    // (2) Same-tick multi-mention escalation dedupe + consolidated `state/instrukt.db` persistence:
+    // (2) Same-tick multi-mention escalation dedupe + collapsed `state/instrukt.db` persistence:
     // two collaborator mentions arriving in the same tick that both see a newly flagged outside
-    // comment must post at most ONE escalation notice and record ONE `github_mention_dedupe` row,
-    // without creating any satellite SQLite databases.
-    let flagged_2 = project.github.seed_comment(
+    // comment must post at most ONE escalation notice (deduplicated via verified project-bot
+    // identity on GitHub, with zero local dedupe table or satellite SQLite databases).
+    let _flagged_2 = project.github.seed_comment(
         FLAVOR_REPO,
         issue_num,
         "outsider2",
         "NONE",
         "Second unsafe payload do-not-leak-2",
     );
-    let flagged_2_key = format!("issue-comment:{flagged_2}");
     project.rt.consume("s1");
     project.github.seed_comment(
         FLAVOR_REPO,
@@ -3945,17 +4006,20 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         2,
         "two same-tick collaborator mentions seeing the same flagged comment must post at most one escalation notice"
     );
-    let dedupe_2_rows: i64 = db
-        .query_row(
-            "SELECT count(*) FROM github_mention_dedupe WHERE todo_id=?1 AND kind='screening_escalation' AND target_number=?2 AND dedupe_key=?3",
-            instrukt_core::state_db::rusqlite::params![&todo_id, issue_num as i64, &flagged_2_key],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        dedupe_2_rows, 1,
-        "screening escalation dedupe receipt must persist in consolidated state/instrukt.db"
-    );
+    for removed in [
+        "github_mention_surfaces",
+        "github_mentions_seen",
+        "github_mention_dedupe",
+    ] {
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [removed],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "collapsed table {removed} must not exist");
+    }
     assert!(
         !project
             .env
@@ -3973,11 +4037,25 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "project-App replies post directly via octocrab (no effect-intents.db)"
     );
     // Drain the second same-tick mention from the single-entry runtime queue before step (3).
+    // First tick absorbs the newly posted bot escalation notice (advancing `?since=`);
+    // second quiet tick persists the surface ETag in shared `request_validators` under `mentions:%`.
     project.rt.consume("s1");
     project.tick();
+    project.tick();
+    let mention_validators: i64 = db
+        .query_row(
+            "SELECT count(*) FROM request_validators WHERE request LIKE 'mentions:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        mention_validators >= 1,
+        "mention surface ETags must live in shared request_validators under mentions:%"
+    );
 
-    // (3) Screening `503` (`Waiting`) holds mention + watermark without delivering unscreened text
-    // or dropping it, then delivers cleanly after stub recovers!
+    // (3) Screening `503` (`Waiting`) holds mention + surface cursor + withholds/deletes ETag
+    // without delivering unscreened text or dropping it, then delivers cleanly after stub recovers (`F-2`)!
     project.rt.consume("s1");
     let mentions_before_outage: i64 = db
         .query_row(
@@ -4014,16 +4092,43 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         mentions_during_outage, mentions_before_outage,
         "503 screening outage must hold mention closed without delivering unscreened text"
     );
-    let seen_during_outage: i64 = db
+    let after_outage_input_id = instrukt_runner::github_mention::input_id(
+        &todo_id,
+        &format!("issue-comment:{after_outage_id}"),
+    );
+    let enqueued_during_outage: i64 = db
         .query_row(
-            "SELECT count(*) FROM github_mentions_seen WHERE comment_key=?1",
-            [&format!("issue-comment:{after_outage_id}")],
+            "SELECT count(*) FROM runtime_inputs WHERE kind='github_mention' AND input_id=?1",
+            [&after_outage_input_id],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(
-        seen_during_outage, 0,
-        "503 screening outage must NOT drop the mention into github_mentions_seen"
+        enqueued_during_outage, 0,
+        "503 screening outage must NOT enqueue the mention in runtime_inputs"
+    );
+    let surface_key_during_outage: Option<String> = db
+        .query_row(
+            "SELECT last_comment_key FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
+            [&todo_id],
+            |r| r.get(0),
+        )
+        .ok();
+    assert_ne!(
+        surface_key_during_outage.as_deref(),
+        Some(format!("issue-comment:{after_outage_id}").as_str()),
+        "503 screening outage must hold surface:issue_comments cursor before the blocked mention"
+    );
+    let issue_surface_etag_during_outage: i64 = db
+        .query_row(
+            "SELECT count(*) FROM request_validators WHERE request LIKE ?1",
+            [&format!("mentions:%:issue_comments:{issue_num}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        issue_surface_etag_during_outage, 0,
+        "503 screening outage must delete/withhold the issue_comments surface ETag so retry is never skipped by 304"
     );
 
     // Recover screening stub and tick past Retry-After cooldown: mention delivers cleanly!

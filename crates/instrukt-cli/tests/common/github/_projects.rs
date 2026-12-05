@@ -712,7 +712,54 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
     if query.contains("userContentEdits") {
         return user_content_edits_graphql(state, vars);
     }
+    if query.contains("... on PullRequestReview") && query.contains("updatedAt") {
+        return pr_reviews_updated_at_graphql(state, vars);
+    }
     graphql_error("the fake GitHub does not serve this document")
+}
+
+fn pr_reviews_updated_at_graphql(state: &State, vars: &Value) -> Reply {
+    let ids = vars["ids"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut nodes = Vec::with_capacity(ids.len());
+    for id_val in ids {
+        let Some(node_id) = id_val.as_str() else {
+            nodes.push(Value::Null);
+            continue;
+        };
+        let mut resolved = Value::Null;
+        if let Some(id) = node_id
+            .strip_prefix("PRR_")
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            for repo in state.repos.values() {
+                if let Some(review) = repo.issues.values().find_map(|issue| {
+                    issue
+                        .pull
+                        .as_ref()?
+                        .reviews
+                        .iter()
+                        .find(|r| r["id"].as_u64() == Some(id))
+                }) {
+                    let updated_at = repo
+                        .review_updated_at
+                        .get(&id)
+                        .map(String::as_str)
+                        .or_else(|| review["submitted_at"].as_str())
+                        .unwrap_or_default();
+                    resolved = json!({
+                        "id": node_id,
+                        "updatedAt": updated_at,
+                    });
+                    break;
+                }
+            }
+        }
+        nodes.push(resolved);
+    }
+    Reply::ok(json!({"data": {"nodes": nodes}}))
 }
 
 fn user_content_edits_graphql(state: &State, vars: &Value) -> Reply {
