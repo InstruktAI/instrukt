@@ -7,6 +7,7 @@
 //! `state/instrukt.db` (`state/writer.lock`) while keeping active deduplication
 //! and reconciliation state structurally separate from retired history.
 
+mod _codec;
 mod _model;
 mod _store;
 #[cfg(test)]
