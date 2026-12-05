@@ -4,7 +4,7 @@ model: gpt-6.2-sol
 ---
 - MUST keep >=20 GiB free across shared machine regardless project.
 - MUST creator of worktree/clone/review copy/temp `HOME`/scratch remove regenerable output at work end (Rust `target/`, `node_modules`, `.venv`, build/test caches, temp homes), checkout once unneeded; preserve committed/nonregenerable work.
-- MUST delegator name cleanup in brief and remove finished delegates' regenerable output at round end.
+- MUST delegator name cleanup in brief when delegated work creates checkouts, and remove finished delegates' regenerable output at round end.
 - todo worktrees and ad-hoc linked worktrees handed off via `instrukt repo submit` = instrukt reclamation; NEVER session shell-delete their output/worktree/branch.
 - runner removes project-declared regenerable output (`instrukt.yaml`) from idle todo worktree (candidate handed to integration, parked/held, returned to preparation) or waiting submitted ad-hoc clean/idle/at submitted head; removes delivered todo worktree/work branch and merged submitted ad-hoc worktree/local and `origin` branches when unchanged, clean, unlocked, idle.
 - MUST retain output/worktree during todo build/review/fix or submitted ad-hoc with newer commits/uncommitted changes/active turn; waiting clean committed tree, branch and published head intact; resume regenerates by build.
