@@ -9,6 +9,8 @@
 
 mod _model;
 mod _store;
+#[cfg(test)]
+mod _tests;
 
 pub use _model::{
     BeginOutcome, EffectIntent, EffectIntentError, EffectKey, HistoryFilter, NewEffectIntent,

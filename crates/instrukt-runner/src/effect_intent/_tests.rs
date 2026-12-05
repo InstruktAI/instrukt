@@ -1,0 +1,630 @@
+//! Contract scenarios for `project/instrukt/spec/feature/runner/external-effect-intent`
+//! (`UC-EEI1`–`UC-EEI4`). Exercised through the published `effect_intent` API against
+//! real isolated SQLite stores with deterministic timestamps and OS advisory locks.
+
+use instrukt_core::fsx::LockGuard;
+use instrukt_core::home::{Home, Opening};
+use jiff::Timestamp;
+
+use super::{
+    BeginOutcome, EffectIntent, EffectIntentError, EffectIntentStore, EffectKey, HistoryFilter,
+    NewEffectIntent, PendingFilter, RetiredOutcome, ScopeRetirement, Settlement, SettlementSource,
+    get, list_by_scope, list_history, list_pending,
+};
+
+fn ts(rfc3339: &str) -> Timestamp {
+    rfc3339.parse().unwrap()
+}
+
+fn key(system: &str, target: &str, kind: &str, idempotency_key: &str) -> EffectKey {
+    EffectKey::new(system, target, kind, idempotency_key).unwrap()
+}
+
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI1
+#[test]
+fn recording_pre_effect_intent_and_suppressing_duplicate_writes_after_settlement() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+
+    // Malformed identity and payload inputs are refused before touching storage.
+    assert!(matches!(
+        EffectKey::new(" github", "owner/repo#1", "mention.reply", "k1"),
+        Err(EffectIntentError::InvalidInput {
+            field: "system",
+            ..
+        })
+    ));
+    assert!(matches!(
+        EffectKey::new("github", "owner/repo#1", "mention.reply", ""),
+        Err(EffectIntentError::InvalidInput {
+            field: "idempotency_key",
+            ..
+        })
+    ));
+    let effect_key = key("github", "owner/repo#10", "mention.refusal", "actor:alice");
+    assert!(matches!(
+        NewEffectIntent::new(effect_key.clone(), "", "github:issue:owner/repo#10"),
+        Err(EffectIntentError::InvalidInput {
+            field: "reconciliation_marker",
+            ..
+        })
+    ));
+    assert!(matches!(
+        NewEffectIntent::new(effect_key.clone(), "m1", "github:issue\n10"),
+        Err(EffectIntentError::InvalidInput {
+            field: "target_surface",
+            ..
+        })
+    ));
+    assert!(!home.effect_intents_db_file().exists());
+
+    let t1 = ts("2026-12-05T01:00:00Z");
+    let t2 = ts("2026-12-05T01:00:05Z");
+    let t3 = ts("2026-12-05T01:01:00Z");
+    let t4 = ts("2026-12-05T01:02:00Z");
+
+    let intent = NewEffectIntent::new(
+        effect_key.clone(),
+        "<!-- instrukt:refusal:actor:alice -->",
+        "github:issue:owner/repo#10:comments",
+    )
+    .unwrap()
+    .with_scope_key("repo:owner/repo")
+    .unwrap()
+    .with_metadata("{\"actor\":\"alice\"}")
+    .unwrap();
+
+    // 1. Record durable pending intent before executing external write.
+    let recorded = {
+        let mut store = EffectIntentStore::open(&home).unwrap();
+        store.begin(&intent, t1).unwrap()
+    };
+    let pending = match recorded {
+        BeginOutcome::Recorded(pending) => pending,
+        other => panic!("expected Recorded, got {other:?}"),
+    };
+    assert_eq!(pending.key, effect_key);
+    assert_eq!(
+        pending.reconciliation_marker,
+        "<!-- instrukt:refusal:actor:alice -->"
+    );
+    assert_eq!(
+        pending.target_surface,
+        "github:issue:owner/repo#10:comments"
+    );
+    assert_eq!(pending.scope_key.as_deref(), Some("repo:owner/repo"));
+    assert_eq!(pending.metadata.as_deref(), Some("{\"actor\":\"alice\"}"));
+    assert_eq!(pending.attempt_count, 1);
+    assert_eq!(pending.created_at, t1);
+    assert_eq!(pending.last_attempt_at, t1);
+    assert_eq!(pending.last_error, None);
+
+    // Persisted durably across store handles before the external call runs.
+    assert_eq!(
+        get(&home, &effect_key).unwrap(),
+        Some(EffectIntent::Pending(pending))
+    );
+
+    // 2. Direct settlement after confirmed external write.
+    let settlement = Settlement::direct(
+        Some("gh-comment-101"),
+        Some("{\"url\":\"https://github.com/owner/repo/issues/10#issuecomment-101\"}"),
+    )
+    .unwrap();
+    let settled = {
+        let mut store = EffectIntentStore::open(&home).unwrap();
+        store.settle(&effect_key, &settlement, t2).unwrap()
+    };
+    assert_eq!(settled.key, effect_key);
+    assert_eq!(settled.source, SettlementSource::Direct);
+    assert_eq!(settled.external_id.as_deref(), Some("gh-comment-101"));
+    assert_eq!(
+        settled.receipt_metadata.as_deref(),
+        Some("{\"url\":\"https://github.com/owner/repo/issues/10#issuecomment-101\"}")
+    );
+    assert_eq!(settled.settled_at, t2);
+    assert_eq!(settled.attempt_count, 1);
+
+    // 3. Subsequent round encounters the same key: returns existing settled
+    //    receipt directly without repeating or overwriting it.
+    let replay_intent = NewEffectIntent::new(
+        effect_key.clone(),
+        "<!-- instrukt:different-marker -->",
+        "github:issue:owner/repo#10:other-surface",
+    )
+    .unwrap();
+    let replayed = {
+        let mut store = EffectIntentStore::open(&home).unwrap();
+        store.begin(&replay_intent, t3).unwrap()
+    };
+    assert_eq!(replayed, BeginOutcome::AlreadySettled(settled.clone()));
+    assert_eq!(
+        get(&home, &effect_key).unwrap(),
+        Some(EffectIntent::Settled(settled.clone()))
+    );
+
+    // Settling an already-settled intent is refused rather than overwriting.
+    let duplicate_settlement = Settlement::direct(Some("gh-comment-999"), None).unwrap();
+    let err = {
+        let mut store = EffectIntentStore::open(&home).unwrap();
+        store
+            .settle(&effect_key, &duplicate_settlement, t4)
+            .unwrap_err()
+    };
+    assert!(matches!(
+        err,
+        EffectIntentError::AlreadySettled {
+            ref key,
+            ref external_id,
+        } if key == &effect_key && external_id.as_deref() == Some("gh-comment-101")
+    ));
+    assert_eq!(
+        get(&home, &effect_key).unwrap(),
+        Some(EffectIntent::Settled(settled))
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI2
+#[test]
+fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplication() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let t1 = ts("2026-12-05T02:00:00Z");
+    let t2 = ts("2026-12-05T02:01:00Z");
+    let t3 = ts("2026-12-05T02:02:00Z");
+    let t4 = ts("2026-12-05T02:03:00Z");
+    let t5 = ts("2026-12-05T02:04:00Z");
+
+    // Path A: crash leaves intent pending; recovery finds original marker & target surface,
+    // discovers landed effect, and settles as Reconciled.
+    let key_reconcile = key(
+        "github",
+        "owner/repo#42",
+        "mention.escalation",
+        "comment:777",
+    );
+    let intent_a = NewEffectIntent::new(
+        key_reconcile.clone(),
+        "<!-- instrukt:screening:777 -->",
+        "github:pr:owner/repo#42:timeline",
+    )
+    .unwrap()
+    .with_scope_key("pr:owner/repo#42")
+    .unwrap();
+
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    let original_pending = match store.begin(&intent_a, t1).unwrap() {
+        BeginOutcome::Recorded(p) => p,
+        other => panic!("expected Recorded, got {other:?}"),
+    };
+
+    // Re-encountering the same key preserves original marker and target surface.
+    let retry_attempt_with_new_payload = NewEffectIntent::new(
+        key_reconcile.clone(),
+        "<!-- instrukt:mutated-marker -->",
+        "github:pr:owner/repo#42:review-comments",
+    )
+    .unwrap();
+    let re_encountered = store.begin(&retry_attempt_with_new_payload, t2).unwrap();
+    assert_eq!(
+        re_encountered,
+        BeginOutcome::AlreadyPending(original_pending.clone())
+    );
+    drop(store);
+
+    // Discovery via filtered list_pending surfaces the unsettled intent with its exact surface.
+    let found_pending = list_pending(
+        &home,
+        &PendingFilter {
+            system: Some("github"),
+            target: Some("owner/repo#42"),
+            kind: Some("mention.escalation"),
+            scope_key: Some("pr:owner/repo#42"),
+        },
+    )
+    .unwrap();
+    assert_eq!(found_pending, vec![original_pending]);
+
+    // Targeted lookup on `github:pr:owner/repo#42:timeline` confirms it landed -> settle Reconciled.
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    let reconciled = store
+        .settle(
+            &key_reconcile,
+            &Settlement::reconciled(Some("gh-comment-202"), Some("matched-marker")).unwrap(),
+            t3,
+        )
+        .unwrap();
+    assert_eq!(reconciled.source, SettlementSource::Reconciled);
+    assert_eq!(reconciled.external_id.as_deref(), Some("gh-comment-202"));
+    assert_eq!(reconciled.settled_at, t3);
+    drop(store);
+    assert!(
+        list_pending(
+            &home,
+            &PendingFilter {
+                system: Some("github"),
+                target: Some("owner/repo#42"),
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // Path B: lookup confirms effect did not land -> transient failure, retry increment, direct settle.
+    let key_retry = key("github", "owner/repo#43", "mention.reply", "comment:888");
+    let intent_b = NewEffectIntent::new(
+        key_retry.clone(),
+        "<!-- instrukt:reply:888 -->",
+        "github:issue:owner/repo#43:comments",
+    )
+    .unwrap();
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    assert!(matches!(
+        store.begin(&intent_b, t1).unwrap(),
+        BeginOutcome::Recorded(_)
+    ));
+
+    let failed = store
+        .record_failure(&key_retry, "502 bad gateway", t2)
+        .unwrap();
+    assert_eq!(failed.attempt_count, 1);
+    assert_eq!(failed.last_attempt_at, t2);
+    assert_eq!(failed.last_error.as_deref(), Some("502 bad gateway"));
+
+    let retried = store.record_retry(&key_retry, t3).unwrap();
+    assert_eq!(retried.attempt_count, 2);
+    assert_eq!(retried.last_attempt_at, t3);
+    assert_eq!(retried.last_error, None);
+
+    let settled_b = store
+        .settle(
+            &key_retry,
+            &Settlement::direct(Some("gh-comment-203"), None).unwrap(),
+            t4,
+        )
+        .unwrap();
+    assert_eq!(settled_b.attempt_count, 2);
+    assert_eq!(settled_b.source, SettlementSource::Direct);
+
+    // Settled intents refuse cancellation, retry, and failure updates; unknown keys return NotFound.
+    assert!(matches!(
+        store.cancel_pending(&key_retry, "no longer needed", t5),
+        Err(EffectIntentError::AlreadySettled {
+            ref key,
+            ref external_id,
+        }) if key == &key_retry && external_id.as_deref() == Some("gh-comment-203")
+    ));
+    assert!(matches!(
+        store.record_retry(&key_retry, t5),
+        Err(EffectIntentError::AlreadySettled { .. })
+    ));
+    assert!(matches!(
+        store.record_failure(&key_retry, "late error", t5),
+        Err(EffectIntentError::AlreadySettled { .. })
+    ));
+    let missing_key = key("github", "owner/repo#999", "mention.reply", "missing");
+    assert!(matches!(
+        store.record_retry(&missing_key, t5),
+        Err(EffectIntentError::NotFound { ref key }) if key == &missing_key
+    ));
+
+    // Path C: lookup confirms effect did not land and is no longer owed -> cancel to history,
+    // allowing a later valid request for the same key to begin fresh.
+    let key_cancel = key("github", "owner/repo#44", "mention.reply", "comment:999");
+    let intent_c = NewEffectIntent::new(
+        key_cancel.clone(),
+        "<!-- instrukt:reply:999 -->",
+        "github:issue:owner/repo#44:comments",
+    )
+    .unwrap()
+    .with_scope_key("issue:owner/repo#44")
+    .unwrap();
+    assert!(matches!(
+        store.begin(&intent_c, t1).unwrap(),
+        BeginOutcome::Recorded(_)
+    ));
+    store
+        .record_failure(&key_cancel, "404 target deleted", t2)
+        .unwrap();
+    let cancelled = store
+        .cancel_pending(&key_cancel, "issue was deleted before posting", t3)
+        .unwrap();
+    assert_eq!(cancelled.key, key_cancel);
+    assert_eq!(cancelled.last_error.as_deref(), Some("404 target deleted"));
+    assert_eq!(cancelled.retired_at, t3);
+    assert_eq!(
+        cancelled.outcome,
+        RetiredOutcome::Cancelled {
+            reason: "issue was deleted before posting".to_owned(),
+        }
+    );
+    drop(store);
+
+    assert_eq!(get(&home, &key_cancel).unwrap(), None);
+    let history = list_history(
+        &home,
+        &HistoryFilter {
+            system: Some("github"),
+            target: Some("owner/repo#44"),
+            kind: Some("mention.reply"),
+            idempotency_key: Some("comment:999"),
+            scope_key: Some("issue:owner/repo#44"),
+            limit: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(history, vec![cancelled]);
+
+    // Later valid request for the same key begins fresh without colliding with retired history.
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    let rearmed = store.begin(&intent_c, t4).unwrap();
+    match rearmed {
+        BeginOutcome::Recorded(p) => {
+            assert_eq!(p.key, key_cancel);
+            assert_eq!(p.attempt_count, 1);
+            assert_eq!(p.created_at, t4);
+            assert_eq!(p.last_error, None);
+        }
+        other => panic!("expected fresh Recorded after cancellation, got {other:?}"),
+    }
+}
+
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI3
+#[test]
+fn scope_retirement_and_bounded_history_pruning_preserve_active_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let t1 = ts("2026-12-05T03:00:00Z");
+    let t2 = ts("2026-12-05T03:01:00Z");
+    let t3 = ts("2026-12-05T03:02:00Z");
+    let t4 = ts("2026-12-05T03:03:00Z");
+    let t5 = ts("2026-12-05T03:04:00Z");
+    let t6 = ts("2026-12-05T03:05:00Z");
+
+    let k_closed_s1 = key("github", "owner/repo#50", "mention.reply", "c1");
+    let k_closed_s2 = key("github", "owner/repo#50", "mention.reply", "c2");
+    let k_closed_pending = key("github", "owner/repo#50", "mention.reply", "c3");
+    let k_active_settled = key("github", "owner/repo#51", "mention.reply", "c4");
+    let k_single_settled = key("github", "owner/repo#52", "mention.reply", "c5");
+
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    for (k, scope) in [
+        (&k_closed_s1, "todo:closed"),
+        (&k_closed_s2, "todo:closed"),
+        (&k_closed_pending, "todo:closed"),
+        (&k_active_settled, "todo:active"),
+        (&k_single_settled, "todo:single"),
+    ] {
+        let intent = NewEffectIntent::new(
+            k.clone(),
+            &format!("marker:{}", k.idempotency_key()),
+            "github:issue:comments",
+        )
+        .unwrap()
+        .with_scope_key(scope)
+        .unwrap();
+        store.begin(&intent, t1).unwrap();
+    }
+    for (k, ext_id) in [
+        (&k_closed_s1, "gh-501"),
+        (&k_closed_s2, "gh-502"),
+        (&k_active_settled, "gh-511"),
+        (&k_single_settled, "gh-521"),
+    ] {
+        store
+            .settle(k, &Settlement::direct(Some(ext_id), None).unwrap(), t2)
+            .unwrap();
+    }
+    drop(store);
+
+    assert_eq!(
+        list_by_scope(&home, "github", "todo:closed").unwrap().len(),
+        3
+    );
+
+    // Retiring a single intent that is still pending is refused.
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    assert!(matches!(
+        store.retire(&k_closed_pending, t3),
+        Err(EffectIntentError::StillPending { ref key }) if key == &k_closed_pending
+    ));
+
+    // Retiring the closed scope moves only its settled rows into retired history,
+    // preserving its pending row and all rows in other active scopes.
+    let summary = store.retire_scope("github", "todo:closed", t3).unwrap();
+    assert_eq!(
+        summary,
+        ScopeRetirement {
+            retired_settled: 2,
+            kept_pending: 1,
+        }
+    );
+
+    // Single-entry retirement at a later timestamp t5 adds a third history row.
+    let single_retired = store.retire(&k_single_settled, t5).unwrap();
+    assert_eq!(single_retired.key, k_single_settled);
+    assert_eq!(single_retired.retired_at, t5);
+    assert!(matches!(
+        single_retired.outcome,
+        RetiredOutcome::Settled {
+            source: SettlementSource::Direct,
+            ref external_id,
+            ..
+        } if external_id.as_deref() == Some("gh-521")
+    ));
+    drop(store);
+
+    assert_eq!(get(&home, &k_closed_s1).unwrap(), None);
+    assert_eq!(get(&home, &k_closed_s2).unwrap(), None);
+    assert_eq!(get(&home, &k_single_settled).unwrap(), None);
+    assert!(get(&home, &k_closed_pending).unwrap().unwrap().is_pending());
+    assert!(get(&home, &k_active_settled).unwrap().unwrap().is_settled());
+    assert_eq!(
+        list_by_scope(&home, "github", "todo:closed").unwrap().len(),
+        1
+    );
+    assert_eq!(
+        list_history(&home, &HistoryFilter::default())
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Bounded history pruning deletes only expired history rows in bounded batches
+    // and never touches active pending or settled rows.
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    assert_eq!(store.prune_history(t4, 0).unwrap(), 0);
+    assert_eq!(store.prune_history(t4, 1).unwrap(), 1);
+    assert_eq!(store.prune_history(t4, 10).unwrap(), 1);
+    drop(store);
+
+    let remaining_history = list_history(&home, &HistoryFilter::default()).unwrap();
+    assert_eq!(remaining_history.len(), 1);
+    assert_eq!(remaining_history[0].key, k_single_settled);
+
+    // Even pruning past all retired entries leaves active pending and settled rows intact.
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    assert_eq!(store.prune_history(t6, 100).unwrap(), 1);
+    drop(store);
+
+    assert!(
+        list_history(&home, &HistoryFilter::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(get(&home, &k_closed_pending).unwrap().unwrap().is_pending());
+    assert!(get(&home, &k_active_settled).unwrap().unwrap().is_settled());
+}
+
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI4
+#[test]
+fn write_isolation_from_state_database_and_sidecar_free_lock_free_reads() {
+    let t1 = ts("2026-12-05T04:00:00Z");
+    let t2 = ts("2026-12-05T04:01:00Z");
+    let t3 = ts("2026-12-05T04:02:00Z");
+    let t4 = ts("2026-12-05T04:03:00Z");
+
+    // 4. Quiet reader on a fresh isolated home with an absent store returns empty state
+    //    without creating the database file, lock file, or SQLite sidecars.
+    let empty_dir = tempfile::tempdir().unwrap();
+    let quiet_empty = Home::at_user_home(empty_dir.path().to_path_buf()).opened(Opening::Quiet);
+    let probe_key = key("github", "owner/repo#60", "mention.reply", "absent");
+    assert_eq!(get(&quiet_empty, &probe_key).unwrap(), None);
+    assert!(
+        list_pending(&quiet_empty, &PendingFilter::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_by_scope(&quiet_empty, "github", "scope:none")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_history(&quiet_empty, &HistoryFilter::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!quiet_empty.effect_intents_db_file().exists());
+    assert!(!quiet_empty.effect_intents_lock_file().exists());
+    assert!(
+        !quiet_empty
+            .state_dir()
+            .join("effect-intents.db-wal")
+            .exists()
+    );
+    assert!(
+        !quiet_empty
+            .state_dir()
+            .join("effect-intents.db-shm")
+            .exists()
+    );
+
+    // 1. Hold state/writer.lock via non-re-entrant OS lock (`LockGuard::try_acquire`, NOT
+    //    process-re-entrant `WriterLock::acquire`): all external-effect intent writes commit
+    //    cleanly under state/effect-intents.lock without waiting for or touching writer.lock.
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let _writer_lock_held = LockGuard::try_acquire(&home.writer_lock_file())
+        .unwrap()
+        .expect("writer.lock must be acquirable for isolation test");
+
+    let k_settled = key("github", "owner/repo#61", "mention.reply", "iso-1");
+    let k_pending = key("github", "owner/repo#61", "mention.reply", "iso-2");
+    let k_retire = key("github", "owner/repo#61", "mention.reply", "iso-3");
+
+    {
+        let mut store = EffectIntentStore::open(&home).unwrap();
+
+        // 2. While EffectIntentStore is open, state/effect-intents.lock is held exclusively.
+        assert!(
+            LockGuard::try_acquire(&home.effect_intents_lock_file())
+                .unwrap()
+                .is_none(),
+            "EffectIntentStore must hold state/effect-intents.lock exclusively while open"
+        );
+
+        for (k, marker) in [
+            (&k_settled, "m:iso-1"),
+            (&k_pending, "m:iso-2"),
+            (&k_retire, "m:iso-3"),
+        ] {
+            let intent = NewEffectIntent::new(k.clone(), marker, "github:issue:owner/repo#61")
+                .unwrap()
+                .with_scope_key("scope:iso")
+                .unwrap();
+            store.begin(&intent, t1).unwrap();
+        }
+        store
+            .settle(
+                &k_settled,
+                &Settlement::direct(Some("gh-601"), None).unwrap(),
+                t2,
+            )
+            .unwrap();
+        store
+            .settle(
+                &k_retire,
+                &Settlement::direct(Some("gh-603"), None).unwrap(),
+                t2,
+            )
+            .unwrap();
+        store.retire(&k_retire, t3).unwrap();
+        assert_eq!(store.prune_history(t2, 10).unwrap(), 0);
+    }
+
+    // 3. Drop EffectIntentStore, then hold state/effect-intents.lock via non-re-entrant OS lock
+    //    and verify every lock-free read observes committed state without acquiring the lock.
+    let _effect_lock_held = LockGuard::try_acquire(&home.effect_intents_lock_file())
+        .unwrap()
+        .expect("effect-intents.lock must be released when EffectIntentStore drops");
+
+    assert!(get(&home, &k_settled).unwrap().unwrap().is_settled());
+    assert_eq!(
+        list_pending(&home, &PendingFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|p| p.key)
+            .collect::<Vec<_>>(),
+        vec![k_pending.clone()]
+    );
+    assert_eq!(
+        list_by_scope(&home, "github", "scope:iso").unwrap().len(),
+        2
+    );
+    assert_eq!(
+        list_history(&home, &HistoryFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.key)
+            .collect::<Vec<_>>(),
+        vec![k_retire]
+    );
+    drop(_effect_lock_held);
+
+    // Pruning after releasing lock still completes while writer.lock remains held.
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    assert_eq!(store.prune_history(t4, 10).unwrap(), 1);
+}
