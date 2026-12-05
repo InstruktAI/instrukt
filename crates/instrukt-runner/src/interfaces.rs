@@ -356,12 +356,103 @@ pub struct ReflectionReport {
     pub pending: Vec<TodoSlug>,
 }
 
+/// Standing of one active unheld todo for GitHub mention admission, supplied
+/// by the runner from `workflow` standing, `runner.autostart`, and live
+/// orchestrator bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionStanding {
+    /// Active, unheld, and in its orchestrator's hands (claimed, waiting for
+    /// human approval, or eligible for automatic pickup on this tick).
+    OrchestratorAvailable {
+        waiting_for_human_approval: bool,
+        live_session: Option<SessionRef>,
+    },
+    /// Blocked on one or more undelivered prerequisites.
+    WaitingOnPrerequisites(Vec<TodoSlug>),
+    /// Active and unheld, but withheld from automatic pickup by
+    /// `runner.autostart` with no orchestrator yet.
+    NotStartedYet { kind: TodoKind },
+    /// Approved scheduled task running on its schedule (`Lane::TaskRun`).
+    ScheduledTask,
+    /// Finalized (`--finalize-ready`) awaiting integration.
+    Finalized,
+}
+
+/// Per-todo mention standing passed into [`ReflectionPass::pull_inbound`].
+pub type MentionStandingMap = std::collections::BTreeMap<TodoSlug, MentionStanding>;
+
+/// One prior comment entry inside a separated `[Instrukt GitHub Context]`
+/// envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitHubContextEntry {
+    Comment {
+        comment_key: String,
+        comment_url: String,
+        speaker: String,
+        is_instrukt: bool,
+        created_at: String,
+        body: String,
+    },
+    Withheld {
+        comment_key: String,
+        comment_url: String,
+        author_login: String,
+    },
+}
+
+/// Bounded context-only conversation window accompanying an admitted GitHub
+/// mention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubContextEnvelope {
+    pub omitted_count: usize,
+    pub entries: Vec<GitHubContextEntry>,
+}
+
+/// An admitted, post-strip, post-screen GitHub mention ready for runner
+/// handover into `runtime_inputs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingGitHubMention {
+    pub todo_id: String,
+    pub todo_slug: TodoSlug,
+    pub target_label: String,
+    pub comment_key: String,
+    pub comment_url: String,
+    pub author_login: String,
+    pub writers: Vec<String>,
+    pub owners_only: bool,
+    pub comment_created_at: String,
+    pub stripped_body: String,
+    pub context: Option<GitHubContextEnvelope>,
+    pub thread_key: String,
+    pub target_number: u64,
+    pub surface_kind: String,
+}
+
+/// Confirmation passed back to [`ReflectionPass::confirm_mention_handovers`]
+/// after the runner commits a mention into `runtime_inputs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmedMentionHandover {
+    pub todo_id: String,
+    pub comment_key: String,
+    pub target_number: u64,
+    pub thread_key: String,
+    pub comment_created_at: String,
+    pub surface_kind: String,
+}
+
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
 /// inbound reads before pickup and outbound reflection after, preserving pass
 /// credentials and command-wide failure state without holding `reflection.lock`
 /// across pickup.
 pub trait ReflectionPass {
-    fn pull_inbound(&mut self) -> Result<(), WorkInterfaceError>;
+    fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError>;
+    fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError>;
     fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError>;
 }
 

@@ -112,7 +112,7 @@ pub fn dispatch_project(
         }
     };
     if let Some(pass) = pass.as_mut()
-        && let Err(err) = pass.pull_inbound()
+        && let Err(err) = pass.pull_inbound(&crate::interfaces::MentionStandingMap::new())
     {
         tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
     }

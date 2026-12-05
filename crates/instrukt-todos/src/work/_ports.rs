@@ -5,10 +5,11 @@
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
-    AutomaticHolds, ClaimOutcome, Claimant, Claims, Firing, FleetRecord, HoldCause,
-    OpenWorkSessions, Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass,
-    ReflectionReport, RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings,
-    TaskOutcome, TaskTiming, TodoKind, WorkInterfaceError,
+    AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover, Firing, FleetRecord,
+    HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention, Pickup, PickupCandidate,
+    ProjectRef, Reflection, ReflectionPass, ReflectionReport, RetentionPurge, SessionBinding,
+    SessionBindings, SessionOwner, TaskFirings, TaskOutcome, TaskTiming, TodoKind,
+    WorkInterfaceError,
 };
 use jiff::Timestamp;
 
@@ -837,8 +838,18 @@ impl SessionBindings for Work {
 }
 
 impl ReflectionPass for ReflectionSession<'_> {
-    fn pull_inbound(&mut self) -> Result<(), WorkInterfaceError> {
-        ReflectionSession::pull_inbound(self)?;
+    fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError> {
+        Ok(ReflectionSession::pull_inbound(self, standing)?)
+    }
+
+    fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError> {
+        ReflectionSession::confirm_mention_handovers(self, confirmed)?;
         Ok(())
     }
 
