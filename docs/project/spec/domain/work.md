@@ -513,3 +513,17 @@ owning design snippet or decision record is declared.
   branches out of `instrukt repo submit` and ad-hoc reclamation
   (`project/instrukt/spec/feature/runner/worktree-submission`,
   `project/instrukt/spec/feature/runner/worktree-reclamation`).
+
+<!-- planned:github-mention-todo-agent -->
+- **Runner → work (GitHub mentions)** — customer-supplier. Runner supplies
+  `runner.autostart` and live-orchestrator standing for mention routing, the
+  published `RequestValidators` contract (`request_validators`, `mentions:%`
+  namespace isolated from CI polling) for GitHub-mention surface ETags and
+  lifecycle pruning, and lock-free `runtime_inputs` provenance and
+  handover-existence queries (`read_state_within` + `active_turn.input_id`,
+  `is_mention_handed_over`) for `instrukt todo stamp --github-comment`. Work
+  owns only the single compact `github_mention_cursors` table (per-surface
+  monotonic polling watermarks and per-thread context boundaries) in
+  `state/instrukt.db` and never writes runner-owned tables directly
+  (`project/instrukt/spec/domain/context-map`).
+<!-- /planned:github-mention-todo-agent -->
