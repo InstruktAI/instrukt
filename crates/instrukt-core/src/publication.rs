@@ -22,7 +22,9 @@
 mod _adoption;
 mod _agents;
 mod _budget;
-pub use _budget::{BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, check_budget};
+pub use _budget::{
+    BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, check_budget, check_budget_in_view,
+};
 mod _company_base;
 mod _compression;
 mod _editor;
@@ -121,6 +123,24 @@ pub fn render_repository(view: RepositoryView<'_>) -> Result<RenderPlan, Publica
     _render::render_tree(&tree, override_beside_root)
 }
 
+/// The inspection of the units of the repository in `view`
+/// (`project/instrukt/spec/feature/publication/compressed-units`,
+/// Inspecting units): each source whose unit is stale or missing, each
+/// orphaned unit and each finding. With `target`, each source is read with
+/// that todo's pending documentation applied. Reads `view` alone — no home,
+/// configuration or network — and writes nothing.
+pub fn inspect_units_in_view(
+    view: RepositoryView<'_>,
+    target: Option<&crate::ids::TodoSlug>,
+) -> Result<UnitsReport, PublicationError> {
+    let committed = match view {
+        RepositoryView::WorkingTree(root) => _source::Committed::working_tree(root)?,
+        RepositoryView::Index { root, index } => _source::Committed::read_index(root, index)?,
+    };
+    let lens = target.map_or(crate::docs::Lens::Current, crate::docs::Lens::Target);
+    _units::inspect(&committed, lens)
+}
+
 /// The inspection of the units of the repository whose working tree has
 /// its root at `root` (`project/instrukt/spec/feature/publication/compressed-units`,
 /// Inspecting units): each source whose unit is stale or missing, each
@@ -132,9 +152,7 @@ pub fn inspect_units(
     root: &Path,
     target: Option<&crate::ids::TodoSlug>,
 ) -> Result<UnitsReport, PublicationError> {
-    let view = _source::Committed::working_tree(root)?;
-    let lens = target.map_or(crate::docs::Lens::Current, crate::docs::Lens::Target);
-    _units::inspect(&view, lens)
+    inspect_units_in_view(RepositoryView::WorkingTree(root), target)
 }
 
 /// Whether the working tree whose root is `root` is a company's repository:

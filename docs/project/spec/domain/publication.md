@@ -26,20 +26,22 @@ Unit state, scope and framing remain
 Publication consumes those decisions and authored reading assets rather than
 authoring instructional sections in Rust.
 Every entrypoint rendering — the global agent files, a repository's root
-`AGENTS.md` and a company plugin's skill — and every domain read (`instrukt
-docs get --domain <x>`) applies publication's per-position compression scope
-and per-source unit substitution rules: holding each in-scope source it holds
-in full (its baseline) as its current, structurally admissible compressed unit
-and falling back to prose one source at a time wherever the unit is stale,
-missing, or disabled by scope
-(`project/instrukt/spec/feature/publication/compressed-units`). Publication owns
-the compression-scope vocabulary and position-local selection semantics, reads
-units, decides their currency and structural admissibility, renders with them,
-publishes them with their positions, records their lineage, reports their state
-through `instrukt docs units`, and measures capped global agent files offline
-against vendor size caps through the separate read-only `instrukt docs budget`
-command; it never writes a unit's text, calls a model or judges whether a unit
-means what its source means.
+`AGENTS.md`, a company plugin's skill, and a domain plugin's skill — and every
+domain or closure read (`instrukt docs get --domain <x>` and
+`instrukt docs get <id> --closure`) applies publication's per-position
+compression scope and per-source unit substitution rules
+(`project/instrukt/spec/feature/publication/compressed-units`). Publication
+(`instrukt sync`) and committed entrypoint rendering (`instrukt docs render`)
+fail closed on stale, missing, orphaned, or structurally invalid in-scope
+units, and `instrukt sync` enforces declared runtime `max_bytes` caps before
+writing any global agent file, preserving previously valid published outputs on
+refusal. Publication owns the compression-scope vocabulary and position-local
+selection semantics, reads units, decides their currency and structural
+admissibility, renders with them, publishes them with their positions, records
+their lineage, reports their state through `instrukt docs units`, and measures
+capped global agent files offline against vendor size caps through
+`instrukt docs budget`; it never writes a unit's text, calls a model or judges
+whether a unit means what its source means.
 
 ## Ubiquitous language
 

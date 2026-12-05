@@ -1,9 +1,11 @@
 ---
 source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
+assertion_line: 438
 expression: "stdout(&env, &closure)"
 ---
 # instrukt docs get --closure: acme/procedure/start
-# Required reads (included): acme/policy/rules, acme/principle/care, acme/concept/terms, general, general/spec/ground
+# Required reads (included): acme/policy/rules, acme/principle/care, acme/concept/terms
+# Ambient general reads (omitted): general/spec/ground
 
 ---
 id: acme/policy/rules
@@ -82,26 +84,6 @@ source: [TMP]/demo/docs/domain/acme/concept/terms.md
 Terms.
 
 ## Why
-
-Text.
-
----
-id: general/spec/ground
-type: spec
-domain: general
-scope: global
-description: What every domain stands on.
-source: [TMP]/platform/docs/general/spec/ground.md
----
-# Ground — Spec
-
-## What it is
-
-### Detail
-
-The ground.
-
-## Canonical fields
 
 Text.
 

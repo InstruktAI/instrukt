@@ -49,9 +49,11 @@ First read the sdlc principles that apply to this work, as listed in the `sdlc` 
   the work's external systems offer for it, read from their current
   documentation (`sdlc/procedure/lifecycle/prepare/architecture`, step 1a).
   This is the baseline step 3 judges the design against.
-- In the same pass, before any design material, classify each piece of
-  durable state the PRD's outcomes require under `sdlc/policy/state-storage`.
-  Step 2 compares the design against this classification.
+- In the same pass, before any design material, classify each piece of state
+  the PRD's outcomes touch under `sdlc/policy/state-storage` — first judging
+  whether it earns durable persistence at all or belongs strictly in memory,
+  logs, or live transport. Step 2 compares the design against this
+  classification.
 - `instrukt todo artifacts read {slug} architecture` — the delivery reasoning
   under review.
 - Discover the complete documentation change set directly from the worktree's
@@ -129,9 +131,11 @@ architectural layer or match an adjacent implementation pattern.
 
 Reject durable state the design leaves unclassified, and storage that breaks
 `sdlc/policy/state-storage` or `sdlc/policy/substrate-anchoring`. Durable state
-with no persisted home, durable state inside a derived store, or an unwarranted
-local outbox, pre-effect intent store, shadow mirror, or additional database for
-an external handoff is Critical. Any other storage breach (mismatched medium or
+with no persisted home, durable state inside a derived store, unwarranted
+persistence of transient, diagnostic, or IPC state (including durable request
+receipts or queues not required by approved intent), or an unwarranted local
+outbox, pre-effect intent store, shadow mirror, or additional database for an
+external handoff is Critical. Any other storage breach (mismatched medium or
 undeclared scope, bound, or transfer) is Important.
 
 Verify that documentation edits stay within `architecture`'s structural-design

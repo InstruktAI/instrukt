@@ -157,6 +157,9 @@ jobs:
         run: scripts/check-committed-config.sh
       - name: committed instruction files
         run: scripts/check-entrypoints.sh
+      - name: compressed units and entrypoint budgets
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.docs != 'false' }}
+        run: scripts/check-docs-units-and-budget.sh
       - name: Record completion
         id: record
         run: echo "record=built" >> "$GITHUB_OUTPUT"

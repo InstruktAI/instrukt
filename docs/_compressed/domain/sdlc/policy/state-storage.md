@@ -1,15 +1,18 @@
 ---
-source_sha256: 52ec884bbfc92fc8785788321688e22aae569286058737fd85a0342c80d0ac32
-model: gpt-6.2-sol
+source_sha256: e49521ae8dca23f2cb52c8a7cf3323c690991f40bd091b17021f489791e79e3a
+model: antigravity
 ---
+- MUST treat ephemeral state as default (process memory, on-demand compute, structured logs, live calls/RPC/broker); state earns durable storage only when loss on restart destroys authoritative user/system intent no external source reconstructs, a compact correlation bookmark (conditional-read validator/high-water cursor) bounds external reads, or a derived index/projection is too expensive to rebuild on demand (declaring rebuild source and cost).
+- NEVER persist live runtime diagnostics/status summaries, transient in-flight work/job handles, or inter-component command/status handoffs (storage-as-IPC) -- crash loss costing only retry or next scheduled pass stays ephemeral, never database or state file.
 - MUST classify before giving state home: nature = authoritative (source of fact) | derived (cache/projection/working copy rebuilt from named source) | external bookkeeping (compact remote correlation e.g. conditional-read validators/cursors) | transient (in-flight operation); owner = one writing component (`sdlc/principle/architectural-defaults`, State has a single owner), logical single writer per concern not dedicated DB; loss cost = nothing | recompute | conditional cold re-read | lost authoritative intent.
 - MUST owner persist authoritative local facts held nowhere else when learned, survive restart/upgrade/crash; MAY persist compact conditional-read validators/cursors when needed for bounded remote reads, remote stays authoritative.
 - MUST external handoffs (external API, issue tracker, chat, mail, broker, external runtime) via service SDK, CLI or message broker (`sdlc/policy/substrate-anchoring`); pass native idempotency key if offered, else accept rare crash-window duplicate over pre-effect intent persistence/local outbox/custom retry queue -- no bespoke distributed transaction around transport/retry/deduplication that cannot prove uncertain remote success.
 - MUST pre-effect persistence only when approved intent explicitly requires preventing duplicate irreversible financial, legal or destructive side effects.
 - MUST external systems remain own source of truth; SDK conditional reads, never shadow mirrors -- stale copies/reconciliation bugs.
 - MUST derived store declare rebuild source/method/cost; never store other nature there -- rebuild destroys it.
-- state file = small bounded, single writer, whole/by-key reads, never queried across; one document per owner and scope, whole atomic write beside prior version then rename over it.
-- database = unbounded growth | frequent partial updates | multiple writing processes | queried/indexed | multi-record transaction.
+- in-memory/ephemeral = default for state not crossing the persistence gate (process memory, structured logs, live transport).
+- state file = durable small bounded, serialized single-writer updates, whole/by-key reads, never queried across; one document per owner and scope, whole atomic write beside prior version then rename over it.
+- database = durable unbounded growth | frequent partial updates | queried/indexed | multi-record atomic transaction; concurrent ephemeral callers = coordination concern, not database justification.
 - MUST local authoritative state + compact external bookkeeping in existing primary store; short local transactions never span external network I/O -- contention solved by short off-network transactions, not multiplying DBs.
 - MAY additional durable store only for distinct workload with incompatible storage/retention lifecycle primary cannot serve cleanly (e.g. independently pruned large full-text archive).
 - consolidation scope = new placement/deliberate consolidation; unrelated existing store touch does not force wholesale migration on unrelated delivery.
@@ -18,5 +21,5 @@ model: gpt-6.2-sol
 - scope = all durable state introduced, relocated or changed in every project.
 - MUST architecture record each durable state against rules (`sdlc/procedure/lifecycle/prepare/architecture`); architecture review verify (`sdlc/procedure/lifecycle/prepare/review-architecture`).
 - MUST work lacking reviewed architecture carry same record in plan -- storage placement structural decision (`sdlc/policy/preparation-artifact-quality`, Structural decisions carry architecture review).
-- MUST build/commit review reject undeclared durable state, unwarranted local outboxes/pre-effect intent for third-party handoffs, shadow mirrors, unjustified separate DBs (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit assessment).
+- MUST build/commit review reject violations of these rules (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit assessment).
 - exceptions = none.

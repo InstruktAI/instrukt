@@ -627,40 +627,45 @@ fn format_findings(name: &str, description: &str) -> Vec<SkillFinding> {
     findings
 }
 
-/// The current compressed units the company skill's main file holds in
-/// place of their expanded sources; none for a domain skill, or when the
-/// company project index turns compression off. Each source position's own
-/// scope and unit state decide.
+/// The current compressed units a skill's main file holds in place of their
+/// expanded sources; none when the controlling index turns compression off.
+/// Each source position's own scope and unit state decide.
 fn units(
     tree: &Committed,
     body: &StandaloneBody,
     selection: &StandaloneSelection,
 ) -> Result<BTreeMap<SnippetId, Unit>, Vec<SkillFinding>> {
-    let StandaloneBody::Company(company) = body else {
-        return Ok(BTreeMap::new());
+    let (slug, base_units) = match body {
+        StandaloneBody::Company(company) => {
+            if company.project().index.compression() == crate::publication::CompressionScope::Off {
+                return Ok(BTreeMap::new());
+            }
+            let base = company_base_source()
+                .map(|base| {
+                    base.unit_assets()
+                        .into_iter()
+                        .map(|(path, bytes)| (path.to_owned(), bytes))
+                        .collect::<BTreeMap<String, &[u8]>>()
+                })
+                .map_err(|error| {
+                    vec![SkillFinding::Release {
+                        reason: format!("{}: {error}", super::super::_company_base::ROOT),
+                    }]
+                })?;
+            (Some(company.slug()), Some(base))
+        }
+        StandaloneBody::Domain(domain) => {
+            if domain.index().compression == crate::publication::CompressionScope::Off {
+                return Ok(BTreeMap::new());
+            }
+            (None, None)
+        }
     };
-    let slug = company.slug();
-    if company.project().index.compression() == crate::publication::CompressionScope::Off {
-        return Ok(BTreeMap::new());
-    }
-    let base_units = company_base_source()
-        .map(|base| {
-            base.unit_assets()
-                .into_iter()
-                .map(|(path, bytes)| (path.to_owned(), bytes))
-                .collect::<BTreeMap<String, &[u8]>>()
-        })
-        .map_err(|error| {
-            vec![SkillFinding::Release {
-                reason: format!("{}: {error}", super::super::_company_base::ROOT),
-            }]
-        })?;
     let repository = RepositoryUnits::of(tree);
     let mut units = BTreeMap::new();
     let mut findings = Vec::new();
     for position in body.positions() {
-        let corpus =
-            Corpus::from_sources(Some(slug.clone()), None, position.sources.iter().cloned());
+        let corpus = Corpus::from_sources(slug.cloned(), None, position.sources.iter().cloned());
         let scope = position.index.compression().in_scope_ids(
             &position.position,
             &position.index,
@@ -678,14 +683,15 @@ fn units(
                 &document.source,
                 &document.body,
                 Lens::Current,
-                Some(slug),
+                slug,
             );
-            let decision = if position.position == Position::Project {
-                repository.decide(&source)
-            } else {
-                let read = unit_path(&path)
-                    .and_then(|unit| base_units.get(&unit).map(|bytes| Unit::parse(&unit, bytes)));
-                decide(read, &source)
+            let decision = match (&base_units, &position.position) {
+                (Some(base), pos) if *pos != Position::Project => {
+                    let read = unit_path(&path)
+                        .and_then(|unit| base.get(&unit).map(|bytes| Unit::parse(&unit, bytes)));
+                    decide(read, &source)
+                }
+                _ => repository.decide(&source),
             };
             match decision {
                 Decision::Unit(unit) => {

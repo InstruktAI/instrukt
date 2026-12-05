@@ -1,0 +1,35 @@
+---
+source: crates/instrukt-core/src/publication/_units.rs
+assertion_line: 1307
+expression: "(project_report, general_report)"
+---
+(
+    UnitsReport {
+        stale: [],
+        missing: [
+            UnitWork {
+                source: "project/demo/policy/rule",
+                file: "docs/project/policy/rule.md",
+                unit: "docs/_compressed/project/policy/rule.md",
+                source_sha256: "276d828bf49459fdb96a7fba6d86c701f8fe37ee4f49693e6ebeb1b91ff8072e",
+            },
+        ],
+        orphaned: [
+            "docs/_compressed/project/policy/orphan.md",
+        ],
+        findings: [],
+    },
+    UnitsReport {
+        stale: [],
+        missing: [
+            UnitWork {
+                source: "general/policy/alpha",
+                file: "docs/general/policy/alpha.md",
+                unit: "docs/_compressed/general/policy/alpha.md",
+                source_sha256: "63606f511150cfff1657de0d9406b28c7fe90f50648b1c78fe67074c8b4175e2",
+            },
+        ],
+        orphaned: [],
+        findings: [],
+    },
+)

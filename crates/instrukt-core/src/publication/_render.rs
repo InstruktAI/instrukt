@@ -29,9 +29,14 @@
 //!   reference left in such a rendering is a finding that leaves the file
 //!   as it is.
 
+mod _plan;
+pub use _plan::{PlannedFile, RenderFinding, RenderFindingKind, RenderPlan};
+
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::_home_units::HomeUnitDecision;
 use super::_patch::Contribution;
 use super::_source::{Committed, EntryIndex};
 use super::_units::{self, Decision, Fallback, RepositoryUnits, UnitFinding, UnitFindingKind};
@@ -149,8 +154,6 @@ struct Expansion {
     references: Vec<String>,
     /// How many of the snippets in full are held as their units.
     units: usize,
-    /// The unit findings that held a source in prose in place of its unit.
-    fallbacks: Vec<UnitFinding>,
 }
 
 impl Expansion {
@@ -270,7 +273,6 @@ impl Rendering<'_> {
             ));
         }
         let mut own_units = 0;
-        let mut own_fallbacks = Vec::new();
         if let Some(PositionIndex::General(general_index)) = index {
             // What the general section holds in full is not repeated.
             let mut own = Expansion {
@@ -279,7 +281,6 @@ impl Rendering<'_> {
                 domains: expansion.domains.clone(),
                 references: Vec::new(),
                 units: 0,
-                fallbacks: Vec::new(),
             };
             let names: &[&str] = if matches!(cli, "claude" | "claudeAgent") {
                 &["claude", "claudeAgent"]
@@ -292,7 +293,6 @@ impl Rendering<'_> {
                 }
             }
             own_units = own.units;
-            own_fallbacks = std::mem::take(&mut own.fallbacks);
             if let Some(first) = own.order.first() {
                 blocks.push(
                     Selection {
@@ -308,13 +308,10 @@ impl Rendering<'_> {
         }
         let text = finish(&blocks.join("\n"));
         let references = kept_references(&text);
-        let mut fallbacks = expansion.fallbacks;
-        fallbacks.extend(own_fallbacks);
         Ok(GlobalFile {
             text,
             references,
             units: expansion.units + own_units > 0,
-            fallbacks,
         })
     }
 
@@ -428,10 +425,6 @@ impl Rendering<'_> {
                         framed
                     }
                     UnitText::Prose => rendered.text,
-                    UnitText::Fallback(findings) => {
-                        into.fallbacks.extend(findings);
-                        rendered.text
-                    }
                 };
                 into.order.push(Entry::InFull(InFull {
                     id: id.clone(),
@@ -569,11 +562,8 @@ pub(super) trait Source {
 pub(super) enum UnitText {
     /// As its unit, framed under its id and rendered.
     Held(String),
-    /// In its prose: its unit is stale or missing, or units are not held.
+    /// In its prose: out of compression scope or prose rendering requested.
     Prose,
-    /// In its prose, in place of a unit with these findings, which the
-    /// rendering reports.
-    Fallback(Vec<UnitFinding>),
 }
 
 /// The published source: the publishing project's committed corpus for
@@ -636,9 +626,9 @@ impl Published<'_> {
 }
 
 impl Source for Published<'_> {
-    /// A unit with any finding, or whose rendering keeps a reference for an
-    /// agent program, is held in prose and reported; a global file is
-    /// written despite it.
+    /// Fail closed for every in-scope unit: missing, stale, structurally
+    /// invalid, or post-render kept-reference units return
+    /// `PublicationError::UnitFindings` so `sync` refuses before writing.
     fn unit(&self, id: &SnippetId) -> Result<UnitText, PublicationError> {
         if self.units == UnitRendering::Prose
             || self.indexes.iter().any(|(domain, index)| {
@@ -650,7 +640,7 @@ impl Source for Published<'_> {
         let own = id
             .domain()
             .is_none_or(|domain| self.owned.contains(&domain));
-        let decision = if own {
+        let (decision, fallback_path) = if own {
             let Some(domain) = id.domain() else {
                 return Ok(UnitText::Prose);
             };
@@ -672,13 +662,29 @@ impl Source for Published<'_> {
             let Some((source, read)) = self.unit_read(id)? else {
                 return Ok(UnitText::Prose);
             };
-            _units::decide(read, &source)
+            let path = source.unit_path();
+            (_units::decide(read, &source), path)
         } else {
-            self.home_units.decision(id)?
+            let HomeUnitDecision::Decision(decision) = self.home_units.decision(id)? else {
+                return Ok(UnitText::Prose);
+            };
+            let path = id
+                .as_str()
+                .split_once('/')
+                .map(|(domain, rel)| {
+                    self.home
+                        .docs_dir()
+                        .join(domain)
+                        .join("_compressed")
+                        .join(format!("{rel}.md"))
+                        .display()
+                        .to_string()
+                })
+                .unwrap_or_else(|| id.as_str().to_owned());
+            (decision, path)
         };
         match decision {
             Decision::Unit(unit) => {
-                let own = id.domain().is_none_or(|d| self.owned.contains(&d));
                 let cx = RenderContext {
                     home: Some(self.home),
                     values: self.values,
@@ -696,12 +702,33 @@ impl Source for Published<'_> {
                     })
                     .collect();
                 if !findings.is_empty() {
-                    return Ok(UnitText::Fallback(findings));
+                    return Err(PublicationError::UnitFindings { findings });
                 }
                 Ok(UnitText::Held(_units::frame(id.as_str(), &rendered.text)))
             }
-            Decision::Prose(Fallback::Findings(findings)) => Ok(UnitText::Fallback(findings)),
-            Decision::Prose(Fallback::Missing | Fallback::Stale(_)) => Ok(UnitText::Prose),
+            Decision::Prose(Fallback::Findings(findings)) => {
+                Err(PublicationError::UnitFindings { findings })
+            }
+            Decision::Prose(Fallback::Missing) => Err(PublicationError::UnitFindings {
+                findings: vec![UnitFinding {
+                    path: fallback_path,
+                    kind: UnitFindingKind::RenderingRule {
+                        rule: format!(
+                            "missing compressed unit for `{id}`; write it via `instrukt docs units` and republish"
+                        ),
+                    },
+                }],
+            }),
+            Decision::Prose(Fallback::Stale(_)) => Err(PublicationError::UnitFindings {
+                findings: vec![UnitFinding {
+                    path: fallback_path,
+                    kind: UnitFindingKind::RenderingRule {
+                        rule: format!(
+                            "stale compressed unit for `{id}`; renew it via `instrukt docs units` and republish"
+                        ),
+                    },
+                }],
+            }),
         }
     }
 
@@ -789,6 +816,9 @@ struct Repository<'a> {
     /// addressed by.
     held: &'a BTreeSet<DomainName>,
     values: Values<'static>,
+    /// Co-located positions contributing snippets to `AGENTS.md`, always
+    /// starting with `Position::Project`.
+    contributing: RefCell<Vec<Position>>,
 }
 
 impl Source for Repository<'_> {
@@ -845,6 +875,16 @@ impl Source for Repository<'_> {
             .as_ref()
             .map(Position::of_domain)
             .unwrap_or(Position::Project);
+        if position == Position::Project
+            || id
+                .domain()
+                .is_some_and(|domain| self.held.contains(&domain))
+        {
+            let mut contributing = self.contributing.borrow_mut();
+            if !contributing.contains(&position) {
+                contributing.push(position.clone());
+            }
+        }
         let Some(index) = super::_sync::committed_index(self.tree, &position)? else {
             return Ok(UnitText::Prose);
         };
@@ -882,10 +922,7 @@ impl Source for Repository<'_> {
                     .map_err(|e| self.failure(&unit.path, e))?;
                 Ok(UnitText::Held(_units::frame(id.as_str(), &rendered.text)))
             }
-            Decision::Prose(Fallback::Findings(findings)) => {
-                Err(PublicationError::UnitFindings { findings })
-            }
-            Decision::Prose(Fallback::Missing | Fallback::Stale(_)) => Ok(UnitText::Prose),
+            Decision::Prose(_) => Ok(UnitText::Prose),
         }
     }
 
@@ -907,115 +944,6 @@ impl Repository<'_> {
                 document: file.to_owned(),
             },
             other => render_error(file, &other.to_string()),
-        }
-    }
-}
-
-/// What rendering a repository's entrypoints from one view of it does:
-/// every rendering to write, every rendering to remove, and what the
-/// rendering found and noticed. It writes nothing itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RenderPlan {
-    /// The root `AGENTS.md` the entry index renders, whatever the file there
-    /// holds.
-    pub writes: Vec<PlannedFile>,
-    /// Each `AGENTS.md` that is instrukt's rendering and is no longer
-    /// rendered, relative to the repository root: any below the root, and
-    /// the root's only as `render_tree` decides.
-    pub removals: Vec<PathBuf>,
-    /// What leaves a file as it is, each naming its file.
-    pub findings: Vec<RenderFinding>,
-    /// What the rendering reports without leaving anything as it is.
-    pub notices: Vec<Notice>,
-}
-
-/// One rendering to write, and what the file holds in the view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlannedFile {
-    /// Relative to the repository root.
-    pub path: PathBuf,
-    /// The rendering: an entrypoint's opens with [`GENERATED_LINE`]; a skill
-    /// file or the plugin catalog is as its format requires.
-    pub text: String,
-    /// What the view holds at `path`; `None` when it holds no file there.
-    pub current: Option<Vec<u8>>,
-}
-
-impl PlannedFile {
-    /// Whether the view's file differs from the rendering, or is missing.
-    pub fn differs(&self) -> bool {
-        self.current.as_deref() != Some(self.text.as_bytes())
-    }
-}
-
-/// Something a rendering found that leaves a file as it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenderFinding {
-    /// The file it names, relative to the repository root.
-    pub path: PathBuf,
-    pub kind: RenderFindingKind,
-}
-
-/// What a rendering found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RenderFindingKind {
-    /// A document the rendering would hold in full reads a configured
-    /// value.
-    ConfigInCommittedRendering { document: String },
-    /// The rendering keeps a reference an agent program would try to load.
-    ImportInCommittedRendering { reference: String },
-    /// A document the rendering would hold in full carries a directive the
-    /// format does not support (`@exec`, `@include`), as validation reports
-    /// it.
-    UnsupportedDirective { finding: docs::Finding },
-    /// An `AGENTS.override.md` beside the root `AGENTS.md` instrukt renders.
-    OverrideBesideRoot,
-    /// The root `instrukt.yaml` cannot be read, so the rendering mode is
-    /// unknown and nothing is rendered.
-    UnreadableRoot { reason: String },
-    /// The entry index is, or lies behind, a symbolic link, through which
-    /// nothing is read.
-    LinkedIndex { index: String },
-    /// A company's project index selects an entry outside the company's own
-    /// project knowledge.
-    ForeignCompanyEntry { index: String, entry: String },
-    /// The unit of a document the rendering holds in full has a finding.
-    Unit { finding: UnitFinding },
-}
-
-impl std::fmt::Display for RenderFinding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let path = self.path.display();
-        match &self.kind {
-            RenderFindingKind::ConfigInCommittedRendering { document } => write!(
-                f,
-                "{path}: {document} reads a configured value, which a committed rendering cannot hold; list that snippet in `listed` instead, so it is read where `instrukt docs get` resolves the value"
-            ),
-            RenderFindingKind::ImportInCommittedRendering { reference } => write!(
-                f,
-                "{path}: the rendering keeps `{reference}`, which an agent program would try to load; name the document by its id instead"
-            ),
-            RenderFindingKind::UnsupportedDirective { finding } => write!(f, "{path}: {finding}"),
-            RenderFindingKind::OverrideBesideRoot => write!(
-                f,
-                "{path}: Codex reads it in place of {AGENTS_FILE}, so it hides every committed update; instrukt never deletes it, so remove it unless it is your own"
-            ),
-            RenderFindingKind::UnreadableRoot { reason } => write!(
-                f,
-                "{path}: cannot be read ({reason}); nothing is rendered until it can"
-            ),
-            RenderFindingKind::Unit { finding } => write!(
-                f,
-                "{path}: {finding}; the unit stands in for nothing until it is fixed or removed, and the file is left as it is until then"
-            ),
-            RenderFindingKind::LinkedIndex { index } => write!(
-                f,
-                "{path}: {index} is a symbolic link or lies in a linked folder, and nothing is read through a link; replace the link with what it points to; the file is left as it is until then"
-            ),
-            RenderFindingKind::ForeignCompanyEntry { index, entry } => write!(
-                f,
-                "{path}: {index} selects `{entry}`, which is no document of the company's own project knowledge; a company's entrypoint holds only its own documents, so remove the entry; the file is left as it is until then"
-            ),
         }
     }
 }
@@ -1195,6 +1123,7 @@ fn render_project(
         corpus: &corpus,
         held: &held,
         values: Values::committed(),
+        contributing: RefCell::new(vec![Position::Project]),
     };
     let rendering = Rendering {
         source: &source,
@@ -1228,6 +1157,37 @@ fn render_project(
         }
         Err(error) => return Err(error),
     };
+    let contributing = source.contributing.into_inner();
+    let unit_report = _units::inspect_selected(tree, &contributing, Lens::Current)?;
+    let mut unit_findings = Vec::new();
+    for work in unit_report.stale {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::UnitStale { work },
+        });
+    }
+    for work in unit_report.missing {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::UnitMissing { work },
+        });
+    }
+    for unit in unit_report.orphaned {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::UnitOrphaned { unit },
+        });
+    }
+    for finding in unit_report.findings {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::Unit { finding },
+        });
+    }
+    if !unit_findings.is_empty() {
+        plan.findings.extend(unit_findings);
+        return Ok(());
+    }
     if let Some(reference) = kept_references(&text).into_iter().next() {
         plan.findings.push(RenderFinding {
             path,
@@ -1346,8 +1306,6 @@ pub(super) struct GlobalFile {
     pub references: Vec<String>,
     /// Whether it holds at least one unit.
     pub units: bool,
-    /// Each unit finding that held a source in prose in its unit's place.
-    pub fallbacks: Vec<UnitFinding>,
 }
 
 /// The references the docs model sees in a rendered `text`, as

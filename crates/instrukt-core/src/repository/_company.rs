@@ -436,7 +436,7 @@ fn compose_root(
     )?;
     atomic_write(
         &skeleton.join("docs/project/index.yaml"),
-        format!("expanded:\n  - project/{project}/concept/company\n").as_bytes(),
+        format!("compression: off\nexpanded:\n  - project/{project}/concept/company\n").as_bytes(),
     )?;
     let rendering = publication::render_repository(RepositoryView::WorkingTree(skeleton))?;
     if !rendering.findings.is_empty() {

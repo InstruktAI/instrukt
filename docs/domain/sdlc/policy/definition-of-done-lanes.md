@@ -285,7 +285,9 @@ Check whether the implementation follows existing codebase paradigms:
    introduces, relocates or changes live where the reviewed design placed it,
    and does that placement hold under `sdlc/policy/state-storage` and
    `sdlc/policy/substrate-anchoring`? Durable state the design never declared,
-   durable state with no persisted home or living inside a derived store, or an
+   durable state with no persisted home or living inside a derived store,
+   unwarranted persistence of transient, diagnostic, or IPC state (including
+   durable request receipts or queues not required by approved intent), or an
    unwarranted local outbox, pre-effect intent store, shadow mirror, or
    additional database for an external handoff is **Critical**. Any other
    `sdlc/policy/state-storage` breach is **Important**.

@@ -52,7 +52,7 @@ fn publish_general(env: &TestEnv) {
             ),
             (
                 "docs/general/index.yaml",
-                "expanded: [general/spec/ground]\n".to_owned(),
+                "compression: off\nexpanded: [general/spec/ground]\n".to_owned(),
             ),
         ],
     );
@@ -133,7 +133,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
         ),
         (
             "docs/domain/acme/index.yaml",
-            "description: How acme works.\nexpanded: [acme/procedure/work]\n\
+            "description: How acme works.\ncompression: off\nexpanded: [acme/procedure/work]\n\
              listed: [acme/concept/terms]\n"
                 .to_owned(),
         ),
@@ -150,7 +150,8 @@ fn demo_files() -> Vec<(&'static str, String)> {
         ),
         (
             "docs/domain/beta/index.yaml",
-            "description: What beta holds.\nexpanded: [beta/spec/thing]\n".to_owned(),
+            "description: What beta holds.\ncompression: off\nexpanded: [beta/spec/thing]\n"
+                .to_owned(),
         ),
         (
             "docs/domain/gamma/concept/loose.md",
@@ -854,7 +855,7 @@ fn published_linked_demo(env: &TestEnv) -> Repo {
     }
     files.push((
         "docs/project/index.yaml",
-        "expanded: [project/demo/spec/feature/x]\n".to_owned(),
+        "compression: off\nexpanded: [project/demo/spec/feature/x]\n".to_owned(),
     ));
     let demo = demo_project(env, &files);
     sync(env, &demo);
@@ -973,6 +974,179 @@ fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
             stdout(&env, &reading),
             stderr(&env, &former),
             stderr(&env, &selector)
+        )
+    );
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
+#[test]
+fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads_stay_prose() {
+    let mut env = TestEnv::new();
+    machine(&env);
+
+    let unit_for = |doc: &str, body: &str| {
+        let prose = doc.split_once("\n---\n").unwrap().1;
+        let digest = hex::encode(Sha256::digest(prose.as_bytes()));
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n{body}")
+    };
+
+    let ground = snippet(
+        "principle",
+        "Ground",
+        "Transitive ambient ground.",
+        "",
+        &[],
+        "Stand on ground.\n",
+    );
+    let core = snippet(
+        "policy",
+        "Core",
+        "Ambient baseline policy.",
+        "",
+        &["- general/principle/ground"],
+        "Follow core.\n",
+    );
+    let extra = snippet(
+        "policy",
+        "Extra",
+        "Non-ambient listed general policy.",
+        "",
+        &[],
+        "Apply extra when needed.\n",
+    );
+    let audit = snippet(
+        "procedure",
+        "Audit",
+        "Audit general doctrine.",
+        "",
+        &["- general/policy/core"],
+        "Run the audit.\n",
+    );
+    let platform = project(
+        &env,
+        "platform",
+        &[
+            (
+                "docs/general/index.yaml",
+                "compression: baseline\nexpanded:\n  - general/policy/core\nlisted:\n  - general/policy/extra\n".to_owned(),
+            ),
+            ("docs/general/principle/ground.md", ground.clone()),
+            ("docs/general/policy/core.md", core.clone()),
+            ("docs/general/policy/extra.md", extra),
+            ("docs/general/procedure/audit.md", audit),
+            (
+                "docs/_compressed/general/principle/ground.md",
+                unit_for(&ground, "- MUST stand on ground\n"),
+            ),
+            (
+                "docs/_compressed/general/policy/core.md",
+                unit_for(&core, "- MUST follow core\n"),
+            ),
+        ],
+    );
+    sync(&env, &platform);
+
+    let rules = snippet(
+        "policy",
+        "Rules",
+        "Domain rules with session config.",
+        "",
+        &[],
+        "Report in session:\n\n<!-- @config: runtime.session_id -->\n",
+    );
+    let local = snippet(
+        "policy",
+        "Local",
+        "Project local policy.",
+        "",
+        &[],
+        "Follow local rules.\n",
+    );
+    let run = snippet(
+        "procedure",
+        "Run",
+        "Run domain work.",
+        "",
+        &[
+            "- general",
+            "- general/policy/extra",
+            "- acme/policy/rules",
+            "- project/demo/policy/local",
+        ],
+        "Execute the run.\n",
+    );
+    let demo = project(
+        &env,
+        "demo",
+        &[
+            (
+                "docs/domain/acme/index.yaml",
+                "description: Acme.\ncompression: baseline\nexpanded:\n  - acme/policy/rules\n"
+                    .to_owned(),
+            ),
+            ("docs/domain/acme/policy/rules.md", rules.clone()),
+            (
+                "docs/_compressed/domain/acme/policy/rules.md",
+                unit_for(
+                    &rules,
+                    "- MUST report in:\n\n<!-- @config: runtime.session_id -->\n",
+                ),
+            ),
+            (
+                "docs/project/index.yaml",
+                "compression: baseline\nexpanded:\n  - project/demo/policy/local\n".to_owned(),
+            ),
+            ("docs/project/policy/local.md", local.clone()),
+            ("docs/project/procedure/run.md", run),
+            (
+                "docs/_compressed/project/policy/local.md",
+                unit_for(&local, "- MUST follow local rules\n"),
+            ),
+        ],
+    );
+    sync(&env, &demo);
+
+    env.set_env("T3CODE_THREAD_ID", "closure-session");
+    let project_closure = env
+        .run(
+            demo.path(),
+            ["docs", "get", "--closure", "project/demo/procedure/run"],
+        )
+        .success();
+    let general_closure = env
+        .run(
+            demo.path(),
+            ["docs", "get", "--closure", "general/procedure/audit"],
+        )
+        .success();
+    let direct_read = env
+        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
+        .success();
+
+    // Damage the published domain unit behind a symlink: closure emits a header
+    // warning and degrades that snippet to prose while local stays compressed.
+    let home_unit = env
+        .instrukt_home()
+        .join("docs/acme/_compressed/policy/rules.md");
+    let outside = env.path("outside-unit.md");
+    std::fs::write(&outside, "- escaped\n").unwrap();
+    std::fs::remove_file(&home_unit).unwrap();
+    std::os::unix::fs::symlink(&outside, &home_unit).unwrap();
+    let degraded_closure = env
+        .run(
+            demo.path(),
+            ["docs", "get", "--closure", "project/demo/procedure/run"],
+        )
+        .success();
+
+    insta::assert_snapshot!(
+        "compressed-closure-and-ambient-omission",
+        format!(
+            "PROJECT_CLOSURE\n{}\nGENERAL_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
+            stdout(&env, &project_closure),
+            stdout(&env, &general_closure),
+            stdout(&env, &direct_read),
+            stdout(&env, &degraded_closure),
         )
     );
 }

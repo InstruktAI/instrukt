@@ -275,7 +275,8 @@ runtime entrypoint budget check add these crossings; their contracts are
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | publication → docs | Published language | Ordered compression-scope vocabulary and default owned by publication, hosted as the optional `compression` key on each documentation position's `index.yaml` and validated by docs (`project/instrukt/spec/domain/publication`, `project/instrukt/spec/domain/docs`) |
-| publication → docs | Customer / Supplier | Home-side domain-read compressed-unit resolution (owning-position in-scope enforcement, symlink-confined unit read, digest and content checks, unit framing, legend, and structured non-fatal home unit findings) consumed by `instrukt docs get --domain <x>` (`project/instrukt/spec/domain/publication`) |
+| publication → docs | Customer / Supplier | Home-side compressed-unit resolution across global and project positions (owning-position in-scope enforcement, symlink-confined unit read, digest and content checks, unit framing, legend, and structured non-fatal home unit findings) consumed by `instrukt docs get --domain <x>` and `instrukt docs get <id> --closure` (`project/instrukt/spec/domain/publication`) |
+| docs, publication → repository | Customer / Supplier | In-process staged documentation validation (`docs::validate`), target-aware compressed-unit inspection (`publication::inspect_units_in_view`), and target-aware runtime entrypoint budget check (`publication::check_budget_in_view`) invoked by `instrukt repo commit` whenever staged changes in an adopted project touch `docs/` (`project/instrukt/spec/feature/repository/attributed-commit`) |
 | docs → publication | Customer / Supplier | Compressed-unit body rendering and offline evaluation consumed by publication (`project/instrukt/spec/domain/docs`) |
 | configuration → publication | Customer / Supplier | Offline project-layer configuration view consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
 
@@ -372,6 +373,8 @@ or event.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling` — two-store SQLite ceiling (`state/instrukt.db` + optional `state/history.db`), enforcing single-writer ownership logically inside `state/instrukt.db` rather than per-concern SQLite files.
+- `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner` — NATS JetStream as the single messaging spine for reactive `instrukt-runner` features, with external connectors as thin protocol adapters.
 ## Ubiquitous language
 
 Context and module identities and relationship labels are defined in

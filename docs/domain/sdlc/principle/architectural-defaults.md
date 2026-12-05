@@ -94,22 +94,34 @@ The platform's own typed configuration is the reference pattern.
 
 ### 10. Callers receive their outcome within their wait
 
-Every operation a caller waits on returns its outcome, done or refused, within
-that caller's budget. Work that cannot finish inside it completes
-asynchronously: the caller receives a durable receipt at once, the work runs
-outside the request, and the outcome is delivered back to the caller that asked.
-Slow work is never fitted by stretching the caller's wait.
+Every operation fits its caller's interaction model and budget: synchronous when
+the caller intentionally waits for a bounded operation's completion, and
+asynchronous when an interactive or shared request boundary cannot block on
+unbounded background work.
+
+When work runs asynchronously, return the runtime's or broker's native handle to
+the caller, run the work outside the request, and deliver or expose the eventual
+outcome back to the requesting caller. A durable receipt or persistent request
+queue is justified only when approved product intent explicitly requires
+surviving a process restart across independent caller sessions
+(`sdlc/policy/state-storage`).
 
 An operation's cost includes everything it waits on: remote round trips, locks
 it shares with unrelated work, and reads that grow with accumulated history. A
-design names that cost for the callers who pay it. Each project's architecture
-names its own receipt and delivery mechanism.
+design names that cost for the callers who pay it and keeps shared locks off
+slow I/O.
 
 ### Anti-patterns this principle implicitly forbids
 
 These are concrete moves the defaults reject. Listed explicitly because agents often pattern-match on training-set examples that violate the defaults:
 
 - **Scripts glued together via file handoffs** crossing service boundaries.
+- **Storage-as-IPC** — using a database or disk files to pass transient commands,
+  requests, or live status between components instead of direct calls, live RPC,
+  or the event bus.
+- **Persisting ephemeral state** — writing transient requests, in-flight job
+  handles, or live runtime diagnostics to durable storage when losing them on
+  crash costs only retrying or waiting for the next pass.
 - **Direct database access** from one service into another's storage.
 - **New HTTP endpoint per behavior** instead of event consumers.
 - **Storing state in environment variables** as a shortcut.
@@ -117,8 +129,6 @@ These are concrete moves the defaults reject. Listed explicitly because agents o
 - **Ad-hoc event types** bypassing the taxonomy.
 - **Direct standard-output calls** left in production code where the applicable language logging policy requires structured logging.
 - **Truncated UUIDs** in logs or API responses.
-- **A longer client deadline** to absorb slow work, where the caller should hold
-  a receipt.
 - **A frequently used path whose cost grows with history**, such as reading a
   whole append-only record on every write.
 
