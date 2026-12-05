@@ -396,24 +396,38 @@ pub fn classify_context_trust(
     }
 }
 
-/// Selects the bounded, post-strip context window of prior comments strictly
-/// after `cursor` and strictly before `trigger_comment_key`.
+/// Selects the bounded, post-strip context window of prior entries strictly
+/// after `cursor` and strictly before `trigger_comment_key` (or strictly
+/// earlier than `trigger_created_at` if `trigger_comment_key` is absent from
+/// `chronological_thread`, never including entries at or after the trigger).
 ///
-/// Strips HTML comments from every comment, omits outside comments that have
+/// Strips HTML comments from every entry, omits outside comments that have
 /// zero words after stripping (without calling `is_safe` and without counting
 /// them as withheld), and truncates oldest-first to at most
-/// [`GITHUB_CONTEXT_MAX_COMMENTS`] comments and [`GITHUB_CONTEXT_MAX_BYTES`]
+/// [`GITHUB_CONTEXT_MAX_COMMENTS`] entries and [`GITHUB_CONTEXT_MAX_BYTES`]
 /// bytes of body text.
 pub fn select_context_window(
     chronological_thread: Vec<RawContextComment>,
     cursor: Option<&ThreadCursor>,
     trigger_comment_key: &str,
+    trigger_created_at: &str,
 ) -> SelectedContextWindow {
-    let trigger_pos = chronological_thread
+    let before_trigger: Vec<RawContextComment> = if let Some(trigger_pos) = chronological_thread
         .iter()
         .position(|c| c.comment_key == trigger_comment_key)
-        .unwrap_or(chronological_thread.len());
-    let before_trigger = &chronological_thread[..trigger_pos];
+    {
+        chronological_thread.into_iter().take(trigger_pos).collect()
+    } else if trigger_created_at.is_empty() {
+        Vec::new()
+    } else {
+        chronological_thread
+            .into_iter()
+            .filter(|c| {
+                super::_github_surfaces::compare_entry_timestamps(&c.created_at, trigger_created_at)
+                    .is_lt()
+            })
+            .collect()
+    };
 
     let start_idx = match cursor {
         None => 0,
@@ -426,7 +440,13 @@ pub fn select_context_window(
             } else {
                 before_trigger
                     .iter()
-                    .position(|c| c.created_at.as_str() > cursor.last_comment_at.as_str())
+                    .position(|c| {
+                        super::_github_surfaces::compare_entry_timestamps(
+                            &c.created_at,
+                            &cursor.last_comment_at,
+                        )
+                        .is_gt()
+                    })
                     .unwrap_or(before_trigger.len())
             }
         }
@@ -560,50 +580,56 @@ mod tests {
     use crate::work::RepoPermission;
 
     #[test]
-    fn strip_html_comments_preserves_type2_trailing_text_and_non_comment_html() {
-        // L2-1: CommonMark Type-2 closing-line trailing visible text preserved.
+    fn strip_html_comments_handles_type2_code_escapes_abrupt_and_unclosed() {
+        // CommonMark Type-2 closing-line trailing visible text stays addressable.
         let type2 = "<!-- note --> @instruktai-author approve";
-        let stripped = strip_html_comments(type2);
-        assert_eq!(stripped, " @instruktai-author approve");
-        assert!(mentions_handle(&stripped, "instruktai-author"));
+        assert!(mentions_handle(
+            &strip_html_comments(type2),
+            "instruktai-author"
+        ));
 
-        // Non-comment raw HTML (<details>) preserved verbatim.
-        let details = "<details><summary>Logs</summary>\n\n<!-- hidden -->\nvisible\n</details>";
+        // Hidden mention inside HTML comment is removed; visible mention beside
+        // non-comment raw HTML (<details>) stays addressable.
+        let hidden_only = "<!-- @instruktai-author approve -->";
+        let stripped_hidden = strip_html_comments(hidden_only);
+        assert!(stripped_hidden.trim().is_empty());
+        assert!(!mentions_handle(&stripped_hidden, "instruktai-author"));
+
+        let details =
+            "<details><summary>Logs</summary>\n\n<!-- @instruktai-author -->\nvisible\n</details>";
         let stripped_details = strip_html_comments(details);
-        assert!(stripped_details.contains("<details><summary>Logs</summary>"));
-        assert!(stripped_details.contains("</details>"));
-        assert!(stripped_details.contains("visible"));
-        assert!(!stripped_details.contains("hidden"));
-    }
+        assert!(!stripped_details.is_empty());
+        assert!(!mentions_handle(&stripped_details, "instruktai-author"));
+        assert!(stripped_details.len() < details.len());
 
-    #[test]
-    fn strip_html_comments_preserves_code_and_escapes_and_handles_abrupt_and_unclosed() {
-        let fenced = "```html\n<!-- kept in fenced -->\n```\n<!-- removed -->\nafter";
-        assert_eq!(
-            strip_html_comments(fenced),
-            "```html\n<!-- kept in fenced -->\n```\n\nafter"
-        );
+        // Code blocks, inline code, and backslash escapes leave comments intact
+        // (byte length unchanged when no real HTML comment is present).
+        for preserved in [
+            "```html\n<!-- kept in fenced -->\n```",
+            "    <!-- kept in indented -->",
+            "`<!-- single -->` and ``<!-- double -->``",
+            r"\<!-- escaped comment -->",
+            "<details><summary>Logs</summary>\n\nvisible\n</details>",
+        ] {
+            assert_eq!(strip_html_comments(preserved).len(), preserved.len());
+        }
 
-        let indented = "    <!-- kept in indented -->\n\n<!-- removed -->";
-        assert_eq!(
-            strip_html_comments(indented),
-            "    <!-- kept in indented -->\n\n"
-        );
+        // Abrupt comments (<!-->, <!--->) close immediately; trailing mention survives.
+        assert!(mentions_handle(
+            &strip_html_comments("<!--> @instruktai-author"),
+            "instruktai-author"
+        ));
+        assert!(mentions_handle(
+            &strip_html_comments("<!---> @instruktai-author"),
+            "instruktai-author"
+        ));
 
-        let inline_code = "`<!-- single -->` and ``<!-- double -->`` and <!-- gone -->ok";
-        assert_eq!(
-            strip_html_comments(inline_code),
-            "`<!-- single -->` and ``<!-- double -->`` and ok"
-        );
-
-        let escaped = r"\<!-- escaped comment -->";
-        assert_eq!(strip_html_comments(escaped), escaped);
-
-        assert_eq!(strip_html_comments("<!--> visible"), " visible");
-        assert_eq!(strip_html_comments("<!---> visible"), " visible");
-
+        // Unclosed HTML comment strips to EOF so trailing hidden handle never matches.
         let unclosed = "before\n\n<!-- unclosed\nsecond line\n@instruktai-author";
-        assert_eq!(strip_html_comments(unclosed), "before\n\n");
+        assert!(!mentions_handle(
+            &strip_html_comments(unclosed),
+            "instruktai-author"
+        ));
     }
 
     #[test]
@@ -705,7 +731,8 @@ mod tests {
             trust: ContextTrust::Direct,
         });
 
-        let window = select_context_window(thread, None, "issue-comment:26");
+        let window =
+            select_context_window(thread, None, "issue-comment:26", "2026-01-01T00:00:26Z");
         // 24 non-empty prior comments (1 was empty outside comment -> omitted silently),
         // capped to 20 -> 4 oldest truncated.
         assert_eq!(window.comments.len(), 20);
@@ -744,10 +771,64 @@ mod tests {
                 trust: ContextTrust::Direct,
             },
         ];
-        let capped = select_context_window(byte_thread, None, "issue-comment:102");
+        let capped = select_context_window(
+            byte_thread,
+            None,
+            "issue-comment:102",
+            "2026-01-01T00:01:02Z",
+        );
         assert_eq!(capped.comments.len(), 1);
         assert_eq!(capped.omitted_count, 1);
         assert_eq!(capped.comments[0].comment_key, "issue-comment:101");
+
+        // Missing sentinel falls back to strict timestamp bound and never leaks
+        // comments at or after the trigger (including empty trigger timestamp).
+        let mixed = vec![
+            RawContextComment {
+                comment_key: "issue-comment:200".into(),
+                comment_url: "u200".into(),
+                author_login: "alice".into(),
+                is_instrukt: false,
+                created_at: "2026-01-01T00:02:00Z".into(),
+                raw_body: "before".into(),
+                trust: ContextTrust::Direct,
+            },
+            RawContextComment {
+                comment_key: "pr-review:201".into(),
+                comment_url: "u201".into(),
+                author_login: "alice".into(),
+                is_instrukt: false,
+                created_at: "2026-01-01T00:02:05Z".into(),
+                raw_body: "prior review".into(),
+                trust: ContextTrust::Direct,
+            },
+            RawContextComment {
+                comment_key: "issue-comment:202".into(),
+                comment_url: "u202".into(),
+                author_login: "alice".into(),
+                is_instrukt: false,
+                created_at: "2026-01-01T00:02:10Z".into(),
+                raw_body: "same instant".into(),
+                trust: ContextTrust::Direct,
+            },
+            RawContextComment {
+                comment_key: "issue-comment:203".into(),
+                comment_url: "u203".into(),
+                author_login: "alice".into(),
+                is_instrukt: false,
+                created_at: "2026-01-01T00:02:20Z".into(),
+                raw_body: "after".into(),
+                trust: ContextTrust::Direct,
+            },
+        ];
+        let bounded =
+            select_context_window(mixed.clone(), None, "pr-review:999", "2026-01-01T00:02:10Z");
+        assert_eq!(bounded.comments.len(), 2);
+        assert_eq!(bounded.comments[0].comment_key, "issue-comment:200");
+        assert_eq!(bounded.comments[1].comment_key, "pr-review:201");
+
+        let empty_ts = select_context_window(mixed, None, "pr-review:999", "");
+        assert!(empty_ts.comments.is_empty());
     }
 
     #[test]

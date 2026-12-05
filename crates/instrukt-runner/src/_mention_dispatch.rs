@@ -4,21 +4,25 @@
 
 use std::collections::BTreeMap;
 
-use instrukt_core::config::{Configuration, TODO_ORCHESTRATOR_ROLE};
+use instrukt_core::config::{Admitted, Configuration, TODO_ORCHESTRATOR_ROLE};
+use instrukt_core::home::Home;
 use instrukt_core::ids::{RoleName, SessionRef, TodoSlug};
 use instrukt_core::index::GlobalIndex;
+use jiff::Timestamp;
 
 use crate::agents::role_order;
 use crate::dispatch::{DispatchContext, autostart_admits, procedure_for_role};
 use crate::executions::{Execution, Executions};
 use crate::github_mention::{self, MentionPayload};
-use crate::inputs::{self, Entry, InputKind, Intent};
+use crate::inputs::{self, Entry, InputKind, Intent, MentionDeliveryGate, MentionGateOutcome};
 use crate::interfaces::{
     AcceptedDispatch, ActiveTodoSummary, ClaimOutcome, Claimant, ConfirmedMentionHandover,
     DispatchReservation, Lane, MentionStanding, MentionStandingMap, PendingGitHubMention,
-    ProjectRef, SessionBinding, WorkPorts, WorkflowAssignments, WorkflowMentionStanding,
+    ProjectRef, RefreshedMention, SessionBinding, WorkPorts, WorkflowAssignments,
+    WorkflowMentionStanding,
 };
 use crate::launch;
+use crate::runner::considered;
 use crate::runtime::Presence;
 use crate::sessions::{Sessions, StartRequest};
 use crate::state::StateError;
@@ -183,7 +187,7 @@ pub(crate) fn hand_over_mentions(
             continue;
         };
 
-        let payload = MentionPayload::from_pending(&mention);
+        let payload = MentionPayload::from_pending(project.slug.as_str(), &mention);
         let assignment = payload.assignment();
         let Ok(payload_json) = serde_json::to_string(&payload) else {
             continue;
@@ -489,5 +493,157 @@ fn record_mention_execution(env: &HandoverEnv<'_>, todo: &TodoSlug, session: &Se
             todo = %todo,
             error = %err
         );
+    }
+}
+
+/// Pre-delivery standing and live-refresh gate for retained GitHub mentions
+/// (`F-1` current-text/writer verification and `F-2` current standing re-check).
+pub(crate) struct RunnerMentionGate<'a> {
+    pub(crate) home: &'a Home,
+    pub(crate) work: &'a WorkPorts,
+    pub(crate) workflow: &'a dyn WorkflowAssignments,
+}
+
+enum StandingCheck {
+    Waking(ProjectRef),
+    Blocked(String),
+    Deferred(String),
+}
+
+impl RunnerMentionGate<'_> {
+    fn check_standing(&self, payload: &MentionPayload) -> StandingCheck {
+        let candidate = match Admitted::load(self.home) {
+            Ok(candidate) => candidate,
+            Err(err) => return StandingCheck::Deferred(format!("configuration unreadable: {err}")),
+        };
+        let projects = considered(&candidate.generation);
+        let project = if !payload.project.is_empty() {
+            projects
+                .into_iter()
+                .find(|p| p.project.slug.as_str() == payload.project)
+        } else {
+            projects.into_iter().find(|p| {
+                p.todos
+                    && self
+                        .work
+                        .pickup
+                        .active_unheld_todos(&p.project)
+                        .is_ok_and(|list| list.iter().any(|t| t.id == payload.todo_id))
+            })
+        };
+        let Some(project) = project else {
+            return StandingCheck::Blocked(format!(
+                "todo `{}` is not in an active unheld project standing",
+                payload.todo_slug
+            ));
+        };
+        if !project.todos {
+            return StandingCheck::Blocked(format!(
+                "todos module is not active for project `{}`",
+                project.project.slug
+            ));
+        }
+        let active = match self.work.pickup.active_unheld_todos(&project.project) {
+            Ok(list) => list,
+            Err(err) => return StandingCheck::Deferred(format!("active todos unreadable: {err}")),
+        };
+        let Some(todo) = active.into_iter().find(|t| t.id == payload.todo_id) else {
+            return StandingCheck::Blocked(format!(
+                "todo `{}` is held, inactive, delivered, or withdrawn",
+                payload.todo_slug
+            ));
+        };
+        let standing = match self.workflow.mention_standing(&project.project, &todo.slug) {
+            Ok(Some(standing)) => standing,
+            Ok(None) => {
+                return StandingCheck::Blocked(format!(
+                    "todo `{}` is not in a waking standing",
+                    todo.slug
+                ));
+            }
+            Err(err) => {
+                return StandingCheck::Deferred(format!("mention standing unreadable: {err}"));
+            }
+        };
+        match standing {
+            WorkflowMentionStanding::InOrchestratorHands { .. } => {
+                StandingCheck::Waking(project.project)
+            }
+            WorkflowMentionStanding::AwaitingInitialPickup {
+                phase,
+                kind,
+                work_gate_released,
+            } => {
+                let autostart = match project.config.runner_autostart() {
+                    Ok(autostart) => autostart,
+                    Err(err) => {
+                        return StandingCheck::Deferred(format!(
+                            "runner.autostart unreadable: {err}"
+                        ));
+                    }
+                };
+                if autostart_admits(&autostart, phase, kind, work_gate_released) {
+                    StandingCheck::Waking(project.project)
+                } else {
+                    StandingCheck::Blocked(format!(
+                        "todo `{}` is withheld from pickup by runner.autostart",
+                        todo.slug
+                    ))
+                }
+            }
+            WorkflowMentionStanding::BlockedOnPrerequisites { .. } => {
+                StandingCheck::Blocked(format!(
+                    "todo `{}` is waiting on unsatisfied prerequisites",
+                    todo.slug
+                ))
+            }
+            WorkflowMentionStanding::ApprovedScheduledTask => StandingCheck::Blocked(format!(
+                "todo `{}` is an approved scheduled task",
+                todo.slug
+            )),
+            WorkflowMentionStanding::FinalizedAwaitingIntegration => StandingCheck::Blocked(
+                format!("todo `{}` is finalized awaiting integration", todo.slug),
+            ),
+        }
+    }
+}
+
+impl MentionDeliveryGate for RunnerMentionGate<'_> {
+    fn prepare(&self, payload: &MentionPayload, now: Timestamp) -> MentionGateOutcome {
+        let project = match self.check_standing(payload) {
+            StandingCheck::Waking(project) => project,
+            StandingCheck::Blocked(reason) => return MentionGateOutcome::Blocked { reason },
+            StandingCheck::Deferred(reason) => return MentionGateOutcome::Defer { reason },
+        };
+        match self.work.reflection.refresh_mention(
+            &project,
+            &payload.todo_id,
+            &payload.comment_key,
+            now,
+        ) {
+            Ok(RefreshedMention::Admitted {
+                comment_url,
+                writers,
+                owners_only,
+                stripped_body,
+            }) => MentionGateOutcome::Ready {
+                comment_url,
+                writers,
+                owners_only,
+                stripped_body,
+            },
+            Ok(RefreshedMention::Withdrawn { reason }) => MentionGateOutcome::Blocked { reason },
+            Ok(RefreshedMention::Deferred { reason }) => MentionGateOutcome::Defer { reason },
+            Err(err) => MentionGateOutcome::Defer {
+                reason: err.to_string(),
+            },
+        }
+    }
+
+    fn standing_allows(&self, payload: &MentionPayload) -> Result<(), String> {
+        match self.check_standing(payload) {
+            StandingCheck::Waking(_) => Ok(()),
+            StandingCheck::Blocked(reason) | StandingCheck::Deferred(reason) => Err(reason),
+        }
     }
 }

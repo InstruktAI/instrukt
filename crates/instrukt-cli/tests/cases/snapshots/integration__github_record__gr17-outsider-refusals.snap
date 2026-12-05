@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "format!(\"issue:\\n{}\\n---\\npr:\\n{}\", issue_refusal_bodies.join(\"\\n\"),\npr_refusal_bodies.join(\"\\n\"))"
+---
+issue:
+@outsider This agent answers project collaborators with write access only.
+
+<!-- instrukt:collaborators-only:outsider -->
+---
+pr:
+@outsider This agent answers project collaborators with write access only.
+
+<!-- instrukt:collaborators-only:outsider -->

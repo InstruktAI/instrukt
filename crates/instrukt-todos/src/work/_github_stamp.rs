@@ -14,13 +14,14 @@ use instrukt_core::config::{Configuration, TODO_ORCHESTRATOR_ROLE};
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_runner::github_mention::{TurnProvenance, check_session_provenance};
-use instrukt_runner::interfaces::ProjectRef;
+use instrukt_runner::interfaces::{ProjectRef, RefreshedMention};
+use jiff::Timestamp;
 use serde_json::json;
 
 use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_github_surfaces::{CollaboratorRole, CommentKey, CommentWriter, FetchedComment};
-use super::_mentions::{mentions_handle, strip_html_comments};
+use super::_mentions::{WriterClass, classify_writers, mentions_handle, strip_html_comments};
 use super::_mentions_store::MentionsStore;
 use super::_model::TodoRecord;
 use super::_ops::Outcome;
@@ -446,6 +447,155 @@ impl Work {
             reflection: s.status(index),
             docs_changed: std::mem::take(&mut s.docs_changed),
         })
+    }
+
+    /// Live-fetches a retained GitHub mention's current comment text and
+    /// complete writer set (author + every editor) outside all database locks
+    /// so delayed delivery, replay, and rejection-retry act on current admitted
+    /// text (`github-record`, Edits and deletions).
+    pub fn refresh_mention(
+        &self,
+        project: &ProjectRef,
+        todo_id: &str,
+        comment_key_raw: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkError> {
+        let Some(key) = CommentKey::parse(comment_key_raw) else {
+            return Ok(RefreshedMention::Withdrawn {
+                reason: format!("invalid GitHub mention comment key `{comment_key_raw}`"),
+            });
+        };
+        let config = Configuration::load(&self.home, Some(&project.root))?;
+        let Some(repository) = config.github_repository()? else {
+            return Ok(RefreshedMention::Withdrawn {
+                reason: "project has no `github.repository` configured".to_owned(),
+            });
+        };
+        let store = Store::new(&self.home, &project.slug);
+        let items = store.items()?;
+        let Some(item) = items.iter().find(|item| {
+            item.record.id.as_str() == todo_id && item.record.status != TodoStatus::Removed
+        }) else {
+            return Ok(RefreshedMention::Withdrawn {
+                reason: format!("todo `{todo_id}` no longer exists"),
+            });
+        };
+        let issue_number = item.reflection.issue.map(|i| i.number);
+        let pr_number = item.reflection.pull;
+        if issue_number.is_none() && pr_number.is_none() {
+            return Ok(RefreshedMention::Withdrawn {
+                reason: format!(
+                    "todo `{}` has no reflected GitHub issue or pull request",
+                    item.record.slug
+                ),
+            });
+        }
+        let author_slug = match self.github.author_app_slug(None) {
+            Ok(slug) => slug,
+            Err(err) => {
+                return Ok(RefreshedMention::Deferred {
+                    reason: format!("author App identity unavailable: {err}"),
+                });
+            }
+        };
+        let record_gh = match self.github.record_client(repository, &|| now) {
+            Ok(client) => client,
+            Err(err) => {
+                return Ok(RefreshedMention::Deferred {
+                    reason: format!("project App credential unavailable: {err}"),
+                });
+            }
+        };
+        let fetched = match record_gh.fetch_comment_by_key(key, issue_number, pr_number) {
+            Ok(fetched) => fetched,
+            Err(GitHubError::NotFound { .. }) => {
+                return Ok(RefreshedMention::Withdrawn {
+                    reason: format!(
+                        "comment `{key}` was deleted or no longer belongs to this todo"
+                    ),
+                });
+            }
+            Err(GitHubError::Invalid { detail, .. }) => {
+                return Ok(RefreshedMention::Withdrawn { reason: detail });
+            }
+            Err(err) => {
+                return Ok(RefreshedMention::Deferred {
+                    reason: format!("GitHub live refresh failed for `{key}`: {err}"),
+                });
+            }
+        };
+        if fetched.author_is_bot {
+            return Ok(RefreshedMention::Withdrawn {
+                reason: format!(
+                    "comment `{key}` was authored by bot account `@{}`",
+                    fetched.author_login
+                ),
+            });
+        }
+        let stripped_body = strip_html_comments(&fetched.body);
+        if !mentions_handle(&stripped_body, &author_slug) {
+            return Ok(RefreshedMention::Withdrawn {
+                reason: format!(
+                    "comment `{key}` no longer addresses `@{author_slug}` in visible text"
+                ),
+            });
+        }
+        let writers = match record_gh.fetch_comment_writers(&fetched.node_id) {
+            Ok(writers) if !writers.is_empty() => writers,
+            Ok(_) => {
+                return Ok(RefreshedMention::Withdrawn {
+                    reason: format!("comment `{key}` reported no writers; refusing fail-closed"),
+                });
+            }
+            Err(GitHubError::IncompleteOrDeletedEditor { detail, .. }) => {
+                return Ok(RefreshedMention::Withdrawn {
+                    reason: format!(
+                        "comment `{key}` has incomplete or deleted edit history: {detail}"
+                    ),
+                });
+            }
+            Err(err) => {
+                return Ok(RefreshedMention::Deferred {
+                    reason: format!("GitHub writer refresh failed for `{key}`: {err}"),
+                });
+            }
+        };
+        let mut roles: BTreeMap<String, CollaboratorRole> = BTreeMap::new();
+        for writer in &writers {
+            let lower = writer.login.to_ascii_lowercase();
+            if roles.contains_key(&lower) {
+                continue;
+            }
+            match record_gh.collaborator_role(&writer.login) {
+                Ok(role) => {
+                    roles.insert(lower, role);
+                }
+                Err(err) => {
+                    return Ok(RefreshedMention::Deferred {
+                        reason: format!(
+                            "GitHub collaborator lookup failed for `@{}`: {err}",
+                            writer.login
+                        ),
+                    });
+                }
+            }
+        }
+        let configured_approvers: Vec<String> = config
+            .github_approvers()?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        match classify_writers(&writers, &roles, &configured_approvers) {
+            WriterClass::TrustedCollaborator { owners_only } => Ok(RefreshedMention::Admitted {
+                comment_url: fetched.html_url,
+                writers: writers.into_iter().map(|w| w.login).collect(),
+                owners_only,
+                stripped_body,
+            }),
+            WriterClass::Bot | WriterClass::NonCollaborator => Ok(RefreshedMention::Withdrawn {
+                reason: format!("comment `{key}` now includes a disallowed writer"),
+            }),
+        }
     }
 
     fn read_orchestrator_targets(

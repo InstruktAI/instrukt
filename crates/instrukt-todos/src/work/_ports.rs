@@ -8,8 +8,8 @@ use instrukt_runner::interfaces::{
     ActiveTodoSummary, AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover,
     Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention,
     Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass, ReflectionReport,
-    RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings, TaskOutcome,
-    TaskTiming, TodoKind, WorkInterfaceError,
+    RefreshedMention, RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings,
+    TaskOutcome, TaskTiming, TodoKind, WorkInterfaceError,
 };
 use jiff::Timestamp;
 
@@ -890,6 +890,22 @@ impl Reflection for Work {
         project: &ProjectRef,
     ) -> Result<Box<dyn ReflectionPass + 'a>, WorkInterfaceError> {
         Ok(Box::new(ReflectionSession::begin(self, project)?))
+    }
+
+    fn refresh_mention(
+        &self,
+        project: &ProjectRef,
+        todo_id: &str,
+        comment_key: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkInterfaceError> {
+        Ok(Work::refresh_mention(
+            self,
+            project,
+            todo_id,
+            comment_key,
+            now,
+        )?)
     }
 }
 

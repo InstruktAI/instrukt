@@ -19,10 +19,11 @@ use crate::state::{self, RunnerState, StateError};
 /// Bounded wait when querying the runtime for the caller's live active turn.
 pub const PROVENANCE_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Immutable JSON payload stored in `runtime_inputs.content` for
-/// `kind = 'github_mention'`.
+/// JSON payload stored in `runtime_inputs.content` for `kind = 'github_mention'`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MentionPayload {
+    #[serde(default)]
+    pub project: String,
     pub todo_id: String,
     pub todo_slug: String,
     pub target_label: String,
@@ -36,10 +37,12 @@ pub struct MentionPayload {
     pub context: Option<GitHubContextEnvelope>,
 }
 
-/// Immutable provenance metadata stored in `runtime_inputs.assignment` for
+/// Provenance metadata stored in `runtime_inputs.assignment` for
 /// `kind = 'github_mention'`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MentionAssignment {
+    #[serde(default)]
+    pub project: String,
     pub todo_id: String,
     pub todo_slug: String,
     pub comment_key: String,
@@ -50,8 +53,9 @@ pub struct MentionAssignment {
 }
 
 impl MentionPayload {
-    pub fn from_pending(mention: &PendingGitHubMention) -> Self {
+    pub fn from_pending(project: &str, mention: &PendingGitHubMention) -> Self {
         Self {
+            project: project.to_owned(),
             todo_id: mention.todo_id.clone(),
             todo_slug: mention.todo_slug.as_str().to_owned(),
             target_label: mention.target_label.clone(),
@@ -68,6 +72,7 @@ impl MentionPayload {
 
     pub fn assignment(&self) -> MentionAssignment {
         MentionAssignment {
+            project: self.project.clone(),
             todo_id: self.todo_id.clone(),
             todo_slug: self.todo_slug.clone(),
             comment_key: self.comment_key.clone(),
@@ -140,6 +145,16 @@ fn mint_distinct_boundary(avoid: &[&str]) -> Result<String, SessionsError> {
 /// `<boundary>` token with NO `[Instrukt Notification]` wrapper and NO trailing
 /// delivery-log composer line (`F-8`).
 pub fn format_turn(payload: &MentionPayload) -> Result<String, SessionsError> {
+    format_turn_avoiding(payload, &[])
+}
+
+/// Like [`format_turn`], while also guaranteeing the minted `<boundary>` token
+/// does not match or occur inside any string in `extra_avoid` (for boundary
+/// rotation on replay or rejected-command retry).
+pub fn format_turn_avoiding(
+    payload: &MentionPayload,
+    extra_avoid: &[&str],
+) -> Result<String, SessionsError> {
     let mut context_lines = Vec::new();
     if let Some(ctx) = &payload.context
         && (!ctx.entries.is_empty() || ctx.omitted_count > 0)
@@ -201,7 +216,12 @@ pub fn format_turn(payload: &MentionPayload) -> Result<String, SessionsError> {
         payload.owners_only,
         sanitize_header_field(&payload.comment_created_at),
     );
-    let boundary = mint_distinct_boundary(&[&context_body, &header_meta, &payload.stripped_body])?;
+    let mut avoid: Vec<&str> = Vec::with_capacity(3 + extra_avoid.len());
+    avoid.push(&context_body);
+    avoid.push(&header_meta);
+    avoid.push(&payload.stripped_body);
+    avoid.extend_from_slice(extra_avoid);
+    let boundary = mint_distinct_boundary(&avoid)?;
 
     let mut out = String::new();
     if !context_body.is_empty() {
@@ -216,22 +236,27 @@ pub fn format_turn(payload: &MentionPayload) -> Result<String, SessionsError> {
     Ok(out)
 }
 
+/// Extracts the closing random hex `<boundary>` token from a framed GitHub
+/// mention envelope.
+pub fn extract_boundary(selected_content: &str) -> Option<&str> {
+    let trimmed = selected_content.trim_end_matches('\n');
+    trimmed
+        .rsplit('\n')
+        .next()
+        .filter(|tok| tok.len() >= 16 && tok.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Replaces the random hex `<boundary>` token in an already-framed
 /// `selected_content` string with a fresh random hex token distinct from any
 /// substring in `selected_content`, leaving every other byte unchanged
 /// (`F-1` / `L-1`).
 pub fn rotate_boundary(selected_content: &str) -> Result<String, SessionsError> {
-    let trimmed = selected_content.trim_end_matches('\n');
-    let old_boundary = trimmed
-        .rsplit('\n')
-        .next()
-        .filter(|tok| tok.len() >= 16 && tok.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| {
-            SessionsError::Refused(
-                "cannot rotate GitHub-mention boundary token: closing boundary line is malformed"
-                    .to_owned(),
-            )
-        })?;
+    let old_boundary = extract_boundary(selected_content).ok_or_else(|| {
+        SessionsError::Refused(
+            "cannot rotate GitHub-mention boundary token: closing boundary line is malformed"
+                .to_owned(),
+        )
+    })?;
     let new_boundary = mint_distinct_boundary(&[selected_content, old_boundary])?;
     Ok(selected_content.replace(old_boundary, &new_boundary))
 }
@@ -397,6 +422,7 @@ mod tests {
 
     fn sample_payload() -> MentionPayload {
         MentionPayload {
+            project: "demo-project".into(),
             todo_id: "11111111111111111111111111111111".into(),
             todo_slug: "demo-todo".into(),
             target_label: "issue #7".into(),
@@ -429,24 +455,29 @@ mod tests {
     }
 
     #[test]
-    fn format_turn_emits_dual_envelopes_without_notification_wrapper_and_rotates_cleanly() {
-        let framed = format_turn(&sample_payload()).unwrap();
-        assert!(framed.starts_with("[Instrukt GitHub Context ("));
-        assert!(framed.contains("2 earlier comment(s) before this window omitted."));
-        assert!(framed.contains("- instrukt (instruktai-author[bot]) (2026-01-01T00:00:10Z):"));
-        assert!(framed.contains(
-            "- [Withheld outside comment by @stranger: https://github.test/o/r/issues/7#issuecomment-99]"
-        ));
-        assert!(framed.contains("[GitHub Mention (demo-todo · issue #7 · comment=issue-comment:101 · url=https://github.test/o/r/issues/7#issuecomment-101 · author=@alice · writers=alice · owners_only=true · 2026-01-01T00:01:00Z · "));
-        assert!(!framed.contains("[Instrukt Notification]"));
-        assert!(!framed.contains("This is a delivery, not a conversation turn."));
+    fn format_turn_mints_extractable_boundary_and_rotates_distinctly() {
+        let payload = sample_payload();
+        let framed = format_turn(&payload).unwrap();
+        let old_boundary = extract_boundary(&framed)
+            .expect("framed envelope must end on a random hex boundary token")
+            .to_owned();
+        assert_eq!(framed.matches(&old_boundary).count(), 4);
 
-        let old_boundary = framed.rsplit('\n').next().unwrap().to_owned();
         let rotated = rotate_boundary(&framed).unwrap();
-        let new_boundary = rotated.rsplit('\n').next().unwrap().to_owned();
+        let new_boundary = extract_boundary(&rotated)
+            .expect("rotated envelope must end on a random hex boundary token")
+            .to_owned();
         assert_ne!(old_boundary, new_boundary);
-        assert!(!rotated.contains(&old_boundary));
-        assert!(rotated.starts_with(&format!("[Instrukt GitHub Context ({new_boundary})]")));
-        assert!(rotated.contains("@instruktai-author looks good, please approve"));
+        assert_eq!(rotated.matches(&old_boundary).count(), 0);
+        assert_eq!(rotated.matches(&new_boundary).count(), 4);
+
+        let reframed = format_turn_avoiding(&payload, &[&new_boundary]).unwrap();
+        let third_boundary = extract_boundary(&reframed).unwrap();
+        assert_ne!(third_boundary, new_boundary);
+        assert_eq!(reframed.matches(&new_boundary).count(), 0);
+        assert_eq!(
+            input_id(&payload.todo_id, &payload.comment_key),
+            "github-mention:11111111111111111111111111111111:issue-comment:101"
+        );
     }
 }

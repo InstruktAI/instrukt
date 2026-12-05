@@ -476,12 +476,45 @@ pub trait ReflectionPass {
     fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError>;
 }
 
+/// Outcome of re-checking a retained GitHub mention's current text and
+/// writer-rule admission against GitHub right before directing the agent
+/// (`github-record`, Edits and deletions).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshedMention {
+    /// Comment still exists, still mentions the todo's author handle after
+    /// HTML-comment stripping, and every current writer is an admitted
+    /// non-bot collaborator with write/admin access.
+    Admitted {
+        comment_url: String,
+        writers: Vec<String>,
+        owners_only: bool,
+        stripped_body: String,
+    },
+    /// Comment was deleted, the mention was removed, or a disallowed/deleted
+    /// writer edited it; close without directing the agent.
+    Withdrawn { reason: String },
+    /// Transient GitHub or credential error; keep queued without falling back
+    /// to stale text.
+    Deferred { reason: String },
+}
+
 /// The tick's reflection pass factory (`work-dispatch`, `github-record`).
 pub trait Reflection: Send + Sync {
     fn begin_pass<'a>(
         &'a self,
         project: &ProjectRef,
     ) -> Result<Box<dyn ReflectionPass + 'a>, WorkInterfaceError>;
+
+    /// Live-fetches `comment_key` for `todo_id` outside all database locks,
+    /// strips HTML comments, confirms the author handle is still mentioned,
+    /// and re-evaluates the complete writer set (author + every editor).
+    fn refresh_mention(
+        &self,
+        project: &ProjectRef,
+        todo_id: &str,
+        comment_key: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
