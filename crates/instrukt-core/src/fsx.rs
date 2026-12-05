@@ -409,6 +409,22 @@ pub fn confined(root: &Path, rel: &Path) -> Result<PathBuf, FsError> {
     Ok(path)
 }
 
+/// Whether a directory at `path` (or the nearest existing ancestor when `path`
+/// does not exist yet) is writable and searchable, asked of the file system
+/// with `access(2)` alone without opening a descriptor or creating directories.
+pub fn dir_writable(path: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    let folder = Access::WRITE_OK | Access::EXEC_OK;
+    let mut at = Some(path);
+    while let Some(dir) = at {
+        if dir.exists() {
+            return dir.is_dir() && access(dir, folder).is_ok();
+        }
+        at = dir.parent();
+    }
+    false
+}
+
 /// Writes `contents` to `path` atomically: a temporary file in the same
 /// directory, flushed and synced, renamed over the target. Creates missing
 /// parent directories.
@@ -772,5 +788,28 @@ mod tests {
             confined(&real_root, Path::new("sub/leaf-link")),
             Err(FsError::Unconfined { .. })
         ));
+    }
+
+    #[test]
+    fn dir_writable_walks_to_nearest_existing_ancestor_without_creating_dirs() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a/b/c");
+        assert!(dir_writable(&nested));
+        assert!(!dir.path().join("a").exists());
+
+        let readonly = dir.path().join("ro");
+        std::fs::create_dir(&readonly).unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = readonly.join("missing/child");
+        let writable_under_ro = dir_writable(&blocked);
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!writable_under_ro);
+        assert!(!readonly.join("missing").exists());
+
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!dir_writable(&file.join("child")));
     }
 }

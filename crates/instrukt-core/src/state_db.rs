@@ -364,14 +364,7 @@ impl Store {
             let parent = self.file.parent().unwrap_or(Path::new("."));
             return access(&self.file, Access::WRITE_OK).is_ok() && access(parent, folder).is_ok();
         }
-        let mut at = self.file.parent();
-        while let Some(dir) = at {
-            if dir.exists() {
-                return access(dir, folder).is_ok();
-            }
-            at = dir.parent();
-        }
-        false
+        self.file.parent().is_some_and(crate::fsx::dir_writable)
     }
 
     /// Opens the store for reading without its lock; `None` when no file

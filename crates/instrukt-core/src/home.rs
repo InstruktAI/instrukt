@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ids::{DomainName, ProjectSlug};
+use crate::ids::{CommitSha, DomainName, ProjectSlug};
 
 /// The directory name of the home below the user's home directory.
 pub const HOME_DIR_NAME: &str = ".instrukt";
@@ -222,6 +222,22 @@ impl Home {
     /// `~/.instrukt/companies/<name>/` — one company's home.
     pub fn company_dir(&self, company: &ProjectSlug) -> PathBuf {
         self.companies_dir().join(company.as_str())
+    }
+
+    /// `<company>/.instrukt/proposals/` — lock-free per-commit atomic JSON
+    /// records of the company's knowledge proposals, kept out of its repository
+    /// by the home's ignore lines (`project/instrukt/spec/domain/company`).
+    pub fn knowledge_proposals_dir(&self, company: &ProjectSlug) -> PathBuf {
+        self.company_dir(company)
+            .join(".instrukt")
+            .join("proposals")
+    }
+
+    /// `<company>/.instrukt/proposals/<commit_sha>.json` — one recorded
+    /// knowledge proposal commit.
+    pub fn knowledge_proposal_file(&self, company: &ProjectSlug, commit: &CommitSha) -> PathBuf {
+        self.knowledge_proposals_dir(company)
+            .join(format!("{}.json", commit.as_str()))
     }
 
     /// The database of the company's knowledge proposals, in the home's local
