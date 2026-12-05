@@ -1191,6 +1191,33 @@ pub trait CompanyPorts: Send + Sync {
         home: &instrukt_core::home::Home,
         root: &std::path::Path,
     ) -> Result<ProposalStoreCondition, CompanyError>;
+    /// Legacy per-company `knowledge-proposals.db` / sidecar / lock files
+    /// waiting for backup-first migration and cleanup at the upgrade boundary.
+    fn pending_legacy_proposal_stores(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Vec<LegacyProposalStore>, CompanyError> {
+        Ok(Vec::new())
+    }
+    /// Migrates every pending row of `company`'s legacy `knowledge-proposals.db`
+    /// into lock-free per-commit JSON files and removes the legacy DB, sidecar,
+    /// and lock files. Returns the number of rows migrated.
+    fn migrate_legacy_proposal_store(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _company: &instrukt_core::ids::ProjectSlug,
+    ) -> Result<usize, CompanyError> {
+        Ok(0)
+    }
+}
+
+/// A legacy per-company SQLite knowledge-proposal store waiting for upgrade
+/// migration into per-commit JSON files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyProposalStore {
+    pub company: instrukt_core::ids::ProjectSlug,
+    pub db_path: Option<std::path::PathBuf>,
+    pub legacy_files: Vec<std::path::PathBuf>,
 }
 
 /// A recorded commit whose speaker could not be established.
@@ -1206,16 +1233,14 @@ pub struct UnestablishedProposal {
 /// The condition of a company's proposal store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProposalStoreCondition {
-    /// Readable at the current shape and writable, or not created yet with a
-    /// folder it can be created in.
+    /// Readable as per-commit JSON files and writable, or not created yet with
+    /// a folder it can be created in.
     Usable,
-    /// Its schema version cannot be read: why.
+    /// The proposal folder or a recorded file cannot be read or validated: why.
     Unreadable(String),
-    /// Of an older shape, which the next recording migrates.
-    Older,
-    /// Of a shape newer than this instrukt knows.
-    UnknownShape,
-    /// Its file or folder refuses a writer.
+    /// An unmigrated legacy `knowledge-proposals.db` exists; run `instrukt install`.
+    LegacyDatabase,
+    /// Its folder refuses a writer.
     Unwritable,
 }
 
