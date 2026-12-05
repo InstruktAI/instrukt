@@ -72,6 +72,16 @@ meaning and the writes of the conversation tables.
   under `state/writer.lock`
   (`project/instrukt/spec/feature/runner/external-effect-intent`).
 
+<!-- planned:github-mention-todo-agent -->
+- **GitHub mention observation bookkeeping stays outside it:** per-surface
+  GitHub comment/review conditional validators (`github_mention_surfaces`),
+  handled mention receipts (`github_mentions_seen`), and per-thread context
+  cursors (`github_mention_cursors`) live in `state/github-mentions.db` under
+  `state/github-mentions.lock` (owned by `work`, baseline schema v1), never
+  under `state/writer.lock`, so background reflection polling never contends
+  with interactive waiting commands (`sdlc/policy/state-storage`).
+<!-- /planned:github-mention-todo-agent -->
+
 
 
 - **No legacy file stores:** directories left by earlier builds
@@ -323,8 +333,7 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 <!-- planned-change:github-mention-todo-agent -->
 | `source_comment` | GitHub decision occurrence, or `NULL` for other stamp forms. Unique per todo when present; so reading the issue again never reapplies the same decision. |
 <!-- change:github-mention-todo-agent -->
-| `source_comment` | Legacy numeric GitHub decision comment ID (retained for historical `/instrukt` stamps and numeric compatibility), or `NULL`. Unique per todo when present. |
-| `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. |
+| `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. Schema migration v49 converts existing non-null `source_comment` values forward into `'issue-comment:' \|\| source_comment`, drops the retired `stamps_decision_source` index and `source_comment` column, and normalizes `evidence` JSON forward (`sdlc/policy/backward-compatibility-hygiene`). |
 <!-- /planned-change:github-mention-todo-agent -->
 | `role` | The role the acting session played, or `NULL`. |
 | `model`, `model_version`, `model_provenance` | Model identity, or `NULL` with `outside_session` or `unknown`. |
@@ -333,7 +342,7 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 <!-- planned-change:github-mention-todo-agent -->
 | `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition and follow-up todo). |
 <!-- change:github-mention-todo-agent -->
-| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, and for GitHub decisions: `words`, `source_comment_url` and `writers`). |
+| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, and for GitHub decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional non-GitHub approvals and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward). |
 <!-- /planned-change:github-mention-todo-agent -->
 
 
@@ -388,10 +397,7 @@ reflection. Key: `todo_id`.
 | `etag` | The issue's `ETag` at its last read, for conditional reads. |
 | `comments_since` | The latest update time among the issue's comments read before the first control still outstanding — an approval or change request not yet applied or answered — or among all of them when none is: the next read asks only for comments updated after it. `NULL` reads the conversation once in full. |
 <!-- change:github-mention-todo-agent -->
-| `etag` | The issue's `ETag` at its last read, for conditional reads. |
-| `comments_since` | The latest update time among the issue's comments read before the first mention still outstanding (waiting, unscreened, unposted or unhanded-over), or among all of them when none is: the next read asks only for comments updated after it. `NULL` reads the conversation once in full. |
-| `pr_etag` | The linked pull request's `ETag` at its last read, for conditional reads; `NULL` when no pull request exists or a read stays outstanding. |
-| `pr_comments_since`, `pr_review_comments_since` | Update-time watermarks for pull-request conversation comments and pull-request inline review comments, never advanced past an outstanding mention. |
+| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in `state/github-mentions.db`. |
 <!-- /planned-change:github-mention-todo-agent -->
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first hold-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
@@ -408,43 +414,55 @@ Retries reconcile the source-comment reply marker among the issue's comments
 updated since `commanded_at` before posting again; a row without it is
 reconciled against the whole conversation.
 <!-- change:github-mention-todo-agent -->
-**`inbound_commands`** (retired in schema v46) — retained for forward migration
-only; schema v46 migrates historical `(todo_id, comment_id)` entries into
-`github_mentions_seen` as `issue-comment:<comment_id>` and stops all new writes
-and pre-effect command-reply queueing.
+**`inbound_commands`** is dropped by schema migration v49 (retiring `/instrukt`
+command tracking completely under `sdlc/policy/backward-compatibility-hygiene`,
+preserving `schema-v45.sql` baseline and shipped migrations v46–v48).
 
-**`github_mentions_seen`** — work-owned durable handover and fixed-reply
-receipts for GitHub mentions (operational work state, WAL SQLite under
-`state/writer.lock`, cascaded with `todos.id`). Key: `(todo_id, comment_key)`.
-Columns: `todo_id`, `comment_key` (`issue-comment:<id>`, `pr-review:<id>`, or
-`pr-review-comment:<id>`), `target_number`, `thread_key`, `outcome`
-(`handed_over`, `fixed_reply`, or `ignored`), `comment_created_at`,
-`recorded_at`. Written only AFTER either the runner retains the mention in
-`runtime_inputs` (`handed_over`) or GitHub accepts the project-App fixed reply
-(`fixed_reply`), with zero pre-effect intent table. Also serves as the
-authoritative handed-over-mention check for `instrukt todo stamp --github-comment`.
+**`state/github-mentions.db`** (outside `state/instrukt.db`, owned by `work`,
+baseline schema v1, write-isolated under `state/github-mentions.lock`, declared
+to runner's backup-first upgrade boundary and included in encrypted home backup;
+`sdlc/policy/state-storage`) holds all background-poller GitHub mention
+observation state so reflection polling never acquires `state/writer.lock` for
+mention bookkeeping:
 
-**`github_mention_cursors`** — work-owned per-thread boundary tracking the
-previous handed-over mention for bounded thread-context assembly (rebuildable
-operational state; loss falls back cleanly to the bounded recent window on the
-next mention). Key: `(todo_id, thread_key)` where `thread_key` is
-`issue:<number>`, `pr:<number>`, or `pr-thread:<number>:<top_level_comment_id>`.
-Columns: `todo_id`, `thread_key`, `last_comment_key`, `last_comment_at`,
-`updated_at`. Updated in the same transaction as `github_mentions_seen`
-(`handed_over`).
+- **`github_mention_surfaces`** — Nature: `External bookkeeping`; Owner: `work`;
+  Loss cost: `transfer over the network` (re-reads comment/review lists once).
+  Key: `(project, todo_id, surface_kind)` where `surface_kind` is
+  `issue_comments`, `pr_issue_comments`, `pr_reviews`, or `pr_review_comments`.
+  Columns: `project`, `todo_id`, `surface_kind`, `target_number`, `etag`,
+  `since_ts`, `updated_at`. Scope: per home (`INSTRUKT_HOME`); bounded to active
+  reflected todos and pruned when a todo reaches `delivered` or is purged on
+  withdrawal.
+- **`github_mentions_seen`** — Nature: `External bookkeeping`; Owner: `work`;
+  Loss cost: `a repeated external effect` (at worst re-evaluating an unretired
+  mention comment on next read; bounded GitHub replies, refusals, and escalation
+  notices are independently deduplicated in `state/effect-intents.db`, and
+  active-turn stamp admission checks `runtime_inputs` directly). Key:
+  `(project, todo_id, comment_key)` where `comment_key` is
+  `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`. Columns:
+  `project`, `todo_id`, `comment_key`, `target_number`, `thread_key`, `outcome`
+  (`handed_over`, `fixed_reply`, `refused`, or `ignored`), `comment_created_at`,
+  `recorded_at`. Scope: per home (`INSTRUKT_HOME`); bounded to active reflected
+  todos and pruned when a todo reaches `delivered` or is purged on withdrawal.
+- **`github_mention_cursors`** — Nature: `External bookkeeping`; Owner: `work`;
+  Loss cost: `transfer over the network` (falls back to the bounded recent
+  context window on the next mention). Key: `(project, todo_id, thread_key)`
+  where `thread_key` is `issue:<number>`, `pr:<number>`, or
+  `pr-thread:<number>:<top_level_comment_id>`. Columns: `project`, `todo_id`,
+  `thread_key`, `last_comment_key`, `last_comment_at`, `updated_at`. Scope: per
+  home (`INSTRUKT_HOME`); bounded to active reflected todos and pruned when a
+  todo reaches `delivered` or is purged on withdrawal.
 
-**`github_collaborator_refusals`** — work-owned once-per-person-per-issue/PR
-receipt for collaborators-only fixed replies (operational state; loss is
-reconciled by the verified project-App `<!-- instrukt:collaborators-only:<login> -->`
-marker on GitHub before posting). Key: `(todo_id, target_number, login)` with
-lowercased `login`. Columns: `todo_id`, `target_number`, `login`, `replied_at`.
-
-**`github_screening_escalations`** — work-owned once-per-flagged-comment
-receipt for deterministic safety-screening escalation notices posted as the
-project App (operational state; loss is reconciled by the verified project-App
-`<!-- instrukt:screening-escalation:<comment_key> -->` marker on GitHub before
-posting). Key: `(todo_id, comment_key)`. Columns: `todo_id`, `target_number`,
-`comment_key`, `author_login`, `escalated_at`.
+Bounded external GitHub writes (fixed mention replies, once-per-person-per-todo
+collaborators-only refusals, and once-per-flagged-comment safety-screening
+escalation notices) persist durable pre-effect intent and settled deduplication
+receipts in runner's shared `state/effect-intents.db` under
+`state/effect-intents.lock` (`project/instrukt/spec/feature/runner/external-effect-intent`),
+with `scope_key = "<project>:<todo_id>"` retired on todo delivery or withdrawal
+purge. Lock ordering never nests `state/writer.lock` with
+`state/github-mentions.lock` or `state/effect-intents.lock`
+(`reflection.lock` → `github-mentions.lock`; `reflection.lock` →
+`effect-intents.lock`; `reflection.lock` → `writer.lock`).
 <!-- /planned-change:github-mention-todo-agent -->
 
 **`github_label_actions`** — applied inbound hold-label actions. Key:
@@ -804,12 +822,16 @@ GitHub todo mentions (`kind = 'github_mention'`) and runner-owned recovery
 inputs. Key: `(runtime, session, input_id)`. Retains intent (`asap` or
 `entry`), entry kind, source and arrival timestamps, ordered item references
 and immutable selected content, pending/selected/accepted/entered/failed
-outcome, `dispatch_command_id` (indexed nullable column populated for
-`github_mention` deliveries sent via `adapter.dispatch_send`, correlating
-1-to-1 with `Thread::active_turn().input_id` for turn-provenance checks, with
-`assignment` carrying immutable mention provenance metadata), native message
-identity when available, acceptance and entry evidence with its runtime source
-and observation time, and last failure. Each item retains its own source identity; event entries are always supplied as a bounded ordered batch (while each `github_mention` entry is delivered alone as a single-entry turn). One waiting
+outcome, `dispatch_command_id` (indexed nullable column added by schema
+migration v49 and populated for `github_mention` deliveries, preserved across
+uncertain-send retries and interrupted-turn replays, correlating 1-to-1 with
+the runtime's observed active-turn input identity for turn-provenance checks,
+while `input_id` = `github-mention:<todo_id>:<comment_key>` and `assignment`
+carry immutable mention provenance metadata), native message identity when
+available, acceptance and entry evidence with its runtime source and
+observation time, and last failure. Each item retains its own source identity;
+event entries are always supplied as a bounded ordered batch (while each
+`github_mention` entry is delivered alone as a single-entry turn). One waiting
 <!-- /planned-change:github-mention-todo-agent -->
 accepted message per target is permitted. A selected or uncertain send reserves
 that slot too, so concurrent senders cannot exceed it. New items stay pending;

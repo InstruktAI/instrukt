@@ -99,23 +99,28 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
   bound `todo-orchestrator`) currently executing a `github_mention` delivery
   turn observed via `runner`'s active-turn provenance query (`read_state_within`
   + `active_turn.input_id` against `runtime_inputs`, failing closed if
-  provenance is unobservable while a `github_mention` delivery is live on that
-  session), `--by human` and `--carry-from` are refused. Local-session human
-  statements outside GitHub-mention turns remain unaffected.
+  provenance is unobservable while any `github_mention` entry for that session
+  is `selected` (waiting), `accepted`, or `entered` with `watch_run = 1`),
+  `--by human` and `--carry-from` are refused. Local-session human statements
+  outside GitHub-mention turns remain unaffected.
 - **Two-part owner-only admission for `--github-comment <comment-key>`:** code
   requires (1) the caller's active turn to be a `github_mention` turn for this
-  todo whose triggering comment is live-verified on GitHub as owner-only
-  addressed, AND (2) the cited `<comment-key>` to belong to this todo's
-  reflected issue or pull request, to have been handed over as an addressed
-  mention (`github_mentions_seen.outcome = 'handed_over'`), not to have already
-  recorded a decision on this todo, and to be live-verified on GitHub right now
-  (outside `state/writer.lock`) as existing, still addressing the configured
-  author App handle after HTML comment stripping, and having only non-bot
-  project owners (repository admins or listed `github.approvers`, each with
-  write access) among its author and every GraphQL `userContentEdits` editor.
-  The stamp records `Actor::GitHub { login }`, `source_comment_key`,
-  `source_comment_url`, all `writers`, and the HTML-comment-stripped words read
-  directly from GitHub.
+  todo observed via `runtime_inputs` (`kind = 'github_mention'`,
+  `dispatch_command_id == active_turn.input_id`,
+  `input_id == "github-mention:<todo_id>:<trigger_comment_key>"`) whose
+  triggering comment is live-verified on GitHub as owner-only addressed, AND (2)
+  the cited `<comment-key>` to belong to this todo's reflected issue or pull
+  request, to be either that triggering comment or a previously handed-over
+  mention (`state/github-mentions.db` `github_mentions_seen.outcome = 'handed_over'`),
+  not to have already recorded a decision on this todo (`stamps.source_comment_key`),
+  and to be live-verified on GitHub right now (outside `state/writer.lock`,
+  `state/github-mentions.lock`, and `reflection.lock`) as existing, still
+  addressing the configured author App handle after conforming CommonMark/GFM
+  HTML comment stripping, and having only non-bot project owners (repository
+  admins or listed `github.approvers`, each with write access) among its author
+  and every GraphQL `userContentEdits` editor. The stamp records
+  `Actor::GitHub { login }`, `source_comment_key`, `source_comment_url`, all
+  `writers`, and the HTML-comment-stripped words read directly from GitHub.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ## Use cases

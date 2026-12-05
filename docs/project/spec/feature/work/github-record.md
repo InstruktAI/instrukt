@@ -71,70 +71,126 @@ client or token: they read and write this computer's local record alone, so
 inbound human controls take effect and local writes appear on GitHub at
 runner-tick cadence.
 <!-- change:github-mention-todo-agent -->
-On each runner tick, each computer reads, with conditional requests, the
-reflected issues — and, where a reflected pull request exists, the reflected
+On each runner tick, each computer reads, with per-surface conditional requests,
+the reflected issues — and, where a reflected pull request exists, the reflected
 pull requests — of the todos and structural holders in its record that are
 neither delivered nor withdrawn, so that `on-hold` label changes and comments
 addressing the todo's orchestrator reach the todo whether or not it is claimed.
-An issue or pull request GitHub reports unchanged (conditional `ETag` `304`) is
-not read further. When a reflected issue or pull request has changed, reading
-fetches issue comments, pull-request conversation comments, native pull-request
-reviews (bodies), pull-request review threads (inline diff comments grouped by
-top-level thread root), and complete paginated GraphQL `userContentEdits` edit
-histories for every candidate comment, plus per-pass cached repository
-collaborator permissions and admin role via
-`GET /repos/{owner}/{repo}/collaborators/{login}/permission` (failing closed on
-any null, deleted, or unresolvable editor). Watermarks (`comments_since`,
-`pr_comments_since`, `pr_review_comments_since`) and conditional `ETag`s never
-advance past an unscreened, waiting, unposted, or unhanded-over mention or
-unapplied hold-label action. A lost position costs one complete read and hands
-no mention over twice and applies no control twice. A list read follows pages
-up to its page limit; reaching it with a full last page is stated as an
-incomplete read, never passed off as the whole list.
 
-HTML comment stripping, mention matching, context assembly and screening follow
-deterministic syntax and lock-ordering rules:
+Conditional observation targets each observable GitHub surface directly so edits
+to existing comments or review bodies are never hidden behind a parent
+`/issues/{number}` or `/pulls/{number}` `304 Not Modified`:
 
-- **HTML comments (`<!-- ... -->`)**: code inspects raw GitHub bodies first for
-  its own verified project-App reconciliation markers
+- **Issue metadata & label events** (`GET /repos/{owner}/{repo}/issues/{issue_number}`
+  with `If-None-Match` against `reflections.etag`): `304 Not Modified` skips
+  only `/issues/{issue_number}/events` and output-label drift checks; it never
+  gates comment or pull-request reads.
+- **Issue comments** (`GET /repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100[&since=<since_ts>]`
+  with `If-None-Match` on steady-state single-page reads): edits to any existing
+  issue comment advance its `updated_at` and change the comment-list `ETag`, so
+  a comment edited to add `@<author_slug>` is always observed on the next read.
+- **Linked pull-request conversation comments**
+  (`GET /repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100[&since=<since_ts>]`
+  with `If-None-Match` on steady-state single-page reads): catches both new
+  conversation comments and edits to existing conversation comments.
+- **Linked pull-request native reviews**
+  (`GET /repos/{owner}/{repo}/pulls/{pr_number}/reviews?per_page=100` with
+  `If-None-Match` on single-page reads; multi-page reads omit page-1 `ETag`
+  caching so edits on later pages are never missed): catches new reviews and
+  body edits to existing reviews even though GitHub keeps `submitted_at` fixed.
+- **Linked pull-request inline review comments**
+  (`GET /repos/{owner}/{repo}/pulls/{pr_number}/comments?per_page=100[&since=<since_ts>]`
+  with `If-None-Match` on steady-state single-page reads): catches both new
+  inline review comments and edits to existing inline review comments.
+
+When any comment or review surface reports changes, reading evaluates candidate
+comments not yet recorded in `state/github-mentions.db` (`github_mentions_seen`),
+fetches complete paginated GraphQL `userContentEdits` edit histories for every
+candidate comment, and caches repository collaborator permissions and admin role
+per pass via `GET /repos/{owner}/{repo}/collaborators/{login}/permission`
+(failing closed on any null, deleted, or unresolvable editor). Per-surface
+validators and `since_ts` watermarks in `state/github-mentions.db`
+(`github_mention_surfaces`) — cleared whenever `since_ts` advances so the next
+steady-state query establishes a matching `ETag` — never advance past an
+unscreened, waiting, unposted, or unhanded-over mention; `reflections.etag` and
+`events_page`/`events_last` never advance past an unapplied hold-label action.
+A lost position costs one complete read and hands no mention over twice and
+applies no control twice. A list read follows pages up to its page limit;
+reaching it with a full last page is stated as an incomplete read, never passed
+off as the whole list.
+
+HTML comment stripping, mention matching, context assembly, screening, and
+bounded external writes follow deterministic syntax, storage, and lock-ordering
+rules:
+
+- **Conforming CommonMark/GFM HTML-comment stripping (`<!-- ... -->`)**: code
+  inspects raw GitHub bodies first only when reconciling an unsettled
+  project-App intent's verified reconciliation marker
   (`<!-- instrukt:mention-reply:<comment_key> -->`,
   `<!-- instrukt:collaborators-only:<login> -->`,
-  `<!-- instrukt:screening-escalation:<comment_key> -->`), then strips all HTML
-  comments outside CommonMark/GFM fenced code blocks (```` ``` ```` / `~~~`)
-  and inline code spans (`` `...` ``) — including abrupt-closing `<!-->` /
-  `<!--->` and unclosed `<!--` through EOF (failing closed against hidden
-  smuggling) — before mention matching, safety screening, envelope assembly or
-  retaining decision words.
-- **Mention matching**: after HTML comment stripping, matches `@<author_slug>`
+  `<!-- instrukt:screening-escalation:<comment_key> -->`), then strips HTML
+  comments using a conforming CommonMark/GFM parser (`pulldown-cmark` with GFM
+  extensions and byte-offset iteration): literal `<!-- ... -->` inside fenced
+  code blocks, 4-space indented code blocks, single- or multi-backtick inline
+  code spans, and backslash-escaped text (`\<!--`) is preserved verbatim; inline
+  and block HTML comments (including abrupt-closing `<!-->` / `<!--->` and
+  unclosed `<!--` through EOF) are excised cleanly by byte range before mention
+  matching, safety screening, envelope assembly, or retaining decision words.
+- **Conforming CommonMark/GFM mention matching**: parses the HTML-stripped body
+  with the same conforming CommonMark/GFM parser and matches `@<author_slug>`
   (case-insensitive, with the author App's slug read from configuration via
   `roles.todo-orchestrator.github_app` -> `github.apps.<profile>.slug`, never
-  hardcoded) with non-username boundaries outside fenced code blocks, inline
-  code spans and Markdown blockquote lines (`>`).
+  hardcoded) only inside visible non-escaped text spans outside fenced and
+  4-space indented code blocks, inline code spans, raw HTML, link URLs, and
+  blockquotes (including nested and lazy blockquote continuations), at
+  non-username boundaries (`[^A-Za-z0-9_-]`).
 - **Bounded context assembly**: for each admitted waking mention, selects prior
   comments from that thread (`issue:<number>`, `pr:<number>`, or
   `pr-thread:<number>:<top_level_comment_id>`) strictly after the thread's
-  previous handed-over mention cursor (`github_mention_cursors`), or up to the
-  most recent `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments on a first mention,
-  capped to `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking oldest-first when
-  needed to keep the delivered runtime input within 64 KiB) with omission
-  explicitly noted. Outside context comments whose text is empty or
-  whitespace-only after HTML comment stripping carry no visible words, are
-  omitted without calling `instrukt-screening::is_safe`, and produce no
-  escalation.
-- **Lock-free screening & idempotent project-App posting**: `reflection.lock`
-  and `state/writer.lock` are released before invoking
+  previous handed-over mention cursor in `state/github-mentions.db`
+  (`github_mention_cursors`), fetching the full thread listing on demand only
+  when an admitted mention arrives, or up to the most recent
+  `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments on a first mention, capped to
+  `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking oldest-first when needed to keep
+  the delivered runtime input within 64 KiB) with omission explicitly noted.
+  Outside context comments whose text is empty or whitespace-only after HTML
+  comment stripping carry no visible words, are omitted without calling
+  `instrukt-screening::is_safe`, and produce no escalation.
+- **Lock-free screening & durable pre-effect intent for project-App writes**:
+  `reflection.lock`, `state/writer.lock`, `state/github-mentions.lock`, and
+  `state/effect-intents.lock` are all released before invoking
   `instrukt_screening::is_safe` (one try per tick via
   `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate).
-  `Waiting` holds the mention and watermark for retry on the next tick without
-  delivering unscreened text or dropping the mention; non-transient
-  `CallDefect` logs visibly and holds the mention without failing open. Project-App
-  fixed replies, collaborators-only refusals and safety-screening escalation
-  notices are posted directly without a pre-effect intent table, checking local
-  receipts (`github_mentions_seen`, `github_collaborator_refusals`,
-  `github_screening_escalations`) first and settling any unknown prior write
-  against verified project-App reconciliation markers in the fetched GitHub
-  comments before posting, recording the local receipt only after GitHub accepts
-  the write.
+  `Waiting` holds the mention and surface watermark for retry on the next tick
+  without delivering unscreened text or dropping the mention; non-transient
+  `CallDefect` logs visibly and holds the mention without failing open. Every
+  bounded project-App external write — fixed mention replies (`SC-9`),
+  once-per-person-per-todo collaborators-only refusals (`SC-3`), and
+  once-per-flagged-comment safety-screening escalation notices (`SC-10`) — uses
+  the runner's shared external-effect intent home (`EffectIntentStore` over
+  `state/effect-intents.db` under `state/effect-intents.lock`,
+  `project/instrukt/spec/feature/runner/external-effect-intent`):
+  1. Before posting, `work` calls `EffectIntentStore::begin` with deterministic
+     `EffectKey` (`system = "github"`, `target = "<project>/<todo_id>"`,
+     owner-qualified `kind` in `work.github_mention_fixed_reply` |
+     `work.github_collaborators_only_refusal` |
+     `work.github_screening_escalation`, deterministic `idempotency_key`),
+     `reconciliation_marker`, canonical destination `target_surface`
+     (`issue-comments:<owner>/<repo>#<number>` or
+     `pr-review-thread:<owner>/<repo>#<pr_number>:<top_level_comment_id>`), and
+     `scope_key = "<project>:<todo_id>"`.
+  2. `BeginOutcome::AlreadySettled` skips the write with zero GitHub read.
+  3. `BeginOutcome::AlreadyPending` queries only the recorded `target_surface`
+     for the verified project-App `reconciliation_marker`, settling via
+     `Settlement::reconciled` if found, or calling `record_retry` and posting if
+     confirmed absent (or `cancel_pending` if no longer owed).
+  4. `BeginOutcome::Recorded` posts as the project App outside every lock and
+     settles via `Settlement::direct` with the returned GitHub comment ID (or
+     `record_failure` on transient failure, leaving the intent pending for next
+     tick).
+  5. When a todo reaches `delivered` or is purged on withdrawal, `work` calls
+     `EffectIntentStore::retire_scope("<project>:<todo_id>")` and prunes the
+     todo's rows from `state/github-mentions.db`.
 
 Work-record reflection remains tick-only under `reflection.lock`: ordinary
 `todo` commands never flush reflection and never acquire `reflection.lock`. The
@@ -142,7 +198,8 @@ two explicit GitHub-mention orchestrator commands — `instrukt todo reply`
 (posting as the author App via `Operation::Author`) and `instrukt todo stamp
 --github-comment` (performing a targeted read-only verification of the cited
 comment and its writers via `Operation::Record`) — run their bounded GitHub
-requests outside both `reflection.lock` and `state/writer.lock`.
+requests outside `reflection.lock`, `state/writer.lock`,
+`state/github-mentions.lock`, and `state/effect-intents.lock`.
 <!-- /planned-change:github-mention-todo-agent -->
 
 ### Issues and visible work

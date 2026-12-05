@@ -203,6 +203,13 @@ symlink entries (`sdlc/policy/security-awareness`).
   The fixed live-home restore lock set includes `state/self-update.lock` so a
   live-home restore never races an active self-update pass
   (`project/instrukt/spec/feature/runner/self-update`).
+<!-- planned:github-mention-todo-agent -->
+  It likewise includes `state/github-mentions.lock` beside
+  `state/effect-intents.lock` so a live-home restore never races an active
+  reflection mention-observation commit while `state/github-mentions.db` is
+  dynamically snapshotted alongside the other `state/*.db` stores
+  (`project/instrukt/spec/feature/work/state-database`).
+<!-- /planned:github-mention-todo-agent -->
 - **Rollback-preserving swap:** During swap, replaced destination files are
   moved into same-filesystem rollback staging before renaming staged files into
   place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are

@@ -22,7 +22,12 @@ changes this map in the same delivery.
 | What travels | How it travels |
 |---|---|
 | Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
+<!-- planned-change:github-mention-todo-agent -->
 | A fact for an orchestrator or a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner. |
+<!-- change:github-mention-todo-agent -->
+| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner. |
+| A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to when `modules.events` carries it, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention or the runner's one recovery input) without requiring `modules.events`. |
+<!-- /planned-change:github-mention-todo-agent -->
 
 ### Homes
 
@@ -68,8 +73,10 @@ A change that needs one of these returns it to its dispatcher as an architecture
 - A fact reaches a standing agent from outside its own thread as an event.
   A fact for a todo's orchestrator reaches it as an event when `modules.events`
   carries it, or through the runner's pickup and input log for `modules.todos`-local
-  inputs (an admitted GitHub mention or the runner's one recovery input),
-  without adding a feature-owned queue, retry schedule or pre-effect intent table.
+  inputs (an admitted GitHub mention or the runner's one recovery input), using
+  the runner's external-effect intent home (`state/effect-intents.db`) for
+  bounded external writes and adding no feature-owned queue, retry schedule, or
+  pre-effect intent table.
 <!-- /planned-change:github-mention-todo-agent -->
 - The orchestrator and its workers use the runtime. Events do not carry what
   the runtime already carries inside a todo.
@@ -125,7 +132,11 @@ listed here is reported to the dispatcher.
 | A requested review's verdict reaches the asking session through verdict notices. | `project/instrukt/spec/feature/runner/requested-review` |
 | A requested review wakes its reviewer through keyed wake. | `project/instrukt/spec/feature/runner/session-continuity` (Keyed wake) |
 | Author asks for a held candidate keep an attempt table of their own. | `project/instrukt/spec/feature/runner/pull-request-review` |
+<!-- planned-change:github-mention-todo-agent -->
 | The input log accepts these as direct writers. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+<!-- change:github-mention-todo-agent -->
+| The input log accepts the legacy divergences above (`approval_attention`, verdict notices, keyed wake) as direct writers (`modules.todos`-local admitted GitHub mentions and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+<!-- /planned-change:github-mention-todo-agent -->
 | A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
 | A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
 | A computer that holds no review evidence for an eligible head reads the reviewer bot's own publications for that commit from GitHub each round, with unconditional requests. | `project/instrukt/spec/feature/work/github-apps` (Verdict publication) |
