@@ -198,12 +198,13 @@ runner holds no review request for it.
 | runner → work | Customer / Supplier | The requested-review verdict-notice queuing, called by `instrukt review record` once its evidence write has closed, with the recorded version |
 <!-- change:consolidate-review-stores-into-state-db -->
 A requested review (`project/instrukt/spec/feature/runner/requested-review`)
-uses the runner's NATS event spine and adds one read crossing:
+uses the runner's NATS event spine and published runner contracts:
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer or was handed off, and the pinned base work admits the commit's verdict against; consulted when `instrukt review start` admits an ask |
-| runner → reviewer / asking session | Published language | `runner.review_requested` activates the branch's standing `commit-reviewer`, `runner.review_recorded` (appended atomically by `instrukt review record`) notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
+| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer (with its recording session) or was handed off, and the pinned base work admits the commit's verdict against; consulted when `instrukt review start` admits an ask |
+| runner → work | Customer / Supplier | Runner's published `EventLog` contract (used by `instrukt review record` to append `runner.review_recorded` inside its `state/instrukt.db` transaction) and Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
+| runner → reviewer / asking session | Published language | `runner.review_requested` activates the branch's standing `commit-reviewer`, `runner.review_recorded` notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 

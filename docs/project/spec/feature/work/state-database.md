@@ -55,7 +55,8 @@ meaning and the writes of the conversation tables.
   `review_versions`), exemptions (`review_exemptions`), and derived approvals
   (`review_derived_approvals`) are Work-owned tables in `state/instrukt.db`
   under `state/writer.lock` in short WAL transactions, and review observation /
-  publication conditional ETag validators share `request_validators`
+  publication conditional ETag validators use Runner-owned `request_validators`
+  through Runner's published validator contract
   (`project/instrukt/spec/feature/work/github-apps`,
   `project/instrukt/spec/feature/runner/pull-request-review`).
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
@@ -801,9 +802,12 @@ evidence leaves the slot occupied, rather than fabricating a transcript or run
 id, until `INPUT_WAIT_BOUND`: then the input is `unconfirmed` (outcome unknown,
 never sent again) and the slot is released. An item larger than the delivery
 limit on its own is `set_aside` and later items proceed. Session-addressed
-`event` inputs with no standing responsibility whose target session is
-confirmed `gone` are closed as `set_aside` with that cause and surface under
-`set_aside` in `instrukt events status`. The runner compacts set-aside payloads
+`event` inputs with no standing responsibility (`NOT EXISTS` in
+`standing_deliveries`) are batched separately from standing/approval inputs:
+when their target session is confirmed `gone` or succeeded by a new generation,
+waiting (`selected` or `accepted`) batches close as `unconfirmed` (`waiting=0`)
+and ungrouped `pending` rows close as `set_aside` (with digest compaction),
+surfacing under `set_aside` / `input_findings` in `instrukt events status`. The runner compacts set-aside payloads
 and mirrored standing envelopes to a digest as soon as it records that
 disposition. Identity and failure metadata suppress replay for seven days
 (`SET_ASIDE_RETENTION`) from the input's arrival or the activation's

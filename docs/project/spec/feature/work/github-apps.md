@@ -585,8 +585,13 @@ computer through `instrukt review export` and `instrukt review import` alone.
 
 | Command | Contract |
 | --- | --- |
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 | `instrukt review export --to <file>` | Writes one snapshot of the project's review evidence that stands on this computer: the current version of every head verdict that stands here, as it was recorded and with its moment; every current exemption; and every derived approval it keeps that was not withdrawn; with what is not yet published and what concerns commits GitHub does not have. It holds `state/review.lock`, so a recording command falls wholly before the snapshot or wholly after it. The file declares the digest of its content. It is complete on disk before the hand-off is committed, and with that commit the exported verdicts are handed off. |
 | `instrukt review import <file>` | Takes in an export, holding `state/review.lock`, commit by commit. A file whose content does not match the digest it declares is refused whole. It removes nothing the importing computer holds. |
+<!-- change:consolidate-review-stores-into-state-db -->
+| `instrukt review export --to <file>` | Writes one snapshot of the project's review evidence that stands on this computer: the current version of every head verdict that stands here, as it was recorded and with its moment; every current exemption; and every derived approval in `review_derived_approvals` that was not withdrawn; with what is not yet published and what concerns commits GitHub does not have. It reads and commits the hand-off in `state/instrukt.db` under `state/writer.lock`, so a recording command falls wholly before the snapshot or wholly after it. The file declares the digest of its content. It is complete on disk before the hand-off is committed, and with that commit the exported verdicts are handed off. |
+| `instrukt review import <file>` | Takes in an export into `state/instrukt.db` under `state/writer.lock`, commit by commit. A file whose content does not match the digest it declares is refused whole. It removes nothing the importing computer holds. |
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 | `instrukt review import <file> --standing imported\|held` | The same, and states which verdict stands for every commit of which the file and this computer hold two different ones. |
 
 A handed-off verdict is history on the exporting computer. That computer
@@ -644,12 +649,19 @@ until GitHub is found to show them or they are written. Evidence of a commit
 the importing repository does not hold is kept and is published once GitHub
 has the commit.
 
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 Neither command needs the project to be opted in, waits for GitHub or takes
 the publication lock. An export reads the derived approvals the tick recorded,
 and which of them were withdrawn, from the publication store as every reader
 of it does, without a lock. An import reads the file and the evidence store
 alone. Both write the evidence store alone, under `state/review.lock`: an
 import keeps there the derived approvals a file carried.
+<!-- change:consolidate-review-stores-into-state-db -->
+Neither command needs the project to be opted in or waits for GitHub. Both
+read and write Work's review tables (`review_settlements`, `review_versions`,
+`review_exemptions`, and `review_derived_approvals`) in `state/instrukt.db`
+under `state/writer.lock` in short WAL transactions.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 
 A computer that starts serving a project without an import holds no evidence.
 It recognises what the reviewer bot already published on eligible heads

@@ -1225,10 +1225,18 @@ reading runner's files or contacting remote storage.
   the review on the pull request is the verdict decided last although its
   review was judged first. The status is brought up to it, the approval that
   was set aside is written nowhere again, and the head is not reviewed again.
+<!-- planned-change:consolidate-review-stores-into-state-db -->
 - **The publication store is lost after a tick withdrew a derived approval:**
   the account of that withdrawal and of the commit found uncovered is gone and
   no derivation gives it again. Nothing is published from the loss: an approval
   GitHub does not show is derived again before anything of it is written.
+<!-- change:consolidate-review-stores-into-state-db -->
+- **A derived approval is withdrawn on a tick:** its withdrawal and the
+  uncovered commit are recorded in `review_derived_approvals` in
+  `state/instrukt.db` and preserved with the primary state database (covered by
+  home backup). Until GitHub shows the approval's commit status, each candidate
+  pass checks GitHub conditionally and re-derives coverage before publishing.
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
 - **A computer is lost, or loses its home, without an export:** what it had
   not published is gone. The computer that serves next recognises what the
   reviewer bot published, has every other owed head reviewed again, and shows
