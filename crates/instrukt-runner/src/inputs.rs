@@ -44,7 +44,7 @@ impl InputOutcome {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
     Event,
     Approval,
@@ -52,6 +52,9 @@ pub enum InputKind {
     /// An author ask to a held integration candidate's authoring session.
     ReviewAsk,
     Verdict,
+    /// An admitted collaborator GitHub mention delivered in single-entry
+    /// boundary-token envelopes over idempotent `RuntimeAdapter::dispatch_send`.
+    GitHubMention,
 }
 impl InputKind {
     pub(crate) const fn name(self) -> &'static str {
@@ -61,6 +64,7 @@ impl InputKind {
             Self::Recovery => "recovery",
             Self::ReviewAsk => "review_ask",
             Self::Verdict => "verdict",
+            Self::GitHubMention => "github_mention",
         }
     }
 }
@@ -284,11 +288,44 @@ fn pump_inner(
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure='claim released or replaced before delivery' WHERE runtime=?1 AND session=?2 AND kind='approval' AND state='pending' AND group_id IS NULL AND NOT EXISTS (SELECT 1 FROM approval_attention a JOIN todos t ON t.id=a.todo_id WHERE a.input_id=runtime_inputs.input_id AND t.claim_session=(runtime_inputs.runtime || ':' || runtime_inputs.session))",params![target.runtime.as_str(),target.id.as_str()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
     revalidate_claims(state, target)?;
-    let waiting=state.read(|conn,path|conn.query_row("SELECT input_id,selected_content,state,retry_blocked,coalesce(accepted_at,arrived_at) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND waiting=1",params![target.runtime.as_str(),target.id.as_str()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,String>(4)?))).optional().map_err(state::sql(path)))?.flatten();
-    if let Some((id, content, status, retry_blocked, accepted_at)) = waiting {
+    let waiting = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT input_id,selected_content,state,retry_blocked,coalesce(accepted_at,arrived_at),kind,dispatch_command_id,replayed_run FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND waiting=1",
+                params![target.runtime.as_str(), target.id.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(state::sql(path))
+        })?
+        .flatten();
+    if let Some((
+        id,
+        content,
+        status,
+        retry_blocked,
+        accepted_at,
+        kind,
+        dispatch_command_id,
+        replayed_run,
+    )) = waiting
+    {
         let observation = adapter.observe_input(target, &content, now);
+        let stale_replayed_consumption = matches!(&observation, Ok(obs) if obs.state == crate::runtime::InputState::Consumed && replayed_run.is_some() && obs.reference.is_some() && obs.reference == replayed_run);
         if let Ok(observation) = &observation
             && observation.state == crate::runtime::InputState::Consumed
+            && !stale_replayed_consumption
         {
             state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET state='entered',waiting=0,entered_run=?4,failure=NULL,evidence_source=?5,evidence_at=?6 WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id,observation.reference,observation.source,observation.observed_at.to_string()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
         } else if matches!(&observation, Err(error) if error.is_gone())
@@ -314,7 +351,8 @@ fn pump_inner(
             observation?;
         } else {
             let adapter_observation = observation?;
-            if adapter_observation.state == crate::runtime::InputState::Accepted
+            if (!stale_replayed_consumption
+                && adapter_observation.state == crate::runtime::InputState::Accepted)
                 || status == "accepted"
             {
                 if status != "accepted" {
@@ -353,9 +391,19 @@ fn pump_inner(
             {
                 return Ok(());
             }
-            // A selected or uncertain send retries its immutable content and target.
-            adapter.send(target, &content)?;
-            accept(state, target, &id, now)?;
+            // A selected or uncertain send retries its immutable content and
+            // persisted `dispatch_command_id` (for GitHub mentions) against target.
+            if kind == InputKind::GitHubMention.name() {
+                let cmd_id = dispatch_command_id.ok_or_else(|| {
+                    SessionsError::Refused(format!(
+                        "selected GitHub-mention `{id}` is missing dispatch_command_id"
+                    ))
+                })?;
+                dispatch_github_mention(state, adapter, target, &id, &cmd_id, &content, now)?;
+            } else {
+                adapter.send(target, &content)?;
+                accept(state, target, &id, now)?;
+            }
             return Ok(());
         }
     }
@@ -394,18 +442,69 @@ fn pump_inner(
     if thread.interrupted
         && let Some(run) = &thread.run_id
     {
-        let replay=state.write::<_,StateError>(|tx|{
-            let path=state::db_path(tx);
-            let group=tx.query_row("SELECT input_id,selected_content FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='entered' AND selected_content IS NOT NULL AND entered_run=?3 AND (replayed_run IS NULL OR replayed_run!=?3) ORDER BY rowid LIMIT 1",params![target.runtime.as_str(),target.id.as_str(),run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(state::sql(&path))?;
-            if let Some((id,_))=&group{
-                tx.execute("UPDATE runtime_inputs SET state='selected',replayed_run=?4 WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id,run]).map_err(state::sql(&path))?;
-                tx.execute("UPDATE runtime_inputs SET waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),id]).map_err(state::sql(&path))?;
+        let replay = state.write::<_, StateError>(|tx| {
+            let path = state::db_path(tx);
+            let group = tx
+                .query_row(
+                    "SELECT input_id,selected_content,kind,dispatch_command_id FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='entered' AND selected_content IS NOT NULL AND entered_run=?3 AND (replayed_run IS NULL OR replayed_run!=?3) ORDER BY rowid LIMIT 1",
+                    params![target.runtime.as_str(), target.id.as_str(), run],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(state::sql(&path))?;
+            let Some((id, selected_content, kind, existing_cmd)) = group else {
+                return Ok(None);
+            };
+            if kind == InputKind::GitHubMention.name() || existing_cmd.is_some() {
+                let new_cmd = crate::keyed::request_id().map_err(|e| state::invalid(&path, e))?;
+                let rotated = crate::github_mention::rotate_boundary(&selected_content)
+                    .map_err(|e| state::invalid(&path, e))?;
+                tx.execute(
+                    "UPDATE runtime_inputs SET state='selected',replayed_run=?4,dispatch_command_id=?5,selected_content=?6 WHERE runtime=?1 AND session=?2 AND group_id=?3",
+                    params![
+                        target.runtime.as_str(),
+                        target.id.as_str(),
+                        id,
+                        run,
+                        new_cmd,
+                        rotated
+                    ],
+                )
+                .map_err(state::sql(&path))?;
+                tx.execute(
+                    "UPDATE runtime_inputs SET waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3",
+                    params![target.runtime.as_str(), target.id.as_str(), id],
+                )
+                .map_err(state::sql(&path))?;
+                Ok(Some((id, rotated, Some(new_cmd))))
+            } else {
+                tx.execute(
+                    "UPDATE runtime_inputs SET state='selected',replayed_run=?4 WHERE runtime=?1 AND session=?2 AND group_id=?3",
+                    params![target.runtime.as_str(), target.id.as_str(), id, run],
+                )
+                .map_err(state::sql(&path))?;
+                tx.execute(
+                    "UPDATE runtime_inputs SET waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3",
+                    params![target.runtime.as_str(), target.id.as_str(), id],
+                )
+                .map_err(state::sql(&path))?;
+                Ok(Some((id, selected_content, None)))
             }
-            Ok(group)
         })?;
-        if let Some((id, content)) = replay {
-            adapter.send(target, &content)?;
-            accept(state, target, &id, now)?;
+        if let Some((id, content, dispatch_command_id)) = replay {
+            if let Some(cmd_id) = dispatch_command_id {
+                dispatch_github_mention(state, adapter, target, &id, &cmd_id, &content, now)?;
+            } else {
+                adapter.send(target, &content)?;
+                accept(state, target, &id, now)?;
+            }
             return Ok(());
         }
     }
@@ -416,20 +515,47 @@ fn pump_inner(
         let items=oldest_first(items,|item|item.4.as_str()).map_err(|e|state::invalid(&path,e))?;
         let entries=items.iter().map(|(id,content,kind,source_at,arrived_at,assignment)|LogEntry{id:id.clone(),content:content.clone(),kind:kind.clone(),source_at:source_at.clone(),arrived_at:arrived_at.clone(),assignment:assignment.clone()}).collect::<Vec<_>>();
         let mut offset = 0;
-        let (count, content) = loop {
+        let (count, content, dispatch_command_id) = loop {
             let Some(entry) = entries.get(offset) else {
                 return Ok(None);
             };
+            if entry.kind == InputKind::GitHubMention.name() {
+                let payload: crate::github_mention::MentionPayload =
+                    serde_json::from_str(&entry.content).map_err(|e| state::invalid(&path, e))?;
+                let framed = crate::github_mention::format_turn(&payload)
+                    .map_err(|e| state::invalid(&path, e))?;
+                if framed.len() <= MAX_MESSAGE_BYTES {
+                    let cmd_id =
+                        crate::keyed::request_id().map_err(|e| state::invalid(&path, e))?;
+                    break (1usize, framed, Some(cmd_id));
+                }
+                tx.execute(
+                    "UPDATE runtime_inputs SET state='set_aside',failure=?4,content=?5,assignment=NULL,selected_content=NULL WHERE runtime=?1 AND session=?2 AND input_id=?3",
+                    params![
+                        target.runtime.as_str(),
+                        target.id.as_str(),
+                        entry.id,
+                        OVERSIZED,
+                        digest(&entry.content)
+                    ],
+                )
+                .map_err(state::sql(&path))?;
+                offset += 1;
+                continue;
+            }
             let is_verdict = entry.kind == InputKind::Verdict.name();
             let run_end = offset
                 + entries[offset..]
                     .iter()
-                    .take_while(|e| (e.kind == InputKind::Verdict.name()) == is_verdict)
+                    .take_while(|e| {
+                        e.kind != InputKind::GitHubMention.name()
+                            && (e.kind == InputKind::Verdict.name()) == is_verdict
+                    })
                     .count();
             let batch =
                 compose(now, "", &entries[offset..run_end]).map_err(|e| state::invalid(&path, e))?;
             if batch.0 != 0 {
-                break batch;
+                break (batch.0, batch.1, None);
             }
             tx.execute(
                 "UPDATE runtime_inputs SET state='set_aside',failure=?4,content=?5,assignment=NULL,selected_content=NULL WHERE runtime=?1 AND session=?2 AND input_id=?3",
@@ -446,10 +572,10 @@ fn pump_inner(
         };
         let id = &items[offset].0;
         for (item,_,_,_,_,_) in items.iter().skip(offset).take(count) { tx.execute("UPDATE runtime_inputs SET state='selected',group_id=?4 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),item,id]).map_err(state::sql(&path))?; }
-        tx.execute("UPDATE runtime_inputs SET selected_content=?4,waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),id,content]).map_err(state::sql(&path))?;
-        Ok(Some((id.clone(),content)))
+        tx.execute("UPDATE runtime_inputs SET selected_content=?4,dispatch_command_id=?5,waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3",params![target.runtime.as_str(),target.id.as_str(),id,content,dispatch_command_id]).map_err(state::sql(&path))?;
+        Ok(Some((id.clone(),content,dispatch_command_id)))
     })?;
-    if let Some((id, content)) = selected {
+    if let Some((id, content, dispatch_command_id)) = selected {
         // Recheck only-at-entry work immediately before crossing the runtime boundary.
         let entry_only=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND group_id=?3 AND intent='entry')",params![target.runtime.as_str(),target.id.as_str(),id],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
         if entry_only
@@ -459,18 +585,78 @@ fn pump_inner(
                 SessionState::InputReady | SessionState::EndedFailed
             )
         {
-            state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET state='pending',group_id=NULL,waiting=0,selected_content=NULL WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
+            state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET state='pending',group_id=NULL,waiting=0,selected_content=NULL,dispatch_command_id=NULL WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
             return Ok(());
         }
         if revalidate_claims(state, target)? {
             // No send has begun for this fresh selection; cancel it without changing retained entries.
-            state.write::<_,StateError>(|tx|{tx.execute("UPDATE runtime_inputs SET state='pending',group_id=NULL,waiting=0,selected_content=NULL,retry_blocked=0 WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
+            state.write::<_,StateError>(|tx|{tx.execute("UPDATE runtime_inputs SET state='pending',group_id=NULL,waiting=0,selected_content=NULL,dispatch_command_id=NULL,retry_blocked=0 WHERE runtime=?1 AND session=?2 AND group_id=?3",params![target.runtime.as_str(),target.id.as_str(),id]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
             return Ok(());
         }
-        adapter.send(target, &content)?;
-        accept(state, target, &id, now)?;
+        if let Some(cmd_id) = dispatch_command_id {
+            dispatch_github_mention(state, adapter, target, &id, &cmd_id, &content, now)?;
+        } else {
+            adapter.send(target, &content)?;
+            accept(state, target, &id, now)?;
+        }
     }
     Ok(())
+}
+
+/// Sends a single-entry GitHub mention over the 4-argument idempotent
+/// `RuntimeAdapter::dispatch_send` contract (`F-1` / `L-1`).
+///
+/// On `CommandPreviouslyRejected` (or `send_certainly_rejected`), atomically
+/// mints a fresh `dispatch_command_id` and rotates the `<boundary>` token in
+/// `selected_content` so the next retry does not loop on a permanently rejected
+/// receipt.
+fn dispatch_github_mention(
+    state: &RunnerState,
+    adapter: &dyn RuntimeAdapter,
+    target: &SessionRef,
+    input_id: &str,
+    dispatch_command_id: &str,
+    content: &str,
+    now: Timestamp,
+) -> Result<(), SessionsError> {
+    let mut before_write = || Ok(());
+    match adapter.dispatch_send(target, dispatch_command_id, content, &mut before_write) {
+        Ok(()) => {
+            accept(state, target, input_id, now)?;
+            Ok(())
+        }
+        Err(dispatch_error) => {
+            let inner = dispatch_error.into_inner();
+            let rejected = matches!(
+                inner,
+                crate::runtime::RuntimeError::CommandPreviouslyRejected { .. }
+            ) || adapter.send_certainly_rejected(target, &inner);
+            if rejected {
+                let new_cmd = crate::keyed::request_id()?;
+                let rotated = crate::github_mention::rotate_boundary(content)?;
+                let reason = inner.to_string();
+                state.write::<_, StateError>(|tx| {
+                    let path = state::db_path(tx);
+                    tx.execute(
+                        "UPDATE runtime_inputs
+                         SET dispatch_command_id = ?4, selected_content = ?5, failure = ?6
+                         WHERE runtime = ?1 AND session = ?2 AND input_id = ?3 AND waiting = 1",
+                        params![
+                            target.runtime.as_str(),
+                            target.id.as_str(),
+                            input_id,
+                            new_cmd,
+                            rotated,
+                            reason
+                        ],
+                    )
+                    .map_err(state::sql(&path))?;
+                    Ok(())
+                })?;
+            }
+            Err(SessionsError::Runtime(inner))
+        }
+    }
 }
 /// An uncertain fixed batch cannot be re-sent with an approval for a former claimant.
 fn revalidate_claims(state: &RunnerState, target: &SessionRef) -> Result<bool, StateError> {

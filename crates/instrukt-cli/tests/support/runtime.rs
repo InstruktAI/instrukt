@@ -110,6 +110,9 @@ impl FakeRuntime {
     pub fn state_dir(&self) -> &Path {
         self.fake.state_dir()
     }
+    pub fn fake(&self) -> &FakeT3 {
+        &self.fake
+    }
 }
 pub fn global_layer(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]) {
     global_layer_with(env, modules, runtimes, "");

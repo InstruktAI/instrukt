@@ -147,6 +147,18 @@ pub use instrukt_core::config::AgentPreference;
 
 pub use instrukt_core::config::Tier;
 
+/// Minimal local summary of an active, unheld, non-withdrawing todo, used by
+/// runner to derive per-todo mention standing and verify delivery targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTodoSummary {
+    pub id: String,
+    pub slug: TodoSlug,
+    pub kind: TodoKind,
+    pub agent: Option<AgentPreference>,
+    pub claimed_session: Option<SessionRef>,
+    pub has_claim: bool,
+}
+
 /// Which todos work offers for pickup.
 pub trait Pickup: Send + Sync {
     /// The project's todos of the given kinds that the record admits for
@@ -162,6 +174,14 @@ pub trait Pickup: Send + Sync {
         project: &ProjectRef,
         kinds: &[TodoKind],
     ) -> Result<Vec<PickupCandidate>, WorkInterfaceError>;
+
+    /// Every active, unheld, non-withdrawing todo of `project` (whether
+    /// claimed or unclaimed) so runner can build `MentionStandingMap` and
+    /// re-verify live target state before handing over a GitHub mention.
+    fn active_unheld_todos(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -899,6 +919,28 @@ pub struct Assignment {
     pub work_gate_released: bool,
 }
 
+/// Workflow's derived standing of an active, unheld todo for GitHub mention
+/// admission (`workflow` domain).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowMentionStanding {
+    /// Active, unheld, and in its orchestrator's hands (either claimed or
+    /// unclaimed while waiting on a human approval gate).
+    InOrchestratorHands { waiting_for_human_approval: bool },
+    /// Blocked on one or more undelivered prerequisites.
+    BlockedOnPrerequisites { unmet: Vec<TodoSlug> },
+    /// Approved scheduled task running on its configured schedule.
+    ApprovedScheduledTask,
+    /// Finalized (`--finalize-ready`) awaiting integration.
+    FinalizedAwaitingIntegration,
+    /// Active, unheld, unclaimed, and eligible for initial automatic pickup
+    /// subject to `runner.autostart`.
+    AwaitingInitialPickup {
+        phase: instrukt_core::config::AutostartPhase,
+        kind: TodoKind,
+        work_gate_released: bool,
+    },
+}
+
 /// Reading workflow's derived state for dispatch.
 pub trait WorkflowAssignments: Send + Sync {
     /// The todo's current assignment, or `None` when no lane is owed: the
@@ -913,6 +955,14 @@ pub trait WorkflowAssignments: Send + Sync {
         project: &ProjectRef,
         todo: &TodoSlug,
     ) -> Result<Option<Assignment>, WorkflowInterfaceError>;
+
+    /// Derives `todo`'s standing for GitHub mention admission from current
+    /// facts, or `None` when `todo` is absent, not active, or held.
+    fn mention_standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<WorkflowMentionStanding>, WorkflowInterfaceError>;
 }
 
 /// What git still lists on this computer of a delivered todo's working
