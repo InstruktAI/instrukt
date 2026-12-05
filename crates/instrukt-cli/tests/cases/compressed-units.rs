@@ -735,10 +735,30 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
     assert_eq!(std::fs::read(&root).unwrap(), valid_root);
 
-    // 4. Unit carrying an @reference its source does not refuses sync before writing.
+    // 3b. Orphaned unit in a contributing co-located position (general) refuses
+    //     docs render and sync while preserving AGENTS.md even when project units
+    //     are clean.
     std::fs::remove_file(
         repo.path()
             .join("docs/_compressed/project/policy/orphan.md"),
+    )
+    .unwrap();
+    repo.write(
+        "docs/_compressed/general/policy/orphan.md",
+        &unit(&prose_digest(&kind), "- general orphan\n"),
+    );
+    let cross_orphan_commit = repo.commit("orphaned contributing general unit");
+    env.run(repo.path(), ["sync"]).failure();
+    let cross_orphan_render = env.run(repo.path(), ["docs", "render"]).failure();
+    env.run(repo.path(), ["docs", "render", "--check"])
+        .failure();
+    assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
+    assert_eq!(std::fs::read(&root).unwrap(), valid_root);
+
+    // 4. Unit carrying an @reference its source does not refuses sync before writing.
+    std::fs::remove_file(
+        repo.path()
+            .join("docs/_compressed/general/policy/orphan.md"),
     )
     .unwrap();
     repo.write(
@@ -782,10 +802,11 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     insta::assert_snapshot!(
         "fail_closed_units",
         format!(
-            "STALE_SYNC\n{}\nSTALE_RENDER\n{}\nSTALE_CHECK\n{}\nKEPT_REF_SYNC\n{}\nRESOLVED\n{}",
+            "STALE_SYNC\n{}\nSTALE_RENDER\n{}\nSTALE_CHECK\n{}\nCROSS_ORPHAN_RENDER\n{}\nKEPT_REF_SYNC\n{}\nRESOLVED\n{}",
             combined(&stale_sync, &stale_commit),
             combined(&stale_render, &stale_commit),
             combined(&stale_check, &stale_commit),
+            combined(&cross_orphan_render, &cross_orphan_commit),
             combined(&kept_ref_sync, &kept_ref_commit),
             files_at(&env, &[&claude, &root]),
         )

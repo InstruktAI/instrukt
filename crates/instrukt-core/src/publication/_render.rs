@@ -39,9 +39,7 @@ use std::path::{Path, PathBuf};
 use super::_home_units::HomeUnitDecision;
 use super::_patch::Contribution;
 use super::_source::{Committed, EntryIndex};
-use super::_units::{
-    self, Decision, Fallback, RepositoryUnits, UnitFinding, UnitFindingKind, UnitWork,
-};
+use super::_units::{self, Decision, Fallback, RepositoryUnits, UnitFinding, UnitFindingKind};
 use super::{CompressionScope, HomeUnitResolver, PublicationError};
 use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
 use crate::docs::{
@@ -818,8 +816,9 @@ struct Repository<'a> {
     /// addressed by.
     held: &'a BTreeSet<DomainName>,
     values: Values<'static>,
-    /// Fail-closed missing/stale unit findings encountered during rendering.
-    unit_findings: RefCell<Vec<RenderFinding>>,
+    /// Co-located positions contributing snippets to `AGENTS.md`, always
+    /// starting with `Position::Project`.
+    contributing: RefCell<Vec<Position>>,
 }
 
 impl Source for Repository<'_> {
@@ -876,6 +875,16 @@ impl Source for Repository<'_> {
             .as_ref()
             .map(Position::of_domain)
             .unwrap_or(Position::Project);
+        if position == Position::Project
+            || id
+                .domain()
+                .is_some_and(|domain| self.held.contains(&domain))
+        {
+            let mut contributing = self.contributing.borrow_mut();
+            if !contributing.contains(&position) {
+                contributing.push(position.clone());
+            }
+        }
         let Some(index) = super::_sync::committed_index(self.tree, &position)? else {
             return Ok(UnitText::Prose);
         };
@@ -913,37 +922,7 @@ impl Source for Repository<'_> {
                     .map_err(|e| self.failure(&unit.path, e))?;
                 Ok(UnitText::Held(_units::frame(id.as_str(), &rendered.text)))
             }
-            Decision::Prose(Fallback::Findings(findings)) => {
-                Err(PublicationError::UnitFindings { findings })
-            }
-            Decision::Prose(Fallback::Missing) => {
-                self.unit_findings.borrow_mut().push(RenderFinding {
-                    path: PathBuf::from(AGENTS_FILE),
-                    kind: RenderFindingKind::UnitMissing {
-                        work: UnitWork {
-                            source: source.name.clone(),
-                            file: source.path.clone(),
-                            unit: source.unit_path(),
-                            source_sha256: source.digest.clone(),
-                        },
-                    },
-                });
-                Ok(UnitText::Prose)
-            }
-            Decision::Prose(Fallback::Stale(_)) => {
-                self.unit_findings.borrow_mut().push(RenderFinding {
-                    path: PathBuf::from(AGENTS_FILE),
-                    kind: RenderFindingKind::UnitStale {
-                        work: UnitWork {
-                            source: source.name.clone(),
-                            file: source.path.clone(),
-                            unit: source.unit_path(),
-                            source_sha256: source.digest.clone(),
-                        },
-                    },
-                });
-                Ok(UnitText::Prose)
-            }
+            Decision::Prose(_) => Ok(UnitText::Prose),
         }
     }
 
@@ -1144,38 +1123,8 @@ fn render_project(
         corpus: &corpus,
         held: &held,
         values: Values::committed(),
-        unit_findings: RefCell::new(Vec::new()),
+        contributing: RefCell::new(vec![Position::Project]),
     };
-    let unit_report = _units::inspect_position(tree, &Position::Project, Lens::Current)?;
-    let mut unit_findings = Vec::new();
-    for work in unit_report.stale {
-        unit_findings.push(RenderFinding {
-            path: path.clone(),
-            kind: RenderFindingKind::UnitStale { work },
-        });
-    }
-    for work in unit_report.missing {
-        unit_findings.push(RenderFinding {
-            path: path.clone(),
-            kind: RenderFindingKind::UnitMissing { work },
-        });
-    }
-    for unit in unit_report.orphaned {
-        unit_findings.push(RenderFinding {
-            path: path.clone(),
-            kind: RenderFindingKind::UnitOrphaned { unit },
-        });
-    }
-    for finding in unit_report.findings {
-        unit_findings.push(RenderFinding {
-            path: path.clone(),
-            kind: RenderFindingKind::Unit { finding },
-        });
-    }
-    if !unit_findings.is_empty() {
-        plan.findings.extend(unit_findings);
-        return Ok(());
-    }
     let rendering = Rendering {
         source: &source,
         project,
@@ -1208,9 +1157,35 @@ fn render_project(
         }
         Err(error) => return Err(error),
     };
-    let extra_unit_findings = source.unit_findings.into_inner();
-    if !extra_unit_findings.is_empty() {
-        plan.findings.extend(extra_unit_findings);
+    let contributing = source.contributing.into_inner();
+    let unit_report = _units::inspect_selected(tree, &contributing, Lens::Current)?;
+    let mut unit_findings = Vec::new();
+    for work in unit_report.stale {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::UnitStale { work },
+        });
+    }
+    for work in unit_report.missing {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::UnitMissing { work },
+        });
+    }
+    for unit in unit_report.orphaned {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::UnitOrphaned { unit },
+        });
+    }
+    for finding in unit_report.findings {
+        unit_findings.push(RenderFinding {
+            path: path.clone(),
+            kind: RenderFindingKind::Unit { finding },
+        });
+    }
+    if !unit_findings.is_empty() {
+        plan.findings.extend(unit_findings);
         return Ok(());
     }
     if let Some(reference) = kept_references(&text).into_iter().next() {

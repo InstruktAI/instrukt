@@ -717,20 +717,21 @@ pub(super) fn inspect(view: &Committed, lens: Lens<'_>) -> Result<UnitsReport, P
     inspect_positions(view, &positions, None, lens)
 }
 
-/// The inspection of one `position`'s units in `view`, sharing [`inspect`]'s
-/// exact currency, orphan, link, and reserved-folder rules scoped to `position`.
-pub(super) fn inspect_position(
+/// The inspection of `positions`' units in `view`, sharing [`inspect`]'s
+/// exact currency, orphan, link, and reserved-folder rules scoped to those
+/// positions.
+pub(super) fn inspect_selected(
     view: &Committed,
-    position: &Position,
+    positions: &[Position],
     lens: Lens<'_>,
 ) -> Result<UnitsReport, PublicationError> {
-    inspect_positions(view, std::slice::from_ref(position), Some(position), lens)
+    inspect_positions(view, positions, Some(positions), lens)
 }
 
 fn inspect_positions(
     view: &Committed,
     positions: &[Position],
-    only: Option<&Position>,
+    only: Option<&[Position]>,
     lens: Lens<'_>,
 ) -> Result<UnitsReport, PublicationError> {
     let RepositorySources { sources, by_path } = repository_sources_for(view, positions, lens)?;
@@ -756,13 +757,25 @@ fn inspect_positions(
         covered.insert(source.unit_path());
         note(units.decide(source), source, &mut report);
     }
-    let unit_dir = only.map(position_place);
-    let unit_prefix = unit_dir.as_ref().map(|dir| format!("{dir}/"));
-    let source_dir = only.map(Position::dir);
-    let source_prefix = source_dir.as_ref().map(|dir| format!("{dir}/"));
+    let unit_dirs: Option<Vec<(String, String)>> = only.map(|positions| {
+        positions
+            .iter()
+            .map(|position| {
+                let dir = position_place(position);
+                let prefix = format!("{dir}/");
+                (dir, prefix)
+            })
+            .collect()
+    });
+    let source_prefixes: Option<Vec<String>> = only.map(|positions| {
+        positions
+            .iter()
+            .map(|position| format!("{}/", position.dir()))
+            .collect()
+    });
     for file in units.files() {
-        if let Some(prefix) = unit_prefix.as_deref()
-            && !file.starts_with(prefix)
+        if let Some(dirs) = unit_dirs.as_deref()
+            && !dirs.iter().any(|(_, prefix)| file.starts_with(prefix))
         {
             continue;
         }
@@ -786,20 +799,22 @@ fn inspect_positions(
     }
     report.orphaned.sort();
     findings.extend(units.link_findings().into_iter().filter(|finding| {
-        let (Some(dir), Some(prefix)) = (unit_dir.as_deref(), unit_prefix.as_deref()) else {
+        let Some(dirs) = unit_dirs.as_deref() else {
             return true;
         };
         let path = finding.path.as_str();
         path == PLACE
-            || path == dir
-            || path.starts_with(prefix)
-            || dir.starts_with(&format!("{path}/"))
+            || dirs.iter().any(|(dir, prefix)| {
+                path == dir || path.starts_with(prefix) || dir.starts_with(&format!("{path}/"))
+            })
     }));
     findings.extend(reserved_folders(view).into_iter().filter(|finding| {
-        let Some(prefix) = source_prefix.as_deref() else {
+        let Some(prefixes) = source_prefixes.as_deref() else {
             return true;
         };
-        finding.path.starts_with(prefix)
+        prefixes
+            .iter()
+            .any(|prefix| finding.path.starts_with(prefix))
     }));
     report.findings = findings.into_iter().collect();
     let unaffected = |unit: &str| {
@@ -1279,7 +1294,7 @@ mod tests {
             ("docs/_compressed/project/policy/orphan.md", &orphan),
         ]);
 
-        let project_report = inspect_position(&view, &Position::Project, Lens::Current).unwrap();
+        let project_report = inspect_selected(&view, &[Position::Project], Lens::Current).unwrap();
         assert_eq!(project_report.missing.len(), 1);
         assert_eq!(project_report.missing[0].source, "project/demo/policy/rule");
         assert_eq!(
@@ -1288,7 +1303,7 @@ mod tests {
         );
         assert!(project_report.findings.is_empty());
 
-        let general_report = inspect_position(&view, &Position::General, Lens::Current).unwrap();
+        let general_report = inspect_selected(&view, &[Position::General], Lens::Current).unwrap();
         assert_eq!(general_report.missing.len(), 1);
         assert_eq!(general_report.missing[0].source, "general/policy/alpha");
         assert!(general_report.orphaned.is_empty());
