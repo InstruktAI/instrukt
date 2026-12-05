@@ -39,7 +39,7 @@ runner.review_needed v1 — A commit is owed an independent review: the current 
   instrukt events schema runner.review_needed
 runner.review_recorded v1 — Work recorded a head verdict version in the state database. (subject: commit, delivery: occurrence)
   instrukt events schema runner.review_recorded
-runner.review_requested v1 — An authoring session asked for an independent review of an exact committed worktree head. (subject: repository_ref, delivery: occurrence)
+runner.review_requested v1 — An authoring session asked for an independent review of an exact committed worktree head. (subject: any reference, delivery: occurrence)
   instrukt events schema runner.review_requested
 runner.upstream_changed v1 — A watched upstream ref changed. (subject: repository_ref, delivery: state)
   instrukt events schema runner.upstream_changed

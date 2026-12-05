@@ -112,11 +112,17 @@ impl Event {
                 ..
             } => review_subject(project, *pull_request)?,
             Self::ReviewRequested {
-                project, branch, ..
-            } => EventRef::new(
-                ReferenceKind::RepositoryRef,
-                &format!("{project}/refs/heads/{branch}"),
-            )?,
+                project,
+                branch,
+                routing_subject,
+                ..
+            } => match routing_subject {
+                Some(subject) => EventRef::parse(subject)?,
+                None => EventRef::new(
+                    ReferenceKind::RepositoryRef,
+                    &format!("{project}/refs/heads/{branch}"),
+                )?,
+            },
             Self::ReviewRecorded { project, head, .. } => {
                 EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
             }
