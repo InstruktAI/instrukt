@@ -319,7 +319,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     repo.write("docs/domain/acme/policy/retired.md", &policy("Retired", ""))
         .write(
             "docs/project/index.yaml",
-            "expanded:\n  - project/demo/policy/house\n",
+            "compression: off\nexpanded:\n  - project/demo/policy/house\n",
         );
     repo.commit("retired");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
@@ -621,7 +621,7 @@ fn an_unresolvable_configured_value_fails_the_sync_and_keeps_the_previous_public
         )
         .write(
             "docs/general/index.yaml",
-            "expanded:\n  - general/policy/house\n",
+            "compression: off\nexpanded:\n  - general/policy/house\n",
         );
     repo.commit("unresolvable value");
 

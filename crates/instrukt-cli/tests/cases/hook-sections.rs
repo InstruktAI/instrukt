@@ -594,7 +594,7 @@ fn a_commit_carries_the_agent_instructions_its_content_yields() {
     repo.write("docs/project/policy/house.md", &policy("House", "Be kind."))
         .write(
             "docs/project/index.yaml",
-            "expanded:\n  - project/demo/policy/house\n",
+            "compression: off\nexpanded:\n  - project/demo/policy/house\n",
         );
 
     // 1. The first commit after init carries the rendering, new in the index.

@@ -116,6 +116,25 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
     })
 }
 
+/// The optional-module implementations `instrukt repo commit` may apply:
+/// `todo_existence` and `flavor_roles` wired unconditionally so the
+/// staged-docs gate follows the staged `instrukt.yaml`'s `modules.todos`
+/// switch, while preserving `commit_exemption` and the remaining core slots.
+pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
+    Ok(CoreWiring {
+        caller_identity: caller_lookup(ctx)?,
+        github_actors: Some(ctx.github.clone()),
+        session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
+        todo_existence: _work::available_todo_existence(ctx)?,
+        commit_exemption: _work::commit_exemption(ctx)?,
+        flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
+        flavor_schema: Some(Arc::new(WorkflowSchema)),
+        graph_generation: _blueprint::graph_generation(ctx)?,
+        configured_runtimes: None,
+        proposal_recording: None,
+    })
+}
+
 /// The optional-module implementations publication may apply: those of
 /// `todos` wired whatever the caller's working tree switches, because
 /// publication decides from the committed configuration it publishes.

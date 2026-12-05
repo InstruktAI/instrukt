@@ -1,11 +1,28 @@
 ---
 eval: true
-description: Where durable state lives and how it is kept — classified by nature, owner and loss cost, consolidated into the primary store with short local transactions, delegating external handoffs to third-party SDKs or brokers without local outboxes or pre-effect intent stores, with declared scope and lifecycle.
+description: Where durable state lives and how it is kept — persistence earned over ephemeral defaults, classified by nature, owner and loss cost, consolidated into the primary store with short local transactions, delegating external handoffs to third-party SDKs or brokers without local outboxes or pre-effect intent stores, with declared scope and lifecycle.
 ---
 
 # State Storage — Policy
 
 ## Rules
+
+### Persistence is earned, not default
+
+- Ephemeral state is the default: keep state in process memory, compute it on
+  demand, emit it to structured logs, or exchange it over live calls, RPC, or
+  the message broker.
+- State earns durable storage only when one of three conditions holds: losing it
+  on process restart destroys authoritative user or system intent no external
+  source can reconstruct; a compact correlation bookmark (such as a
+  conditional-read validator or high-water cursor) is needed to keep external
+  reads bounded; or it is a derived index or projection whose rebuild is too
+  expensive to run on demand (declaring its rebuild source and cost below).
+- **Never persist** live runtime diagnostics or status summaries, transient
+  in-flight work or job handles, or inter-component command and status handoffs
+  (storage-as-IPC). When losing a piece of state on crash costs only retrying
+  the operation or waiting for the next scheduled pass, it stays ephemeral and
+  never enters a database or state file.
 
 ### Durable state is classified before it is stored
 
@@ -45,13 +62,17 @@ Before a design gives a piece of state a home, it states:
 
 ### The medium follows the state's shape
 
-- **A state file** holds state that stays small and bounded, has one writer, is
-  read whole or by key, and is never queried across. It is one document per
-  owner and scope, written whole and atomically: written beside the previous
-  version, then renamed over it.
-- **A database** holds state that grows without a fixed bound, takes frequent
-  partial updates, has more than one writing process, is queried or indexed, or
-  must change several records in one transaction.
+- **In-memory / ephemeral** is the default for state that does not cross the
+  persistence gate above, kept in process memory, structured logs, or live
+  transport.
+- **A state file** holds durable state that stays small and bounded, has
+  serialized single-writer updates, is read whole or by key, and is never
+  queried across. It is one document per owner and scope, written whole and
+  atomically: written beside the previous version, then renamed over it.
+- **A database** holds durable state that grows without a fixed bound, takes
+  frequent partial updates, is queried or indexed, or must change several
+  records in one atomic transaction. Concurrent ephemeral callers are a
+  coordination concern, not a justification to introduce a database.
 
 ### Consolidate into the primary store
 
@@ -79,6 +100,11 @@ Before a design gives a piece of state a home, it states:
 
 ## Rationale
 
+- Persisting transient requests, live status readouts, or inter-component IPC
+  into databases or disk files ("storage-as-IPC" and "database-as-RAM") drags
+  ephemeral state into schemas, migrations, locking, backups, and stale-cache
+  bugs without adding real reliability — when a process dies mid-request, the
+  caller retries or queries live state once it returns.
 - Authoritative local state kept only in memory or inside a rebuildable cache is
   lost on restart or rebuild, destroying user or system intent no outside source
   can restore.
@@ -115,10 +141,8 @@ project.
   because where durable state is stored is a structural decision
   (`sdlc/policy/preparation-artifact-quality`, Structural decisions carry
   architecture review).
-- Build and commit review reject undeclared durable state, unwarranted local
-  outboxes or pre-effect intent stores for third-party handoffs, shadow mirrors,
-  and unjustified separate databases (`sdlc/policy/definition-of-done-lanes`,
-  Paradigm-fit assessment).
+- Build and commit review reject violations of these rules
+  (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit assessment).
 
 ## Exceptions
 

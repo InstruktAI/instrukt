@@ -83,8 +83,9 @@ The company project index controls the combined CI company-skill rendering. Its 
 `off` decision makes both layers prose; otherwise publication consumes each
 source position's eligibility, unit state and framing decision under
 `project/instrukt/spec/feature/publication/compressed-units`. There is no
-aggregate compression setting or company-only unit classifier. This company
-composition does not enable compressed standalone domain skills.
+aggregate compression setting or company-only unit classifier; standalone
+domain skills apply the same position-scope and unit-state contract under
+their own domain index.
 
 Company identity substitutions use only the committed company key, display name
 and declared project slug, at the identity fields explicitly declared by the
@@ -131,14 +132,18 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
   lens remains a finding under the reference-boundary contract.
 - **Inlined documents, listed documents, and triggered procedures.**
   - Each `expanded` document and its transitive own required reads appear in
-    full in prose inside `SKILL.md`, in index order, each prerequisite before
-    the document that requires it and each once.
+    full inside `SKILL.md`, in index order, each prerequisite before the
+    document that requires it and each once — held as its current, structurally
+    admissible compressed unit when admitted by the domain index's compression
+    scope (with its full prose written to `skills/<x>/references/<path>.md` and
+    referenced from its unit heading), or in full prose inside `SKILL.md`
+    otherwise (`project/instrukt/spec/feature/publication/compressed-units`).
   - Every other selected own document — `listed` entries, every delivered
     procedure of the domain carrying `activation_trigger` (whether named in
     `index.yaml` or discovered in the domain's procedures), and their
-    transitive own required reads not already held in full in `SKILL.md` — is
-    written 1-to-1 to `skills/<x>/references/<path>.md`, where `<path>` is the
-    document's path within the domain (for example
+    transitive own required reads not already held in full in prose inside
+    `SKILL.md` — is written 1-to-1 to `skills/<x>/references/<path>.md`, where
+    `<path>` is the document's path within the domain (for example
     `erpnext/procedure/prove-native-effect` maps to
     `references/procedure/prove-native-effect.md`).
   - `SKILL.md` lists each `listed` document by its `references/<path>.md` path
@@ -149,8 +154,15 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
   - Local-runner event subscriptions (`subscriptions`) are excluded from
     domain skills; no Configured Responsibilities section is emitted
     (`project/instrukt/spec/domain/runner`).
-- **Prose only.** Every document in a domain skill is carried in prose; domain
-  skills hold no compressed units (`project/instrukt/spec/feature/publication/compressed-units`).
+- **Compressed units.** Domain skills apply publication's position-scope and
+  per-source compressed-unit substitution contract
+  (`project/instrukt/spec/feature/publication/compressed-units`), matching
+  company skills: when the domain index does not set `compression: off`, each
+  expanded source with a current, structurally admissible unit is rendered as
+  that unit in `SKILL.md` (emitting the authored `Notation` section once before
+  the first unit and writing full prose to `references/<path>.md`), a unit
+  finding refuses the skill plan without mutating files, and `compression: off`
+  renders every document in prose with no notation section.
 - **Multi-vendor format.** The skill conforms to the open Agent Skills format
   as well as Claude's skill format (See Also), so clients of either install it
   from the repository by its folder.
@@ -322,6 +334,19 @@ And the hand-written skill and the other plugin's catalog entry stay as they wer
 Given a repository holds a hand-written skill, no plugin catalog, and only a domain position whose index turns skill publication off
 When the operator has the repository's skills rendered
 Then no plugin catalog is created, no skill folder is created for that domain, and the hand-written skill is untouched
+```
+
+### UC-DP5: An operator publishes a domain skill with compressed baseline units and opt-out
+
+```gherkin
+Given an operator keeps a domain's operating knowledge in a repository whose domain index includes its baseline in compression scope
+And one expanded domain document has a current compressed unit while another expanded domain document has no unit
+When the operator has the repository's skills rendered
+Then the domain skill's main file holds the document with a current unit as that unit after one notation legend and points to its full prose under `references/`
+And the full prose of that document is written to its reference file inside the skill
+And the other expanded document is held in prose inside the main file
+When the domain's index turns compression off and the operator renders the repository's skills again
+Then every expanded document is held in prose inside the main file and no notation legend appears
 ```
 
 ## Known caveats
