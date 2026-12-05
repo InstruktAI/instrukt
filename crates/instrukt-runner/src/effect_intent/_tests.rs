@@ -1,6 +1,7 @@
 //! Contract scenarios for `project/instrukt/spec/feature/runner/external-effect-intent`
-//! (`UC-EEI1`–`UC-EEI4`). Exercised through the published `effect_intent` API against
-//! real isolated SQLite stores with deterministic timestamps and OS advisory locks.
+//! (`UC-EEI1`–`UC-EEI4`, `UC-EEI6`, `UC-EEI7`). Exercised through the published
+//! `effect_intent` API against real isolated SQLite stores with deterministic
+//! timestamps and OS advisory locks.
 
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::{Home, Opening};
@@ -155,24 +156,22 @@ fn recording_pre_effect_intent_and_suppressing_duplicate_writes_after_settlement
 
 // spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI2
 #[test]
-fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplication() {
+fn crash_recovery_reconciles_landed_unsettled_intent_without_duplication() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::at_user_home(dir.path().to_path_buf());
     let t1 = ts("2026-12-05T02:00:00Z");
     let t2 = ts("2026-12-05T02:01:00Z");
     let t3 = ts("2026-12-05T02:02:00Z");
-    let t4 = ts("2026-12-05T02:03:00Z");
-    let t5 = ts("2026-12-05T02:04:00Z");
 
-    // Path A: crash leaves intent pending; recovery finds original marker & target surface,
-    // discovers landed effect, and settles as Reconciled.
+    // Crash leaves intent pending; recovery discovers original marker & target surface,
+    // confirms the effect already landed, and settles as Reconciled.
     let key_reconcile = key(
         "github",
         "owner/repo#42",
         "mention.escalation",
         "comment:777",
     );
-    let intent_a = NewEffectIntent::new(
+    let intent = NewEffectIntent::new(
         key_reconcile.clone(),
         "<!-- instrukt:screening:777 -->",
         "github:pr:owner/repo#42:timeline",
@@ -182,7 +181,7 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
     .unwrap();
 
     let mut store = EffectIntentStore::open(&home).unwrap();
-    let original_pending = match store.begin(&intent_a, t1).unwrap() {
+    let original_pending = match store.begin(&intent, t1).unwrap() {
         BeginOutcome::Recorded(p) => p,
         other => panic!("expected Recorded, got {other:?}"),
     };
@@ -214,7 +213,7 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
     .unwrap();
     assert_eq!(found_pending, vec![original_pending]);
 
-    // Targeted lookup on `github:pr:owner/repo#42:timeline` confirms it landed -> settle Reconciled.
+    // Targeted lookup on the recorded target surface confirms it landed -> settle Reconciled.
     let mut store = EffectIntentStore::open(&home).unwrap();
     let reconciled = store
         .settle(
@@ -238,6 +237,7 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
     );
     assert_eq!(reconciled.settled_at, t3);
     drop(store);
+
     assert_eq!(
         get(&home, &key_reconcile).unwrap(),
         Some(EffectIntent::Settled(reconciled))
@@ -254,19 +254,31 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
         .unwrap()
         .is_empty()
     );
+}
 
-    // Path B: lookup confirms effect did not land -> transient failure, retry increment, direct settle.
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI6
+#[test]
+fn crash_recovery_retries_and_settles_absent_unsettled_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let t1 = ts("2026-12-05T02:10:00Z");
+    let t2 = ts("2026-12-05T02:11:00Z");
+    let t3 = ts("2026-12-05T02:12:00Z");
+    let t4 = ts("2026-12-05T02:13:00Z");
+    let t5 = ts("2026-12-05T02:14:00Z");
+
     let key_retry = key("github", "owner/repo#43", "mention.reply", "comment:888");
-    let intent_b = NewEffectIntent::new(
+    let intent = NewEffectIntent::new(
         key_retry.clone(),
         "<!-- instrukt:reply:888 -->",
         "github:issue:owner/repo#43:comments",
     )
     .unwrap();
+
     let mut store = EffectIntentStore::open(&home).unwrap();
     assert!(matches!(
-        store.begin(&intent_b, t1).unwrap(),
-        BeginOutcome::Recorded(_)
+        store.begin(&intent, t1).unwrap(),
+        BeginOutcome::Recorded(ref p) if p.attempt_count == 1
     ));
 
     let failed = store
@@ -275,33 +287,43 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
     assert_eq!(failed.attempt_count, 1);
     assert_eq!(failed.last_attempt_at, t2);
     assert!(failed.last_error.as_deref().is_some_and(|s| !s.is_empty()));
+    drop(store);
 
+    assert_eq!(
+        get(&home, &key_retry).unwrap(),
+        Some(EffectIntent::Pending(failed))
+    );
+
+    let mut store = EffectIntentStore::open(&home).unwrap();
     let retried = store.record_retry(&key_retry, t3).unwrap();
     assert_eq!(retried.attempt_count, 2);
     assert_eq!(retried.last_attempt_at, t3);
     assert!(retried.last_error.is_none());
 
-    let settled_b = store
+    let settled = store
         .settle(
             &key_retry,
             &Settlement::direct(Some("gh-comment-203"), None).unwrap(),
             t4,
         )
         .unwrap();
-    assert_eq!(settled_b.attempt_count, 2);
-    assert_eq!(settled_b.source, SettlementSource::Direct);
+    assert_eq!(settled.attempt_count, 2);
+    assert_eq!(settled.source, SettlementSource::Direct);
+    assert!(
+        settled
+            .external_id
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(settled.settled_at, t4);
 
-    // Settled intents refuse cancellation, retry, and failure updates; unknown keys return NotFound.
+    // Post-settlement retries/failures are refused; unrecorded keys return NotFound.
     assert!(matches!(
-        store.cancel_pending(&key_retry, "no longer needed", t5),
+        store.record_retry(&key_retry, t5),
         Err(EffectIntentError::AlreadySettled {
             ref key,
             ref external_id,
-        }) if key == &key_retry && external_id == &settled_b.external_id
-    ));
-    assert!(matches!(
-        store.record_retry(&key_retry, t5),
-        Err(EffectIntentError::AlreadySettled { .. })
+        }) if key == &key_retry && external_id == &settled.external_id
     ));
     assert!(matches!(
         store.record_failure(&key_retry, "late error", t5),
@@ -312,11 +334,28 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
         store.record_retry(&missing_key, t5),
         Err(EffectIntentError::NotFound { ref key }) if key == &missing_key
     ));
+    drop(store);
 
-    // Path C: lookup confirms effect did not land and is no longer owed -> cancel to history,
-    // allowing a later valid request for the same key to begin fresh.
+    assert_eq!(
+        get(&home, &key_retry).unwrap(),
+        Some(EffectIntent::Settled(settled))
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI7
+#[test]
+fn crash_recovery_cancels_unneeded_intent_into_history_and_allows_fresh_begin() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let t1 = ts("2026-12-05T02:20:00Z");
+    let t2 = ts("2026-12-05T02:21:00Z");
+    let t3 = ts("2026-12-05T02:22:00Z");
+    let t4 = ts("2026-12-05T02:23:00Z");
+    let t5 = ts("2026-12-05T02:24:00Z");
+    let t6 = ts("2026-12-05T02:25:00Z");
+
     let key_cancel = key("github", "owner/repo#44", "mention.reply", "comment:999");
-    let intent_c = NewEffectIntent::new(
+    let intent = NewEffectIntent::new(
         key_cancel.clone(),
         "<!-- instrukt:reply:999 -->",
         "github:issue:owner/repo#44:comments",
@@ -324,24 +363,22 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
     .unwrap()
     .with_scope_key("issue:owner/repo#44")
     .unwrap();
+
+    let mut store = EffectIntentStore::open(&home).unwrap();
     assert!(matches!(
-        store.begin(&intent_c, t1).unwrap(),
+        store.begin(&intent, t1).unwrap(),
         BeginOutcome::Recorded(_)
     ));
-    let failed_c = store
+    let failed = store
         .record_failure(&key_cancel, "404 target deleted", t2)
         .unwrap();
-    assert!(
-        failed_c
-            .last_error
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-    );
+    assert!(failed.last_error.as_deref().is_some_and(|s| !s.is_empty()));
+
     let cancelled = store
         .cancel_pending(&key_cancel, "issue was deleted before posting", t3)
         .unwrap();
     assert_eq!(cancelled.key, key_cancel);
-    assert_eq!(cancelled.last_error, failed_c.last_error);
+    assert_eq!(cancelled.last_error, failed.last_error);
     assert_eq!(cancelled.retired_at, t3);
     assert!(matches!(
         cancelled.outcome,
@@ -364,18 +401,32 @@ fn crash_recovery_reconciles_retries_or_cancels_unsettled_intents_without_duplic
     .unwrap();
     assert_eq!(history, vec![cancelled]);
 
-    // Later valid request for the same key begins fresh without colliding with retired history.
+    // Later valid request for the same key begins fresh without colliding with retired history,
+    // settles cleanly, and then refuses cancellation.
     let mut store = EffectIntentStore::open(&home).unwrap();
-    let rearmed = store.begin(&intent_c, t4).unwrap();
-    match rearmed {
-        BeginOutcome::Recorded(p) => {
-            assert_eq!(p.key, key_cancel);
-            assert_eq!(p.attempt_count, 1);
-            assert_eq!(p.created_at, t4);
-            assert_eq!(p.last_error, None);
-        }
+    let rearmed = match store.begin(&intent, t4).unwrap() {
+        BeginOutcome::Recorded(p) => p,
         other => panic!("expected fresh Recorded after cancellation, got {other:?}"),
-    }
+    };
+    assert_eq!(rearmed.key, key_cancel);
+    assert_eq!(rearmed.attempt_count, 1);
+    assert_eq!(rearmed.created_at, t4);
+    assert!(rearmed.last_error.is_none());
+
+    let settled = store
+        .settle(
+            &key_cancel,
+            &Settlement::direct(Some("gh-comment-204"), None).unwrap(),
+            t5,
+        )
+        .unwrap();
+    assert!(matches!(
+        store.cancel_pending(&key_cancel, "no longer needed", t6),
+        Err(EffectIntentError::AlreadySettled {
+            ref key,
+            ref external_id,
+        }) if key == &key_cancel && external_id == &settled.external_id
+    ));
 }
 
 // spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI3
