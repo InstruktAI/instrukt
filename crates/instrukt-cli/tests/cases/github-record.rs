@@ -1473,6 +1473,9 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         "--phase",
         "prd_review",
     ]);
+    // Reflect `gr8-todo` first so it deterministically receives issue `#1` before `other-todo`.
+    project.tick();
+    assert_eq!(project.rt.started_count(), 0);
     project.todo([
         "create",
         "other-todo",
