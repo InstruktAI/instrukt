@@ -1,9 +1,8 @@
-//! Run the conversation relay: ingest explicit replies, reconcile live turns,
-//! post the durable answer outbox, and deliver queued addressed messages.
-use crate::connector_host::Connectors;
-use instrukt_core::config::{Admitted, SessionScope};
+//! Run the conversation relay: reconcile live turns, post terminal error
+//! replies directly through connectors, and deliver queued addressed messages.
+use instrukt_core::config::Admitted;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, SessionRef};
+use instrukt_core::ids::SessionRef;
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::interfaces::CompanyRelayPass;
 use instrukt_runner::keyed;
@@ -11,21 +10,20 @@ use instrukt_runner::runtime::{Presence, RuntimeAdapter, SessionState};
 use instrukt_runner::sessions::SessionsError;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
-use std::collections::BTreeSet;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use super::_availability::{retire_notices, unavailable};
 use super::_delivery::{
     accepted, adopt_replacement, clear_rejected_send, next_message, record_delivery_failure,
     schedule_earlier_failures, send_reconciliation_due, send_unknown, stale_acknowledgement,
 };
-use super::_replies_db::ingest_explicit_replies;
+use super::_outbound::post_direct_pieces;
 use super::_store::{
-    COMPANY_OWNED_ANSWERS, COMPANY_OWNED_MESSAGES, Conversation, Message, Stage,
-    clear_idle_answer_failures, conversations, lock, open_messages, prune_superseded_failures,
-    relay_stages, relay_work_filter, reread, set_failure, set_message_failure,
+    Conversation, Message, Stage, clear_idle_answer_failures, conversations, lock, open_messages,
+    prune_superseded_failures, relay_stages, relay_work_filter, reread, set_failure,
+    set_message_failure,
 };
-use super::_turns::reconcile_thread;
+use super::_turns::{STANDARD_ERROR_REPLY, reconcile_thread, settle_terminal_error};
 use super::{ConversationError, LOG_TARGET};
 use _workers::{CheckArgs, CheckedDelivery, DeliveryCheck, DispatchArgs, PolledState};
 
@@ -62,464 +60,6 @@ pub fn split(text: &str, limit: usize) -> Vec<String> {
     parts
 }
 
-/// The answer pieces this process saw the connector accept whose acceptance
-/// it has not yet recorded. Such a piece is never posted again: only its
-/// record is retried, on every pass, until it is written.
-#[derive(Debug, Default)]
-pub struct Accepted {
-    receipts: std::sync::Mutex<
-        std::collections::BTreeMap<AcceptedPiece, instrukt_connector::AnswerReceipt>,
-    >,
-}
-
-type AcceptedPiece = (String, String, String, String, i64);
-
-impl Accepted {
-    /// Once the provider confirmed a post, its recipient cannot be owed a
-    /// notice while the acceptance still waits to be recorded.
-    pub(super) fn turns(
-        &self,
-        company: &ProjectSlug,
-        connector: &str,
-        conversation: &str,
-    ) -> Vec<String> {
-        self.receipts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .filter(|(c, k, place, _, _)| {
-                c == company.as_str() && k == connector && place == conversation
-            })
-            .map(|(_, _, _, turn, _)| turn.clone())
-            .collect()
-    }
-
-    fn key(
-        company: &ProjectSlug,
-        connector: &str,
-        conversation: &str,
-        turn: &str,
-        piece: i64,
-    ) -> AcceptedPiece {
-        (
-            company.to_string(),
-            connector.to_owned(),
-            conversation.to_owned(),
-            turn.to_owned(),
-            piece,
-        )
-    }
-    fn at(
-        &self,
-        company: &ProjectSlug,
-        connector: &str,
-        conversation: &str,
-        turn: &str,
-        piece: i64,
-    ) -> Option<instrukt_connector::AnswerReceipt> {
-        self.receipts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&Self::key(company, connector, conversation, turn, piece))
-            .cloned()
-    }
-    fn keep(
-        &self,
-        company: &ProjectSlug,
-        connector: &str,
-        conversation: &str,
-        turn: &str,
-        piece: i64,
-        receipt: instrukt_connector::AnswerReceipt,
-    ) {
-        self.receipts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                Self::key(company, connector, conversation, turn, piece),
-                receipt,
-            );
-    }
-    fn release(
-        &self,
-        company: &ProjectSlug,
-        connector: &str,
-        conversation: &str,
-        turn: &str,
-        piece: i64,
-    ) {
-        self.receipts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&Self::key(company, connector, conversation, turn, piece));
-    }
-}
-
-/// One pending answer piece, kept in delivery order.
-struct Pending {
-    conversation: String,
-    turn: String,
-    piece: i64,
-    text: String,
-    source_message: Option<String>,
-}
-
-/// Retry retained pieces in order; a success known by this process retries only its record.
-fn post(
-    admitted: &Admitted,
-    state: &RunnerState,
-    connectors: &dyn Connectors,
-    accepted: &Accepted,
-    c: &Conversation,
-) -> Result<(), ConversationError> {
-    let pending = state
-        .read(|conn, path| match c.session_scope {
-            SessionScope::Conversation => {
-                let mut query = conn
-                    .prepare("SELECT conversation,turn,piece,text,source_message FROM conversation_answers WHERE company=?1 AND connector=?2 AND conversation=?3 AND posted_at IS NULL ORDER BY rowid")
-                    .map_err(state::sql(path))?;
-                query
-                    .query_map(
-                        params![c.company.as_str(), c.connector, c.conversation],
-                        |row| {
-                            Ok(Pending {
-                                conversation: row.get(0)?,
-                                turn: row.get(1)?,
-                                piece: row.get(2)?,
-                                text: row.get(3)?,
-                                source_message: row.get(4)?,
-                            })
-                        },
-                    )
-                    .map_err(state::sql(path))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(state::sql(path))
-            }
-            SessionScope::Company => {
-                let mut query = conn
-                    .prepare(&format!(
-                        "SELECT conversation,turn,piece,text,source_message FROM conversation_answers WHERE company=?1 AND connector=?2 AND posted_at IS NULL AND {COMPANY_OWNED_ANSWERS} ORDER BY rowid"
-                    ))
-                    .map_err(state::sql(path))?;
-                query
-                    .query_map(params![c.company.as_str(), c.connector], |row| {
-                        Ok(Pending {
-                            conversation: row.get(0)?,
-                            turn: row.get(1)?,
-                            piece: row.get(2)?,
-                            text: row.get(3)?,
-                            source_message: row.get(4)?,
-                        })
-                    })
-                    .map_err(state::sql(path))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(state::sql(path))
-            }
-        })?
-        .unwrap_or_default();
-    post_pieces(
-        admitted,
-        state,
-        connectors,
-        accepted,
-        &c.company,
-        &c.connector,
-        &pending,
-    )
-}
-
-/// Shared per-piece posting loop for bound conversation answers and unbound
-/// direct outreach rows.
-fn post_pieces(
-    admitted: &Admitted,
-    state: &RunnerState,
-    connectors: &dyn Connectors,
-    accepted: &Accepted,
-    company: &ProjectSlug,
-    connector_name: &str,
-    pending: &[Pending],
-) -> Result<(), ConversationError> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let connector = connectors.open(admitted, company, connector_name);
-    let mut failed_conversations: BTreeSet<String> = BTreeSet::new();
-    let mut first_error: Option<ConversationError> = None;
-    for piece in pending {
-        if failed_conversations.contains(&piece.conversation) {
-            continue;
-        }
-        let receipt = match accepted.at(
-            company,
-            connector_name,
-            &piece.conversation,
-            &piece.turn,
-            piece.piece,
-        ) {
-            Some(receipt) => receipt,
-            None => {
-                let connector = match &connector {
-                    Ok(connector) => connector.as_ref(),
-                    Err(error) => {
-                        piece_failed(state, company, connector_name, piece, &error.cause)?;
-                        return Err(error.clone().into());
-                    }
-                };
-                let claimed = state.write::<_, StateError>(|tx| {
-                    tx.execute(
-                        "UPDATE conversation_answers SET attempted_at=?6 WHERE company=?1 AND connector=?2 AND conversation=?3 AND turn=?4 AND piece=?5 AND posted_at IS NULL",
-                        params![
-                            company.as_str(),
-                            connector_name,
-                            piece.conversation,
-                            piece.turn,
-                            piece.piece,
-                            connectors.now().to_string()
-                        ],
-                    )
-                    .map_err(state::sql(&state::db_path(tx)))
-                })?;
-                if claimed == 0 {
-                    continue;
-                }
-                let answer_result = instrukt_outside::runtime::block_on(
-                    connector.answer(&piece.conversation, &piece.text),
-                )
-                .map_err(|err| instrukt_connector::AnswerError {
-                    cause: err.to_string(),
-                })
-                .and_then(|res| res);
-                let mut receipt = match answer_result {
-                    Ok(receipt) => receipt,
-                    Err(error) => {
-                        piece_failed(state, company, connector_name, piece, &error.cause)?;
-                        failed_conversations.insert(piece.conversation.clone());
-                        first_error.get_or_insert_with(|| {
-                            ConversationError::Refused(format!(
-                                "post failed and stays pending: {}",
-                                error.cause
-                            ))
-                        });
-                        continue;
-                    }
-                };
-                receipt.posted_at.get_or_insert_with(|| connectors.now());
-                accepted.keep(
-                    company,
-                    connector_name,
-                    &piece.conversation,
-                    &piece.turn,
-                    piece.piece,
-                    receipt.clone(),
-                );
-                receipt
-            }
-        };
-        posted(
-            state,
-            company,
-            connector_name,
-            piece,
-            &receipt,
-            connectors.now(),
-        )?;
-        accepted.release(
-            company,
-            connector_name,
-            &piece.conversation,
-            &piece.turn,
-            piece.piece,
-        );
-    }
-    if let Some(error) = first_error {
-        return Err(error);
-    }
-    Ok(())
-}
-
-/// Post unposted `conversation_answers` rows (such as direct outreach under
-/// `session_scope: conversation`) that have neither a `session_scope = 'conversation'`
-/// binding for `(company, connector, conversation)` nor a `session_scope = 'company'`
-/// binding for `(company, connector)`. Disjoint from [`post`].
-fn post_unbound_answers(
-    admitted: &Admitted,
-    state: &RunnerState,
-    connectors: &dyn Connectors,
-    accepted: &Accepted,
-) -> Result<(), ConversationError> {
-    let rows = state
-        .read(|conn, path| {
-            let mut query = conn
-                .prepare(
-                    "SELECT a.company,a.connector,a.conversation,a.turn,a.piece,a.text,a.source_message
-                     FROM conversation_answers a
-                     WHERE a.posted_at IS NULL
-                       AND NOT EXISTS (
-                           SELECT 1 FROM connected_conversations cc
-                           WHERE cc.company=a.company AND cc.connector=a.connector
-                             AND cc.conversation=a.conversation AND cc.session_scope='conversation'
-                       )
-                       AND NOT EXISTS (
-                           SELECT 1 FROM connected_conversations cc
-                           WHERE cc.company=a.company AND cc.connector=a.connector
-                             AND cc.session_scope='company'
-                       )
-                     ORDER BY a.rowid",
-                )
-                .map_err(state::sql(path))?;
-            query
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        Pending {
-                            conversation: row.get(2)?,
-                            turn: row.get(3)?,
-                            piece: row.get(4)?,
-                            text: row.get(5)?,
-                            source_message: row.get(6)?,
-                        },
-                    ))
-                })
-                .map_err(state::sql(path))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(state::sql(path))
-        })?
-        .unwrap_or_default();
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let mut grouped: std::collections::BTreeMap<(String, String), Vec<Pending>> =
-        std::collections::BTreeMap::new();
-    for (company, connector, pending) in rows {
-        grouped
-            .entry((company, connector))
-            .or_default()
-            .push(pending);
-    }
-    for ((company_raw, connector_name), pending) in grouped {
-        let Ok(company) = ProjectSlug::parse(&company_raw) else {
-            continue;
-        };
-        if !connectors.ready(admitted, &company, &connector_name) {
-            continue;
-        }
-        if let Err(error) = post_pieces(
-            admitted,
-            state,
-            connectors,
-            accepted,
-            &company,
-            &connector_name,
-            &pending,
-        ) {
-            tracing::warn!(
-                target: LOG_TARGET,
-                event = "conversation_unbound_answer_unposted",
-                company = %company,
-                connector = %connector_name,
-                %error,
-            );
-        }
-    }
-    Ok(())
-}
-
-fn close_completed_interval(
-    tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
-    company: &str,
-    connector: &str,
-    conversation: &str,
-    turn: &str,
-    source_message: Option<&str>,
-) -> Result<(), StateError> {
-    tx.execute(
-        &format!(
-            "UPDATE conversation_messages
-             SET state=CASE WHEN state='sent' AND ?5 IS NOT NULL THEN 'answered' ELSE state END,
-                 turn=CASE WHEN state='sent' AND ?5 IS NOT NULL THEN coalesce(turn,?4) ELSE turn END,
-                 failure=CASE WHEN state='sent' AND ?5 IS NOT NULL THEN NULL ELSE failure END,
-                 attempted_at=CASE WHEN state='sent' AND ?5 IS NOT NULL THEN NULL ELSE attempted_at END,
-                 dispatch_write_at=CASE WHEN state='sent' AND ?5 IS NOT NULL THEN NULL ELSE dispatch_write_at END,
-                 send_unknown_at=CASE WHEN state='sent' AND ?5 IS NOT NULL THEN NULL ELSE send_unknown_at END,
-                 unavailable_since=NULL
-             WHERE company=?1 AND connector=?2 AND conversation=?3
-               AND (message=?5 OR (?5 IS NULL AND turn=?4))
-               AND state IN ('sent','answered','failed')
-               AND (unavailable_since IS NOT NULL OR (state='sent' AND ?5 IS NOT NULL))
-               AND NOT EXISTS({UNPOSTED})"
-        ),
-        params![
-            company,
-            connector,
-            conversation,
-            turn,
-            source_message
-        ],
-    )
-    .map_err(state::sql(&state::db_path(tx)))?;
-    Ok(())
-}
-
-/// Record provider acceptance; the final piece and its no-work interval settle atomically.
-fn posted(
-    state: &RunnerState,
-    company: &ProjectSlug,
-    connector: &str,
-    piece: &Pending,
-    receipt: &instrukt_connector::AnswerReceipt,
-    now: Timestamp,
-) -> Result<(), ConversationError> {
-    record_receipt(
-        state,
-        &Accepted::key(
-            company,
-            connector,
-            &piece.conversation,
-            &piece.turn,
-            piece.piece,
-        ),
-        piece.source_message.as_deref(),
-        receipt,
-        now,
-    )
-}
-
-fn record_receipt(
-    state: &RunnerState,
-    identity: &AcceptedPiece,
-    source_message: Option<&str>,
-    receipt: &instrukt_connector::AnswerReceipt,
-    now: Timestamp,
-) -> Result<(), ConversationError> {
-    let (company, connector, conversation, turn, piece) = identity;
-    state.write::<_, StateError>(|tx| {
-        let path = state::db_path(tx);
-        let changed = tx
-            .execute(
-                "UPDATE conversation_answers SET posted_at=?6,provider_post_id=?7,failure=NULL,attempted_at=NULL WHERE company=?1 AND connector=?2 AND conversation=?3 AND turn=?4 AND piece=?5 AND posted_at IS NULL",
-                params![
-                    company,
-                    connector,
-                    conversation,
-                    turn,
-                    piece,
-                    receipt.posted_at.unwrap_or(now).to_string(),
-                    receipt.message_id
-                ],
-            )
-            .map_err(state::sql(&path))?;
-        if changed == 0 {
-            // An already recorded receipt must not close a newer outage.
-            return Ok(());
-        }
-        close_completed_interval(tx, company, connector, conversation, turn, source_message)?;
-        settle_failed_messages(tx, company, connector, conversation, now)?;
-        Ok(())
-    })?;
-    Ok(())
-}
-
 /// A later settled turn (excluding terminal-error rows) supersedes earlier failures of the same sender.
 pub(super) fn settle_failed_messages(
     tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
@@ -529,42 +69,20 @@ pub(super) fn settle_failed_messages(
     now: Timestamp,
 ) -> Result<(), StateError> {
     tx.execute(
-        &format!(
-            "UPDATE conversation_messages AS failed
-             SET superseded_at=?4,unavailable_since=NULL,retry_at=NULL
-             WHERE failed.company=?1 AND failed.connector=?2 AND failed.conversation=?3
-               AND failed.state='failed' AND failed.superseded_at IS NULL AND failed.send_unknown_at IS NULL
-               AND EXISTS(SELECT 1 FROM conversation_messages
-                 WHERE company=failed.company AND connector=failed.connector
-                   AND conversation=failed.conversation AND sender=failed.sender
-                   AND admission_position>failed.admission_position
-                   AND state='answered' AND turn IS NOT NULL
-                   AND terminal_error_queued_at IS NULL
-                   AND NOT EXISTS({UNPOSTED}))"
-        ),
+        "UPDATE conversation_messages AS failed
+         SET superseded_at=?4,unavailable_since=NULL,retry_at=NULL
+         WHERE failed.company=?1 AND failed.connector=?2 AND failed.conversation=?3
+           AND failed.state='failed' AND failed.superseded_at IS NULL AND failed.send_unknown_at IS NULL
+           AND EXISTS(SELECT 1 FROM conversation_messages
+             WHERE company=failed.company AND connector=failed.connector
+               AND conversation=failed.conversation AND sender=failed.sender
+               AND admission_position>failed.admission_position
+               AND state='answered' AND turn IS NOT NULL
+               AND terminal_error_queued_at IS NULL)",
         params![company, connector, conversation, format!("{now:.9}")],
     )
     .map_err(state::sql(&state::db_path(tx)))?;
     retire_notices(tx, company, connector, conversation)?;
-    Ok(())
-}
-
-/// Keep `cause` as the last failure of `piece`.
-fn piece_failed(
-    state: &RunnerState,
-    company: &ProjectSlug,
-    connector: &str,
-    piece: &Pending,
-    cause: &str,
-) -> Result<(), ConversationError> {
-    state.write::<_, StateError>(|tx| {
-        tx.execute(
-            "UPDATE conversation_answers SET failure=?6 WHERE company=?1 AND connector=?2 AND conversation=?3 AND turn=?4 AND piece=?5",
-            params![company.as_str(), connector, piece.conversation, piece.turn, piece.piece, cause],
-        )
-        .map_err(state::sql(&state::db_path(tx)))?;
-        Ok(())
-    })?;
     Ok(())
 }
 
@@ -601,56 +119,25 @@ fn blocked(
     Ok(())
 }
 
-fn post_pending_answers(
-    admitted: &Admitted,
-    state: &RunnerState,
-    connectors: &dyn Connectors,
-    receipts: &Accepted,
-    c: &Conversation,
-) -> Result<(), ConversationError> {
-    unconfirmed(state, c, connectors.now())?;
-    if let Err(error) = post(admitted, state, connectors, receipts, c) {
-        tracing::warn!(target: LOG_TARGET, event = "conversation_answer_unposted", company = %c.company, connector = %c.connector, key = %c.semantic_key, %error);
-    }
-    unconfirmed(state, c, connectors.now())?;
-    Ok(())
-}
-
 /// One pass of the company conversation relay:
-/// 1. Ingest explicit replies from `state/company-replies.db` strictly BEFORE
-///    `relay_work_filter()` and turn-completion checks (on outbox read error,
-///    record relay failure, skip turn-completion checks, but still post
-///    already-ingested `conversation_answers`).
-/// 2. Post retained answers independently of slow runtime RPCs or active dispatch.
-/// 3. Poll live thread state off-loop via `RelayWorkers::poll_state`, reconcile
-///    in-flight turns, trigger demand-driven rollover for pre-upgrade sessions,
-///    and deliver the next queued addressed message.
+/// 1. Prune expired superseded failures and context receipts.
+/// 2. Poll live thread state off-loop via `RelayWorkers::poll_state`, reconcile
+///    in-flight turns, post any terminal error replies directly through the
+///    connector before settling them locally, trigger demand-driven rollover
+///    for pre-upgrade sessions, and deliver the next queued addressed message.
+/// 3. Clear idle conversation failures and any prior `conversation_relay.failure`
+///    record once the full pass succeeds.
 pub(super) fn relay(
     home: &Home,
     admitted: &Admitted,
     adapter: Arc<dyn RuntimeAdapter>,
     workers: &RelayWorkers,
-    receipts: &Accepted,
     pass: CompanyRelayPass,
 ) -> Result<(), ConversationError> {
     let state = RunnerState::new(home);
     let connectors = workers.connectors.as_ref();
     let clock = || connectors.now();
     prune_superseded_failures(&state, clock())?;
-
-    let outbox_error = match ingest_explicit_replies(home, &state) {
-        Ok(_) => {
-            relay_state(home, None, clock());
-            None
-        }
-        Err(error) => {
-            let cause = error.to_string();
-            tracing::warn!(target: LOG_TARGET, event = "company_replies_outbox_unreadable", error = %cause);
-            relay_state(home, Some(&cause), clock());
-            Some(error)
-        }
-    };
-    let outbox_unreadable = outbox_error.is_some();
 
     let work = match pass {
         CompanyRelayPass::CatchUp => conversations(&state, "", [])?,
@@ -666,8 +153,6 @@ pub(super) fn relay(
         }
         if workers.is_dispatching(&initial) {
             // The delivery owns the conversation record until it returns.
-            // Posting retained answers is independent of the native delivery.
-            post_pending_answers(admitted, &state, connectors, receipts, &initial)?;
             continue;
         }
         let _lock = match lock(home, &initial) {
@@ -686,12 +171,6 @@ pub(super) fn relay(
         let Some(mut c) = reread(&state, &initial)? else {
             continue;
         };
-        // Post already-ingested answers before any runtime RPC so slow runtime
-        // calls never block answer delivery.
-        post_pending_answers(admitted, &state, connectors, receipts, &c)?;
-        if outbox_unreadable {
-            continue;
-        }
 
         let before_read = open_messages(&state, &c)?;
         if before_read.iter().any(|message| {
@@ -816,17 +295,65 @@ pub(super) fn relay(
                     continue;
                 }
 
-                if !outbox_unreadable {
-                    let message_chars = connectors
+                let outcome = reconcile_thread(&state, &c, thread, clock())?;
+                for terminal in &outcome.terminal_errors {
+                    let post_result = connectors
                         .open(admitted, &c.company, &c.connector)
-                        .map(|connector| connector.limits().message_chars)
-                        .unwrap_or(4000);
-                    let outcome = reconcile_thread(&state, &c, thread, message_chars, clock())?;
-                    for (conversation, message) in &outcome.terminal_errors {
-                        workers.report_message_anomaly(admitted, &c, conversation, message);
-                    }
-                    if !outcome.terminal_errors.is_empty() {
-                        post_pending_answers(admitted, &state, connectors, receipts, &c)?;
+                        .map_err(ConversationError::from)
+                        .and_then(|connector| {
+                            let parts =
+                                split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
+                            let receipts = post_direct_pieces(
+                                connector.as_ref(),
+                                &terminal.conversation,
+                                &parts,
+                                clock(),
+                            )?;
+                            Ok((parts, receipts))
+                        });
+                    match post_result {
+                        Ok((parts, receipts)) => {
+                            if settle_terminal_error(
+                                &state,
+                                &c,
+                                terminal,
+                                &parts,
+                                &receipts,
+                                clock(),
+                            )? {
+                                workers.report_message_anomaly(
+                                    admitted,
+                                    &c,
+                                    &terminal.conversation,
+                                    &terminal.message,
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                target: LOG_TARGET,
+                                event = "conversation_error_reply_failed",
+                                company = %c.company,
+                                connector = %c.connector,
+                                key = %c.semantic_key,
+                                conversation = %terminal.conversation,
+                                message = %terminal.message,
+                                %error,
+                            );
+                            set_message_failure(
+                                &state,
+                                &c,
+                                &terminal.conversation,
+                                &terminal.message,
+                                Some(&error.to_string()),
+                            )?;
+                            unavailable(
+                                &state,
+                                &c,
+                                &[(terminal.conversation.clone(), terminal.message.clone())],
+                                clock(),
+                            )?;
+                        }
                     }
                 }
             }
@@ -1117,45 +644,21 @@ pub(super) fn relay(
             }
         }
     }
-    post_unbound_answers(admitted, &state, connectors, receipts)?;
-    if let Some(error) = outbox_error {
-        return Err(error);
-    }
     clear_idle_answer_failures(&state)?;
+    let had_relay_failure = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_relay WHERE id=1 AND failure IS NOT NULL)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false);
+    if had_relay_failure {
+        relay_state(home, None, clock());
+    }
     Ok(())
-}
-
-const UNPOSTED: &str = "SELECT 1 FROM conversation_answers x WHERE x.company=conversation_messages.company AND x.connector=conversation_messages.connector AND x.conversation=conversation_messages.conversation AND (x.source_message=conversation_messages.message OR (x.source_message IS NULL AND x.turn=conversation_messages.turn)) AND x.posted_at IS NULL";
-
-/// A message whose answer is not posted although a post of it was tried —
-/// it failed, or its outcome was lost, a restart included — has its interval
-/// opened from its turn's end (`now` for a turn ended before that end was
-/// kept). A post that was not tried yet opens nothing: the healthy path never
-/// shows the unavailable text.
-fn unconfirmed(state: &RunnerState, c: &Conversation, now: Timestamp) -> Result<(), StateError> {
-    state.write(|tx| {
-        match c.session_scope {
-            SessionScope::Conversation => tx.execute(
-                &format!(
-                    "UPDATE conversation_messages SET unavailable_since=coalesce(turn_ended_at,?4) WHERE company=?1 AND connector=?2 AND conversation=?3 AND state IN ('sent','answered','failed') AND unavailable_since IS NULL AND EXISTS({UNPOSTED} AND (x.attempted_at IS NOT NULL OR x.failure IS NOT NULL))"
-                ),
-                params![
-                    c.company.as_str(),
-                    c.connector,
-                    c.conversation,
-                    now.to_string()
-                ],
-            ),
-            SessionScope::Company => tx.execute(
-                &format!(
-                    "UPDATE conversation_messages SET unavailable_since=coalesce(turn_ended_at,?3) WHERE company=?1 AND connector=?2 AND state IN ('sent','answered','failed') AND unavailable_since IS NULL AND {COMPANY_OWNED_MESSAGES} AND EXISTS({UNPOSTED} AND (x.attempted_at IS NOT NULL OR x.failure IS NOT NULL))"
-                ),
-                params![c.company.as_str(), c.connector, now.to_string()],
-            ),
-        }
-        .map_err(state::sql(&state::db_path(tx)))?;
-        Ok(())
-    })
 }
 
 /// Record at `now` whether the conversation relay runs: the cause of its

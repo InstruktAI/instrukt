@@ -14,8 +14,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::_replies_db::validate_target_conversation;
-use super::_speaker::{conversation_binding, resolve_active_turn_within};
+use super::_speaker::{
+    conversation_binding, resolve_active_turn_within, validate_target_conversation,
+};
 use super::{ConversationError, LOG_TARGET};
 
 /// Current schema version for a persisted curated status record.

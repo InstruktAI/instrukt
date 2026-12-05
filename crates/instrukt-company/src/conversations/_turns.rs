@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use super::_availability::{available, retire_notices};
 use super::_delivery::{FAILED_RETRY_MAX_ATTEMPTS, retry_delay};
-use super::_relay::{settle_failed_messages, split};
+use super::_relay::settle_failed_messages;
 use super::_store::{Conversation, Message, Stage, open_messages, remember_delivery};
 use super::ConversationError;
 use super::envelopes::{self, Span};
@@ -17,28 +17,38 @@ use super::envelopes::{self, Span};
 /// matching any active or recent turn before escalating (`UC-CV26`).
 pub const UNOBSERVED_SENT_GRACE: SignedDuration = SignedDuration::from_mins(2);
 
-/// Sanitized member-facing reply queued when bounded retries exhaust or a
+/// Sanitized member-facing reply posted when bounded retries exhaust or a
 /// confirmed addressed turn finishes idle without replying (`UC-CV26`).
 pub const STANDARD_ERROR_REPLY: &str =
     "Sorry, I ran into a problem while handling your request. Please try again in a moment.";
 
 const FAILED_TURN_CAUSE: &str = "the turn ended without a reply";
 const IDLE_WITHOUT_REPLY_CAUSE: &str = "the turn finished idle without replying";
-const RETRY_EXHAUSTED_CAUSE: &str = "failed-turn retries exhausted without a reply";
-const EVICTED_WITHOUT_REPLY_CAUSE: &str =
+pub(super) const RETRY_EXHAUSTED_CAUSE: &str = "failed-turn retries exhausted without a reply";
+pub(super) const EVICTED_WITHOUT_REPLY_CAUSE: &str =
     "the delivered turn completed outside the recent turn window without replying";
-const UNOBSERVED_GRACE_EXPIRED_CAUSE: &str =
+pub(super) const UNOBSERVED_GRACE_EXPIRED_CAUSE: &str =
     "the delivered turn was never observed running before the idle grace deadline";
 
 /// Projection window size beyond which a full `recent_turns` window whose
 /// oldest timestamp postdates `attempted_at` proves eviction.
 const RECENT_TURNS_WINDOW_CAP: usize = 10;
 
-/// Messages that atomically transitioned to terminal error (`UC-CV26`) during
-/// one live-thread reconciliation pass.
+/// One message that reached terminal error (`UC-CV26`) during live-thread
+/// reconciliation and needs [`STANDARD_ERROR_REPLY`] posted directly through
+/// the connector before local settlement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TerminalError {
+    pub(super) conversation: String,
+    pub(super) message: String,
+    pub(super) cause: &'static str,
+}
+
+/// Messages needing terminal error delivery (`UC-CV26`) identified during one
+/// live-thread reconciliation pass.
 #[derive(Debug, Default)]
 pub(super) struct ReconcileOutcome {
-    pub(super) terminal_errors: Vec<(String, String)>,
+    pub(super) terminal_errors: Vec<TerminalError>,
 }
 
 fn input_matches_boundary(opening: &OpeningInput, boundary: Option<&str>) -> bool {
@@ -136,24 +146,6 @@ fn settle_answered_in(
     now: Timestamp,
 ) -> Result<(), StateError> {
     let path = state::db_path(tx);
-    let has_unposted: bool = tx
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM conversation_answers
-                WHERE company=?1 AND connector=?2 AND conversation=?3
-                  AND (source_message=?4 OR (source_message IS NULL AND turn=?5))
-                  AND posted_at IS NULL
-            )",
-            params![
-                c.company.as_str(),
-                c.connector,
-                message.conversation,
-                message.message,
-                reply_turn
-            ],
-            |r| r.get(0),
-        )
-        .map_err(state::sql(&path))?;
     remember_delivery(tx, c, &message.conversation, &message.message)?;
     tx.execute(
         "UPDATE conversation_messages
@@ -167,8 +159,8 @@ fn settle_answered_in(
              observed_run_id=NULL,
              turn_started_at=NULL,
              send_unknown_at=NULL,
-             turn_ended_at=coalesce(turn_ended_at,?8),
-             unavailable_since=CASE WHEN ?7 THEN unavailable_since END
+             turn_ended_at=coalesce(turn_ended_at,?7),
+             unavailable_since=NULL
          WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4 AND superseded_at IS NULL",
         params![
             c.company.as_str(),
@@ -177,20 +169,17 @@ fn settle_answered_in(
             message.message,
             Stage::Answered.as_str(),
             reply_turn,
-            has_unposted,
             now.to_string(),
         ],
     )
     .map_err(state::sql(&path))?;
-    if !has_unposted {
-        settle_failed_messages(
-            tx,
-            c.company.as_str(),
-            &c.connector,
-            &message.conversation,
-            now,
-        )?;
-    }
+    settle_failed_messages(
+        tx,
+        c.company.as_str(),
+        &c.connector,
+        &message.conversation,
+        now,
+    )?;
     Ok(())
 }
 
@@ -230,84 +219,88 @@ fn schedule_failed_retry_in(
     Ok(())
 }
 
-fn settle_terminal_error_in(
-    tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+/// Commit post-effect local settlement after [`STANDARD_ERROR_REPLY`] has been
+/// posted directly through the connector. Returns `true` when this call settled
+/// the message (so anomaly alerting fires once).
+pub(super) fn settle_terminal_error(
+    state: &RunnerState,
     c: &Conversation,
-    message: &Message,
-    message_chars: usize,
-    cause: &str,
+    error: &TerminalError,
+    parts: &[String],
+    receipts: &[instrukt_connector::AnswerReceipt],
     now: Timestamp,
-) -> Result<bool, StateError> {
-    let path = state::db_path(tx);
-    let error_turn = format!("error:{}", message.message);
+) -> Result<bool, ConversationError> {
+    let error_turn = format!("error:{}", error.message);
     let stamp = format!("{now:.9}");
-    let changed = tx
-        .execute(
-            "UPDATE conversation_messages
-             SET state=?5,
-                 turn=?6,
-                 failure=?7,
-                 terminal_error_queued_at=?8,
-                 retry_at=NULL,
-                 attempted_at=NULL,
-                 dispatch_command_id=NULL,
-                 dispatch_write_at=NULL,
-                 observed_run_id=NULL,
-                 turn_started_at=NULL,
-                 send_unknown_at=NULL,
-                 turn_ended_at=?8
-             WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4
-               AND superseded_at IS NULL AND terminal_error_queued_at IS NULL",
-            params![
-                c.company.as_str(),
-                c.connector,
-                message.conversation,
-                message.message,
-                Stage::Answered.as_str(),
-                error_turn,
-                cause,
-                stamp,
-            ],
-        )
-        .map_err(state::sql(&path))?;
-    if changed == 0 {
-        return Ok(false);
-    }
-    remember_delivery(tx, c, &message.conversation, &message.message)?;
-    for (piece, text) in split(STANDARD_ERROR_REPLY, message_chars)
-        .iter()
-        .enumerate()
-    {
-        tx.execute(
-            "INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,admission_position,source_message)
-             SELECT ?1,?2,?3,?4,?5,?6,admission_position,?7 FROM conversation_messages
-             WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?7 AND superseded_at IS NULL
-             ON CONFLICT DO NOTHING",
-            params![
-                c.company.as_str(),
-                c.connector,
-                message.conversation,
-                error_turn,
-                i64::try_from(piece).unwrap_or(i64::MAX),
-                text,
-                message.message,
-            ],
-        )
-        .map_err(state::sql(&path))?;
-    }
-    retire_notices(tx, c.company.as_str(), &c.connector, &message.conversation)?;
-    Ok(true)
+    let settled = state.write::<_, StateError>(|tx| {
+        let path = state::db_path(tx);
+        let changed = tx
+            .execute(
+                "UPDATE conversation_messages
+                 SET state=?5,
+                     turn=?6,
+                     failure=?7,
+                     terminal_error_queued_at=?8,
+                     retry_at=NULL,
+                     attempted_at=NULL,
+                     dispatch_command_id=NULL,
+                     dispatch_write_at=NULL,
+                     observed_run_id=NULL,
+                     turn_started_at=NULL,
+                     send_unknown_at=NULL,
+                     turn_ended_at=?8,
+                     unavailable_since=NULL
+                 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4
+                   AND superseded_at IS NULL AND terminal_error_queued_at IS NULL",
+                params![
+                    c.company.as_str(),
+                    c.connector,
+                    error.conversation,
+                    error.message,
+                    Stage::Answered.as_str(),
+                    error_turn,
+                    error.cause,
+                    stamp,
+                ],
+            )
+            .map_err(state::sql(&path))?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        remember_delivery(tx, c, &error.conversation, &error.message)?;
+        for (piece, (text, receipt)) in parts.iter().zip(receipts.iter()).enumerate() {
+            let posted_at = receipt.posted_at.unwrap_or(now).to_string();
+            tx.execute(
+                "INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,posted_at,provider_post_id,admission_position,source_message)
+                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,admission_position,?9 FROM conversation_messages
+                 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?9 AND superseded_at IS NULL
+                 ON CONFLICT DO NOTHING",
+                params![
+                    c.company.as_str(),
+                    c.connector,
+                    error.conversation,
+                    error_turn,
+                    i64::try_from(piece).unwrap_or(i64::MAX),
+                    text,
+                    posted_at,
+                    receipt.message_id,
+                    error.message,
+                ],
+            )
+            .map_err(state::sql(&path))?;
+        }
+        retire_notices(tx, c.company.as_str(), &c.connector, &error.conversation)?;
+        Ok(true)
+    })?;
+    Ok(settled)
 }
 
 /// Reconcile in-flight `Stage::Sent` and late-matched `send_unknown` messages
 /// against the thread's live `active_turn` and bounded `recent_turns` window.
-/// Must run strictly AFTER `ingest_explicit_replies` has succeeded so any
-/// queued explicit reply is visible in `conversation_answers`.
 pub(super) fn reconcile_thread(
     state: &RunnerState,
     c: &Conversation,
     thread: &Thread,
-    message_chars: usize,
     now: Timestamp,
 ) -> Result<ReconcileOutcome, ConversationError> {
     let open = open_messages(state, c)?;
@@ -475,17 +468,12 @@ pub(super) fn reconcile_thread(
                     TurnState::Completed { .. } => {
                         if let Some(reply_turn) = reply_turn {
                             settle_answered_in(tx, c, m, &reply_turn, now)?;
-                        } else if settle_terminal_error_in(
-                            tx,
-                            c,
-                            m,
-                            message_chars,
-                            IDLE_WITHOUT_REPLY_CAUSE,
-                            now,
-                        )? {
-                            outcome
-                                .terminal_errors
-                                .push((m.conversation.clone(), m.message.clone()));
+                        } else if m.terminal_error_queued_at.is_none() {
+                            outcome.terminal_errors.push(TerminalError {
+                                conversation: m.conversation.clone(),
+                                message: m.message.clone(),
+                                cause: IDLE_WITHOUT_REPLY_CAUSE,
+                            });
                         }
                     }
                     TurnState::Failed { .. } => {
@@ -493,17 +481,12 @@ pub(super) fn reconcile_thread(
                             settle_answered_in(tx, c, m, &reply_turn, now)?;
                         } else if m.failed_turns < FAILED_RETRY_MAX_ATTEMPTS {
                             schedule_failed_retry_in(tx, c, m, now)?;
-                        } else if settle_terminal_error_in(
-                            tx,
-                            c,
-                            m,
-                            message_chars,
-                            RETRY_EXHAUSTED_CAUSE,
-                            now,
-                        )? {
-                            outcome
-                                .terminal_errors
-                                .push((m.conversation.clone(), m.message.clone()));
+                        } else if m.terminal_error_queued_at.is_none() {
+                            outcome.terminal_errors.push(TerminalError {
+                                conversation: m.conversation.clone(),
+                                message: m.message.clone(),
+                                cause: RETRY_EXHAUSTED_CAUSE,
+                            });
                         }
                     }
                 }
@@ -532,7 +515,7 @@ pub(super) fn reconcile_thread(
                     && m.failed_turns < FAILED_RETRY_MAX_ATTEMPTS
                 {
                     schedule_failed_retry_in(tx, c, m, now)?;
-                } else {
+                } else if m.terminal_error_queued_at.is_none() {
                     let cause = if m.failed_turns >= FAILED_RETRY_MAX_ATTEMPTS {
                         RETRY_EXHAUSTED_CAUSE
                     } else if was_observed || window_evicted {
@@ -540,11 +523,11 @@ pub(super) fn reconcile_thread(
                     } else {
                         UNOBSERVED_GRACE_EXPIRED_CAUSE
                     };
-                    if settle_terminal_error_in(tx, c, m, message_chars, cause, now)? {
-                        outcome
-                            .terminal_errors
-                            .push((m.conversation.clone(), m.message.clone()));
-                    }
+                    outcome.terminal_errors.push(TerminalError {
+                        conversation: m.conversation.clone(),
+                        message: m.message.clone(),
+                        cause,
+                    });
                 }
             }
         }

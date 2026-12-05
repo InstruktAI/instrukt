@@ -173,15 +173,14 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
 }
 
 /// The SQLite stores of the contexts outside the runner — review evidence,
-/// review publication, each company's knowledge proposals and the company
-/// replies outbox — as each declares them: the one list the upgrade boundary,
-/// install and restore alike, backs up and migrates with the runner's own.
+/// review publication and each company's knowledge proposals — as each
+/// declares them: the one list the upgrade boundary, install and restore
+/// alike, backs up and migrates with the runner's own.
 pub fn module_stores(
     home: &instrukt_core::home::Home,
 ) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
     let mut stores = instrukt_todos::work::review::stores(home);
     stores.extend(instrukt_company::proposals::stores(home)?);
-    stores.push(instrukt_company::conversations::replies_store(home));
     Ok(stores)
 }
 

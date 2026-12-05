@@ -57,7 +57,8 @@ concrete runtime adapter, `instrukt-runtime-t3` first (holding the T3 adapter,
 `instrukt-runner` (the runner context, shared by `todos`, `events` and
 `history`, owning keyed start/rollover orchestration and `SessionsError`),
 `instrukt-todos`, `instrukt-company` (the company context's conversation core,
-explicit reply outbox, curated status, and connector host; the company bounded
+direct outbound replies and outreach, curated status, and connector host; the
+company bounded
 context also owns the two-tier company-hosting contract in
 `project/instrukt/spec/feature/company/company-containers`),
 `instrukt-screening` (the screening context), `instrukt-connector` (the
@@ -119,8 +120,9 @@ state. The todos crate implements these contracts; the CLI wires them into the
 runner. Todo dispatch is realized in the runner against those interfaces,
 preserving todos → runner → runtime → core. The runner likewise declares
 conversation hosting in `instrukt run` and the conversation assignment lookup;
-`instrukt-company` implements them (along with explicit reply queueing for
-`instrukt company reply` and curated status updates for
+`instrukt-company` implements them (along with direct explicit replies for
+`instrukt company reply`, direct outreach for `instrukt company message`,
+target discovery for `instrukt company targets`, and curated status updates for
 `instrukt company status`) and the CLI wires them, preserving
 company → runner → runtime → core. Blueprint supplies its release-owned tool
 lifecycle to runner's module installation; runner consumes that API rather than
@@ -301,15 +303,23 @@ non-blocking lock registered in live-home restore's fixed lock set beside
 | --- | --- | --- |
 | `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command, ordered strictly `ad-hoc-release` → `writer` when retiring a settled submission | taken again by the next ad-hoc release |
 
-Legacy company conversation files currently remain on disk as fenced
-divergences tracked in `project/instrukt/design/architecture/homes` (not a
-pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
-and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+Company outbound replies (`instrukt company reply`, `instrukt company message`,
+and terminal error replies) execute directly through the connector without a
+pre-effect local outbox database (`sdlc/policy/state-storage`), with
+`instrukt company reply` committing only a short post-effect settlement write
+in `state/instrukt.db` after connector acceptance (never holding
+`state/writer.lock` across external network I/O). Synchronous read-only or
+single-file company commands (`instrukt company targets`,
+`instrukt company message`, `instrukt company status`, `instrukt mcp`, admin-DM
+`instrukt config`, and `post-commit` knowledge proposals) never acquire
+`state/writer.lock`. Legacy `state/company-turn-status/*.json` currently
+remains on disk as a fenced divergence tracked in
+`project/instrukt/design/architecture/homes` (not a pattern for new features
+under `project/instrukt/adr/0003-two-store-sqlite-ceiling` and
+`project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
-| `state/company-replies.db` | Authoritative explicit reply and direct outreach outbox; written exclusively by synchronous `instrukt company reply` and `instrukt company message` (`company` context). Holds ordered explicit reply pieces (with turn correlation) and direct outreach pieces (with `NULL` turn correlation under `turn = 'outreach:<id>'`) before the background relay ingests them into `state/instrukt.db` (`project/instrukt/spec/domain/company`) | Lost explicit reply or outreach pieces not yet copied into the state database; must be preserved | Dedicated SQLite WAL store with its own write-isolation lock `state/company-replies.lock`; covered by home backup (`project/instrukt/spec/feature/runner/home-backup`) and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Background company relay reads lock-free via WAL snapshot and never writes this store; `instrukt company reply` and `instrukt company message` opportunistically prune aged confirmed-posted rows (`project/instrukt/spec/domain/company`). Scope: per-home |
-| `state/company-replies.lock` | Lock file serializing synchronous `instrukt company reply` and `instrukt company message` writes to `state/company-replies.db` | Taken again by the next `instrukt company reply` or `instrukt company message` | Exclusive advisory lock; never shared with `state/writer.lock` or `state/runner.lock`. Scope: per-home |
 | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`company` context); single writer is `instrukt company status` (`project/instrukt/spec/domain/company`) | Low: working indicator degrades to the default calm line | Bounded single-record atomic JSON file written whole with symlink refusal and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file and ignores entries whose session or turn input identity does not match the active turn. Scope: per-home, excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`); at most one small file per conversation binding |
 
 Home backup adds two bounded single-writer state files under `state/`, kept
@@ -454,9 +464,9 @@ the command-line parser's own text and exit status 2.
 ## Invariants
 
 - **Explicit execution lifetimes.** `run` hosts long-lived independent readers
-  and the company conversation relay (driven by connector intake, explicit
-  reply outbox reads, and bounded live `read_state` polling while addressed
-  turns are in flight); scheduled `tick` drains pending then new instrukt-event
+  and the company conversation relay (driven by connector intake and bounded
+  live `read_state` polling while addressed turns are in flight); scheduled
+  `tick` drains pending then new instrukt-event
   entries within a bounded invocation. The separately installed ingress
   receiver outlives runner downtime. There is no additional consumer daemon;
   scheduled-only reactions wait for the next wake.
