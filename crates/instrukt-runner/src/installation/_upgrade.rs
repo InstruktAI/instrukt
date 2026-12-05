@@ -129,7 +129,6 @@ fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
     [
         Store::state(home),
         crate::history::store(home),
-        crate::history::requests_store(home),
         crate::requested_review::store(home),
         crate::review::observation_store(home),
     ]
@@ -528,7 +527,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let files: BTreeSet<_> = stores(&home, &[]).into_iter().map(|s| s.file).collect();
-        for f in [home.history_db_file(), home.history_requests_db_file()] {
+        for f in [home.state_db_file(), home.history_db_file()] {
             assert!(files.contains(&f), "missing {}", f.display());
         }
     }

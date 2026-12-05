@@ -6,7 +6,7 @@
 #[cfg(test)]
 use super::RetainedMessage;
 use super::{
-    _inspection::{self, Budget, Readiness},
+    _inspection::{self, Budget},
     HistoryError, Match,
 };
 #[cfg(test)]
@@ -68,7 +68,6 @@ pub(super) fn search(home: &Home, query: &str, limit: usize) -> Result<Vec<Match
     Ok(_inspection::query(
         home,
         &mut Budget::new(std::time::Duration::from_secs(5)),
-        Readiness::Dialogue,
         move |db| search_in(db, &query, limit),
     )?
     .unwrap_or_default())
@@ -118,7 +117,6 @@ pub(super) fn show(home: &Home, source: &str, conversation: &str) -> Result<Valu
     _inspection::query(
         home,
         &mut Budget::new(std::time::Duration::from_secs(5)),
-        Readiness::Dialogue,
         move |db| show_in(db, &source, &conversation),
     )?
     .ok_or_else(|| HistoryError::Source("conversation not retained".into()))

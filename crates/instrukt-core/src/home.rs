@@ -431,15 +431,6 @@ impl Home {
         self.state_dir().join("history.db")
     }
 
-    /// Foreground extraction requests, isolated from history maintenance writes.
-    pub fn history_requests_db_file(&self) -> PathBuf {
-        self.state_dir().join("history-requests.db")
-    }
-
-    pub fn history_requests_lock_file(&self) -> PathBuf {
-        self.state_dir().join("history-requests.lock")
-    }
-
     /// `~/.instrukt/state/review.lock` — the write-isolation unit of the
     /// review evidence store, taken only by the commands that write it
     /// (`project/instrukt/spec/feature/work/github-apps`, Review evidence
