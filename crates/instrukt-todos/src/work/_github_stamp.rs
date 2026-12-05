@@ -364,14 +364,6 @@ impl Work {
             )?;
             verified_trigger
         } else {
-            let trigger_body = verified_trigger.stripped_body.trim();
-            if trigger_body != active_mention.delivered_body.trim() {
-                let trigger_digest = comment_text_digest(trigger_body);
-                let trigger_prefix = digest_short_prefix(&trigger_digest);
-                return Err(WorkError::refused(format!(
-                    "triggering comment `{trigger_key}` was edited after delivery (current `--comment-digest {trigger_prefix}`); re-read its current admitted text and decide fresh:\n{trigger_body}"
-                )));
-            }
             let handed_over = MentionsStore::new(self.home.clone()).is_handed_over(
                 project.slug.as_str(),
                 todo_id.as_str(),
@@ -383,19 +375,29 @@ impl Work {
                 )));
             }
             let verified_cited = verify_cx.verify(cited_key, "cited")?;
-            let current_body = verified_cited.stripped_body.trim();
-            if current_body.is_empty() {
+            let trigger_body = verified_trigger.stripped_body.trim();
+            if trigger_body.is_empty() {
+                return Err(WorkError::refused(format!(
+                    "triggering comment `{trigger_key}` has no visible text after stripping HTML comments"
+                )));
+            }
+            let cited_body = verified_cited.stripped_body.trim();
+            if cited_body.is_empty() {
                 return Err(WorkError::refused(format!(
                     "comment `{cited_key_str}` has no visible text after stripping HTML comments"
                 )));
             }
+            let trigger_key_str = trigger_key.to_string();
             let delivered_cited = active_mention
                 .delivered_context_bodies
                 .get(&cited_key_str)
                 .map(|s| s.trim());
-            verify_observed_comment_text(
+            verify_observed_trigger_and_cited(
+                &trigger_key_str,
+                trigger_body,
+                active_mention.delivered_body.trim(),
                 &cited_key_str,
-                current_body,
+                cited_body,
                 delivered_cited,
                 request.comment_digest_prefix.as_deref(),
             )?;
@@ -800,6 +802,19 @@ fn comment_text_digest(stripped_body: &str) -> ContentDigest {
     ContentDigest::of(stripped_body.trim())
 }
 
+fn combined_comment_text_digest(
+    trigger_key: &str,
+    trigger_body: &str,
+    cited_key: &str,
+    cited_body: &str,
+) -> ContentDigest {
+    let trigger_digest = comment_text_digest(trigger_body);
+    let cited_digest = comment_text_digest(cited_body);
+    ContentDigest::of(&format!(
+        "trigger:{trigger_key}:{trigger_digest}\ncited:{cited_key}:{cited_digest}"
+    ))
+}
+
 fn digest_short_prefix(digest: &ContentDigest) -> &str {
     let hex = digest
         .as_str()
@@ -819,6 +834,16 @@ fn validate_hex_prefix<'a>(flag: &str, given: &'a str) -> Result<&'a str, WorkEr
     Ok(given_hex)
 }
 
+fn digest_matches_prefix(target: &ContentDigest, given_hex: &str) -> bool {
+    let target_hex = target
+        .as_str()
+        .strip_prefix("sha256:")
+        .unwrap_or(target.as_str());
+    target_hex
+        .to_ascii_lowercase()
+        .starts_with(&given_hex.to_ascii_lowercase())
+}
+
 fn verify_observed_comment_text(
     comment_key: &str,
     current_body: &str,
@@ -829,14 +854,7 @@ fn verify_observed_comment_text(
     let current_prefix = digest_short_prefix(&current_digest);
     if let Some(given) = comment_digest_prefix {
         let given_hex = validate_hex_prefix("--comment-digest", given)?;
-        let target_hex = current_digest
-            .as_str()
-            .strip_prefix("sha256:")
-            .unwrap_or(current_digest.as_str());
-        if !target_hex
-            .to_ascii_lowercase()
-            .starts_with(&given_hex.to_ascii_lowercase())
-        {
+        if !digest_matches_prefix(&current_digest, given_hex) {
             return Err(WorkError::refused(format!(
                 "stale `--comment-digest` `{given}` for `{comment_key}`; current admitted text (`--comment-digest {current_prefix}`):\n{current_body}"
             )));
@@ -854,14 +872,57 @@ fn verify_observed_comment_text(
     }
 }
 
+fn verify_observed_trigger_and_cited(
+    trigger_key: &str,
+    trigger_body: &str,
+    delivered_trigger: &str,
+    cited_key: &str,
+    cited_body: &str,
+    delivered_cited: Option<&str>,
+    comment_digest_prefix: Option<&str>,
+) -> Result<(), WorkError> {
+    let current_digest =
+        combined_comment_text_digest(trigger_key, trigger_body, cited_key, cited_body);
+    let current_prefix = digest_short_prefix(&current_digest);
+    if let Some(given) = comment_digest_prefix {
+        let given_hex = validate_hex_prefix("--comment-digest", given)?;
+        if !digest_matches_prefix(&current_digest, given_hex) {
+            return Err(WorkError::refused(format!(
+                "stale `--comment-digest` `{given}` for triggering `{trigger_key}` and cited `{cited_key}`; current admitted texts (`--comment-digest {current_prefix}`):\ntriggering `{trigger_key}`:\n{trigger_body}\ncited `{cited_key}`:\n{cited_body}"
+            )));
+        }
+        return Ok(());
+    }
+    let trigger_changed = trigger_body != delivered_trigger;
+    let cited_missing = delivered_cited.is_none();
+    let cited_changed = delivered_cited.is_some_and(|delivered| delivered != cited_body);
+    if !trigger_changed && !cited_missing && !cited_changed {
+        return Ok(());
+    }
+    let reason = match (trigger_changed, cited_missing, cited_changed) {
+        (true, true, _) => format!(
+            "triggering comment `{trigger_key}` was edited after delivery and cited comment `{cited_key}` was not delivered in this turn's context"
+        ),
+        (true, false, true) => format!(
+            "triggering comment `{trigger_key}` and cited comment `{cited_key}` were edited after delivery"
+        ),
+        (true, false, false) => {
+            format!("triggering comment `{trigger_key}` was edited after delivery")
+        }
+        (false, true, _) => {
+            format!("cited comment `{cited_key}` was not delivered in this turn's context")
+        }
+        (false, false, true) => format!("cited comment `{cited_key}` was edited after delivery"),
+        (false, false, false) => unreachable!(),
+    };
+    Err(WorkError::refused(format!(
+        "{reason}; re-read both current admitted texts and re-run with `--comment-digest {current_prefix}` only if they still state this decision:\ntriggering `{trigger_key}`:\n{trigger_body}\ncited `{cited_key}`:\n{cited_body}"
+    )))
+}
+
 fn verify_digest_prefix(target: &ContentDigest, given: &str) -> Result<(), WorkError> {
-    let target_full = target.as_str();
-    let target_hex = target_full.strip_prefix("sha256:").unwrap_or(target_full);
     let given_hex = validate_hex_prefix("--digest", given)?;
-    if !target_hex
-        .to_ascii_lowercase()
-        .starts_with(&given_hex.to_ascii_lowercase())
-    {
+    if !digest_matches_prefix(target, given_hex) {
         return Err(WorkError::refused(format!(
             "stale `--digest` `{given}`: current gate evidence digest is `{target}`"
         )));

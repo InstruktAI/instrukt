@@ -216,9 +216,10 @@ When a `[GitHub Mention]` turn arrives (optionally preceded by an
   and concerns the gate's current evidence digest; record via
   `instrukt todo stamp {slug} --prd-approved|--task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`
   or `instrukt todo stamp {slug} --request-changes <prd|task> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`.
-  If the comment was edited after delivery (or a cited earlier comment was not
-  delivered in this turn's context), `todo stamp` refuses without committing
-  and prints the comment's current admitted text with its
+  If the triggering or cited comment was edited after delivery (or a cited
+  earlier comment was not delivered in this turn's context), `todo stamp`
+  refuses without committing and prints the current admitted text (both the
+  triggering and cited texts when citing an earlier comment) with its
   `--comment-digest <prefix>`: re-interpret those current words fresh, and
   re-run with `--comment-digest <prefix>` only if the current text still states
   that decision. Never record a decision from unaddressed context, a non-owner

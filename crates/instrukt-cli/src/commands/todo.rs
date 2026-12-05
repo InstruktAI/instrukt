@@ -345,9 +345,9 @@ struct StampArgs {
     /// Optional evidence digest (or prefix) currency guard for `--github-comment`.
     #[arg(long, value_name = "DIGEST", requires = "github_comment")]
     digest: Option<String>,
-    /// Optional SHA-256 digest (or prefix) of the cited GitHub comment's
-    /// current admitted text, confirming re-interpretation after an edit or
-    /// for a comment not delivered in the current turn's context.
+    /// Optional SHA-256 digest (or prefix) returned by `todo stamp` when the
+    /// triggering or cited GitHub comment's current admitted text differs from
+    /// what was delivered in this turn, confirming fresh re-interpretation.
     #[arg(long, value_name = "DIGEST", requires = "github_comment")]
     comment_digest: Option<String>,
     /// Bind the current `input` version digest as checked, with optional
