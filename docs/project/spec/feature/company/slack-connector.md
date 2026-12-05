@@ -364,9 +364,11 @@ while it was not connected:
   the scan completes, the next reconnect scan starts from the unadvanced
   watermark.
 - The window starts at the connector's minimal saved reconnect watermark in the
-  primary state database, less its overlap margin (and bounded by the answering
-  window when no prior scan completed,
-  `project/instrukt/spec/feature/company/conversations`). Only a read-back that
+  primary state database, less its overlap margin; when no prior scan has
+  completed, the window starts one answering bound back
+  (`project/instrukt/spec/feature/company/conversations`), with no
+  pre-first-scan lookback beyond the answering bound if a connector's very
+  first scan does not complete within that window. Only a read-back that
   completes advances the watermark; a failed, partial, or interrupted one leaves
   the watermark unchanged.
 - Every message read goes through the rules of "What reaches the agent" and "Who
@@ -374,8 +376,12 @@ while it was not connected:
   published onto the runner's NATS JetStream conversation lane under
   deterministic provider message identities so JetStream native deduplication
   drops repeats across overlapping or restarted scans; an addressed message
-  older than the answering bound is not published for answering and is named to
-  the operator (`project/instrukt/spec/feature/company/conversations`).
+  older than the answering bound (discovered between a previously saved
+  watermark and the start of the answering bound) is not published for
+  answering and is named to the operator via anomaly notification without
+  maintaining a 30-day persistent missed-message ledger in
+  `instrukt events status`
+  (`project/instrukt/spec/feature/company/conversations`).
 <!-- /planned-change:route-company-inbound-via-nats -->
 - Slack's retention, the app's access and Slack's rate limits are its only
   limits; in a large workspace it runs long, in the background.
