@@ -72,7 +72,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
         ["todo", "artifacts", "write"] => ArtifactWrite,
         ["todo", "stamp"] => Stamp,
-        ["todo", "work"] => TodoOrchestration,
+        ["todo", "work" | "reply"] => TodoOrchestration,
         ["todo", "attempt" | "bind"] => AssignmentWrite,
         ["todo", "deliver"] => Integration,
         [

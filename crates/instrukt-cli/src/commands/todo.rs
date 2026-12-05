@@ -25,12 +25,13 @@ use instrukt_todos::evidence::{
     VerificationDisposition,
 };
 use instrukt_todos::work::{
-    CreateRequest, DiffLine, ListEntry, Outcome, ReflectionStatus, Selection, StampRequest,
-    TodoAddress, TodoView, UpdateRequest, Work, describe,
+    CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, Outcome,
+    ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
+    describe,
 };
 use jiff::{SignedDuration, Timestamp};
 
-use crate::commands::todo_flow;
+use crate::commands::{todo_flow, todo_reply};
 use crate::context::Ctx;
 
 /// The recovery window `remove` reports.
@@ -74,6 +75,8 @@ enum TodoCommand {
     Bind(BindArgs),
     /// Record an attributed fact bound to evidence.
     Stamp(StampArgs),
+    /// Reply on GitHub to a comment or review thread on this todo.
+    Reply(todo_reply::ReplyArgs),
     /// List, read, write and diff a todo's artifacts.
     Artifacts(ArtifactsArgs),
     #[command(flatten)]
@@ -322,6 +325,26 @@ struct StampArgs {
     /// The session the approval was stated in (`<runtime>:<id>`).
     #[arg(long, value_name = "RUNTIME:ID")]
     session: Option<SessionRef>,
+    /// Record a GitHub owner's decision from a live-verified mention comment
+    /// (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`).
+    #[arg(
+        long,
+        value_name = "COMMENT_KEY",
+        conflicts_with_all = ["by", "session", "carry_from"]
+    )]
+    github_comment: Option<String>,
+    /// Record changes requested on a human approval gate (`prd` or `task`),
+    /// bound to `--github-comment <comment-key>`.
+    #[arg(
+        long,
+        value_name = "prd|task",
+        requires = "github_comment",
+        conflicts_with_all = ["prd_approved", "task_approved", "by", "session", "carry_from"]
+    )]
+    request_changes: Option<GateArg>,
+    /// Optional evidence digest (or prefix) currency guard for `--github-comment`.
+    #[arg(long, value_name = "DIGEST", requires = "github_comment")]
+    digest: Option<String>,
     /// Bind the current `input` version digest as checked, with optional
     /// `--conversation` for observed originating conversation provenance.
     #[arg(long)]
@@ -465,6 +488,13 @@ enum ByArg {
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
+enum GateArg {
+    Prd,
+    Task,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
 enum OutcomeArg {
     Success,
     Error,
@@ -505,7 +535,8 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         env.clone(),
         ctx.clock.shared(),
         runtimes.clone(),
-    );
+    )
+    .with_github(ctx.github.clone());
     let project = work.project_at(&root)?;
     let session = Session {
         work: &work,
@@ -541,7 +572,7 @@ impl TodoCommand {
     /// record alone (`list`, `show`, and `artifacts list|read|diff`).
     fn can_change_the_record(&self) -> bool {
         match self {
-            TodoCommand::List(_) | TodoCommand::Show(_) => false,
+            TodoCommand::List(_) | TodoCommand::Show(_) | TodoCommand::Reply(_) => false,
             TodoCommand::Artifacts(args) => match &args.command {
                 ArtifactsCommand::List { .. }
                 | ArtifactsCommand::Read { .. }
@@ -764,6 +795,7 @@ impl Session<'_> {
                 Ok(ExitCode::SUCCESS)
             }
             TodoCommand::Stamp(args) => self.stamp(args, ctx),
+            TodoCommand::Reply(args) => todo_reply::run(work, project, args, ctx),
             TodoCommand::Artifacts(args) => self.artifacts(args.command, ctx),
             TodoCommand::Flow(command) => todo_flow::run(command, ctx),
         }
@@ -868,6 +900,18 @@ impl Session<'_> {
     }
 
     fn stamp(&self, args: StampArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        if let Some(comment_key) = args.github_comment.as_deref() {
+            let gh_request = github_comment_stamp_request(&args, comment_key)?;
+            let outcome =
+                self.work
+                    .stamp_from_github_comment(self.project, &args.slug, &gh_request)?;
+            ctx.out.line(&format!(
+                "stamped {}: {}",
+                args.slug,
+                fact(&outcome.value.fact)
+            ))?;
+            return reflection(ctx, &outcome);
+        }
         let request = stamp_request(&args)?;
         let events = crate::wiring::event_log(ctx)?;
         let outcome = self.work.stamp(
@@ -930,6 +974,58 @@ impl Session<'_> {
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn github_comment_stamp_request(
+    args: &StampArgs,
+    comment_key: &str,
+) -> anyhow::Result<GitHubCommentStampRequest> {
+    if args.verdict.is_some()
+        || args.phase.is_some()
+        || args.intent_checked
+        || args.kickback
+        || args.architecture_skipped.is_some()
+        || args.diagnosis_settled
+        || args.diagnosis_unresolved
+        || args.drift_reviewed.is_some()
+        || args.build_started
+        || args.build_complete
+        || args.role_complete
+        || args.deferrals_processed
+        || args.finalize_ready
+        || args.verification.is_some()
+        || args.task_firing_started
+        || args.task_outcome.is_some()
+        || args.reason.is_some()
+    {
+        bail!(
+            "`--github-comment` goes only with `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>` (and optional `--digest`); GitHub approvals retain the owner's comment words from GitHub, not `--reason`"
+        );
+    }
+    let mut kinds = Vec::new();
+    if args.prd_approved {
+        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Prd));
+    }
+    if args.task_approved {
+        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Task));
+    }
+    if let Some(gate) = args.request_changes {
+        kinds.push(GitHubDecisionKind::RequestChanges(match gate {
+            GateArg::Prd => ApprovalGate::Prd,
+            GateArg::Task => ApprovalGate::Task,
+        }));
+    }
+    match kinds.len() {
+        1 => Ok(GitHubCommentStampRequest {
+            kind: kinds.remove(0),
+            comment_key: comment_key.to_owned(),
+            digest_prefix: args.digest.clone(),
+        }),
+        0 => bail!(
+            "`--github-comment` requires `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>`"
+        ),
+        _ => bail!("one stamp records one fact; name a single gate decision"),
     }
 }
 
@@ -1364,11 +1460,16 @@ fn render_view(
     }
     for stamp in &record.stamps {
         stamps.push(format!(
-            "  #{} {} {} — by {}{}{}{}",
+            "  #{} {} {} — by {}{}{}{}{}",
             stamp.sequence,
             time(stamp.at),
             fact(&stamp.fact),
             actor(&stamp.actor),
+            stamp
+                .source_comment_key
+                .as_ref()
+                .map(|k| format!(" ({k})"))
+                .unwrap_or_default(),
             stamp
                 .role
                 .as_ref()
@@ -1512,9 +1613,11 @@ fn fact(fact: &StampFact) -> String {
             target,
             carried_from,
             reasoning,
-            ..
+            decision_words,
+            source_comment_url,
+            writers,
         } => format!(
-            "{} approved by {} — {target}{}{}",
+            "{} approved by {} — {target}{}{}{}{}{}",
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
@@ -1527,9 +1630,23 @@ fn fact(fact: &StampFact) -> String {
                 .as_ref()
                 .map(|c| format!(", carried from {c}"))
                 .unwrap_or_default(),
+            source_comment_url
+                .as_ref()
+                .map(|u| format!(", source {u}"))
+                .unwrap_or_default(),
+            writers
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(", writers {}", w.join(", ")))
+                .unwrap_or_default(),
             reasoning
                 .as_ref()
                 .map(|r| format!(" — reason: {r}"))
+                .unwrap_or_default(),
+            decision_words
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(" — words: {w}"))
                 .unwrap_or_default()
         ),
         StampFact::IntentChecked {
@@ -1644,9 +1761,11 @@ fn fact(fact: &StampFact) -> String {
             gate,
             target,
             reason,
+            source_comment_url,
+            writers,
             ..
         } => format!(
-            "changes requested on {}: {reason}{}",
+            "changes requested on {}: {reason}{}{}{}",
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
@@ -1654,6 +1773,15 @@ fn fact(fact: &StampFact) -> String {
             target
                 .as_ref()
                 .map(|t| format!(" — {t}"))
+                .unwrap_or_default(),
+            source_comment_url
+                .as_ref()
+                .map(|u| format!(", source {u}"))
+                .unwrap_or_default(),
+            writers
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(", writers {}", w.join(", ")))
                 .unwrap_or_default()
         ),
         StampFact::WorkGateHeld { plan } => match plan {

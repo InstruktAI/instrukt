@@ -27,6 +27,7 @@ mod _error;
 mod _fleet;
 mod _github;
 mod _github_mentions;
+mod _github_stamp;
 mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
@@ -64,7 +65,8 @@ pub use _attempts::{
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
-pub use _github::{GitHub, GitHubError, OperationAppError};
+pub use _github::{GitHubError, OperationAppError};
+pub use _github_stamp::{GitHubCommentStampRequest, GitHubDecisionKind, GitHubReplyOutcome};
 pub use _github_surfaces::{
     CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
     ThreadRef,

@@ -84,7 +84,7 @@ pub(crate) enum Fetched {
 }
 
 /// A client for one repository backed by [`octocrab::Octocrab`].
-pub struct GitHub {
+pub(crate) struct GitHub {
     client: std::cell::RefCell<Option<(String, octocrab::Octocrab)>>,
     api: String,
     repository: String,

@@ -679,6 +679,14 @@ impl Work {
         cwd: &Path,
         events: Option<&dyn EventLog>,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        // Check active-turn provenance outside `writer.lock` before admitting
+        // local human approvals (`--by human`) or `--carry-from` (`approvals`).
+        if matches!(
+            request,
+            StampRequest::Approval { .. } | StampRequest::CarriedApproval { .. }
+        ) {
+            self.check_local_approval_turn_guard(project, slug)?;
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         let record = s.items[index].record.clone();
