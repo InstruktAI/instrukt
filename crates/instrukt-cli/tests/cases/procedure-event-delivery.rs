@@ -1621,3 +1621,343 @@ fn checkout_free_platform_standing_activates_in_home_platform_dir_and_excludes_r
         "receive-only ingress host must not demand platform runtime project: {ro_json}"
     );
 }
+
+// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED17
+#[test]
+fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_replay_and_rejection()
+{
+    use crate::fixtures::flavor::{REPOSITORY, Tracked};
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let project = Tracked::new(true);
+    project.todo([
+        "create",
+        "ped-mention",
+        "Exercise single-entry GitHub mention delivery.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    // First tick dispatches the orchestrator `s1` and reflects the issue.
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1);
+    let native_s1 = project.rt.native_id("s1");
+    let issue_num = project.github.issues(REPOSITORY)[0]["number"]
+        .as_u64()
+        .unwrap();
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "admin");
+    // Prior context comment by alice so `[Instrukt GitHub Context]` is emitted too.
+    project.github.seed_comment(
+        REPOSITORY,
+        issue_num,
+        "alice",
+        "OWNER",
+        "Prior collaborator context before the mention.",
+    );
+
+    // Seed two collaborator mentions + one regular `recovery` notification on `s1`,
+    // and make the first send lose its acknowledgment (uncertain send).
+    project.github.seed_comment(
+        REPOSITORY,
+        issue_num,
+        "alice",
+        "OWNER",
+        "@instruktai-author first mention body",
+    );
+    project.github.seed_comment(
+        REPOSITORY,
+        issue_num,
+        "alice",
+        "OWNER",
+        "@instruktai-author second mention body",
+    );
+    let db_path = project.env.instrukt_home().join("state/instrukt.db");
+    {
+        let db = Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO runtime_inputs(runtime,session,input_id,intent,content,state,kind,source_at,arrived_at,assignment)
+             VALUES ('t3',?1,'notif:regular:1','asap','regular recovery note','pending','recovery',NULL,'2020-01-01T00:00:00Z',NULL)",
+            [&native_s1],
+        )
+        .unwrap();
+    }
+    // Keep `s1` running so idle-recovery nudges do not run a second `pump` inside the same tick;
+    // `Intent::Asap` delivers onto running T3 sessions via `queue_after_active`.
+    // First send loses acknowledgment: uncertain-send path.
+    project
+        .rt
+        .fake()
+        .flag(&format!("{native_s1}.lose-next-send"), true);
+    project.tick();
+
+    let db = Connection::open(&db_path).unwrap();
+    // Regular notification had earliest arrived_at (2020-01-01T00:00:00Z) so it was selected
+    // FIRST, completely isolated from both github_mention rows!
+    let (waiting_kind, waiting_id, waiting_state): (String, String, String) = db
+        .query_row(
+            "SELECT kind, input_id, state FROM runtime_inputs WHERE session=?1 AND waiting=1",
+            [&native_s1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(waiting_kind, "recovery");
+    assert_eq!(waiting_id, "notif:regular:1");
+    assert_eq!(waiting_state, "selected");
+    let mention_states: Vec<String> = {
+        let mut st = db
+            .prepare("SELECT state FROM runtime_inputs WHERE session=?1 AND kind='github_mention' ORDER BY rowid")
+            .unwrap();
+        st.query_map([&native_s1], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        mention_states,
+        vec!["pending", "pending"],
+        "regular notification must never batch pending github_mention rows"
+    );
+
+    // Let regular notification succeed and enter its turn (staying `running`).
+    project.tick();
+    project.rt.consume("s1");
+
+    // Now mention 1 is selected alone (never batched with mention 2) and hits lose-next-send.
+    project
+        .rt
+        .fake()
+        .flag(&format!("{native_s1}.lose-next-send"), true);
+    project.tick();
+
+    let (m1_id, m1_state, m1_cmd, m1_content): (String, String, String, String) = db
+        .query_row(
+            "SELECT input_id, state, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1",
+            [&native_s1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(m1_state, "selected");
+    assert!(!m1_cmd.is_empty());
+    // Dual boundary-token envelopes, zero `[Instrukt Notification]`, zero trailing delivery-log line.
+    assert!(m1_content.starts_with("[Instrukt GitHub Context ("));
+    assert!(m1_content.contains("Prior collaborator context before the mention."));
+    assert!(m1_content.contains("[GitHub Mention (ped-mention · issue #"));
+    assert!(m1_content.contains("@instruktai-author first mention body"));
+    assert!(!m1_content.contains("second mention body"));
+    assert!(!m1_content.contains("[Instrukt Notification]"));
+    assert!(!m1_content.contains("This is a delivery, not a conversation turn."));
+    let m1_boundary = m1_content
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        m1_boundary.len() >= 16 && m1_boundary.bytes().all(|b| b.is_ascii_hexdigit()),
+        "envelope must end strictly at closing boundary token: {m1_content}"
+    );
+    // Mention 2 must still be untouched `pending`.
+    let m2_pending: u64 = db
+        .query_row(
+            "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND state='pending'",
+            [&native_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(m2_pending, 1);
+
+    // (c) Uncertain-send retry reuses the IDENTICAL persisted `dispatch_command_id` and `selected_content`.
+    project.tick();
+    let (m1_after_retry_state, m1_after_retry_cmd, m1_after_retry_content): (String, String, String) = db
+        .query_row(
+            "SELECT state, dispatch_command_id, selected_content FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m1_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(m1_after_retry_state, "accepted");
+    assert_eq!(m1_after_retry_cmd, m1_cmd);
+    assert_eq!(m1_after_retry_content, m1_content);
+    let dispatch_ids_1 =
+        std::fs::read_to_string(project.rt.state_dir().join("dispatch-ids")).unwrap();
+    assert!(
+        dispatch_ids_1.lines().any(|line| line == m1_cmd),
+        "dispatch_send must send persisted dispatch_command_id `{m1_cmd}`: {dispatch_ids_1}"
+    );
+
+    // Let mention 1 enter `run_A`, and arm `reject-next-command` so mention 2 (selected
+    // immediately after mention 1 enters) exercises `CommandPreviouslyRejected` first!
+    project.rt.consume("s1");
+    project
+        .rt
+        .fake()
+        .flag(&format!("{native_s1}.reject-next-command"), true);
+    project.tick();
+    let run_a: String = db
+        .query_row(
+            "SELECT entered_run FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m1_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!run_a.is_empty());
+
+    // (e) `CommandPreviouslyRejected`: mention 2 was selected and rejected on its first
+    // receipt (`reject-next-command` stored a rejected receipt and returned lost ack).
+    let (m2_id, m2_cmd_1, m2_content_1): (String, String, String) = db
+        .query_row(
+            "SELECT input_id, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1",
+            [&native_s1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!(m2_content_1.contains("@instruktai-author second mention body"));
+    let m2_boundary_1 = m2_content_1
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // Next tick retries `m2_cmd_1` → T3 returns PREVIOUSLY_REJECTED → runner rotates cmd + boundary!
+    project.tick();
+    let (m2_state_after_reject, m2_cmd_2, m2_content_2): (String, String, String) = db
+        .query_row(
+            "SELECT state, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(m2_state_after_reject, "selected");
+    assert_ne!(
+        m2_cmd_2, m2_cmd_1,
+        "CommandPreviouslyRejected must rotate dispatch_command_id"
+    );
+    let m2_boundary_2 = m2_content_2
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        m2_boundary_2, m2_boundary_1,
+        "CommandPreviouslyRejected must rotate envelope boundary"
+    );
+    assert!(!m2_content_2.contains(&m2_boundary_1));
+
+    // Following tick sends with rotated `m2_cmd_2` and succeeds!
+    project.tick();
+    let m2_final_state: String = db
+        .query_row(
+            "SELECT state FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(m2_final_state, "accepted");
+
+    // Let mention 2 enter `run_B` (now zero pending mentions remain!), then interrupt `run_B`!
+    project.rt.consume("s1");
+    project.tick();
+    let run_b: String = db
+        .query_row(
+            "SELECT entered_run FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!run_b.is_empty());
+
+    // (d) Interrupted-turn replay: fail the send before reaching T3 so we verify BOTH
+    // fresh dispatch_command_id + rotated boundary AND observation.reference == replayed_run rejection.
+    project.rt.set_status("s1", "interrupted");
+    project.rt.fake().flag("send-failure", true);
+    project.tick();
+
+    let (replay_state, replay_waiting, replay_run, replay_cmd, replay_content): (
+        String,
+        bool,
+        Option<String>,
+        String,
+        String,
+    ) = db
+        .query_row(
+            "SELECT state, waiting, replayed_run, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(replay_state, "selected");
+    assert!(replay_waiting);
+    assert_eq!(replay_run.as_deref(), Some(run_b.as_str()));
+    assert_ne!(
+        replay_cmd, m2_cmd_2,
+        "interrupted-turn replay must mint a fresh dispatch_command_id"
+    );
+    let replay_boundary = replay_content
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        replay_boundary, m2_boundary_2,
+        "interrupted-turn replay must rotate the boundary token"
+    );
+    assert!(!replay_content.contains(&m2_boundary_2));
+
+    // Another tick while send-failure is still active must NOT falsely mark replay `entered` against `run_b`.
+    project.tick();
+    let still_selected: (String, bool) = db
+        .query_row(
+            "SELECT state, waiting FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(still_selected, ("selected".to_owned(), true));
+
+    // Clear send-failure: T3 accepts the replay with its persisted rotated `dispatch_command_id`
+    // as a distinct run, and `active_turn.input_id` correlates 1-to-1 with it!
+    project.rt.fake().flag("send-failure", false);
+    project.tick();
+    let (final_replay_cmd, final_replay_content): (String, String) = db
+        .query_row(
+            "SELECT dispatch_command_id, selected_content FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_ne!(final_replay_cmd, m2_cmd_2);
+    let final_replay_boundary = final_replay_content
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(final_replay_boundary, m2_boundary_2);
+    let thread_json: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
+    )
+    .unwrap();
+    let messages = thread_json["messages"].as_array().unwrap();
+    let replayed_msg = messages
+        .iter()
+        .find(|m| m["id"].as_str() == Some(final_replay_cmd.as_str()))
+        .expect(
+            "replayed mention must land in T3 with its rotated dispatch_command_id as message id",
+        );
+    assert!(
+        replayed_msg["text"]
+            .as_str()
+            .unwrap()
+            .contains(&final_replay_boundary),
+        "replayed message must carry the rotated boundary token"
+    );
+}

@@ -5,11 +5,11 @@
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
-    AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover, Firing, FleetRecord,
-    HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention, Pickup, PickupCandidate,
-    ProjectRef, Reflection, ReflectionPass, ReflectionReport, RetentionPurge, SessionBinding,
-    SessionBindings, SessionOwner, TaskFirings, TaskOutcome, TaskTiming, TodoKind,
-    WorkInterfaceError,
+    ActiveTodoSummary, AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover,
+    Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention,
+    Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass, ReflectionReport,
+    RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings, TaskOutcome,
+    TaskTiming, TodoKind, WorkInterfaceError,
 };
 use jiff::Timestamp;
 
@@ -80,6 +80,32 @@ impl Pickup for Work {
                 todo: record.slug,
             })
             .collect())
+    }
+
+    fn active_unheld_todos(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError> {
+        let s = Session::open_read(self, project)?;
+        let mut out = Vec::new();
+        for item in &s.items {
+            let record = &item.record;
+            if record.status != TodoStatus::Active || record.hold.is_some() {
+                continue;
+            }
+            if s.store.withdrawal_intent(&record.id)?.is_some() {
+                continue;
+            }
+            out.push(ActiveTodoSummary {
+                id: record.id.as_str().to_owned(),
+                slug: record.slug.clone(),
+                kind: record.kind,
+                agent: record.agent.clone(),
+                claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
+                has_claim: record.claim.is_some(),
+            });
+        }
+        Ok(out)
     }
 }
 
