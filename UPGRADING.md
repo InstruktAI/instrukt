@@ -6,8 +6,8 @@
 Review evidence, derived approvals, review requests, and conditional-request
 validators now live in `state/instrukt.db` and the runner's NATS JetStream
 event spine instead of four separate per-feature SQLite stores
-(`state/review.db`, `state/review-publication.db`, `state/review-requests.db`,
-and `state/requested-reviews.db`).
+(`state/review.db`, `state/review-publication.db`,
+`state/review-observation.db`, and `state/requested-review.db`).
 
 On upgrade, run `instrukt install`:
 
