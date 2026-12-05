@@ -278,7 +278,10 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
     let loaded = state.read(|conn, path| {
         let sql = state::sql(path);
         let mut statement = conn
-            .prepare("SELECT request, etag, body FROM request_validators WHERE project = ?1")
+            .prepare(
+                "SELECT request, etag, body FROM request_validators
+                 WHERE project = ?1 AND request NOT LIKE 'review:%'",
+            )
             .map_err(&sql)?;
         let answers = statement
             .query_map(params![project.as_str()], |row| {
