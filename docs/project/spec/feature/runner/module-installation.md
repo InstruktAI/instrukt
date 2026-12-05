@@ -22,11 +22,20 @@ Publication's adopted-project identities and registered checkout paths supply
 the project set. Evaluate project-over-global module settings for each. A global
 default without an adopted enabled project creates no infrastructure demand,
 except through a company home, which follows the machine's global switches
+<!-- planned-change:route-company-inbound-via-nats -->
 (`project/instrukt/spec/feature/configuration/company-homes`) — where a nonempty
 valid source map demands events infrastructure and the receiver while events is
 on, a declared connector demands the runner service, and an MCP server declared
 with sign-in demands the cluster NATS endpoint and a set `ingress.url` on the computer that
 holds that home — and through a global `backup` declaration, which demands one
+<!-- change:route-company-inbound-via-nats -->
+(`project/instrukt/spec/feature/configuration/company-homes`) — where a nonempty
+valid source map demands events infrastructure and the receiver while events is
+on, a declared connector demands the local NATS server and the runner service,
+and an MCP server declared with sign-in demands the cluster NATS endpoint and a
+set `ingress.url` on the computer that holds that home — and through a global
+`backup` declaration, which demands one
+<!-- /planned-change:route-company-inbound-via-nats -->
 owned daily home backup timer independently of adopted projects and module
 switches (`project/instrukt/spec/feature/runner/home-backup`). The ingress
 computer serves the sign-in return whenever events is on there and
@@ -43,10 +52,17 @@ unused; withdrawal waits for a complete demand read.
 | --- | --- |
 | Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, NATS server or receiver installation. Documentation/configuration remain usable without a runtime. |
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, NATS server, receiver, or runtime solely for backup. |
+<!-- planned-change:route-company-inbound-via-nats -->
 | History on an operator computer, events, or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for it. |
 | Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, NATS server or receiver solely for blueprint. |
 | History enabled (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server, independently of events; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. No event streams, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
+<!-- change:route-company-inbound-via-nats -->
+| History on an operator computer, events, a company home's declared connector, or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for it. |
+| Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, NATS server or receiver solely for blueprint. |
+| History enabled (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server, independently of events; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. No event streams, event consumers or receiver solely for history. |
+| A company home's declared connector | A selected capable runtime, the local NATS server (with its keyed conversation consumer prepared before producers, Local NATS server below), and the owned runner service that keeps the long-lived `instrukt run` running. No webhook receiver solely for conversations. |
+<!-- /planned-change:route-company-inbound-via-nats -->
 | Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; once `nats` is written, the minute wake-up keeps the local NATS server (Local NATS server below). |
 | Events enabled, no sources | Shared wake-up unless off; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints. No receiver. |
 | Events enabled with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
@@ -125,6 +141,7 @@ SQLite database first, migrates any pending per-company proposal rows into
 lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files, and removes
 the retired database, sidecar and lock files after refusing symlinks.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 - **Retired outbox files.** Legacy `state/company-replies.db` (along with any
   `-wal`, `-shm`, or `-journal` sidecars) and `state/company-replies.lock`
   files left by an earlier release are ignored at runtime and report no pending
@@ -132,6 +149,16 @@ the retired database, sidecar and lock files after refusing symlinks.
   live-home `instrukt backup restore`, the upgrade boundary removes any regular
   files at those retired paths (refusing symlinks without following them) once
   any pending backup and migrations have completed.
+<!-- change:route-company-inbound-via-nats -->
+- **Retired company satellite files.** Legacy `state/company-replies.db` and
+  `state/connector-read-back.sqlite` (along with any `-wal`, `-shm`, or
+  `-journal` sidecars) and `state/company-replies.lock` files left by an earlier
+  release are ignored at runtime and report no pending finding under
+  `instrukt install --check`. During `instrukt install` and live-home
+  `instrukt backup restore`, the upgrade boundary removes any regular files at
+  those retired paths (refusing symlinks without following them) once any
+  pending backup and migrations have completed.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### Runtime projects of execution roots
 
@@ -337,6 +364,7 @@ service and is never stopped by withdrawal.
 
 ### Local NATS server
 
+<!-- planned-change:route-company-inbound-via-nats -->
 While a module needs messaging — history on an operator computer, events, or a
 company home's MCP server declared with sign-in — installation demands one
 local NATS server on this computer and writes the global layer's `nats` entry
@@ -362,6 +390,36 @@ unmet. The fleet query (history's merged search and the evaluation report's
 answers), the fleet membership record and the MCP sign-in return use its
 cluster endpoint. Without that demand installation writes no entry and places
 no server.
+<!-- change:route-company-inbound-via-nats -->
+While a module needs messaging — history on an operator computer, events, a
+company home's declared connector, or a company home's MCP server declared with
+sign-in — installation demands one local NATS server on this computer and writes
+the global layer's `nats` entry for it itself
+(`project/instrukt/spec/feature/configuration/layered-configuration`); no one
+declares it by hand. History in a company environment needs no messaging: it
+starts no history responder, opens no shared history-search connection and
+contributes no NATS demand (`project/instrukt/spec/feature/runner/history`),
+so a wake-up that serves only its maintenance writes no entry and keeps no
+server; a company home's declared connector and other modules keep their own
+demand. Once the entry is written, the minute wake-up or the runner service
+keeps the server as well: their runner keeps this computer in the computer
+fleet, whose cluster endpoint is this server unless `nats.cluster.url` names
+another. An unfiltered `install` or `install --check`, or one filtered to a
+module with that demand (including `--module conversations`), converges or
+checks it. Until installation has written the entry, a command that needs the
+messaging endpoints names `instrukt install` as the fix. Event transport uses
+it, on both messaging endpoints
+(`project/instrukt/spec/feature/runner/event-transport`): while events are
+enabled, each install provisions the event streams, the dead-letter streams,
+the advisory stream and this computer's readers on each endpoint before
+producers, and while a company connector is declared, each install prepares
+the keyed conversation consumer (and its backing stream) on the local endpoint
+before producers; `install --check` reports a missing one as unmet. The fleet
+query (history's merged search and the evaluation report's answers), the fleet
+membership record and the MCP sign-in return use its cluster endpoint. Without
+that demand installation writes no entry and places no server; plain non-runner
+CLI operations remain NATS-free.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 - **Ownership.** The server is installation's own when installation chose its
   address: an entry without `nats.local.url`, or none at all, has installation write that
@@ -700,6 +758,7 @@ But when the company's computer has no ingress address or cannot reach the clust
 Then installation reports the company and the server with the setting to supply, and claims no success
 ```
 
+<!-- planned-change:route-company-inbound-via-nats -->
 ### UC-MI13: Keep the runner running for a company's conversations
 
 ```gherkin
@@ -712,6 +771,20 @@ When a run started by hand keeps the runner lock past the service's wait bound
 Then the service invocation exits nonzero naming that holder
 But if the service acquires the lock when it next checks, it runs even when the wait bound has elapsed
 ```
+<!-- change:route-company-inbound-via-nats -->
+### UC-MI13: Keep the runner and local messaging server running for a company's conversations
+
+```gherkin
+Given a developer has a company home that declares a connector
+When they install the demanded infrastructure and the computer later restarts
+Then installation converges the local NATS server with its conversation consumer prepared and an owned service keeps the runner running again without anyone starting it
+But when the computer has no service manager that can keep a process running or the local NATS server cannot be placed
+Then installation reports that prerequisite and claims no success
+When a run started by hand keeps the runner lock past the service's wait bound
+Then the service invocation exits nonzero naming that holder
+But if the service acquires the lock when it next checks, it runs even when the wait bound has elapsed
+```
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### UC-MI15: Install over definitions instrukt wrote without its records
 

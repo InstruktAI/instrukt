@@ -7,6 +7,7 @@ binding_reservations:
 
 ## What it is
 
+<!-- planned-change:route-company-inbound-via-nats -->
 A conversation is a person talking to a company's agent in a connected
 channel. A connector carries each message addressed to the agent into the one
 agent session bound to that conversation, and that session's answer back to
@@ -14,6 +15,18 @@ where it was asked. Conversations are a path of their own: no event is
 emitted for a message and no subscribed procedure is activated by one. Events
 stay the path for facts
 (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+<!-- change:route-company-inbound-via-nats -->
+A conversation is a person talking to a company's agent in a connected
+channel. A connector acts as a thin protocol adapter translating each message
+addressed to the agent onto the runner's NATS JetStream messaging spine
+(`project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`), from
+which the runner's keyed-concurrency consumer delivers it into the one agent
+session bound to that conversation, while explicit replies post directly back
+through the connector. Company conversation traffic stays strictly isolated
+from general event procedure subscriptions, so no subscribed procedure
+(including a wildcard `*` subscription) is activated by a conversation message
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ## Canonical fields
 
@@ -31,6 +44,7 @@ optional curated progress updates via `instrukt company status`. Raw turn
 output is never scraped from a runtime's internal database or posted to a
 channel.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 Declaring a connector is what gives a company conversations. The long-lived
 `instrukt run` hosts every declared connector of every company home on the
 computer; a scheduled tick hosts none. While a connector is declared,
@@ -41,6 +55,22 @@ require a selected runtime implementing keyed `start` in a company home,
 turn-activity correlation), and `caller_identity`
 (`project/instrukt/spec/feature/runtime/adapter`), with zero reads of any
 runtime's internal database.
+<!-- change:route-company-inbound-via-nats -->
+Declaring a connector is what gives a company conversations. The long-lived
+`instrukt run` hosts every declared connector of every company home on the
+computer; a scheduled tick hosts none. While a connector is declared,
+`instrukt install` keeps that run running through an owned service and
+converges the required local NATS server
+(`project/instrukt/spec/feature/runner/module-installation`). When local
+messaging transport is not configured, the runner withholds company
+conversations with an operator finding naming `instrukt install`, while plain
+non-runner CLI operations remain usable without local NATS. Conversations
+require a selected runtime implementing keyed `start` in a company home,
+`send` with idempotent command keys, live `read_state` (including live
+turn-activity correlation), and `caller_identity`
+(`project/instrukt/spec/feature/runtime/adapter`), with zero reads of any
+runtime's internal database.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### What a connector supplies
 
@@ -173,6 +203,7 @@ path is the same for every connector, whichever channel it speaks to
   grants that role's class, capabilities, and model selection from `agents.yaml`
   (`project/instrukt/spec/feature/configuration/agent-selection`,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- planned-change:route-company-inbound-via-nats -->
 - Resolution is serialized per conversation binding (per conversation under
   `session_scope: conversation`, or per `(company, connector)` under
   `session_scope: company`). A delivery pass that cannot take
@@ -183,6 +214,19 @@ path is the same for every connector, whichever channel it speaks to
   binding, each accepted message and each answer, so a message is not lost
   before it is delivered and an answer is not lost before it is posted. What is stored and
   kept is `project/instrukt/spec/feature/work/state-database`.
+<!-- change:route-company-inbound-via-nats -->
+- Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
+  consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
+  distinct conversation bindings concurrently (eliminating cross-conversation
+  head-of-line blocking) while serializing turns strictly within each binding
+  key (per conversation under `session_scope: conversation`, or per
+  `(company, connector)` under `session_scope: company`). NATS JetStream owns
+  inbound message buffering, redelivery, and message-ID deduplication; the
+  primary state database keeps only thin durable conversation bindings,
+  active-turn correlation, context receipts, post-effect reply receipts, and
+  minimal per-connector reconnect watermarks
+  (`project/instrukt/spec/feature/work/state-database`).
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### One addressed message, one turn
 
@@ -352,6 +396,7 @@ gives.
   - **Answered turn:** When the active session posts an explicit reply via
     `instrukt company reply` for the addressed message, posting all pieces and
     committing post-effect settlement completes the message.
+<!-- planned-change:route-company-inbound-via-nats -->
   - **Bounded failed-turn retry:** When an addressed turn ends in failure
     (`failed`) without having posted an explicit reply, the company conversation
     relay retries it after a growing delay (`FAILED_RETRY_DELAY` up to
@@ -361,6 +406,16 @@ gives.
     same member supersedes it, or retries are exhausted. Each retry records a
     fresh command boundary before dispatch; stale acknowledgements are discarded
     and recorded for operator status.
+<!-- change:route-company-inbound-via-nats -->
+  - **Bounded failed-turn retry:** When an addressed turn ends in failure
+    (`failed`) without having posted an explicit reply, the keyed conversation
+    consumer retries it with bounded backoff (without a bespoke SQLite retry
+    scheduler), behind new messages, until it receives an explicit reply, a
+    later-admitted settled message from the same member supersedes it, or
+    retries are exhausted. Each retry records a fresh command boundary before
+    dispatch; stale acknowledgements are discarded and recorded for operator
+    status.
+<!-- /planned-change:route-company-inbound-via-nats -->
   - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
     that sees `input-ready` before the runtime has started the delivered turn
     keeps the message in flight rather than treating it as finished idle. Only
@@ -491,6 +546,7 @@ visible to the operator. Notice delivery and ordering against an answer are best
 effort: a post already in flight can arrive after recovery. No provider read-back
 or shared notice/answer post lock establishes notice delivery.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 The intake interval is declared with the conversation core. The read-back answering bound, reporting period and scan overlap are
 declared in `crates/instrukt-company/src/conversations/read_back.rs`.
 
@@ -514,6 +570,29 @@ An interrupted scan resumes its saved window and provider page before
 covering the interval since that window began. Scan failures and older
 missed messages are visible to the operator without posting a diagnostic in
 the conversation.
+<!-- change:route-company-inbound-via-nats -->
+### After the agent was offline
+
+A connector reads back what was written while it was not connected
+(`project/instrukt/spec/feature/company/slack-connector`), using a minimal
+per-connector reconnect watermark in the primary state database together with
+JetStream native message-ID deduplication (with no separate read-back database,
+per-page cursor persistence, or multi-table gap-repair store). A message
+written within the answering bound that is addressed and not yet delivered is
+published onto the runner's NATS JetStream conversation lane under its
+deterministic provider message identity and answered like a live one; JetStream
+native deduplication drops repeats across overlapping or restarted scans. An
+older addressed message is not answered and is named to the operator
+(`project/instrukt/spec/feature/runner/anomaly-notification`).
+
+Read-back runs alongside the connection and live intake. An admitted offline
+message uses the same delivery receipt rule for context and the same durable
+command identity and replay path as a live message, waiting until its required
+context can be read. Only a completed scan advances the connector's reconnect
+watermark; an interrupted scan restarts from the unadvanced watermark on the
+next reconnect pass. Scan failures and older missed messages are visible to the
+operator without posting a diagnostic in the conversation.
+<!-- /planned-change:route-company-inbound-via-nats -->
 ### Company knowledge source-format admission
 
 Knowledge-proposal admission uses the ordinary company project source model:
@@ -624,6 +703,7 @@ When the operator removes the company home
 Then its connector disconnects
 ```
 
+<!-- planned-change:route-company-inbound-via-nats -->
 ### UC-CV12: Be answered while a project's event responses are not admitted
 
 ```gherkin
@@ -634,6 +714,22 @@ Then the agent's answer appears in that conversation
 
 Which project layers are admitted for events, and how status names one that is
 not, is `project/instrukt/spec/feature/runner/work-dispatch`.
+<!-- change:route-company-inbound-via-nats -->
+### UC-CV12: Require local messaging transport for company conversations while isolating unrelated project findings
+
+```gherkin
+Given a computer declares a company connector without local messaging transport configured
+When the runner admits configuration
+Then the company's conversations are withheld with an operator finding naming `instrukt install`
+When local messaging transport is configured while an unrelated project's module configuration is not admitted
+Then a member addressing the company's agent is answered normally in that conversation
+```
+
+Which project layers are admitted for events, and how status names one that is
+not, is `project/instrukt/spec/feature/runner/work-dispatch`; plain non-runner
+CLI availability without messaging transport is
+`project/instrukt/spec/feature/runner/module-installation`.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### UC-CV13: Be answered for a message written while the assistant was offline
 
