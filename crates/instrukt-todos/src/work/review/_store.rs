@@ -1,101 +1,47 @@
-//! The review evidence store `state/review.db`
-//! (`github-apps`, Review evidence storage): its own SQLite file, written
-//! only by the commands a caller waits on, under `state/review.lock`.
+//! Authoritative review evidence in `state/instrukt.db`
+//! (`github-apps`, Review evidence storage; `state-database`, Review evidence
+//! tables): `review_settlements`, `review_versions`, `review_exemptions`, and
+//! `review_derived_approvals`, written in short WAL transactions under
+//! `state/writer.lock` with zero Git/GitHub/runtime I/O inside transactions.
 //! Readers take no lock.
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{Schema, Store, StoreDb, StoreLock};
+use instrukt_core::state_db::{Store, StoreDb};
 use jiff::Timestamp;
 
 use super::{Moment, ReviewError, Standing, Verdict, Version};
 use crate::evidence::ContentDigest;
 
-/// How long a recording command waits for another one holding the lock.
-const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Version 2. A settlement is one head verdict of a commit with its
-/// versions; at most one of a commit stands here. Version report digests
-/// (`name`, `ContentDigest::of(report)`) are indexed so project-scoped
-/// prior-report trace lookups avoid scanning every version.
-const V2: &str = r#"
-CREATE TABLE settlements (
- id INTEGER PRIMARY KEY,
- project TEXT NOT NULL,
- head TEXT NOT NULL,
- standing TEXT NOT NULL CHECK (standing IN ('stands','handed_off','set_aside')),
- cause TEXT,
- changed_at TEXT NOT NULL
-);
-CREATE UNIQUE INDEX settlements_standing ON settlements (project, head) WHERE standing = 'stands';
-CREATE INDEX settlements_commit ON settlements (project, head);
-CREATE TABLE versions (
- settlement INTEGER NOT NULL REFERENCES settlements (id),
- number INTEGER NOT NULL,
- verdict TEXT NOT NULL CHECK (verdict IN ('approve','needs_work')),
- name TEXT NOT NULL,
- report TEXT NOT NULL,
- reviewer TEXT NOT NULL,
- entered_by TEXT,
- base TEXT NOT NULL,
- base_on_canonical INTEGER NOT NULL,
- request INTEGER,
- unattributed TEXT NOT NULL,
- moment TEXT NOT NULL,
- recorded_at TEXT NOT NULL,
- recorded_on TEXT NOT NULL,
- PRIMARY KEY (settlement, number)
-);
-CREATE TABLE exemptions (
- project TEXT NOT NULL,
- commit_id TEXT NOT NULL,
- basis TEXT NOT NULL,
- declared_by TEXT,
- names_session INTEGER NOT NULL,
- recorded_at TEXT NOT NULL,
- recorded_on TEXT NOT NULL,
- PRIMARY KEY (project, commit_id)
-);
-CREATE TABLE imported_approvals (
- project TEXT NOT NULL,
- candidate TEXT NOT NULL,
- canonical TEXT NOT NULL,
- coverage TEXT NOT NULL,
- name TEXT NOT NULL,
- moment TEXT NOT NULL,
- imported_at TEXT NOT NULL,
- PRIMARY KEY (project, candidate)
-);
-CREATE INDEX versions_name ON versions (name);
-"#;
-
-const SCHEMA: Schema = Schema {
-    baseline: Schema::baseline(2),
-    create: V2,
-    migrations: &[],
-};
-
-pub(super) fn store(home: &Home) -> Store {
-    Store {
-        name: "the review evidence store",
-        file: home.review_db_file(),
-        lock: StoreLock::Exclusive(home.review_lock_file(), LOCK_TIMEOUT),
-        schema: SCHEMA,
+/// Refuses review reads or writes while an unmigrated legacy `state/review.db`
+/// still exists on disk (covering review-only homes with no `state/instrukt.db`
+/// yet), directing the caller to `instrukt install`.
+fn ensure_no_legacy_review_db(home: &Home) -> Result<(), ReviewError> {
+    let legacy = home.state_dir().join("review.db");
+    match std::fs::symlink_metadata(&legacy) {
+        Ok(_) => Err(ReviewError::LegacyStorePresent(legacy)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ReviewError::Record(format!(
+            "cannot inspect legacy review store {}: {error}",
+            legacy.display()
+        ))),
     }
 }
 
-/// Takes `state/review.lock` and opens the store for writing; the lock is
-/// held for as long as the handle lives.
+/// Takes `state/writer.lock` and opens `state/instrukt.db` for writing; the
+/// lock is held for as long as the handle lives.
 pub(super) fn open(home: &Home) -> Result<StoreDb, ReviewError> {
-    Ok(StoreDb::open(&store(home))?)
+    ensure_no_legacy_review_db(home)?;
+    Ok(StoreDb::open(&Store::state(home))?)
 }
 
-/// Opens the store for reading without its lock, with `home`'s store
+/// Opens `state/instrukt.db` for reading without its lock, with `home`'s store
 /// access; `None` when it holds nothing yet. An older store is refused,
 /// directing to `instrukt install`.
 pub(super) fn reader(home: &Home) -> Result<Option<Connection>, ReviewError> {
-    Ok(store(home).read(home.opening().store_access())?)
+    ensure_no_legacy_review_db(home)?;
+    Ok(Store::state(home).read(home.opening().store_access())?)
 }
 
 /// What this computer holds of a commit's head verdict.
@@ -110,6 +56,22 @@ pub(super) enum Held {
     },
     /// The verdict that stood here was handed off by an export.
     HandedOff { export: String },
+}
+
+/// A derived approval: one the tick recorded, or one an import brought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Derived {
+    pub candidate: CommitSha,
+    pub canonical: String,
+    pub coverage: String,
+    pub name: ContentDigest,
+    pub moment: Moment,
+    /// When the tick recorded it, or when an import brought it.
+    pub recorded_at: Timestamp,
+    /// When the tick withdrew it, with the commit found uncovered.
+    pub withdrawn: Option<(Timestamp, String)>,
+    /// An import brought it rather than this computer's tick.
+    pub imported: bool,
 }
 
 fn version(row: &instrukt_core::state_db::rusqlite::Row<'_>) -> Result<Version, ReviewError> {
@@ -157,14 +119,14 @@ pub(super) fn held(
 ) -> Result<Held, ReviewError> {
     let standing: Option<i64> = conn
         .query_row(
-            "SELECT id FROM settlements WHERE project=?1 AND head=?2 AND standing='stands'",
+            "SELECT id FROM review_settlements WHERE project=?1 AND commit_id=?2 AND standing='stands'",
             params![project.as_str(), head.as_str()],
             |row| row.get(0),
         )
         .optional()?;
     if let Some(settlement) = standing {
         let current = conn.query_row(
-            &format!("SELECT {VERSION_COLUMNS} FROM versions WHERE settlement=?1 ORDER BY number DESC LIMIT 1"),
+            &format!("SELECT {VERSION_COLUMNS} FROM review_versions WHERE settlement_id=?1 ORDER BY number DESC LIMIT 1"),
             params![settlement],
             |row| Ok(version(row)),
         )??;
@@ -175,7 +137,7 @@ pub(super) fn held(
     }
     let handed: Option<Option<String>> = conn
         .query_row(
-            "SELECT cause FROM settlements WHERE project=?1 AND head=?2 AND standing='handed_off' ORDER BY id DESC LIMIT 1",
+            "SELECT cause FROM review_settlements WHERE project=?1 AND commit_id=?2 AND standing='handed_off' ORDER BY id DESC LIMIT 1",
             params![project.as_str(), head.as_str()],
             |row| row.get(0),
         )
@@ -195,9 +157,9 @@ pub(super) fn standing(
     project: &ProjectSlug,
 ) -> Result<Vec<(CommitSha, Version)>, ReviewError> {
     let mut statement = conn.prepare(&format!(
-        "SELECT s.head, {} FROM settlements s JOIN versions v ON v.settlement = s.id
+        "SELECT s.commit_id, {} FROM review_settlements s JOIN review_versions v ON v.settlement_id = s.id
          WHERE s.project=?1 AND s.standing='stands'
-           AND v.number = (SELECT MAX(w.number) FROM versions w WHERE w.settlement = s.id)",
+           AND v.number = (SELECT MAX(w.number) FROM review_versions w WHERE w.settlement_id = s.id)",
         VERSION_COLUMNS
             .split(", ")
             .map(|column| format!("v.{column}"))
@@ -226,7 +188,7 @@ pub(super) fn settlements(
     head: &CommitSha,
 ) -> Result<Vec<super::Settlement>, ReviewError> {
     let mut statement = conn.prepare(
-        "SELECT id, standing, cause, changed_at FROM settlements WHERE project=?1 AND head=?2 ORDER BY id",
+        "SELECT id, standing, cause, changed_at FROM review_settlements WHERE project=?1 AND commit_id=?2 ORDER BY id",
     )?;
     let rows = statement
         .query_map(params![project.as_str(), head.as_str()], |row| {
@@ -241,7 +203,7 @@ pub(super) fn settlements(
     let mut found = Vec::new();
     for (id, standing, cause, changed_at) in rows {
         let mut versions = conn.prepare(&format!(
-            "SELECT {VERSION_COLUMNS} FROM versions WHERE settlement=?1 ORDER BY number"
+            "SELECT {VERSION_COLUMNS} FROM review_versions WHERE settlement_id=?1 ORDER BY number"
         ))?;
         let versions = versions
             .query_map(params![id], |row| Ok(version(row)))?
@@ -269,7 +231,7 @@ pub(super) fn settle(
     now: Timestamp,
 ) -> Result<i64, ReviewError> {
     tx.execute(
-        "INSERT INTO settlements (project, head, standing, changed_at) VALUES (?1, ?2, 'stands', ?3)",
+        "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES (?1, ?2, 'stands', ?3)",
         params![project.as_str(), head.as_str(), now.to_string()],
     )?;
     Ok(tx.last_insert_rowid())
@@ -282,7 +244,7 @@ pub(super) fn add_version(
     version: &Version,
 ) -> Result<(), ReviewError> {
     tx.execute(
-        &format!("INSERT INTO versions (settlement, {VERSION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"),
+        &format!("INSERT INTO review_versions (settlement_id, {VERSION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"),
         params![
             settlement,
             version.number,
@@ -319,7 +281,7 @@ pub(super) fn hand_off(
     now: Timestamp,
 ) -> Result<usize, ReviewError> {
     Ok(tx.execute(
-        "UPDATE settlements SET standing='handed_off', cause=?2, changed_at=?3 WHERE project=?1 AND standing='stands'",
+        "UPDATE review_settlements SET standing='handed_off', cause=?2, changed_at=?3 WHERE project=?1 AND standing='stands'",
         params![project.as_str(), format!("export {export}"), now.to_string()],
     )?)
 }
@@ -332,7 +294,7 @@ pub(super) fn set_aside(
     now: Timestamp,
 ) -> Result<(), ReviewError> {
     tx.execute(
-        "UPDATE settlements SET standing='set_aside', cause=?2, changed_at=?3 WHERE id=?1",
+        "UPDATE review_settlements SET standing='set_aside', cause=?2, changed_at=?3 WHERE id=?1",
         params![settlement, cause, now.to_string()],
     )?;
     Ok(())
@@ -347,7 +309,7 @@ pub(super) fn arrive_set_aside(
     now: Timestamp,
 ) -> Result<i64, ReviewError> {
     tx.execute(
-        "INSERT INTO settlements (project, head, standing, cause, changed_at) VALUES (?1, ?2, 'set_aside', ?3, ?4)",
+        "INSERT INTO review_settlements (project, commit_id, standing, cause, changed_at) VALUES (?1, ?2, 'set_aside', ?3, ?4)",
         params![project.as_str(), head.as_str(), cause, now.to_string()],
     )?;
     Ok(tx.last_insert_rowid())
@@ -361,8 +323,8 @@ pub(super) fn set_aside_named(
     name: &str,
 ) -> Result<bool, ReviewError> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM settlements s JOIN versions v ON v.settlement = s.id
-         WHERE s.project=?1 AND s.head=?2 AND s.standing='set_aside' AND v.name=?3)",
+        "SELECT EXISTS (SELECT 1 FROM review_settlements s JOIN review_versions v ON v.settlement_id = s.id
+         WHERE s.project=?1 AND s.commit_id=?2 AND s.standing='set_aside' AND v.name=?3)",
         params![project.as_str(), head.as_str(), name],
         |row| row.get(0),
     )?)
@@ -376,7 +338,7 @@ pub(super) fn move_moment(
     moment: Moment,
 ) -> Result<(), ReviewError> {
     tx.execute(
-        "UPDATE versions SET moment=?3 WHERE settlement=?1 AND number=?2",
+        "UPDATE review_versions SET moment=?3 WHERE settlement_id=?1 AND number=?2",
         params![settlement, number, moment.text()],
     )?;
     Ok(())
@@ -387,8 +349,8 @@ pub(super) fn exemptions(
     conn: &Connection,
     project: &ProjectSlug,
 ) -> Result<Vec<super::Exemption>, ReviewError> {
-    let mut statement =
-        conn.prepare("SELECT commit_id FROM exemptions WHERE project=?1 ORDER BY commit_id")?;
+    let mut statement = conn
+        .prepare("SELECT commit_id FROM review_exemptions WHERE project=?1 ORDER BY commit_id")?;
     let commits = statement
         .query_map(params![project.as_str()], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -400,16 +362,18 @@ pub(super) fn exemptions(
     Ok(found)
 }
 
-/// Keeps a derived approval an import brought, unless one is held for its
-/// candidate.
+/// Keeps a derived approval an import brought, unless one is already held for
+/// its candidate.
 pub(super) fn import_approval(
     tx: &Transaction<'_>,
     project: &ProjectSlug,
-    approval: &super::Derived,
+    approval: &Derived,
 ) -> Result<(), ReviewError> {
     tx.execute(
-        "INSERT INTO imported_approvals (project, candidate, canonical, coverage, name, moment, imported_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (project, candidate) DO NOTHING",
+        "INSERT INTO review_derived_approvals
+         (project, candidate, canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 1)
+         ON CONFLICT (project, candidate) DO NOTHING",
         params![
             project.as_str(),
             approval.candidate.as_str(),
@@ -417,61 +381,163 @@ pub(super) fn import_approval(
             approval.coverage,
             approval.name.as_str(),
             approval.moment.text(),
-            approval.recorded_at.to_string()
+            approval.recorded_at.to_string(),
         ],
     )?;
     Ok(())
 }
 
-const IMPORTED_COLUMNS: &str = "candidate, canonical, coverage, name, moment, imported_at";
-
-fn imported(
-    row: &instrukt_core::state_db::rusqlite::Row<'_>,
-) -> Result<super::Derived, ReviewError> {
-    let text = |at: usize| row.get::<_, String>(at);
-    let record = |what: &str| ReviewError::Record(format!("imported derived approval's {what}"));
-    Ok(super::Derived {
-        candidate: CommitSha::parse(&text(0)?).map_err(|_| record("candidate"))?,
-        canonical: text(1)?,
-        coverage: text(2)?,
-        name: ContentDigest::new(text(3)?),
-        moment: Moment::parse(&text(4)?).ok_or_else(|| record("moment"))?,
-        recorded_at: text(5)?.parse().map_err(|_| record("time"))?,
-        withdrawn: None,
-        imported: true,
-    })
+fn derived_bad(what: &str) -> ReviewError {
+    ReviewError::Record(format!("derived approval's {what}"))
 }
 
-/// The derived approval an import brought for `candidate`, when one did.
-pub(super) fn imported_approval(
+/// The derived approval of `candidate`, withdrawn or not.
+pub(super) fn derived_of(
     conn: &Connection,
     project: &ProjectSlug,
     candidate: &CommitSha,
-) -> Result<Option<super::Derived>, ReviewError> {
-    conn.query_row(
-        &format!(
-            "SELECT {IMPORTED_COLUMNS} FROM imported_approvals WHERE project=?1 AND candidate=?2"
-        ),
-        params![project.as_str(), candidate.as_str()],
-        |row| Ok(imported(row)),
+) -> Result<Option<Derived>, ReviewError> {
+    let row = conn
+        .query_row(
+            "SELECT canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported
+             FROM review_derived_approvals WHERE project=?1 AND candidate=?2",
+            params![project.as_str(), candidate.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, bool>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(
+        |(canonical, coverage, name, moment, at, withdrawn, uncovered, imported)| {
+            Ok(Derived {
+                candidate: candidate.clone(),
+                canonical,
+                coverage,
+                name: ContentDigest::new(name),
+                moment: Moment::parse(&moment).ok_or_else(|| derived_bad("moment"))?,
+                recorded_at: at.parse().map_err(|_| derived_bad("time"))?,
+                withdrawn: withdrawn
+                    .map(|at| {
+                        Ok::<_, ReviewError>((
+                            at.parse().map_err(|_| derived_bad("time"))?,
+                            uncovered.unwrap_or_default(),
+                        ))
+                    })
+                    .transpose()?,
+                imported,
+            })
+        },
     )
-    .optional()?
     .transpose()
 }
 
-/// Every derived approval imports brought for `project`.
-pub(super) fn imported_approvals(
+/// Records `derived` as the candidate's derived approval, replacing one
+/// recorded earlier.
+pub(super) fn record_derived(
+    tx: &Transaction<'_>,
+    project: &ProjectSlug,
+    derived: &Derived,
+) -> Result<(), ReviewError> {
+    tx.execute(
+        "INSERT INTO review_derived_approvals
+         (project, candidate, canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 0)
+         ON CONFLICT (project, candidate) DO UPDATE SET
+           canonical=excluded.canonical, coverage=excluded.coverage,
+           name=excluded.name, moment=excluded.moment, recorded_at=excluded.recorded_at,
+           withdrawn_at=NULL, uncovered=NULL, imported=0",
+        params![
+            project.as_str(),
+            derived.candidate.as_str(),
+            derived.canonical,
+            derived.coverage,
+            derived.name.as_str(),
+            derived.moment.text(),
+            derived.recorded_at.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Withdraws `approval`, with the commit found uncovered.
+pub(super) fn withdraw(
+    tx: &Transaction<'_>,
+    project: &ProjectSlug,
+    approval: &Derived,
+    uncovered: &CommitSha,
+    now: Timestamp,
+) -> Result<(), ReviewError> {
+    tx.execute(
+        "INSERT INTO review_derived_approvals
+         (project, candidate, canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (project, candidate) DO UPDATE SET
+           withdrawn_at=excluded.withdrawn_at, uncovered=excluded.uncovered
+         WHERE withdrawn_at IS NULL",
+        params![
+            project.as_str(),
+            approval.candidate.as_str(),
+            approval.canonical,
+            approval.coverage,
+            approval.name.as_str(),
+            approval.moment.text(),
+            approval.recorded_at.to_string(),
+            now.to_string(),
+            uncovered.as_str(),
+            approval.imported,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Every derived approval of `project` that was not withdrawn.
+pub(super) fn standing_derived(
     conn: &Connection,
     project: &ProjectSlug,
-) -> Result<Vec<super::Derived>, ReviewError> {
-    let mut statement = conn.prepare(&format!(
-        "SELECT {IMPORTED_COLUMNS} FROM imported_approvals WHERE project=?1 ORDER BY candidate"
-    ))?;
-    statement
-        .query_map(params![project.as_str()], |row| Ok(imported(row)))?
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .collect()
+) -> Result<Vec<Derived>, ReviewError> {
+    let mut statement = conn.prepare(
+        "SELECT candidate FROM review_derived_approvals
+         WHERE project=?1 AND withdrawn_at IS NULL ORDER BY candidate",
+    )?;
+    let candidates = statement
+        .query_map(params![project.as_str()], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = Vec::new();
+    for candidate in candidates {
+        let candidate = CommitSha::parse(&candidate).map_err(|_| derived_bad("candidate"))?;
+        found.extend(derived_of(conn, project, &candidate)?);
+    }
+    Ok(found)
+}
+
+/// Retires withdrawn derived approvals older than `cutoff` and standing
+/// derived approvals older than `cutoff` whose candidate is not in `current`.
+pub(super) fn retire_derived(
+    tx: &Transaction<'_>,
+    project: &ProjectSlug,
+    cutoff: Timestamp,
+    current: &[CommitSha],
+) -> Result<(), ReviewError> {
+    let keep = serde_json::to_string(&current.iter().map(CommitSha::as_str).collect::<Vec<_>>())
+        .map_err(|e| ReviewError::Record(e.to_string()))?;
+    let cutoff = cutoff.to_string();
+    tx.execute(
+        "DELETE FROM review_derived_approvals
+         WHERE project=?1 AND (withdrawn_at < ?2
+          OR (withdrawn_at IS NULL AND recorded_at < ?2
+              AND candidate NOT IN (SELECT value FROM json_each(?3))))",
+        params![project.as_str(), cutoff, keep],
+    )?;
+    Ok(())
 }
 
 /// `commit`'s exemption in `project`, when one is held.
@@ -482,7 +548,7 @@ pub(super) fn exemption(
 ) -> Result<Option<super::Exemption>, ReviewError> {
     let row = conn
         .query_row(
-            "SELECT basis, declared_by, names_session, recorded_at, recorded_on FROM exemptions WHERE project=?1 AND commit_id=?2",
+            "SELECT basis, declared_by, names_session, recorded_at, recorded_on FROM review_exemptions WHERE project=?1 AND commit_id=?2",
             params![project.as_str(), commit.as_str()],
             |row| {
                 Ok((
@@ -523,7 +589,7 @@ pub(super) fn exempt(
     exemption: &super::Exemption,
 ) -> Result<(), ReviewError> {
     tx.execute(
-        "INSERT INTO exemptions (project, commit_id, basis, declared_by, names_session, recorded_at, recorded_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO review_exemptions (project, commit_id, basis, declared_by, names_session, recorded_at, recorded_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             project.as_str(),
             exemption.commit.as_str(),
@@ -561,34 +627,34 @@ pub(super) fn retire(
 ) -> Result<(), ReviewError> {
     let cutoff = cutoff.to_string();
     tx.execute(
-        "DELETE FROM versions WHERE recorded_at < ?1 AND number < (SELECT MAX(v.number) FROM versions v WHERE v.settlement = versions.settlement)",
+        "DELETE FROM review_versions WHERE recorded_at < ?1 AND number < (SELECT MAX(v.number) FROM review_versions v WHERE v.settlement_id = review_versions.settlement_id)",
         params![cutoff],
     )?;
     tx.execute(
-        "DELETE FROM versions WHERE settlement IN (SELECT id FROM settlements WHERE standing IN ('set_aside','handed_off') AND changed_at < ?1)",
+        "DELETE FROM review_versions WHERE settlement_id IN (SELECT id FROM review_settlements WHERE standing IN ('set_aside','handed_off') AND changed_at < ?1)",
         params![cutoff],
     )?;
     tx.execute(
-        "DELETE FROM settlements WHERE standing IN ('set_aside','handed_off') AND changed_at < ?1",
+        "DELETE FROM review_settlements WHERE standing IN ('set_aside','handed_off') AND changed_at < ?1",
         params![cutoff],
     )?;
     for (project, commit) in &aged.contained {
         tx.execute(
-            "DELETE FROM versions WHERE settlement IN (SELECT id FROM settlements WHERE project=?1 AND head=?2)",
+            "DELETE FROM review_versions WHERE settlement_id IN (SELECT id FROM review_settlements WHERE project=?1 AND commit_id=?2)",
             params![project.as_str(), commit.as_str()],
         )?;
         tx.execute(
-            "DELETE FROM settlements WHERE project=?1 AND head=?2",
+            "DELETE FROM review_settlements WHERE project=?1 AND commit_id=?2",
             params![project.as_str(), commit.as_str()],
         )?;
     }
     for (project, commit) in aged.contained.iter().chain(&aged.unreached) {
         tx.execute(
-            "DELETE FROM exemptions WHERE project=?1 AND commit_id=?2",
+            "DELETE FROM review_exemptions WHERE project=?1 AND commit_id=?2",
             params![project.as_str(), commit.as_str()],
         )?;
         tx.execute(
-            "DELETE FROM imported_approvals WHERE project=?1 AND candidate=?2",
+            "DELETE FROM review_derived_approvals WHERE project=?1 AND candidate=?2 AND imported=1",
             params![project.as_str(), commit.as_str()],
         )?;
     }
@@ -608,11 +674,11 @@ pub(super) fn commit_with_report(
     };
     let head: Option<String> = conn
         .query_row(
-            "SELECT s.head
-             FROM versions v
-             JOIN settlements s ON s.id = v.settlement
+            "SELECT s.commit_id
+             FROM review_versions v
+             JOIN review_settlements s ON s.id = v.settlement_id
              WHERE s.project = ?1 AND s.standing = 'stands' AND v.name = ?2
-             ORDER BY julianday(v.recorded_at) DESC, v.settlement DESC, v.number DESC
+             ORDER BY julianday(v.recorded_at) DESC, v.settlement_id DESC, v.number DESC
              LIMIT 1",
             params![project.as_str(), digest.as_str()],
             |row| row.get(0),
@@ -632,9 +698,9 @@ pub(super) fn aged_commits(
 ) -> Result<Vec<CommitSha>, ReviewError> {
     let cutoff = cutoff.to_string();
     let mut statement = conn.prepare(
-        "SELECT head FROM settlements WHERE project=?1 AND changed_at < ?2
-         UNION SELECT commit_id FROM exemptions WHERE project=?1 AND recorded_at < ?2
-         UNION SELECT candidate FROM imported_approvals WHERE project=?1 AND imported_at < ?2",
+        "SELECT commit_id FROM review_settlements WHERE project=?1 AND changed_at < ?2
+         UNION SELECT commit_id FROM review_exemptions WHERE project=?1 AND recorded_at < ?2
+         UNION SELECT candidate FROM review_derived_approvals WHERE project=?1 AND imported=1 AND recorded_at < ?2",
     )?;
     let rows = statement
         .query_map(params![project.as_str(), cutoff], |row| {
@@ -644,4 +710,108 @@ pub(super) fn aged_commits(
     rows.iter()
         .map(|sha| CommitSha::parse(sha).map_err(|_| ReviewError::Record("commit".into())))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_review_db_on_disk_refuses_reads_and_writes_with_install_door() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let legacy = home.state_dir().join("review.db");
+        std::fs::write(&legacy, b"legacy").unwrap();
+
+        assert!(matches!(
+            reader(&home),
+            Err(ReviewError::LegacyStorePresent(ref path)) if path == &legacy
+        ));
+        assert!(matches!(
+            open(&home),
+            Err(ReviewError::LegacyStorePresent(ref path)) if path == &legacy
+        ));
+    }
+
+    #[test]
+    fn record_appends_review_recorded_atomically_in_state_db_transaction() {
+        use instrukt_core::git;
+        use instrukt_runner::event_log::DbEventLog;
+        use instrukt_runner::state::RunnerState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "commit.gpgsign", "false"],
+            vec!["config", "init.defaultBranch", "main"],
+        ] {
+            git::run(&root, args).unwrap();
+        }
+        let commit = |file: &str, msg: &str| {
+            std::fs::write(root.join(file), msg).unwrap();
+            git::run(&root, ["add", "-A"]).unwrap();
+            git::run(&root, ["commit", "-qm", msg]).unwrap();
+            git::run(&root, ["rev-parse", "HEAD"]).unwrap()
+        };
+        let base = commit("base.txt", "base");
+        git::run(&root, ["checkout", "-qb", "side"]).unwrap();
+        let head = commit("side.txt", "side");
+        git::run(&root, ["checkout", "-q", "main"]).unwrap();
+
+        let home = Home::at_user_home(dir.path().join("user"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        let now: Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
+        let log = DbEventLog::new(RunnerState::new(&home), now);
+        let project = super::super::project(ProjectSlug::parse("demo").unwrap(), &root);
+
+        let recorded = super::super::record(
+            &home,
+            &instrukt_core::config::Env::default(),
+            &project,
+            &super::super::RecordRequest {
+                head: head.clone(),
+                base,
+                verdict: Verdict::Approve,
+                report: "# Review\n\nLooks good.\n".into(),
+                caller: Some(SessionRef::parse("t3:reviewer-1").unwrap()),
+            },
+            Some(&log),
+            &|| now,
+        )
+        .unwrap();
+        assert_eq!(recorded.version, 1);
+
+        let conn = reader(&home).unwrap().unwrap();
+        let (event_name, event_head, event_verdict): (String, String, String) = conn
+            .query_row(
+                "SELECT name, json_extract(payload, '$.head'), json_extract(payload, '$.verdict')
+                 FROM events WHERE name = 'runner.review_recorded'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(event_name, instrukt_runner::events::Event::REVIEW_RECORDED);
+        assert_eq!(event_head, head);
+        assert_eq!(event_verdict, Verdict::Approve.as_str());
+        assert_eq!(
+            commit_with_report(
+                &home,
+                &project.slug,
+                &ContentDigest::of("# Review\n\nLooks good.\n"),
+            )
+            .unwrap(),
+            Some(CommitSha::parse(&head).unwrap())
+        );
+        assert_eq!(
+            commit_with_report(&home, &project.slug, &ContentDigest::of("# Other\n")).unwrap(),
+            None
+        );
+        assert!(!home.state_dir().join("review.db").exists());
+        assert!(!home.state_dir().join("review-publication.db").exists());
+    }
 }

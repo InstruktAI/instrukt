@@ -34,21 +34,14 @@ meaning and the writes of the conversation tables.
   (`state/history.db`), publication state, the global index, eval
   fingerprints, hook outcomes and the machine id. Their owners' contracts
   place them.
-- **Review evidence stays outside it too:** head verdicts and exemptions live
-  in `state/review.db`, and derived approvals and publication records in
-  `state/review-publication.db`, each under its own lock and never under the
-  writer lock (`project/instrukt/spec/feature/work/github-apps`, Review
-  evidence storage). The pages the runner reads for automatic review live in
-  `state/review-observation.db` under its own lock
-  (`project/instrukt/spec/feature/runner/pull-request-review`, Observation
-  store).
-
-
-- **Requested reviews stay outside it as well:** the asks
-  `instrukt review start` admits live in `state/requested-review.db` under
-  `state/requested-review.lock`, never under the writer lock
-  (`project/instrukt/spec/feature/runner/requested-review`, Requested review
-  records).
+- **Review evidence lives inside it:** head verdicts (`review_settlements`,
+  `review_versions`), exemptions (`review_exemptions`), and derived approvals
+  (`review_derived_approvals`) are Work-owned tables in `state/instrukt.db`
+  under `state/writer.lock` in short WAL transactions, and review observation /
+  publication conditional ETag validators use Runner-owned `request_validators`
+  through Runner's published validator contract
+  (`project/instrukt/spec/feature/work/github-apps`,
+  `project/instrukt/spec/feature/runner/pull-request-review`).
 
 
 
@@ -656,6 +649,28 @@ gives together with a diagnostic, such as for an object store it could not
 read: the command refuses and the row keeps what it recorded, for the
 withdrawal to be run again.
 
+**Review evidence tables** (added in version 50, logically owned by Work,
+written in short WAL transactions under `state/writer.lock` with no Git/GitHub
+I/O inside transactions):
+
+- **`review_settlements`** — one head-verdict settlement per `(project,
+  commit_id)` (`id`, `project`, `commit_id`, `standing` in `stands`,
+  `handed_off`, `set_aside`, `cause`, `changed_at`; unique partial index on
+  `(project, commit_id) WHERE standing = 'stands'`).
+- **`review_versions`** — ordered versions of a settlement (`settlement_id` FK
+  with `ON DELETE CASCADE`, `number`, `verdict`, `name` digest, `report`,
+  `reviewer`, `entered_by`, `base`, `base_on_canonical`, `request`,
+  `unattributed`, `moment`, `recorded_at`, `recorded_on`; primary key
+  `(settlement_id, number)`, indexed on `name`).
+- **`review_exemptions`** — per-commit no-review exemptions (`project`,
+  `commit_id`, `basis`, `declared_by`, `names_session`, `recorded_at`,
+  `recorded_on`; primary key `(project, commit_id)`).
+- **`review_derived_approvals`** — integration-candidate derived approvals and
+  withdrawals, unifying local tick derivations and imported derived approvals
+  (`project`, `candidate`, `canonical`, `coverage`, `name`, `moment`,
+  `recorded_at`, `withdrawn_at`, `uncovered`, `imported`; primary key
+  `(project, candidate)`).
+
 ### Runner tables
 
 Owned by the runner and written through its interface, in the same
@@ -776,25 +791,29 @@ session or initiates a competing generation. These record-only reservations
 are distinct from instrukt-owned `runtime_starts`.
 
 **`runtime_inputs`** — durable inputs to a native target session, shared across
-procedure events, approvals, requested-review verdict notices, author asks,
-GitHub todo mentions (`kind = 'github_mention'`) and runner-owned recovery
-inputs. Key: `(runtime, session, input_id)`. Retains intent (`asap` or
-`entry`), entry kind, source and arrival timestamps, ordered item references
-and immutable selected content, pending/selected/accepted/entered/failed
-outcome, `dispatch_command_id` (indexed nullable column added by schema
-migration v49 and populated for `github_mention` deliveries: reused across
-uncertain-send retries for runtime receipt deduplication, freshly minted and
-persisted alongside a rotated envelope boundary token in `selected_content` on
-interrupted-turn replays and on runtime-reported previously-rejected command
-identities so the runtime accepts the new turn and observation never false-matches
-the prior interrupted run, correlating 1-to-1 with the runtime's observed
-active-turn input identity for turn-provenance checks, while `input_id` =
+procedure events (including NATS-delivered `runner.review_recorded` and
+`runner.review_decision_needed` events), approvals, GitHub todo mentions
+(`kind = 'github_mention'`), and runner-owned recovery inputs. Key:
+`(runtime, session, input_id)`. Retains intent (`asap` or `entry`), entry kind
+(`event`, `approval`, `github_mention`, or `recovery`), source and arrival
+timestamps, ordered item references and immutable selected content,
+pending/selected/accepted/entered/failed outcome, `dispatch_command_id` (indexed
+nullable column added by schema migration v49 and populated for
+`github_mention` deliveries: reused across uncertain-send retries for runtime
+receipt deduplication, freshly minted and persisted alongside a rotated envelope
+boundary token in `selected_content` on interrupted-turn replays and on
+runtime-reported previously-rejected command identities so the runtime accepts
+the new turn and observation never false-matches the prior interrupted run,
+correlating 1-to-1 with the runtime's observed active-turn input identity for
+turn-provenance checks, while `input_id` =
 `github-mention:<todo_id>:<comment_key>` and `assignment` carry immutable
 mention provenance metadata; partial index `runtime_inputs_github_mention_id`
 on `(input_id) WHERE kind = 'github_mention'` added by v49 supports lock-free
-cross-session waking deduplication (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) and lock-free
-earlier-cited mention admission (`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) without
-any separate per-comment receipt table), native message identity when
+cross-session waking deduplication
+(`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) and
+lock-free earlier-cited mention admission
+(`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`)
+without any separate per-comment receipt table), native message identity when
 available, acceptance and entry evidence with its runtime source and
 observation time, and last failure. Each item retains its own source identity;
 event entries are always supplied as a bounded ordered batch (while each
@@ -803,24 +822,25 @@ accepted message per target is permitted. A selected or uncertain send reserves
 that slot too, so concurrent senders cannot exceed it. New items stay pending;
 verified consumption normally clears the slot. Evidence retains the runtime
 capability, native reference, source and observation time; unknown/unsupported
-evidence leaves the slot occupied, rather than fabricating a transcript or run id,
-until `INPUT_WAIT_BOUND`: then the input is `unconfirmed` (outcome
-unknown, never sent again) and the slot is released. An item larger than the
-delivery limit on its own is `set_aside` and later items proceed. The runner
-compacts set-aside payloads and mirrored standing envelopes to a digest as soon
-as it records that disposition. Identity and failure metadata suppress replay
-for seven days (`SET_ASIDE_RETENTION`) from the input's arrival or the
+evidence leaves the slot occupied, rather than fabricating a transcript or run
+id, until `INPUT_WAIT_BOUND`: then the input is `unconfirmed` (outcome unknown,
+never sent again) and the slot is released. An item larger than the delivery
+limit on its own is `set_aside` and later items proceed. Session-addressed
+`event` inputs with no standing responsibility (`NOT EXISTS` in
+`standing_deliveries`) are batched separately from standing/approval inputs:
+when their target session is confirmed `gone` or succeeded by a new generation,
+waiting (`selected` or `accepted`) batches close as `unconfirmed` (`waiting=0`)
+and ungrouped `pending` rows close as `set_aside` (with digest compaction),
+surfacing under `set_aside` / `input_findings` in `instrukt events status`. The
+runner compacts set-aside payloads and mirrored standing envelopes to a digest
+as soon as it records that disposition. Identity and failure metadata suppress
+replay for seven days (`SET_ASIDE_RETENTION`) from the input's arrival or the
 activation's acceptance. On a wake after the bound, the runner settles any
 dependent standing or approval record before retiring the input and its
-set-aside mirrors in the same transaction. An input with an unsettled
-reference is retained. A pending verdict notice closed `failed` because its
-session was archived, deleted or succeeded before sending is retired after
-`SET_ASIDE_RETENTION` from its arrival; a verdict notice already `selected` or
-`accepted` when its session is archived, deleted or succeeded becomes
-`unconfirmed` with its slot released and is retained. Status reports the
-retained count and up to `SET_ASIDE_STATUS_LIMIT` recent findings, for
-set-aside inputs and for closed verdict notices alike. Wake requests coalesce
-per target.
+set-aside mirrors in the same transaction. An input with an unsettled reference
+is retained. Status reports the retained count and up to
+`SET_ASIDE_STATUS_LIMIT` recent set-aside findings. Wake requests coalesce per
+target.
 Only-at-entry selection rechecks idleness before handover. Runtime calls run
 outside transactions; the fixed target and selected input commit before send.
 A lost acknowledgement can repeat input and remains distinguishable from
@@ -842,23 +862,15 @@ absent claimant records `no-live-claim`; observation failure stays pending.
 Replayed decision intake reuses the decision and its attention record. These
 rows are local runtime delivery bookkeeping, not reflected approval evidence.
 
-**`review_asks`** — the runner's record of each ask to a held candidate's
-authoring session (`project/instrukt/spec/feature/runner/pull-request-review`,
-Asking a held candidate's authors). Key: `(project, commit, session)`. Retains
-the candidate that first held the commit, the attempt number, the input id of
-the current attempt, the state (`queued`, `asked` or `undelivered`), the cause
-of an undelivered attempt, and when it was queued and when its state last
-changed. The tick's review pass writes a record with its `runtime_inputs` row
-in one transaction, takes `asked` from that input's runtime acceptance and
-`undelivered` from its ending without acceptance, an `unconfirmed` input
-without acceptance included, and queues a further attempt under a new input id
-only from `undelivered`, removing the previous attempt's failed input in the
-same transaction once its cause is on the record. A record is retired on a
-runner wake-up once the canonical branch contains its commit or no branch of
-the project's repository reaches it; in the same transaction its inputs that
-delivery has not selected or that ended failed are removed. A record thus keeps
-at most one failed input, and none once retired. These rows are local runtime
-delivery bookkeeping, not review evidence.
+**`review_asks`** — dropped by version 50; author asks travel through the event
+log and NATS JetStream as `runner.review_decision_needed`
+(`project/instrukt/spec/feature/runner/pull-request-review`). Before deleting
+retired `review_ask` and `verdict` rows from `runtime_inputs`, version 50
+migrates any pre-v50 mixed delivery group whose leader (`input_id = group_id`)
+is a retired row so its earliest surviving member (`event`, `approval`,
+`github_mention`, or `recovery`) inherits the group's `selected_content`,
+`waiting` slot, `retry_blocked` flag, acceptance/entry evidence, and `group_id`
+without violating `runtime_input_waiting` or stranding surviving active inputs.
 **MCP sign-in tables** — what signing in to a company's MCP servers keeps,
 under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
 email address in lower case. These tables hold credentials; they are written
@@ -932,14 +944,20 @@ exchanged in one transaction.
 
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
-reuses for CI polling, or `''` for ETag-only GitHub-mention surface reads).
-GitHub-mention surface validators use the `mentions:` key prefix
-(`mentions:<todo_id>:<surface_kind>:<target_number>`) accessed exclusively
-through runner's published `RequestValidators` contract (`get_etag`,
-`put_etag_in_tx`, `delete_in_tx`, `delete_prefix_in_tx`), while CI polling
-excludes `request NOT LIKE 'mentions:%'`. Mention validator entries are pruned
-transactional with todo delivery, withdrawal completion, purge, `forget_etag`,
-reactivation, and target-number changes.
+reuses for CI polling and review observation/recognition reads, or `''` for
+ETag-only GitHub-mention surface reads). GitHub-mention surface validators use
+the `mentions:` key prefix (`MENTIONS_PREFIX`,
+`mentions:<todo_id>:<surface_kind>:<target_number>`) and review
+observation/recognition validators use the `review:` key prefix
+(`REVIEW_PREFIX`), both accessed exclusively through runner's unified
+`RequestValidators` contract (`get_etag`, `put_etag_in_tx`, `delete_in_tx`,
+`delete_prefix_in_tx`, `put_etag`, `delete`, `delete_prefix` for mentions;
+`get`, `load_prefix`, `save`, `prune_prefix`, `save_and_prune_prefix` for
+cached review responses), while CI polling excludes both `mentions:` and
+`review:` prefixes via literal prefix checks. Mention validator entries are
+pruned transactionally with todo delivery, withdrawal completion, purge,
+`forget_etag`, reactivation, and target-number changes; review validator
+entries are pruned by prefix as active pull requests and heads change.
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:

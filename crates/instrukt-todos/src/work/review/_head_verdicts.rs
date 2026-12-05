@@ -5,15 +5,14 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::CommitSha;
 use instrukt_runner::interfaces::{HeadVerdict, HeadVerdictValue, ProjectRef, VerdictStanding};
 use instrukt_runner::state::RunnerState;
-use jiff::Timestamp;
 
-use super::{Held, ReviewError, ReviewProject, Verdict, held_here, pinned_base, retention_cutoff};
+use super::{Held, ReviewError, ReviewProject, Verdict, held_here, pinned_base};
 use crate::evidence::ContentDigest;
 
 /// Work's answers a requested review is admitted on
 /// (`project/instrukt/spec/feature/runner/requested-review`, Kinds of ask):
-/// a head's verdict standing, its pinned base and the review history
-/// retention cutoff, read from this home alone, without a lock.
+/// a head's verdict standing and its pinned base, read from this home alone,
+/// without a lock.
 pub struct HeadVerdictWork {
     home: Home,
 }
@@ -39,6 +38,7 @@ impl HeadVerdictWork {
                     Verdict::Approve => HeadVerdictValue::Approve,
                     Verdict::NeedsWork => HeadVerdictValue::NeedsWork,
                 },
+                version: current.number,
                 recorder: current.reviewer.clone(),
             },
             Held::HandedOff { export } => VerdictStanding::HandedOff { export },
@@ -64,9 +64,5 @@ impl instrukt_runner::interfaces::HeadVerdicts for HeadVerdictWork {
         let digest = ContentDigest::of(report);
         super::_store::commit_with_report(&self.home, &project.slug, &digest)
             .map_err(|error| error.to_string())
-    }
-
-    fn history_cutoff(&self, now: Timestamp) -> Timestamp {
-        retention_cutoff(now)
     }
 }

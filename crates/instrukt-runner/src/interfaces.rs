@@ -1507,7 +1507,7 @@ pub enum CandidateFinding {
 
 /// A head verdict's value as work answers it at the boundary: the runner
 /// cannot name work's own verdict type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadVerdictValue {
     Approve,
@@ -1533,6 +1533,7 @@ pub enum VerdictStanding {
     /// A verdict stands here; `recorder` recorded its current version.
     Stands {
         verdict: HeadVerdictValue,
+        version: u64,
         recorder: SessionRef,
     },
     /// The verdict that stood here was handed off by `export`.
@@ -1550,9 +1551,7 @@ pub struct HeadVerdict {
 
 /// Work's answers a requested review is admitted on
 /// (`project/instrukt/spec/feature/runner/requested-review`, Kinds of ask,
-/// Coordinates, Requested review records). Reads are read-only and unlocked
-/// once the review evidence store is at its current schema (taking a one-time
-/// upgrade lock on first read of an older store on a writable home).
+/// Coordinates). Reads are read-only and unlocked.
 pub trait HeadVerdicts: Send + Sync {
     /// `head`'s verdict standing on this computer and its pinned base.
     fn head_verdict(
@@ -1560,16 +1559,14 @@ pub trait HeadVerdicts: Send + Sync {
         project: &ProjectRef,
         head: &instrukt_core::ids::CommitSha,
     ) -> Result<HeadVerdict, String>;
+
     /// The commit of `project` whose standing verdict has a version whose
-    /// report has the SHA-256 digest of `report`, when one stands on this
-    /// computer.
+    /// report digest matches `report`, if any.
     fn commit_with_report(
         &self,
         project: &ProjectRef,
         report: &str,
     ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
-    /// The moment before which review evidence history retires at `now`.
-    fn history_cutoff(&self, now: Timestamp) -> Timestamp;
 }
 
 /// Work's answers the runner asks for automatic review
@@ -1616,11 +1613,12 @@ pub trait AutomaticReview: Send + Sync {
     ) -> Result<CandidateFinding, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
-    /// head it holds none of. `eligible` is each eligible pull request with
-    /// its current head, as this pass observed them; `candidate` is the
-    /// active integration candidate, whose derived approval is current.
-    /// `now` is the pass's moment; `clock` is read again when publication's
-    /// credential is issued.
+    /// head it holds none of. Returns the commits recognised in this pass so
+    /// observation asks no review for them without a local recognition mirror.
+    /// `eligible` is each eligible pull request with its current head, as this
+    /// pass observed them; `candidate` is the active integration candidate,
+    /// whose derived approval is current. `now` is the pass's moment; `clock`
+    /// is read again when publication's credential is issued.
     fn publish(
         &self,
         project: &instrukt_core::ids::ProjectSlug,
@@ -1629,7 +1627,7 @@ pub trait AutomaticReview: Send + Sync {
         candidate: Option<&instrukt_core::ids::CommitSha>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<(), String>;
+    ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
     /// The proposal pull-request credential's readiness on `repository`.
     fn proposal_readiness(
         &self,

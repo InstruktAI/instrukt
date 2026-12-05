@@ -172,14 +172,13 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     })
 }
 
-/// The SQLite stores of the contexts outside the runner — review evidence and
-/// review publication — as each declares them: the one list the upgrade
-/// boundary, install and restore alike, backs up and migrates with the
-/// runner's own.
+/// The SQLite stores of the contexts outside the runner: none remain outside
+/// `state/instrukt.db` and `state/history.db`, as all satellite review and
+/// company SQLite stores have been retired.
 pub fn module_stores(
-    home: &instrukt_core::home::Home,
+    _home: &instrukt_core::home::Home,
 ) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
-    Ok(instrukt_todos::work::review::stores(home))
+    Ok(Vec::new())
 }
 
 /// The company the runner hosts, built with the binary's connector

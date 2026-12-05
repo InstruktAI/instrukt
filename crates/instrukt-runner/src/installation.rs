@@ -6,17 +6,16 @@ mod _backup;
 mod _demand;
 mod _event_status;
 pub(crate) mod _launch;
+mod _legacy_review;
 mod _nats;
 mod _package;
 mod _proposals;
 mod _services;
 pub(crate) mod _upgrade;
-mod _wakeup;
 use crate::install::{Scheduler, WakeUp};
 use _demand::Demand;
 pub use _event_status::events_status;
 pub use _upgrade::{BackupStep, MigrationError, UnsafePath, Upgraded};
-pub use _wakeup::{RunnerWakeup, WakeupRefusal, runner_wakeup};
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
     config::{Configuration, Env, Module},

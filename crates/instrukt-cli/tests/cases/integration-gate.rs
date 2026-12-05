@@ -952,6 +952,7 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
         .arg(&report)
         .assert()
         .success();
+    project.tick();
     assert_eq!(
         project.rt.started_count(),
         started + 1,

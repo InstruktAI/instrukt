@@ -1,6 +1,32 @@
 # Upgrading instrukt
 
 ## 0.1.0
+### Review stores consolidated into `state/instrukt.db` (schema v50)
+
+Review evidence, derived approvals, review requests, and conditional-request
+validators now live in `state/instrukt.db` and the runner's NATS JetStream
+event spine instead of four separate per-feature SQLite stores
+(`state/review.db`, `state/review-publication.db`,
+`state/review-observation.db`, and `state/requested-review.db`).
+
+On upgrade, run `instrukt install`:
+
+1. `instrukt install` backs up the existing home (including all legacy review
+   databases) into `~/.instrukt/backups/pre-migrate-<time>/` before changing
+   any state.
+2. `state/instrukt.db` migrates forward to schema version 50, creating the
+   consolidated review evidence tables (`review_settlements`, `review_versions`,
+   `review_exemptions`, `review_derived_approvals`) and `events_name_project`,
+   dropping `review_asks`, and transferring leadership of any pre-v50 mixed
+   `runtime_inputs` delivery group whose leader was a retired `review_ask` or
+   `verdict` row onto its earliest surviving member before removing those
+   retired rows.
+3. Durable review evidence from legacy `state/review.db` and derived approvals
+   from `state/review-publication.db` are imported transactionally into
+   `state/instrukt.db` (preserving all verdict versions, exemptions, standings,
+   and derived approvals), and the four retired review databases, their SQLite
+   sidecars, and their `.lock` files are removed once committed.
+
 ### GitHub `@mention` todo collaboration replaces `/instrukt` slash commands
 
 Collaborators with repository write access now talk directly with a todo's

@@ -280,19 +280,28 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
         let mut statement = conn
             .prepare(
                 "SELECT request, etag, body FROM request_validators
-                 WHERE project = ?1 AND request NOT LIKE 'mentions:%'",
+                 WHERE project = ?1
+                   AND substr(request, 1, length(?2)) != ?2
+                   AND substr(request, 1, length(?3)) != ?3",
             )
             .map_err(&sql)?;
         let answers = statement
-            .query_map(params![project.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    Cached {
-                        etag: row.get(1)?,
-                        body: row.get(2)?,
-                    },
-                ))
-            })
+            .query_map(
+                params![
+                    project.as_str(),
+                    crate::validators::MENTIONS_PREFIX,
+                    crate::validators::REVIEW_PREFIX,
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        Cached {
+                            etag: row.get(1)?,
+                            body: row.get(2)?,
+                        },
+                    ))
+                },
+            )
             .map_err(&sql)?
             .collect::<Result<BTreeMap<_, _>, _>>()
             .map_err(&sql)?;
@@ -1156,6 +1165,18 @@ mod tests {
         mention_validators
             .put_etag(&project, "mentions:todo-1:issue_comments:7", "\"m-etag\"")
             .unwrap();
+        mention_validators
+            .save(
+                &project,
+                &BTreeMap::from([(
+                    "review:pulls:page:1".into(),
+                    Some(crate::validators::CachedValidator {
+                        etag: "\"r-etag\"".into(),
+                        body: "[]".into(),
+                    }),
+                )]),
+            )
+            .unwrap();
         let mut ci_validators = Validators::default();
         ci_validators.answers.insert(
             "/repos/acme/demo/commits/abc/check-runs".into(),
@@ -1177,7 +1198,11 @@ mod tests {
             !loaded
                 .answers
                 .contains_key("mentions:todo-1:issue_comments:7"),
-            "CI validator reads must ignore mention validators under `mentions:%`"
+            "CI validator reads must ignore mention validators under `mentions:`"
+        );
+        assert!(
+            !loaded.answers.contains_key("review:pulls:page:1"),
+            "CI validator reads must ignore review validators under `review:`"
         );
     }
 }

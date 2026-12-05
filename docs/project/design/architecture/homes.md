@@ -129,16 +129,10 @@ listed here is reported to the dispatcher.
 | Divergence | Where it is specified |
 |---|---|
 | Approvals and gate decisions reach the orchestrator through approval attention, with a table of its own. | `project/instrukt/spec/feature/runner/session-continuity` (Approval attention and execution observation), `project/instrukt/spec/feature/work/state-database` (`approval_attention`) |
-| A requested review's verdict reaches the asking session through verdict notices. | `project/instrukt/spec/feature/runner/requested-review` |
-| A requested review wakes its reviewer through keyed wake. | `project/instrukt/spec/feature/runner/session-continuity` (Keyed wake) |
-| Author asks for a held candidate keep an attempt table of their own. | `project/instrukt/spec/feature/runner/pull-request-review` |
-| The input log accepts the legacy divergences above (`approval_attention`, verdict notices, keyed wake) as direct writers (`modules.todos`-local admitted GitHub mentions and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| The input log accepts approval attention as a direct writer (`modules.todos`-local admitted GitHub mentions and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
-| A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
-| A computer that holds no review evidence for an eligible head reads the reviewer bot's own publications for that commit from GitHub each round, with unconditional requests. | `project/instrukt/spec/feature/work/github-apps` (Verdict publication) |
 | Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
 | Connector offline gap scans persist to a dedicated `state/connector-read-back.sqlite` database. | `project/instrukt/spec/feature/company/conversations`, `project/instrukt/design/architecture/overview` |
-| Review verdicts, publications, observations, and review requests occupy four separate satellite SQLite stores (`state/review.db`, `state/review-publication.db`, `state/review-observation.db`, `state/requested-review.db`). | `project/instrukt/spec/feature/runner/requested-review`, `project/instrukt/spec/feature/runner/pull-request-review`, `project/instrukt/design/architecture/overview` |
 | Live runner diagnostics (`state/computer-fleet.json`, `state/runner-workers/*.json`, `state/runner-skipped-wake.json`, `state/runner-admission.json`) are written to disk files for status commands to read instead of live runner queries. | `project/instrukt/spec/domain/runner`, `project/instrukt/design/architecture/overview` |
 | Active-turn working status (`state/company-turn-status/*.json`) is written to disk files by `instrukt company status` for the background company relay to read instead of a live command handoff. | `project/instrukt/spec/domain/company`, `project/instrukt/design/architecture/overview` |
 
