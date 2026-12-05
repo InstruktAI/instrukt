@@ -226,7 +226,11 @@ whether a unit means what its source means.
   compressed-units contract; company framing uses the final prose map.
 
 **Runtime entrypoint budget check**
+<!-- planned-change:fix-ci-docs-units-pre-fold-work-branch -->
 :  The separate read-only offline CLI check (`instrukt docs budget [--json]`)
+<!-- change:fix-ci-docs-units-pre-fold-work-branch -->
+:  The separate read-only offline CLI check (`instrukt docs budget [--json] [--target <slug>]`)
+<!-- /planned-change:fix-ci-docs-units-pre-fold-work-branch -->
    that renders every runtime with a declared vendor instruction-file size cap
    (`project/instrukt/spec/feature/publication/agent-entrypoints`) from a
    repository checkout's `docs/general/` and `docs/domain/<x>/` positions
@@ -344,7 +348,11 @@ Compressed units extend each part of that boundary:
   rendering and the domain-read unit resolution contract consumed by `docs`;
   vendor-derived runtime instruction-file size caps
   (`project/instrukt/spec/feature/publication/agent-entrypoints`); the offline
+<!-- planned-change:fix-ci-docs-units-pre-fold-work-branch -->
   runtime entrypoint budget check (`instrukt docs budget [--json]`) through one
+<!-- change:fix-ci-docs-units-pre-fold-work-branch -->
+  runtime entrypoint budget check (`instrukt docs budget [--json] [--target <slug>]`) through one
+<!-- /planned-change:fix-ci-docs-units-pre-fold-work-branch -->
   unified global-file rendering and framing pipeline shared with `sync`; the
   inspection of a repository's units; publishing units with their positions and
   retracting them; the lineage facts in the global index; the units digest of
@@ -374,7 +382,13 @@ Compressed units extend each part of that boundary:
   to `baseline`, `listed`, and `everything` selection), and writes nothing,
   exiting 0 when there is nothing to compress, 3 when it names only stale,
   missing or orphaned units, and 1 when it names a finding; `instrukt docs
+<!-- planned-change:fix-ci-docs-units-pre-fold-work-branch -->
   budget [--json]`, read-only, repository-local, untraced (`docs-read`),
+<!-- change:fix-ci-docs-units-pre-fold-work-branch -->
+  budget [--json] [--target <slug>]`, read-only, repository-local, untraced
+  (`docs-read`), with that todo's pending documentation applied when a slug is
+  given,
+<!-- /planned-change:fix-ci-docs-units-pre-fold-work-branch -->
   reading the checkout working tree alone with configuration's offline
   defaults-only project-layer view and docs' offline read-pipeline mode and
   writing nothing, accumulating every finding and measuring every valid capped
