@@ -41,24 +41,14 @@ credential of the project identity scoped to it
 (`project/instrukt/spec/feature/work/github-apps`, Readiness for automatic
 review), issued only for an opted-in project.
 
-### Observation store
+### Observation validators
 
-The pages kept for this source are a derived copy of GitHub's answers and live
-in a store of their own.
-
-| Store | Holds | Written by | Write-isolation unit |
-| --- | --- | --- | --- |
-| `state/review-observation.db` | The pages of the current pull-request listing, each with its conditional validator. | The tick's review observation only. | `state/review-observation.lock` |
-
-No command a caller waits on writes this store, and no write to it takes the
-state database's writer lock, so a pass that reads many pages delays no
-command (`sdlc/policy/state-storage`, Write isolation follows contention). It
-has the shape of the history store
-(`project/instrukt/spec/feature/runner/history`, History store): one writer,
-its own lock, readers without a lock. A page beyond the current listing is
-removed in the same pass. The store holds nothing else, so removing it loses no
-fact: rebuilding costs one unconditional request per page. The poll deferral is the one the other
-GitHub sources already keep.
+The conditional ETag validators and cached page bodies for pull-request listing
+pages live in `state/instrukt.db`'s shared `request_validators` table
+(`review:pulls:page:<page>`), updated in one short WAL transaction after all
+HTTP page reads finish (never holding `state/writer.lock` across HTTP I/O).
+Pages beyond the current listing are pruned in the same transaction. No
+dedicated observation database or lock file exists.
 
 ### Which heads are reviewed
 
@@ -176,11 +166,12 @@ commit, also when another pull request, or the same one again, makes the commit
 owed in the meantime. Its verdict reaches every eligible pull request that has
 the commit as its head when the verdict is published.
 
-While a commit is owed and has no live request, the runner emits the next
-request for it under the next number, addressed to the lowest-numbered eligible
-pull request that has it as its head at that moment. Each further request for
-one commit waits longer than the one before, up to a bound, so a reviewer that
-cannot finish is not started in a loop and the commit is never given up.
+When a commit is owed and has no logged `runner.review_needed` request yet, the
+runner emits one `runner.review_needed` event (`request: 1`) addressed to the
+lowest-numbered eligible pull request that has it as its head. Delivery retry,
+redelivery and dead-letter parking belong to NATS JetStream and the shared
+event consumers (`project/instrukt/spec/feature/runner/event-consumers`); no
+separate per-commit exponential re-emit schedule runs in the review pass.
 
 Work reads one answer from the runner when it admits a verdict: the commit's
 requests from delivery's own records (`project/instrukt/spec/feature/work/github-apps`,
@@ -246,47 +237,16 @@ the next tick derives again, and the sessions left unanswered are reported to
 the operator through `instrukt events status`
 (`project/instrukt/design/architecture/outside-gate`).
 
-**Asking an author.** Each session workflow names to be asked for an uncovered
-commit is sent one ask, a runner-authored `[Instrukt Notification]`
-(`general/policy/message-identity-headers`) delivered through
-the session's input delivery
-(`project/instrukt/spec/feature/runner/procedure-event-delivery`). The runner
-renders it in one fixed wording from the project, the candidate and the
-commit, and it names `general/policy/commits` and the two ways to decide:
-`instrukt review exempt --commit <commit> --basis <basis>`, or asking for the
-independent review of a head that contains the commit
-(`project/instrukt/spec/feature/runner/requested-review`). It carries no text
-any agent wrote.
-
-The runner keeps an ask record for each commit and session it asks, as
-approval attention keeps its own record beside the input it queues
-(`project/instrukt/spec/feature/runner/session-continuity`, Approval
-attention). The record and its input are written in one transaction, before
-anything reaches the runtime; the record's key, states and retirement are the
-state database's `review_asks`
-(`project/instrukt/spec/feature/work/state-database`).
-
-| Ask record state | Meaning for the gate |
-| --- | --- |
-| Queued | The ask waits in delivery. The session counts as asked; nothing more is sent. |
-| Asked | The runtime accepted the ask, whether or not delivery later saw it enter a turn. Nothing more is sent for that commit and session. |
-| Undelivered | Delivery ended the ask without the runtime accepting it, as when keyed succession fails a misplaced thread's inputs. The record keeps the cause; a later derivation that still names that session to be asked sends a new ask under the next attempt. |
-
-An ask whose session the runtime reports gone before it is delivered stays
-pending under delivery's rule: delivery retries it on each pass and logs every
-failed attempt, and the record stays queued. The gate meanwhile reads that
-session as not held. When the record is retired, its inputs that delivery has
-not selected or that ended failed are removed, so nothing stale is sent later
-(`project/instrukt/spec/feature/work/state-database`, `review_asks`).
-
-| Ask record | Value |
-| --- | --- |
-| Nature | External bookkeeping: whether a commit's author was asked, through which input, and with what outcome. |
-| Owner | The runner; written only by the tick's review pass, which queues it, takes its outcome from delivery and retires it. |
-| Loss cost | A repeated external effect: one more ask per lost record. |
-| Medium | A table of the state database, beside the input delivery it is queued with, so the record and its input commit together. |
-| Write isolation | The state database's writer lock, held by the tick for each short transaction that queues, updates or retires asks, never while it reads the runtime or GitHub. |
-| Scope | One computer: the sessions asked are its runtime's. A computer that takes over serving the project (`project/instrukt/spec/feature/work/github-apps`, Evidence when the serving computer changes) holds none of these records and asks afresh. |
+**Asking an author.** For each `(commit, session)` workflow names to be asked,
+the runner appends `runner.review_decision_needed` to `state/instrukt.db`'s
+event log with occurrence identity `(runner.review_decision_needed, project,
+commit, session)`, so each authoring session is asked once per commit without a
+separate attempt table. The runner's retained NATS `review-delivery` consumer
+delivers the event envelope to `session` through `runtime_inputs` (`kind:
+event`) with fixed guidance naming `general/policy/commits`,
+`instrukt review exempt --commit <commit> --basis <basis>`, and
+`instrukt review start`. No `review_asks` table or `review_ask` input kind
+exists.
 
 **Telling the integrator.** For a held candidate the runner emits
 `runner.candidate_held` (`project/instrukt/spec/domain/runner`) once every
@@ -426,9 +386,9 @@ Then no review is started for it
   whether one session answers a pull request's later heads, follows the
   answering procedure's declared identity
   (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
-- A reviewer that keeps ending its turn without a verdict is asked again at
-  growing intervals for as long as the head stays current. The head carries no
-  review status meanwhile and, where the status is required, cannot merge.
+- `runner.review_needed` is emitted once per owed commit; delivery retries and
+  dead-letter parking are handled by NATS JetStream and surface in
+  `instrukt events status` rather than a per-commit re-emit timer.
 - A commit that becomes a head again while its earlier request is selected or
   handed over waits for that review, however long that turn runs, and starts
   no other.

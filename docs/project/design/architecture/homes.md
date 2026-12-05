@@ -22,7 +22,8 @@ changes this map in the same delivery.
 | What travels | How it travels |
 |---|---|
 | Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
-| A fact for an orchestrator or a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner. |
+| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner. |
+| A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to when `modules.events` carries it, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention or the runner's one recovery input) without requiring `modules.events`. |
 
 ### Homes
 
@@ -35,7 +36,7 @@ changes this map in the same delivery.
 | Saying which procedure reacts to which event | The procedure's frontmatter. | `project/instrukt/spec/feature/runner/procedure-subscription-routing` |
 | Starting a session, and replacing one that is gone | The runner's keyed start and rollover. | `project/instrukt/spec/feature/runner/session-continuity` |
 | Handing an event to a session | The runner's input log. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
-| Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round. | `project/instrukt/spec/feature/runner/work-dispatch` |
+| Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round; an admitted GitHub mention on an active, unheld todo waiting at a human approval gate wakes or rolls over its bound orchestrator through the same keyed pickup path and hands the mention over through the runner's input log without requiring `modules.events`. | `project/instrukt/spec/feature/runner/work-dispatch`, `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
@@ -58,9 +59,12 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 - One home per concern. A second table, queue, schedule or module for a
   concern in the map is a defect, also when a spec prescribes it.
-- A fact reaches an orchestrator or a standing agent from outside its own
-  thread as an event. The runner's one recovery input is the only other
-  entry.
+- A fact reaches a standing agent from outside its own thread as an event.
+  A fact for a todo's orchestrator reaches it as an event when `modules.events`
+  carries it, or through the runner's pickup and input log for `modules.todos`-local
+  inputs (an admitted GitHub mention or the runner's one recovery input),
+  posting GitHub replies directly through the GitHub SDK without a local
+  outbox, pre-effect intent table, feature-owned queue, or retry schedule.
 - The orchestrator and its workers use the runtime. Events do not carry what
   the runtime already carries inside a todo.
 - A home is used through its published contract. A feature does not write
@@ -125,16 +129,10 @@ listed here is reported to the dispatcher.
 | Divergence | Where it is specified |
 |---|---|
 | Approvals and gate decisions reach the orchestrator through approval attention, with a table of its own. | `project/instrukt/spec/feature/runner/session-continuity` (Approval attention and execution observation), `project/instrukt/spec/feature/work/state-database` (`approval_attention`) |
-| A requested review's verdict reaches the asking session through verdict notices. | `project/instrukt/spec/feature/runner/requested-review` |
-| A requested review wakes its reviewer through keyed wake. | `project/instrukt/spec/feature/runner/session-continuity` (Keyed wake) |
-| Author asks for a held candidate keep an attempt table of their own. | `project/instrukt/spec/feature/runner/pull-request-review` |
-| The input log accepts these as direct writers. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| The input log accepts approval attention as a direct writer (`modules.todos`-local admitted GitHub mentions and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
-| A pull request's review request is re-emitted on a schedule of its own. | `project/instrukt/spec/feature/runner/pull-request-review` |
-| A computer that holds no review evidence for an eligible head reads the reviewer bot's own publications for that commit from GitHub each round, with unconditional requests. | `project/instrukt/spec/feature/work/github-apps` (Verdict publication) |
 | Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
 | Connector offline gap scans persist to a dedicated `state/connector-read-back.sqlite` database. | `project/instrukt/spec/feature/company/conversations`, `project/instrukt/design/architecture/overview` |
-| Review verdicts, publications, observations, and review requests occupy four separate satellite SQLite stores (`state/review.db`, `state/review-publication.db`, `state/review-observation.db`, `state/requested-review.db`). | `project/instrukt/spec/feature/runner/requested-review`, `project/instrukt/spec/feature/runner/pull-request-review`, `project/instrukt/design/architecture/overview` |
 | Live runner diagnostics (`state/computer-fleet.json`, `state/runner-workers/*.json`, `state/runner-skipped-wake.json`, `state/runner-admission.json`) are written to disk files for status commands to read instead of live runner queries. | `project/instrukt/spec/domain/runner`, `project/instrukt/design/architecture/overview` |
 | Active-turn working status (`state/company-turn-status/*.json`) is written to disk files by `instrukt company status` for the background company relay to read instead of a live command handoff. | `project/instrukt/spec/domain/company`, `project/instrukt/design/architecture/overview` |
 

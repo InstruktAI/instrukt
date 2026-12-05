@@ -189,13 +189,13 @@ their answers pool.
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
 
 A requested review (`project/instrukt/spec/feature/runner/requested-review`)
-adds two crossings and is no part of the review gate: it emits no event and the
-runner holds no review request for it.
+uses the runner's NATS event spine and published runner contracts:
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer, with the session that recorded its current version, or was handed off, with the export that handed it off; the pinned base work admits the commit's verdict against; and, for that project, which commit's standing verdict has a version with a given report digest; consulted when a requested review is admitted |
-| runner → work | Customer / Supplier | The requested-review verdict-notice queuing, called by `instrukt review record` once its evidence write has closed, with the recorded version |
+| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer (with its current version number and recording session) or was handed off, the pinned base work admits the commit's verdict against, and which commit's standing verdict has a version matching a prior report's digest (`commit_with_report`); consulted when `instrukt review start` admits and routes an ask |
+| runner → work | Customer / Supplier | Runner's published `EventLog` contract (used by `instrukt review record` to append `runner.review_recorded` inside its `state/instrukt.db` transaction) and Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
+| runner → reviewer / asking session | Published language | `runner.review_requested` activates the standing `commit-reviewer` (preserving the earlier verdict's continuing reviewer across branch changes on re-review and dispute), `runner.review_recorded` notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
 
 
 Worktree reclamation adds these crossings; its contract is
@@ -310,6 +310,22 @@ interprets their results. Core does not require blueprint or todos: trace joins
 belong to blueprint. Core declares the todo-existence, flavor-role lookup and
 hook-generation interfaces; the CLI wires work and workflow when todos is
 enabled, and blueprint when blueprint is enabled.
+
+GitHub mention routing and safety-screened thread context add these crossings;
+their contracts are `project/instrukt/spec/feature/work/github-record`,
+`project/instrukt/spec/feature/work/approvals`,
+`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/domain/screening`,
+`project/instrukt/spec/feature/runner/work-dispatch`, and
+`project/instrukt/spec/feature/runner/procedure-event-delivery`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` (including resolved optional `api_key` secret) whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
+| screening → work | Customer / Supplier | Internal stateless per-comment safety screening (`instrukt-screening::is_safe` with `CallerWait::Within(Duration::ZERO)` via the host-supplied outside gate, invoked outside every lock) for outside GitHub thread context comments |
+| workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
+| runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
+| work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
 
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into

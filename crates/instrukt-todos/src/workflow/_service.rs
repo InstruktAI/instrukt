@@ -18,7 +18,8 @@ use instrukt_core::ids::{ProjectSlug, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{FlavorMembership, FlavorRoles, InterfaceError};
 use instrukt_runner::interfaces::{
     Assignment, ClaimOutcome, Claimant, Claims, Lane, ProjectRef, TodoKind, TodoWorktree,
-    WorkInterfaceError, WorkflowAssignments, WorkflowInterfaceError, WorktreeStandings,
+    WorkInterfaceError, WorkflowAssignments, WorkflowInterfaceError, WorkflowMentionStanding,
+    WorktreeStandings,
 };
 
 use crate::evidence::{TodoEvidence, TodoStatus, WorkEvidence};
@@ -358,6 +359,60 @@ impl WorkflowAssignments for Workflow {
             work_gate_released,
         }))
     }
+
+    fn mention_standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<WorkflowMentionStanding>, WorkflowInterfaceError> {
+        let Some(evidence) = self.evidence.evidence(project, todo)? else {
+            return Ok(None);
+        };
+        if evidence.status != TodoStatus::Active || evidence.hold.is_some() {
+            return Ok(None);
+        }
+        let prereqs = standings(&evidence.prerequisites, |slug| {
+            self.evidence.evidence(project, slug)
+        })?;
+        let unmet: Vec<TodoSlug> = prereqs
+            .into_iter()
+            .filter_map(|(slug, standing)| {
+                (standing != PrerequisiteStanding::Delivered).then_some(slug)
+            })
+            .collect();
+        if !unmet.is_empty() {
+            return Ok(Some(WorkflowMentionStanding::BlockedOnPrerequisites {
+                unmet,
+            }));
+        }
+        if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
+            return Ok(Some(WorkflowMentionStanding::ApprovedScheduledTask));
+        }
+        let others = related_evidence(self.evidence.as_ref(), project, &evidence)?;
+        let observed = observe(&self.home, &project.root, &evidence, &others).map_err(|err| {
+            WorkflowInterfaceError::Observation {
+                todo: todo.clone(),
+                message: err.to_string(),
+            }
+        })?;
+        if finalize_handoff_pending(&evidence, &observed) {
+            return Ok(Some(WorkflowMentionStanding::FinalizedAwaitingIntegration));
+        }
+        let waiting = waiting_for_human_approval(&evidence);
+        if waiting || evidence.claim.is_some() {
+            return Ok(Some(WorkflowMentionStanding::InOrchestratorHands {
+                waiting_for_human_approval: waiting,
+            }));
+        }
+        Ok(Some(WorkflowMentionStanding::AwaitingInitialPickup {
+            phase: dispatch_phase(&evidence),
+            kind: evidence.kind,
+            work_gate_released: crate::evidence::work_gate_released(
+                &evidence.stamps,
+                &evidence.artifacts,
+            ),
+        }))
+    }
 }
 
 /// What an assignment publishes about who drives the todo: the session
@@ -555,7 +610,7 @@ mod tests {
 
     fn stamp(fact: StampFact, seq: u64) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
             actor: Actor::Session(session("reviewer")),
@@ -723,6 +778,9 @@ mod tests {
                 by: ApprovedBy::Human,
                 carried_from: None,
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             },
             2,
         ));

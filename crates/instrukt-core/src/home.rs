@@ -414,64 +414,6 @@ impl Home {
         self.state_dir().join("history.db")
     }
 
-    /// `~/.instrukt/state/review.lock` — the write-isolation unit of the
-    /// review evidence store, taken only by the commands that write it
-    /// (`project/instrukt/spec/feature/work/github-apps`, Review evidence
-    /// storage).
-    pub fn review_lock_file(&self) -> PathBuf {
-        self.state_dir().join("review.lock")
-    }
-
-    /// `~/.instrukt/state/review.db` — the review evidence store: head
-    /// verdicts with their versions, exemptions and imported derived
-    /// approvals.
-    pub fn review_db_file(&self) -> PathBuf {
-        self.state_dir().join("review.db")
-    }
-
-    /// `~/.instrukt/state/review-publication.lock` — the write-isolation unit
-    /// of the review publication store, taken by the tick alone
-    /// (`project/instrukt/spec/feature/work/github-apps`, Review evidence
-    /// storage).
-    pub fn review_publication_lock_file(&self) -> PathBuf {
-        self.state_dir().join("review-publication.lock")
-    }
-
-    /// `~/.instrukt/state/review-publication.db` — what GitHub shows of each
-    /// verdict, recognised verdicts and derived approvals.
-    pub fn review_publication_db_file(&self) -> PathBuf {
-        self.state_dir().join("review-publication.db")
-    }
-
-    /// `~/.instrukt/state/review-observation.lock` — the write-isolation unit
-    /// of the pull-request observation store, taken by the tick alone
-    /// (`project/instrukt/spec/feature/runner/pull-request-review`,
-    /// Observation store).
-    pub fn review_observation_lock_file(&self) -> PathBuf {
-        self.state_dir().join("review-observation.lock")
-    }
-
-    /// `~/.instrukt/state/review-observation.db` — the pages of each opted-in
-    /// project's pull-request listing with their conditional validators.
-    pub fn review_observation_db_file(&self) -> PathBuf {
-        self.state_dir().join("review-observation.db")
-    }
-
-    /// `~/.instrukt/state/requested-review.lock` — the write-isolation unit
-    /// of the requested-review store, taken by `instrukt review start` alone
-    /// (`project/instrukt/spec/feature/runner/requested-review`, Requested
-    /// review records).
-    pub fn requested_review_lock_file(&self) -> PathBuf {
-        self.state_dir().join("requested-review.lock")
-    }
-
-    /// `~/.instrukt/state/requested-review.db` — every admitted requested
-    /// review: the requested reviewer's assignment and the record a dispute
-    /// of its head is routed by.
-    pub fn requested_review_db_file(&self) -> PathBuf {
-        self.state_dir().join("requested-review.db")
-    }
-
     /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
     /// status files written atomically by `instrukt company status`.
     pub fn company_turn_status_dir(&self) -> PathBuf {
@@ -585,8 +527,6 @@ mod tests {
             home.computer_fleet_file(),
             home.runner_skipped_wake_file(),
             home.runner_admission_file(),
-            home.requested_review_db_file(),
-            home.requested_review_lock_file(),
             home.company_turn_status_dir(),
             home.eval_fingerprint_dir(),
             home.blueprint_dir(&project),

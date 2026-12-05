@@ -140,6 +140,7 @@ CI-generated output authority is the separate commit-policy contract.
 - **Work → workflow (review coverage):** work supplies which review evidence is current for a commit and whether a candidate's derived approval is one GitHub does not show yet; the review status a commit carries on GitHub is no input to coverage.
 
 - **Workflow → runner (worktree standing):** workflow supplies each todo worktree's standing on the computer, and what a delivered todo still owes of its worktree and work branch; the runner reclaims by it and derives none of it.
+- **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved scheduled task execution without a todo orchestrator, `waiting_for_human_approval`, or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
 
 ## Governing designs and decisions
 

@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: redact_delivered_mention(&delivered_for_input_id(&m1_input_id))
+---
+[GitHub Mention (gr17-main · issue #1 · comment=issue-comment:1018 · url=https://github.test/acme/demo/issues/1#issuecomment-1018 · author=@alice · writers=alice · owners_only=true · 2026-01-01T00:00:09Z · <boundary>)]
+Visible after close! @instruktai-author edited to address you.
+<boundary>

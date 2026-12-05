@@ -147,6 +147,18 @@ pub use instrukt_core::config::AgentPreference;
 
 pub use instrukt_core::config::Tier;
 
+/// Minimal local summary of an active, unheld, non-withdrawing todo, used by
+/// runner to derive per-todo mention standing and verify delivery targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTodoSummary {
+    pub id: String,
+    pub slug: TodoSlug,
+    pub kind: TodoKind,
+    pub agent: Option<AgentPreference>,
+    pub claimed_session: Option<SessionRef>,
+    pub has_claim: bool,
+}
+
 /// Which todos work offers for pickup.
 pub trait Pickup: Send + Sync {
     /// The project's todos of the given kinds that the record admits for
@@ -162,6 +174,14 @@ pub trait Pickup: Send + Sync {
         project: &ProjectRef,
         kinds: &[TodoKind],
     ) -> Result<Vec<PickupCandidate>, WorkInterfaceError>;
+
+    /// Every active, unheld, non-withdrawing todo of `project` (whether
+    /// claimed or unclaimed) so runner can build `MentionStandingMap` and
+    /// re-verify live target state before handing over a GitHub mention.
+    fn active_unheld_todos(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -356,13 +376,143 @@ pub struct ReflectionReport {
     pub pending: Vec<TodoSlug>,
 }
 
+/// Standing of one active unheld todo for GitHub mention admission, supplied
+/// by the runner from `workflow` standing, `runner.autostart`, and live
+/// orchestrator bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionStanding {
+    /// Active, unheld, and in its orchestrator's hands (claimed, waiting for
+    /// human approval, or eligible for automatic pickup on this tick).
+    OrchestratorAvailable {
+        waiting_for_human_approval: bool,
+        live_session: Option<SessionRef>,
+    },
+    /// Blocked on one or more undelivered prerequisites.
+    WaitingOnPrerequisites(Vec<TodoSlug>),
+    /// Active and unheld, but withheld from automatic pickup by
+    /// `runner.autostart` with no orchestrator yet.
+    NotStartedYet { kind: TodoKind },
+    /// Approved scheduled task running on its schedule (`Lane::TaskRun`).
+    ScheduledTask,
+    /// Finalized (`--finalize-ready`) awaiting integration.
+    Finalized,
+}
+
+/// Per-todo mention standing passed into [`ReflectionPass::pull_inbound`].
+pub type MentionStandingMap = std::collections::BTreeMap<TodoSlug, MentionStanding>;
+
+/// One prior comment entry inside a separated `[Instrukt GitHub Context]`
+/// envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitHubContextEntry {
+    Comment {
+        comment_key: String,
+        comment_url: String,
+        speaker: String,
+        is_instrukt: bool,
+        created_at: String,
+        body: String,
+    },
+    Withheld {
+        comment_key: String,
+        comment_url: String,
+        author_login: String,
+    },
+}
+
+/// Bounded context-only conversation window accompanying an admitted GitHub
+/// mention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubContextEnvelope {
+    pub omitted_count: usize,
+    pub entries: Vec<GitHubContextEntry>,
+}
+
+/// An admitted, post-strip, post-screen GitHub mention ready for runner
+/// handover into `runtime_inputs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingGitHubMention {
+    pub todo_id: String,
+    pub todo_slug: TodoSlug,
+    pub target_label: String,
+    pub comment_key: String,
+    pub comment_url: String,
+    pub author_login: String,
+    pub writers: Vec<String>,
+    pub owners_only: bool,
+    pub comment_created_at: String,
+    /// Pre-sort effective timestamp used for monotonic surface cursor
+    /// progression (`updated_at` / `max(submitted_at, updatedAt)`).
+    pub effective_at: String,
+    pub stripped_body: String,
+    pub context: Option<GitHubContextEnvelope>,
+    pub thread_key: String,
+    pub target_number: u64,
+    pub surface_kind: String,
+}
+
+/// Whether runner newly enqueued a waking mention into `runtime_inputs` or
+/// short-circuited because a non-failed row already existed (`F-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoverDisposition {
+    /// Newly retained in `runtime_inputs`; advances both `surface:<kind>` and
+    /// `thread:<thread_key>`.
+    Enqueued,
+    /// Already present in `runtime_inputs` (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`); advances ONLY
+    /// `surface:<kind>` and never mutates `thread:<thread_key>`.
+    AlreadyEnqueued,
+}
+
+/// Confirmation passed back to [`ReflectionPass::confirm_mention_handovers`]
+/// after the runner processes a pending waking mention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmedMentionHandover {
+    pub todo_id: String,
+    pub comment_key: String,
+    pub target_number: u64,
+    pub thread_key: String,
+    pub comment_created_at: String,
+    pub effective_at: String,
+    pub surface_kind: String,
+    pub disposition: HandoverDisposition,
+}
+
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
 /// inbound reads before pickup and outbound reflection after, preserving pass
 /// credentials and command-wide failure state without holding `reflection.lock`
 /// across pickup.
 pub trait ReflectionPass {
-    fn pull_inbound(&mut self) -> Result<(), WorkInterfaceError>;
+    fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError>;
+    fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError>;
     fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError>;
+}
+
+/// Outcome of re-checking a retained GitHub mention's current text and
+/// writer-rule admission against GitHub right before directing the agent
+/// (`github-record`, Edits and deletions).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshedMention {
+    /// Comment still exists, still mentions the todo's author handle after
+    /// HTML-comment stripping, and every current writer is an admitted
+    /// non-bot collaborator with write/admin access.
+    Admitted {
+        comment_url: String,
+        writers: Vec<String>,
+        owners_only: bool,
+        stripped_body: String,
+    },
+    /// Comment was deleted, the mention was removed, or a disallowed/deleted
+    /// writer edited it; close without directing the agent.
+    Withdrawn { reason: String },
+    /// Transient GitHub or credential error; keep queued without falling back
+    /// to stale text.
+    Deferred { reason: String },
 }
 
 /// The tick's reflection pass factory (`work-dispatch`, `github-record`).
@@ -371,6 +521,17 @@ pub trait Reflection: Send + Sync {
         &'a self,
         project: &ProjectRef,
     ) -> Result<Box<dyn ReflectionPass + 'a>, WorkInterfaceError>;
+
+    /// Live-fetches `comment_key` for `todo_id` outside all database locks,
+    /// strips HTML comments, confirms the author handle is still mentioned,
+    /// and re-evaluates the complete writer set (author + every editor).
+    fn refresh_mention(
+        &self,
+        project: &ProjectRef,
+        todo_id: &str,
+        comment_key: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -808,6 +969,28 @@ pub struct Assignment {
     pub work_gate_released: bool,
 }
 
+/// Workflow's derived standing of an active, unheld todo for GitHub mention
+/// admission (`workflow` domain).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowMentionStanding {
+    /// Active, unheld, and in its orchestrator's hands (either claimed or
+    /// unclaimed while waiting on a human approval gate).
+    InOrchestratorHands { waiting_for_human_approval: bool },
+    /// Blocked on one or more undelivered prerequisites.
+    BlockedOnPrerequisites { unmet: Vec<TodoSlug> },
+    /// Approved scheduled task running on its configured schedule.
+    ApprovedScheduledTask,
+    /// Finalized (`--finalize-ready`) awaiting integration.
+    FinalizedAwaitingIntegration,
+    /// Active, unheld, unclaimed, and eligible for initial automatic pickup
+    /// subject to `runner.autostart`.
+    AwaitingInitialPickup {
+        phase: instrukt_core::config::AutostartPhase,
+        kind: TodoKind,
+        work_gate_released: bool,
+    },
+}
+
 /// Reading workflow's derived state for dispatch.
 pub trait WorkflowAssignments: Send + Sync {
     /// The todo's current assignment, or `None` when no lane is owed: the
@@ -822,6 +1005,14 @@ pub trait WorkflowAssignments: Send + Sync {
         project: &ProjectRef,
         todo: &TodoSlug,
     ) -> Result<Option<Assignment>, WorkflowInterfaceError>;
+
+    /// Derives `todo`'s standing for GitHub mention admission from current
+    /// facts, or `None` when `todo` is absent, not active, or held.
+    fn mention_standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<WorkflowMentionStanding>, WorkflowInterfaceError>;
 }
 
 /// What git still lists on this computer of a delivered todo's working
@@ -1316,7 +1507,7 @@ pub enum CandidateFinding {
 
 /// A head verdict's value as work answers it at the boundary: the runner
 /// cannot name work's own verdict type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadVerdictValue {
     Approve,
@@ -1342,6 +1533,7 @@ pub enum VerdictStanding {
     /// A verdict stands here; `recorder` recorded its current version.
     Stands {
         verdict: HeadVerdictValue,
+        version: u64,
         recorder: SessionRef,
     },
     /// The verdict that stood here was handed off by `export`.
@@ -1359,9 +1551,7 @@ pub struct HeadVerdict {
 
 /// Work's answers a requested review is admitted on
 /// (`project/instrukt/spec/feature/runner/requested-review`, Kinds of ask,
-/// Coordinates, Requested review records). Reads are read-only and unlocked
-/// once the review evidence store is at its current schema (taking a one-time
-/// upgrade lock on first read of an older store on a writable home).
+/// Coordinates). Reads are read-only and unlocked.
 pub trait HeadVerdicts: Send + Sync {
     /// `head`'s verdict standing on this computer and its pinned base.
     fn head_verdict(
@@ -1369,16 +1559,14 @@ pub trait HeadVerdicts: Send + Sync {
         project: &ProjectRef,
         head: &instrukt_core::ids::CommitSha,
     ) -> Result<HeadVerdict, String>;
+
     /// The commit of `project` whose standing verdict has a version whose
-    /// report has the SHA-256 digest of `report`, when one stands on this
-    /// computer.
+    /// report digest matches `report`, if any.
     fn commit_with_report(
         &self,
         project: &ProjectRef,
         report: &str,
     ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
-    /// The moment before which review evidence history retires at `now`.
-    fn history_cutoff(&self, now: Timestamp) -> Timestamp;
 }
 
 /// Work's answers the runner asks for automatic review
@@ -1425,11 +1613,12 @@ pub trait AutomaticReview: Send + Sync {
     ) -> Result<CandidateFinding, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
-    /// head it holds none of. `eligible` is each eligible pull request with
-    /// its current head, as this pass observed them; `candidate` is the
-    /// active integration candidate, whose derived approval is current.
-    /// `now` is the pass's moment; `clock` is read again when publication's
-    /// credential is issued.
+    /// head it holds none of. Returns the commits recognised in this pass so
+    /// observation asks no review for them without a local recognition mirror.
+    /// `eligible` is each eligible pull request with its current head, as this
+    /// pass observed them; `candidate` is the active integration candidate,
+    /// whose derived approval is current. `now` is the pass's moment; `clock`
+    /// is read again when publication's credential is issued.
     fn publish(
         &self,
         project: &instrukt_core::ids::ProjectSlug,
@@ -1438,7 +1627,7 @@ pub trait AutomaticReview: Send + Sync {
         candidate: Option<&instrukt_core::ids::CommitSha>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<(), String>;
+    ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
     /// The proposal pull-request credential's readiness on `repository`.
     fn proposal_readiness(
         &self,

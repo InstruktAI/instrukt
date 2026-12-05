@@ -546,7 +546,9 @@ fn refused_findings(
     if layer.kind() == LayerKind::Project {
         let global = read_usable(home, &Layer::Global)?;
         if todos_on(before, global.as_ref())? {
-            findings.retain(|f| f.kind != FindingKind::TodosNeedGitHub);
+            findings.retain(|f| {
+                f.kind != FindingKind::TodosNeedGitHub && f.kind != FindingKind::TodosNeedScreening
+            });
         }
         if super::_validate::needs_transport(&super::_effective::effective_value(
             global.as_ref(),
@@ -559,12 +561,21 @@ fn refused_findings(
         }
     }
     if layer.kind() == LayerKind::Global {
-        let before = super::_effective::effective_value(Some(before), None)?;
-        if super::_validate::needs_transport(&before) {
+        let before_effective = super::_effective::effective_value(Some(before), None)?;
+        let next_effective = super::_effective::effective_value(Some(next), None)?;
+        if super::_validate::needs_transport(&before_effective) {
             findings.retain(|f| f.kind != FindingKind::EventsNeedTransport);
         }
-        if super::_validate::thread_retention_unavailable(&before).is_some() {
+        if super::_validate::thread_retention_unavailable(&before_effective).is_some() {
             findings.retain(|f| !super::withholds_thread_retention(f));
+        }
+        let read_home = home.opened(Opening::Read);
+        let before_had_todos_screening =
+            super::_llm::global_todos_need_screening(&read_home, before)?;
+        let newly_enabled_global_todos = !super::_validate::effective_todos_on(&before_effective)
+            && super::_validate::effective_todos_on(&next_effective);
+        if before_had_todos_screening && !newly_enabled_global_todos {
+            findings.retain(|f| f.kind != FindingKind::TodosNeedScreening);
         }
     }
     Ok(findings)
