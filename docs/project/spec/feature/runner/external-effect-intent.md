@@ -168,7 +168,7 @@ And when a subsequent round encounters the same deterministic effect identity
 Then the home returns the existing settled receipt directly without prompting any external lookup or repeating the external write
 ```
 
-### UC-EEI2: Crash recovery settles an unsettled intent through targeted reconciliation without duplicating the write
+### UC-EEI2: Crash recovery settles an already-landed unsettled intent through targeted reconciliation without duplicating the write
 
 ```gherkin
 Given an external-effect intent was recorded as pending before a crash left its outcome unsettled
@@ -176,8 +176,6 @@ When recovery inspects unsettled intents or re-encounters the same effect identi
 Then the home preserves and returns the original pending intent with its reconciliation marker and target surface instead of starting a duplicate attempt
 And when targeted lookup on that target surface confirms the effect already landed and recovery settles it as reconciled
 Then the intent becomes settled with reconciled provenance and no second external write is needed
-But when targeted lookup confirms the effect did not land
-Then recovery can either record a retry attempt and settle directly after the write succeeds or cancel the pending intent into retired history so a later valid request for the same key can begin fresh
 ```
 
 ### UC-EEI3: Scope retirement and history pruning preserve active deduplication and reconciliation state
@@ -203,18 +201,61 @@ And when a reader inspects a populated store
 Then it observes committed intents without acquiring the store's writer lock
 ```
 
-### UC-EEI5: Upgrade boundary inspection, schema guards, home backup, and live-home restore lock protection
+### UC-EEI5: Upgrade boundary inspection and non-boundary callers refuse a newer external-effect intent schema without modifying it
 
 ```gherkin
-Given an isolated instrukt home containing an external-effect intent store
-When the store's schema version is newer than the running build or holds an interrupted rollback journal and an operator runs `instrukt install --check`
-Then installation inspection reports the incompatible or unrecovered external-effect intent store without modifying it or creating sidecars
-And when a non-boundary caller opens or quietly inspects the store under a newer schema, an interrupted rollback journal, or a symbolic link at the store path, or when `instrukt install --check` encounters that symbolic link
-Then access is refused fail-closed with the appropriate repair or upgrade door
-And when `instrukt backup run` archives the home
-Then the external-effect intent store is snapshotted online and verified inside the backup archive
+Given an isolated instrukt home containing an external-effect intent store whose schema version is newer than the running build
+When an operator runs `instrukt install --check`
+Then installation inspection reports the incompatible external-effect intent store schema without modifying the store or creating sidecars
+And when a non-boundary caller opens or quietly inspects the store
+Then access is refused fail-closed with the upgrade door
+```
+
+### UC-EEI6: Crash recovery retries and settles an unsettled intent confirmed absent on its target surface
+
+```gherkin
+Given an external-effect intent was recorded as pending before a crash left its outcome unsettled and targeted lookup confirms the effect did not land
+When recovery records a transient attempt failure, records a retry attempt, executes the external write, and settles directly on confirmation
+Then the attempt count increments before the retry and the intent transitions to settled with direct provenance and its confirmed external receipt
+```
+
+### UC-EEI7: Crash recovery cancels an unsettled intent no longer owed so a later valid request can begin fresh
+
+```gherkin
+Given an external-effect intent was recorded as pending before targeted lookup confirmed the effect did not land and is no longer owed
+When recovery cancels the pending intent with a reason
+Then the attempt moves atomically from active state into retired history as cancelled
+And a subsequent request for the same effect identity can record a fresh pending intent and settle it
+But attempting to cancel an already-settled intent is refused
+```
+
+### UC-EEI8: Upgrade boundary inspection and quiet reads refuse an interrupted rollback journal without modifying the store
+
+```gherkin
+Given an isolated instrukt home containing an external-effect intent store paired with an interrupted write's rollback journal
+When an operator runs `instrukt install --check`
+Then installation inspection reports the unrecovered external-effect intent store without modifying the store or journal or creating WAL sidecars
+And when a non-boundary caller quietly inspects the store
+Then access is refused fail-closed with the recovery door
+```
+
+### UC-EEI9: Upgrade boundary inspection and non-boundary callers refuse a symbolic link at the external-effect intent store path
+
+```gherkin
+Given an isolated instrukt home where a symbolic link stands at the external-effect intent store path
+When an operator runs `instrukt install --check` or a non-boundary caller opens or quietly inspects the store
+Then access is refused fail-closed naming the symbolic link door without modifying the target
+```
+
+### UC-EEI10: Home backup snapshots the external-effect intent store and live-home restore refuses while its lock is held
+
+```gherkin
+Given an isolated backup-configured instrukt home containing a populated external-effect intent store
+When an operator runs `instrukt backup run`
+Then the external-effect intent store is snapshotted online, verified, and preserved inside the encrypted backup archive
 And when an active writer holds the external-effect intent lock during a live-home `instrukt backup restore`
 Then restore refuses before modifying the live home, naming the busy lock
+And once the lock is released, live-home restore completes and preserves the archived external-effect intent store
 ```
 
 ## Known caveats
