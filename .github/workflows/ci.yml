@@ -157,6 +157,11 @@ jobs:
         run: scripts/check-committed-config.sh
       - name: committed instruction files
         run: scripts/check-entrypoints.sh
+      - name: compressed units and entrypoint budgets
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.docs != 'false' }}
+        run: |
+          python3 scripts/with-runtime-homes.py "${CARGO_TARGET_DIR:-target}/debug/instrukt" docs units
+          python3 scripts/with-runtime-homes.py "${CARGO_TARGET_DIR:-target}/debug/instrukt" docs budget
       - name: Record completion
         id: record
         run: echo "record=built" >> "$GITHUB_OUTPUT"
