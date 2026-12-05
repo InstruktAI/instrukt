@@ -1354,6 +1354,89 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         record_status_on_board(&project.github, "acme", 1, &node),
         "held"
     );
+
+    // Structural-holder status label (`status:holder`) is an output label:
+    // steady-state reads do not falsely detect drift or duplicate it, manual
+    // edits to it are restored, and withdrawing the holder removes it while
+    // keeping collaborator-owned labels.
+    project.todo([
+        "create",
+        "holder-parent",
+        "Group parent for structural-holder label reflection.",
+        "--kind",
+        "change",
+        "--approved",
+        "--hold",
+        "--reason",
+        "waiting",
+    ]);
+    project.tick();
+    let holder_issue = project
+        .github
+        .issues(REPOSITORY)
+        .into_iter()
+        .find(|issue| issue["title"].as_str() == Some("holder-parent"))
+        .and_then(|issue| issue["number"].as_u64())
+        .unwrap();
+    project
+        .github
+        .edit_issue(REPOSITORY, holder_issue, |issue| {
+            issue.labels.push("team-owned".into());
+        });
+    project.todo([
+        "create",
+        "holder-child",
+        "Child item that turns holder-parent into a structural holder.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "holder-parent",
+        "--hold",
+        "--reason",
+        "waiting",
+    ]);
+    project.tick();
+    let holder_path = format!("/issues/{holder_issue}");
+    let holder_patches_after_conversion = project.github.requests_to("PATCH", &holder_path).len();
+    // Next tick performs a non-304 read (flush cleared ETag); with
+    // `status:holder` recognized as an output label, no drift is detected
+    // and no second PATCH is sent.
+    project.tick();
+    assert_eq!(
+        project.github.requests_to("PATCH", &holder_path).len(),
+        holder_patches_after_conversion,
+        "steady-state read of a structural holder must not detect output-label drift or re-patch"
+    );
+    let issue_label_names = |number: u64| {
+        project.github.issue(REPOSITORY, number).unwrap()["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // Collaborator tampering with `status:holder` is restored on the next tick.
+    project
+        .github
+        .edit_issue(REPOSITORY, holder_issue, |issue| {
+            issue.labels.retain(|l| l != "status:holder");
+            issue.labels.push("status:delivered".into());
+        });
+    project.tick();
+    insta::assert_json_snapshot!(
+        "github-holder-output-labels",
+        issue_label_names(holder_issue)
+    );
+    // Withdrawing the structural holder replaces `status:holder` with
+    // `status:removed` while preserving collaborator-owned labels.
+    project.todo(["remove", "holder-parent"]);
+    project.tick();
+    insta::assert_json_snapshot!(
+        "github-withdrawn-holder-output-labels",
+        issue_label_names(holder_issue)
+    );
 }
 // spec: project/instrukt/spec/feature/work/github-record UC-GR8
 // spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
