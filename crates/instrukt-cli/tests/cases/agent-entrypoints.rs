@@ -126,7 +126,7 @@ fn ci_catches_instructions_a_commit_left_stale() {
     // A commit made without instrukt's hook adds the project's index.
     repo.write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/demo/policy/house\nlisted:\n  - project/demo/policy/style\n",
+        "compression: off\nexpanded:\n  - project/demo/policy/house\nlisted:\n  - project/demo/policy/style\n",
     );
     repo.git(["add", "--all"]);
     repo.git(["commit", "--quiet", "--no-verify", "-m", "index"]);
@@ -210,7 +210,7 @@ fn general_owner(env: &TestEnv, agents: &str) -> Repo {
         .write(
             "docs/general/index.yaml",
             &format!(
-                "expanded:\n  - general/policy/care\n  - general/policy/kind\n\
+                "compression: off\nexpanded:\n  - general/policy/care\n  - general/policy/kind\n\
                  listed:\n  - general/policy/style\n{agents}"
             ),
         )
@@ -288,7 +288,7 @@ fn a_policy_mapped_to_one_runtime_reaches_only_that_runtime() {
     platform
         .write(
             "docs/general/index.yaml",
-            "expanded: [general/policy/care]\nagents:\n  cursor: [general/policy/agents/claude]\n  claudeAgent: [general/policy/agents/claude]\n",
+            "compression: off\nexpanded: [general/policy/care]\nagents:\n  cursor: [general/policy/agents/claude]\n  claudeAgent: [general/policy/agents/claude]\n",
         )
         .commit("accept an open provider name");
     env.run(platform.path(), ["sync"]).success();
@@ -299,7 +299,7 @@ fn a_policy_mapped_to_one_runtime_reaches_only_that_runtime() {
     platform
         .write(
             "docs/general/index.yaml",
-            "expanded:\n  - general/policy/care\nagents:\n  1invalid:\n    - general/policy/agents/claude\n",
+            "compression: off\nexpanded:\n  - general/policy/care\nagents:\n  1invalid:\n    - general/policy/agents/claude\n",
         )
         .commit("reject a malformed provider name");
     let refused = env.run(platform.path(), ["sync"]).failure();
@@ -631,7 +631,7 @@ fn every_configured_agent_runtime_starts_with_the_doctrine_in_its_home() {
         )
         .write(
             "docs/general/index.yaml",
-            "expanded:\n  - general/policy/care\n  - general/policy/kind\n  - general/policy/later\n\
+            "compression: off\nexpanded:\n  - general/policy/care\n  - general/policy/kind\n  - general/policy/later\n\
              listed:\n  - general/policy/style\n",
         )
         .commit("later");
@@ -700,7 +700,7 @@ fn selecting_project(env: &TestEnv) -> Repo {
     )
     .write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/demo/policy/house\n",
+        "compression: off\nexpanded:\n  - project/demo/policy/house\n",
     );
     repo
 }
@@ -770,7 +770,7 @@ fn an_agent_that_checks_out_the_project_starts_with_what_it_selected() {
         )
         .write(
             "docs/general/index.yaml",
-            "expanded:\n  - general/policy/care\n",
+            "compression: off\nexpanded:\n  - general/policy/care\n",
         );
     platform.commit("general");
     env.run(platform.path(), ["sync"]).success();
@@ -810,7 +810,7 @@ fn an_agent_that_checks_out_the_project_starts_with_what_it_selected() {
     )
     .write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/demo/concept/purpose\n  - project/demo/policy/house\nlisted:\n  - project/demo/policy/style\n",
+        "compression: off\nexpanded:\n  - project/demo/concept/purpose\n  - project/demo/policy/house\nlisted:\n  - project/demo/policy/style\n",
     );
 
     // The commit right after init carries one rendering, at the root; the
@@ -903,7 +903,7 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
     )
     .write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/systems\n  - project/company-acme/concept/suppliers\n",
+        "compression: off\nexpanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/systems\n  - project/company-acme/concept/suppliers\n",
     )
     .write(
         "docs/project/concept/company.md",
@@ -953,7 +953,7 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
     let head = home.git(["rev-parse", "HEAD"]);
     home.write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/company-acme/concept/company\n  - general/policy/commits\nlisted:\n  - project/company-acme/concept/systems\n",
+        "compression: off\nexpanded:\n  - project/company-acme/concept/company\n  - general/policy/commits\nlisted:\n  - project/company-acme/concept/systems\n",
     );
     commit_through_hook(&env, &home, "doctrine in the index");
     assert_ne!(home.git(["rev-parse", "HEAD"]), head);
