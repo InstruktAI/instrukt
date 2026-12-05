@@ -493,6 +493,11 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
         valid_index,
         "published corpus must stay untouched on budget refusal"
     );
+    // The synced Antigravity file includes the absolute `live.instrukt_home()`
+    // uncompressed-copy path once, so normalize out that host-dependent path
+    // length while keeping the exact path-independent byte count under snapshot.
+    let home_len = live.instrukt_home().display().to_string().len();
+    let sync_base_bytes = 33_684usize;
     let sync_over = format!(
         "{}{}",
         shown(
@@ -504,7 +509,11 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
             &String::from_utf8_lossy(&refused.get_output().stderr)
         ),
     )
-    .replace(&over_commit, "[COMMIT]");
+    .replace(&over_commit, "[COMMIT]")
+    .replace(
+        &format!("{} B", sync_base_bytes + home_len),
+        &format!("{sync_base_bytes} B (+[HOME_LEN])"),
+    );
 
     insta::assert_snapshot!(
         "runtime_budget",

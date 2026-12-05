@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/compressed-units.rs
-assertion_line: 503
+assertion_line: 518
 expression: "format!(\"FIT\\n{fit}\\nOVER\\n{over}\\nFINDING\\n{finding}\\nNONE\\n{none}\\nSYNC_OVER\\n{sync_over}\")"
 ---
 FIT
@@ -53,5 +53,5 @@ NONE
 }
 
 SYNC_OVER
-antigravity: 33786 B / 24000 B (over budget)
+antigravity: 33684 B (+[HOME_LEN]) / 24000 B (over budget)
 instrukt: platform at [COMMIT] is not published: 1 global runtime entrypoint(s) exceed their declared byte cap; trim or compress the always-on selection and verify with `instrukt docs budget` before committing
