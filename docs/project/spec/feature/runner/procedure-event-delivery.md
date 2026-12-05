@@ -127,12 +127,30 @@ with any other input kind, and never carries the trailing unframed delivery-log
 line above (which would sit outside registered boundary-token envelopes and
 contradict `[GitHub Mention]` directing action under
 `general/policy/message-identity-headers`): each admitted GitHub mention is
-selected as a single-entry turn, dispatched under a recorded durable
-`dispatch_command_id` that is preserved across both uncertain-send retries and
-interrupted-turn replays (never downgraded to an untracked send), and ends at
-the closing `<boundary>` token of its `[GitHub Mention]` envelope. Its
-`dispatch_command_id` correlates 1-to-1 with the runtime's observed active-turn
-input identity for turn-provenance checks, while `input_id`
+selected as a single-entry turn, dispatched through the runtime's idempotent
+command-dispatch path under a recorded durable `dispatch_command_id` (never
+downgraded to an untracked send), and ends at the closing `<boundary>` token of
+its `[GitHub Mention]` envelope:
+
+- **Uncertain-send retries** reuse the same persisted `dispatch_command_id` and
+  `selected_content` so the runtime's command-receipt store deduplicates an
+  uncertain prior write without creating a duplicate turn. If the runtime
+  reports that a command identity was previously rejected (making retries with
+  that identity permanently unexecutable), the runner atomically mints and
+  persists a fresh `dispatch_command_id` and rotates the envelope's random
+  `<boundary>` token in `selected_content` before retrying.
+- **Interrupted-turn replays** atomically mint and persist a **new**
+  `dispatch_command_id` and rotate the envelope's random `<boundary>` token in
+  `selected_content` (preserving the mention's `input_id`, immutable content,
+  provenance metadata, and timestamps) inside the replay transaction before
+  dispatching, so the runtime accepts the replay as a distinct turn rather than
+  deduplicating it against the interrupted run's receipt, subsequent retries of
+  that replay reuse the replay's `dispatch_command_id`, and consumption
+  observation cannot falsely match the interrupted run's message text (nor a
+  run matching `replayed_run`) if the replay send fails.
+
+The active row's `dispatch_command_id` correlates 1-to-1 with the runtime's
+observed active-turn input identity for turn-provenance checks, while `input_id`
 (`github-mention:<todo_id>:<comment_key>`) and `assignment` carry immutable
 mention provenance metadata; when runtime observation is unavailable while any
 `github_mention` entry for that session is `selected` (waiting), `accepted`, or

@@ -856,11 +856,15 @@ inputs. Key: `(runtime, session, input_id)`. Retains intent (`asap` or
 `entry`), entry kind, source and arrival timestamps, ordered item references
 and immutable selected content, pending/selected/accepted/entered/failed
 outcome, `dispatch_command_id` (indexed nullable column added by schema
-migration v49 and populated for `github_mention` deliveries, preserved across
-uncertain-send retries and interrupted-turn replays, correlating 1-to-1 with
-the runtime's observed active-turn input identity for turn-provenance checks,
-while `input_id` = `github-mention:<todo_id>:<comment_key>` and `assignment`
-carry immutable mention provenance metadata), native message identity when
+migration v49 and populated for `github_mention` deliveries: reused across
+uncertain-send retries for runtime receipt deduplication, freshly minted and
+persisted alongside a rotated envelope boundary token in `selected_content` on
+interrupted-turn replays and on runtime-reported previously-rejected command
+identities so the runtime accepts the new turn and observation never false-matches
+the prior interrupted run, correlating 1-to-1 with the runtime's observed
+active-turn input identity for turn-provenance checks, while `input_id` =
+`github-mention:<todo_id>:<comment_key>` and `assignment` carry immutable
+mention provenance metadata), native message identity when
 available, acceptance and entry evidence with its runtime source and
 observation time, and last failure. Each item retains its own source identity;
 event entries are always supplied as a bounded ordered batch (while each
