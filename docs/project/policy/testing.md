@@ -112,8 +112,14 @@ a change never leaves the baseline with a raised or added allowance.
     checks alongside the document checks. A change confined to documents and
     configuration that no Rust check or test reads, root `instrukt.yaml`
     among them, reaches no Rust input:
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
     Linux builds the CLI binary and runs the document, configuration,
     use-case coverage and instruction-file checks with it,
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+    Linux builds the CLI binary and runs the document, configuration,
+    use-case coverage, instruction-file, compressed-unit (`instrukt docs units`),
+    and runtime entrypoint budget (`instrukt docs budget`) checks with it,
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
     without the workspace test suite, doctests, the dependency audit,
     the pinned contracts, or the commit checks whose inputs did not change.
     Among the commit checks, fmt, clippy and the unit tests run when a Rust

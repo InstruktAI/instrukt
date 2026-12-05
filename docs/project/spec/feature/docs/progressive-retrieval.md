@@ -113,6 +113,7 @@ their contracts.
 
 ### Closure
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 `--closure` takes exactly one snippet id, delivered, and no `--target`. A
 closure request naming several ids is refused with an error saying a closure
 is read for exactly one snippet. It renders the snippet, every transitive
@@ -125,6 +126,43 @@ For a procedure carrying root frontmatter (`role`, `subscriptions` or
 published snippet, or names a domain without an
 `index.yaml` refuses the closure, naming it. For any other snippet such a read
 is left out. Triggered-procedure listing lines direct to this form.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+`--closure` takes exactly one snippet id, delivered, and no `--target`. A
+closure request naming several ids is refused with an error saying a closure
+is read for exactly one snippet. It renders the snippet, every transitive
+required read once, and, for each bare-domain read, that domain's `expanded`
+set with its own closure, listing the included ids in
+its header; a domain read is listed by its domain name. Transitive reads are
+listed depth-first in declaration order, each once, at its first occurrence.
+For a procedure carrying root frontmatter (`role`, `subscriptions` or
+`activation_trigger`), a required read that is pending, resolves to no readable
+published snippet, or names a domain without an
+`index.yaml` refuses the closure, naming it. For any other snippet such a read
+is left out. Triggered-procedure listing lines direct to this form.
+
+- **Compressed units in closures.** Every snippet rendered in `--closure` (both
+  included required reads and the requested snippet) is held through
+  publication's home compressed-unit resolution contract
+  (`project/instrukt/spec/feature/publication/compressed-units`) when its
+  owning position's compression scope admits it and a current, structurally
+  admissible unit is published, with its body passing through `@config`
+  resolution for the caller's session. When at least one snippet in the closure
+  is held as a compressed unit, the notation legend is emitted once at the top
+  before the first snippet block; when none is held compressed, no legend is
+  emitted. If a published home unit is unreadable or behind a symbolic link,
+  that snippet degrades safely to its published prose with a warning in the
+  closure header. Plain direct `instrukt docs get <id>` (without `--closure`)
+  always returns full authoritative prose.
+- **Ambient general deduplication.** When rendering a non-general closure (the
+  requested snippet's domain is not `general`), already-ambient `docs/general/`
+  baseline snippets — those expanded by the published `docs/general/index.yaml`
+  and their transitive closure — are omitted from the rendered bodies and from
+  `# Required reads (included):`, and are listed clearly in the closure header
+  (`# Ambient general reads (omitted): ...`). A non-ambient `general` snippet
+  (such as a listed snippet or triggered procedure outside `expanded`) stays
+  included, and a closure whose requested snippet belongs to `general` omits no
+  ambient general snippets.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ### Domain read
 
@@ -151,12 +189,23 @@ the current contract.
 - An unknown domain, or a reserved name other than `general`, fails non-zero,
   naming the valid domains.
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 Each baseline snippet in the domain read's `expanded` closure is held through
 publication's compressed-unit rendering contract
 (`project/instrukt/spec/feature/publication/compressed-units`), and its held
 body passes the read pipeline below so configured values resolve for the
 caller. Direct snippet reads (`instrukt docs get <id>` and `--closure`) return
 full prose.
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+Each baseline snippet in the domain read's `expanded` closure is held through
+publication's compressed-unit rendering contract
+(`project/instrukt/spec/feature/publication/compressed-units`), and its held
+body passes the read pipeline below so configured values resolve for the
+caller. Closure reads (`instrukt docs get <id> --closure`) apply the same
+compressed-unit contract per snippet (Closure, above); plain direct snippet
+reads (`instrukt docs get <id>` without `--closure`) always return full
+authoritative prose.
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ### Listing lines
 
@@ -243,6 +292,7 @@ And it is told, by id, which required reads it has not yet loaded
 And nothing it did not ask for is loaded
 ```
 
+<!-- planned-change:fail-fast-doc-gates-and-compressed-closures -->
 ### UC-DR2: An agent reads a snippet with everything it requires
 
 ```gherkin
@@ -256,6 +306,22 @@ And for a supporting procedure or any other snippet such a read is left out and 
 But when it asks for a closure of several items at once
 Then the read is refused and says a closure is read for exactly one snippet
 ```
+<!-- change:fail-fast-doc-gates-and-compressed-closures -->
+### UC-DR2: An agent reads a snippet with everything it requires
+
+```gherkin
+Given an agent acting for a developer needs a snippet whose required reads name other snippets by id and domains by name
+When it reads that snippet as a closure, whether a procedure it is directed to run, a design or an overview
+Then it receives the snippet, each of its non-ambient transitive required reads once, and what non-general domains they name show in full, in one read
+And any already-ambient general baseline reads in a non-general closure are omitted from the rendered bodies and named in the closure header
+And the snippets' text names no path on the author's computer; only the source lines in the headers name where each snippet is authored
+But when a required read of a procedure that carries root frontmatter is still pending or cannot be read
+Then the read is refused and names the required read that blocked it
+And for a supporting procedure or any other snippet such a read is left out and named
+But when it asks for a closure of several items at once
+Then the read is refused and says a closure is read for exactly one snippet
+```
+<!-- /planned-change:fail-fast-doc-gates-and-compressed-closures -->
 
 ### UC-DR3: An agent reads instructions that carry values from its own session
 
@@ -330,6 +396,21 @@ Then the listings and reads serve the supported snippets without curated collect
 When the agent requests a former collection identity or its collection-only selector
 Then the request is refused through ordinary unsupported-input handling
 ```
+
+<!-- planned:fail-fast-doc-gates-and-compressed-closures -->
+### UC-DR14: An agent reads a closure with compressed units and ambient-general deduplication while direct reads return full prose
+
+```gherkin
+Given a developer's computer publishes always-on general doctrine (with expanded baseline snippets and a non-ambient listed snippet) and a domain whose baseline snippets carry current compressed units (including one asking for a session-configured value)
+When an agent acting for the developer reads a domain procedure as a closure that requires an ambient general baseline snippet, the non-ambient general snippet, and a compressed domain baseline snippet
+Then the closure omits the ambient general baseline snippet from its rendered bodies and names it in the closure header
+And the closure includes the non-ambient general snippet and renders the compressed domain baseline snippet as its compressed unit with the notation legend once at the top and the configured value resolved for the caller's session
+When the agent reads a general procedure as a closure that requires an ambient general baseline snippet
+Then the ambient general baseline snippet is included (held compressed) rather than omitted
+When the agent reads the compressed domain baseline snippet directly without `--closure`
+Then it receives the snippet's full authoritative prose with no notation legend
+```
+<!-- /planned:fail-fast-doc-gates-and-compressed-closures -->
 
 ## Known caveats
 
