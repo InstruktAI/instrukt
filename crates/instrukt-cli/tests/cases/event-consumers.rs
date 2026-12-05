@@ -201,15 +201,28 @@ fn malformed_entries_are_parked_with_evidence_before_later_entries_proceed() {
     computer.tick();
     assert_eq!((computer.accepted(), pending(&server, &computer)), (1, 0));
     let dead = dead_letters(&server, EventScope::Local);
-    assert_eq!(dead.len(), 1);
-    assert_eq!(
-        dead[0]["attempt_count"].as_u64().unwrap(),
-        u64::from(MAX_HANDLING_ATTEMPTS)
-    );
-    assert_eq!(
-        dead[0]["original_envelope"]["raw_payload"],
-        json!([0, 255, 128])
-    );
+    assert_eq!(dead.len(), 2);
+    for record in &dead {
+        assert_eq!(
+            record["attempt_count"].as_u64().unwrap(),
+            u64::from(MAX_HANDLING_ATTEMPTS)
+        );
+        assert_eq!(
+            record["original_envelope"]["raw_payload"],
+            json!([0, 255, 128])
+        );
+    }
+    let mut consumers: Vec<&str> = dead
+        .iter()
+        .map(|record| record["consumer"].as_str().unwrap())
+        .collect();
+    consumers.sort_unstable();
+    insta::assert_json_snapshot!(consumers, @r#"
+[
+  "procedure-activation",
+  "review-delivery"
+]
+"#);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC9
@@ -274,7 +287,7 @@ fn an_unconfirmed_acknowledgement_offers_the_message_again_without_a_second_acce
     );
     // The reaction's effect is accepted, but its acknowledgement does not
     // reach the server: the message is offered again.
-    gate.set(Rule::NakNextAck);
+    gate.set(Rule::NakNextAckFor(computer.group()));
     computer.tick();
     let reader = computer.reader(&server, EventScope::Local);
     assert_eq!(

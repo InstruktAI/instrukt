@@ -14,9 +14,9 @@ use super::nats::NatsServer;
 pub enum Rule {
     /// Everything passes unchanged.
     Pass,
-    /// The next positive acknowledgement asks for the message again
-    /// instead; later ones pass.
-    NakNextAck,
+    /// The next positive acknowledgement for the named durable reader asks for
+    /// the message again instead; later ones pass.
+    NakNextAckFor(String),
     /// Every publication on a subject starting with this prefix goes to a
     /// subject no stream holds, so it is refused.
     Refuse(String),
@@ -93,8 +93,11 @@ fn forward(client: TcpStream, mut server: TcpStream, rule: &Mutex<Rule>) {
         let mut subject = words[1].to_owned();
         let current = rule_lock(rule).clone();
         match current {
-            Rule::NakNextAck
-                if !headers && subject.starts_with("$JS.ACK.") && payload == b"+ACK" =>
+            Rule::NakNextAckFor(reader)
+                if !headers
+                    && subject.starts_with("$JS.ACK.")
+                    && subject.split('.').any(|segment| segment == reader)
+                    && payload == b"+ACK" =>
             {
                 payload = b"-NAK".to_vec();
                 *rule_lock(rule) = Rule::Pass;
