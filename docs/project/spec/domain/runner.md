@@ -183,6 +183,7 @@ and stamps; workflow owns authorization and derived workflow state.
   computer or remote peer) and carries only safe, non-sensitive diagnostic
   context.
 
+<!-- planned-change:revert-external-effect-intent-home -->
 **External-effect intent**
 : A durable pre-effect record in `state/effect-intents.db` keyed by deterministic
   effect identity (`system`, `target`, `kind`, `idempotency_key`) with
@@ -192,10 +193,13 @@ and stamps; workflow owns authorization and derived workflow state.
   re-reads on normal rounds
   (`project/instrukt/spec/feature/runner/external-effect-intent`).
 
+<!-- change:revert-external-effect-intent-home -->
+<!-- /planned-change:revert-external-effect-intent-home -->
 ## Ownership boundary
 
 
 
+<!-- planned-change:revert-external-effect-intent-home -->
 - **Owns:** Per-computer history extraction/search and merged history queries
   (consuming runtime's non-live `ColdTextSource` for retained conversation text
   extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
@@ -232,6 +236,40 @@ and stamps; workflow owns authorization and derived workflow state.
   (`state/effect-intents.db` under `state/effect-intents.lock`) with its
   schema, migrations, crash-recovery settlement lifecycle, and active-vs-history
   retention (`project/instrukt/spec/feature/runner/external-effect-intent`).
+<!-- change:revert-external-effect-intent-home -->
+- **Owns:** Per-computer history extraction/search and merged history queries
+  (consuming runtime's non-live `ColdTextSource` for retained conversation text
+  extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
+  for legacy record normalization); module-aware runner execution; todo dispatch policy;
+  procedure activation from events; the admission, rendering, start and wake of
+  requested reviews and the return of their verdicts to the sessions that
+  asked; operational session inspection, keyed start orchestration, and session
+  reuse behavior; unattended event/approval delivery and runner-owned execution
+  observation; time eligibility and missed-run decisions; anomaly-notification
+  routing; resolving a session's assignment from work's, its own and the
+  company context's facts; agents' access to declared MCP servers (which
+  declarations a caller sees and the login a call carries), people's sign-ins
+  to them and the logins kept from them; the meaning and writes of its tables
+  in the state database (the event log,
+  request validators, watched-ref observations, executions, authoritative
+  object bindings and generation history, pending delivery targets and per-key
+  locks, held task failures and the last wake-up, MCP client registrations,
+  signed-in logins and their generations, and pending sign-ins and their
+  waiting calls), whose schema is published in
+  `project/instrukt/spec/feature/work/state-database`; the history store with
+  its file, lock and migrations, holding retained history, source positions and
+  import progress (`project/instrukt/spec/feature/runner/history`); the
+  requested-review store with its file, lock and migrations, holding the
+  admitted asks (`project/instrukt/spec/feature/runner/requested-review`);
+  encrypted home backup and guarded restore, its local bookkeeping and
+  staleness-notification stores, its staleness threshold and local standing
+  query, and convergence of the owned daily home backup timer
+  (`project/instrukt/spec/feature/runner/home-backup`,
+  `project/instrukt/spec/feature/runner/module-installation`); the runner's
+  per-worker failure files (`state/runner-workers/` and
+  `state/computer-fleet.json`) and its wake-loop state files
+  (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
+<!-- /planned-change:revert-external-effect-intent-home -->
 
 - **Does not own:** The vendor-neutral runtime adapter boundary, concrete
   runtime adapters, runtime capability declarations, and T3 wire/compatibility
@@ -248,6 +286,7 @@ and stamps; workflow owns authorization and derived workflow state.
   dispatch decisions are the runner's own; a runtime's task, schedule or event
   features are not used, and no live runner path reads a runtime's private
   database.
+<!-- planned-change:revert-external-effect-intent-home -->
 - **Published contracts:** `instrukt run`, `instrukt tick`, the runtime-neutral
   operational `instrukt sessions list` surface,
   `instrukt history extract|search|show`,
@@ -273,6 +312,30 @@ and stamps; workflow owns authorization and derived workflow state.
   `runner.upstream_changed`,
   `runner.ci_completed`, `runner.dependency_failing`, `runner.main_failing` and
   `workflow.finalized`.
+<!-- change:revert-external-effect-intent-home -->
+- **Published contracts:** `instrukt run`, `instrukt tick`, the runtime-neutral
+  operational `instrukt sessions list` surface,
+  `instrukt history extract|search|show`,
+  `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-out`,
+  `instrukt review start`, `instrukt backup run|list|restore`,
+  `instrukt fleet members`, `instrukt fleet check-removal`, the local-only
+  home backup standing query (core-declared, CLI-wired for publication), the
+  sign-in return path, and wake-up, runner-service, and daily home backup timer
+  registration by `instrukt install`; instrukt-owned start semantic-key
+  discovery, keyed-start and present-idle rollover orchestration, and database
+  locking; the hosting and the conversation assignment lookup that the company
+  context implements and the CLI wires. Every operational sessions command
+  accepts `--json`.
+  Agents use configured native operations in their own conversation and
+  record native child attempts through work. The adapter starts only without
+  an agent or for an explicit native-capability gap. Native delegation returns
+  shared workspace evidence. The unified `todo-orchestrator` and its native shared children
+  use one `<slug>/work` worktree and branch, with one workspace role admitted at a time
+  and atomic completion/release through the work and workflow contracts. Events include
+  `runner.upstream_changed`,
+  `runner.ci_completed`, `runner.dependency_failing`, `runner.main_failing` and
+  `workflow.finalized`.
+<!-- /planned-change:revert-external-effect-intent-home -->
 - **Allowed dependencies:** runtime supplies the vendor-neutral
   `RuntimeAdapter` universal live spine, structured active/recent turn
   observations, and declared optional progressive capabilities
@@ -1782,9 +1845,12 @@ reference.
 - **Self-update** — [project/instrukt/spec/feature/runner/self-update](../feature/runner/self-update.md)
   — direct channel-gated release polling, verified atomic binary replacement, service convergence and local post-install health assessment, breaking-release hold with local platform-event handoff, and local update standing query.
 
+<!-- planned-change:revert-external-effect-intent-home -->
 - **External effect intent** — [project/instrukt/spec/feature/runner/external-effect-intent](../feature/runner/external-effect-intent.md)
   — durable pre-effect intent before bounded external effects (other than starting a session), direct or reconciled settlement, write isolation from `state/instrukt.db`, and active deduplication kept separate from retired history.
 
+<!-- change:revert-external-effect-intent-home -->
+<!-- /planned-change:revert-external-effect-intent-home -->
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module boundaries
@@ -1927,11 +1993,14 @@ release assets and `SHA256SUMS`; and runner supplies publication's
 behind a core-declared, CLI-wired interface
 (`project/instrukt/spec/domain/context-map`).
 
+<!-- planned-change:revert-external-effect-intent-home -->
 For durable pre-effect intent before bounded external effects, runner supplies
 `work`, `company`, and its own consumers with the published external-effect
 intent contract over `state/effect-intents.db` (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/feature/runner/external-effect-intent`).
 
+<!-- change:revert-external-effect-intent-home -->
+<!-- /planned-change:revert-external-effect-intent-home -->
 ## Known caveats
 
 - The target delivery contract requires durable acceptance, bounded batch

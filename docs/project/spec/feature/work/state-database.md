@@ -66,12 +66,15 @@ meaning and the writes of the conversation tables.
   active-turn status files live under `state/company-turn-status/`, each
   isolated from `state/writer.lock` (`project/instrukt/spec/domain/company`).
 
+<!-- planned-change:revert-external-effect-intent-home -->
 - **External-effect intents stay outside it:** durable pre-effect intent
   records, active settled deduplication receipts, and retired effect history
   live in `state/effect-intents.db` under `state/effect-intents.lock`, never
   under `state/writer.lock`
   (`project/instrukt/spec/feature/runner/external-effect-intent`).
 
+<!-- change:revert-external-effect-intent-home -->
+<!-- /planned-change:revert-external-effect-intent-home -->
 
 
 - **No legacy file stores:** directories left by earlier builds
