@@ -33,6 +33,7 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "review-publication.lock",
     "review-observation.lock",
     "requested-review.lock",
+    "effect-intents.lock",
     "runtime-dispatch.lock",
     "backup.lock",
     "self-update.lock",
