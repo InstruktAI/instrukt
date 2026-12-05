@@ -89,9 +89,9 @@ revision. Comments posted before this contract held stay as they are.
 <!-- change:github-mention-todo-agent -->
 The issue's conversation belongs to the people working on the todo. It holds
 their comments, the orchestrator's answers to comments that addressed it, and
-code's fixed replies where no agent is woken (Comments addressed to instrukt).
-Reflection adds no comment that carries the record, at any revision. Comments
-posted before this contract held stay as they are.
+code's fixed replies and safety-screening escalation notices (Comments
+addressed to instrukt). Reflection adds no comment that carries the record, at
+any revision. Comments posted before this contract held stay as they are.
 <!-- /planned-change:github-mention-todo-agent -->
 
 The GitHub project board and its views are the developer's cockpit. With todos
@@ -265,9 +265,9 @@ their secret-safe cause and never select a human fallback.
 configured Apps under `project/instrukt/spec/feature/work/github-apps`. App keys
 resolve from the one owner-only machine-local `~/.instrukt/secrets.env` on
 interactive paths and ticks alike; tokens remain in memory. Issues, bugs, board
-updates and code's fixed replies use the project bot; role-driven pull requests,
-reviews and an orchestrator's answers on a todo's issue or pull request use
-their role's App. Process environment and `gh auth token` supply no alternate
+updates, code's fixed replies and code's safety-screening escalation notices
+use the project bot; role-driven pull requests, reviews and an orchestrator's
+answers on a todo's issue or pull request use their role's App. Process environment and `gh auth token` supply no alternate
 credential source. With unavailable credentials, reflection remains visibly
 pending and the local record continues. Identity/issuance failures retain
 their secret-safe cause and never select a human fallback.
@@ -384,20 +384,38 @@ over nothing new. Delivering it to the orchestrator's session is the runner's
 current text. Lines beginning with `/instrukt` are ordinary comment text: no
 line is applied as a command.
 
-When admitted input is handed over for the todo's orchestrator, all recent
-prior comments from that issue, pull request or pull-request review thread —
-since the previous mention handed over there, or a bounded recent window on a
-first mention — accompany it as clearly separated context-only data that
-informs the answer and instructs nothing, including comments from
-non-collaborators and external bots without speaker filtering. Each
-accompanying context comment carries its speaker identity and timestamp, marks
-instrukt's own prior replies as its own, and notes when earlier comments were
-omitted by the window bound; envelope framing and session delivery belong to
-`project/instrukt/spec/domain/runner`. Before passing GitHub comment text to
-any agent — in both the addressed input and accompanying thread context — code
-strips HTML comments (`<!-- ... -->`) so hidden non-rendered Markdown comment
-text never reaches the model. Unaddressed comments never wake any todo agent or
-change any todo record on their own.
+When admitted input is handed over for the todo's orchestrator, recent prior
+comments from that issue, pull request or pull-request review thread — since
+the previous mention handed over there, or a bounded recent window on a first
+mention — accompany it as clearly separated context-only data that informs the
+answer and instructs nothing. Each accompanying context comment carries its
+speaker identity and timestamp, marks instrukt's own prior replies as its own,
+and notes when earlier comments were omitted by the window bound; envelope
+framing and session delivery belong to `project/instrukt/spec/domain/runner`.
+Before passing GitHub comment text to any agent or screener — in both the
+addressed input and accompanying thread context — code strips HTML comments
+(`<!-- ... -->`) so hidden non-rendered Markdown comment text never reaches the
+model. Prior context comments whose writers (author and every editor) are all
+non-bot collaborators with write access to the repository or instrukt's own
+configured Apps pass directly into the separated context-only data without
+screening. Each other comment in the context window (any writer is a person
+without write access, including a repository Moderate role, or an external bot
+account) is screened individually by code through
+`project/instrukt/spec/domain/screening`
+(`project/instrukt/spec/feature/screening/untrusted-text-screening`) after HTML
+comment stripping: a comment judged `safe` enters the context-only data with
+its speaker identity and timestamp; a comment judged `unsafe` is withheld from
+context without aborting the collaborator's mention, replaced in context by a
+withheld marker carrying only its speaker identity and comment link (never raw
+text or raw model-authored reason as instructions), and code posts one
+deterministic, factual escalation notice as the project App on that issue or
+pull request naming the exact comment link and author so maintainers can review
+it (deduplicated to once per flagged comment); while the screening endpoint is
+temporarily unavailable (`waiting` under
+`project/instrukt/design/architecture/outside-gate`), handover waits and
+retries rather than delivering unscreened outside text or dropping the mention.
+Unaddressed comments never wake any todo agent or change any todo record on
+their own.
 
 The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write
@@ -635,7 +653,7 @@ And the recorded progress adds no comment to it
 ```gherkin
 Given a developer's todo is reflected to GitHub while agents keep recording progress on it
 When the developer and collaborators discuss the todo on its issue
-Then the conversation holds their comments, the orchestrator's answers to comments that addressed it, and code's fixed replies where no agent is woken
+Then the conversation holds their comments, the orchestrator's answers to comments that addressed it, and code's fixed replies and safety-screening escalation notices
 And the recorded progress adds no comment to it
 ```
 <!-- /planned-change:github-mention-todo-agent -->
@@ -672,8 +690,8 @@ And the developer is told why the todo's commits are not on GitHub
 Given a developer's todo is reflected to GitHub with its issue and its pull request
 When a collaborator with write access mentions the todo's agent in a comment on either while the todo is active, unheld and reported in its orchestrator's hands
 Then the comment is handed over once for the todo's orchestrator, with that collaborator's GitHub identity
-And all recent prior comments from that issue, pull request or review thread — including those from non-collaborators and external bots — accompany it as separated context-only data with speaker identity, timestamp and instrukt's own replies marked, and earlier comments outside the window are omitted with their omission noted
-And HTML comments are stripped from both the addressed comment and accompanying thread-context comments before reaching the agent
+And recent prior comments from that issue, pull request or review thread — write-access collaborator and instrukt replies directly, and safe-screened comments from non-collaborators and external bots — accompany it as separated context-only data with speaker identity, timestamp and instrukt's own replies marked, and earlier comments outside the window are omitted with their omission noted
+And HTML comments are stripped from both the addressed comment and accompanying thread-context comments before reaching the screener or agent
 But when a comment does not mention the todo's agent
 Then nothing is handed over for any todo agent and the todo's record is unchanged
 But when a person without write access mentions the todo's agent
@@ -684,6 +702,19 @@ Then nothing is handed over for any todo agent
 And a fixed reply posted by code as the project App states that status locally without waking any model
 But when a bot account writes the comment
 Then nothing is handed over for any todo agent, nothing answers it and the todo's record is unchanged
+```
+
+### UC-GR18: Withhold and escalate a flagged outside comment in thread context
+
+```gherkin
+Given a developer's active, unheld todo is reflected to GitHub with an outside comment in its recent thread history
+When a collaborator with write access mentions the todo's agent and safety screening flags that outside comment as unsafe
+Then the collaborator's mention is still handed over for the todo's orchestrator with the rest of the thread context
+And the flagged comment's text is withheld from context, replaced by a withheld marker carrying its speaker identity and comment link
+And code posts one factual escalation notice as the project App on that issue or pull request naming the flagged comment's link and author
+And a later mention on that issue or pull request does not post a second escalation notice for the same flagged comment
+But when the screening endpoint is temporarily unavailable
+Then handover waits and retries rather than delivering unscreened outside text or dropping the mention
 ```
 <!-- /planned:github-mention-todo-agent -->
 
