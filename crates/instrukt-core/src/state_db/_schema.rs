@@ -6,6 +6,8 @@
 
 use std::num::NonZeroU32;
 
+use rusqlite::{OptionalExtension, params};
+
 /// One migration: a script, or a step that looks at the database first.
 pub enum Migration {
     Sql(&'static str),
@@ -60,62 +62,7 @@ pub(super) const SCHEMA: Schema = Schema {
              );
              CREATE INDEX worktree_submissions_project ON worktree_submissions (project);",
         ),
-        Migration::Sql(
-            "CREATE TABLE review_settlements (
-                 id         INTEGER PRIMARY KEY,
-                 project    TEXT NOT NULL,
-                 commit_id  TEXT NOT NULL,
-                 standing   TEXT NOT NULL CHECK (standing IN ('stands', 'handed_off', 'set_aside')),
-                 cause      TEXT,
-                 changed_at TEXT NOT NULL
-             );
-             CREATE UNIQUE INDEX review_settlements_stands ON review_settlements (project, commit_id) WHERE standing = 'stands';
-             CREATE INDEX review_settlements_commit ON review_settlements (project, commit_id);
-             CREATE TABLE review_versions (
-                 settlement_id     INTEGER NOT NULL REFERENCES review_settlements (id) ON DELETE CASCADE,
-                 number            INTEGER NOT NULL,
-                 verdict           TEXT NOT NULL CHECK (verdict IN ('approve', 'needs_work')),
-                 name              TEXT NOT NULL,
-                 report            TEXT NOT NULL,
-                 reviewer          TEXT NOT NULL,
-                 entered_by        TEXT,
-                 base              TEXT NOT NULL,
-                 base_on_canonical INTEGER NOT NULL,
-                 request           INTEGER,
-                 unattributed      TEXT NOT NULL,
-                 moment            TEXT NOT NULL,
-                 recorded_at       TEXT NOT NULL,
-                 recorded_on       TEXT NOT NULL,
-                 PRIMARY KEY (settlement_id, number)
-             );
-             CREATE INDEX review_versions_name ON review_versions (name);
-             CREATE TABLE review_exemptions (
-                 project       TEXT NOT NULL,
-                 commit_id     TEXT NOT NULL,
-                 basis         TEXT NOT NULL,
-                 declared_by   TEXT,
-                 names_session INTEGER NOT NULL,
-                 recorded_at   TEXT NOT NULL,
-                 recorded_on   TEXT NOT NULL,
-                 PRIMARY KEY (project, commit_id)
-             );
-             CREATE TABLE review_derived_approvals (
-                 project      TEXT NOT NULL,
-                 candidate    TEXT NOT NULL,
-                 canonical    TEXT NOT NULL,
-                 coverage     TEXT NOT NULL,
-                 name         TEXT NOT NULL,
-                 moment       TEXT NOT NULL,
-                 recorded_at  TEXT NOT NULL,
-                 withdrawn_at TEXT,
-                 uncovered    TEXT,
-                 imported     INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY (project, candidate)
-             );
-             CREATE INDEX events_name_project ON events (name, project);
-             DROP TABLE review_asks;
-             DELETE FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict');",
-        ),
+        Migration::Step(consolidate_review_schema),
     ],
 };
 
@@ -141,4 +88,199 @@ fn drop_delivery_bookkeeping(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result
         "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
          DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;",
     )
+}
+
+/// Version 49: consolidate review evidence into `state/instrukt.db`, drop the
+/// retired `review_asks` table, and delete retired `review_ask`/`verdict` rows
+/// from `runtime_inputs` after migrating leadership of any mixed delivery group
+/// whose leader is a retired row to its earliest surviving member.
+fn consolidate_review_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE review_settlements (
+             id         INTEGER PRIMARY KEY,
+             project    TEXT NOT NULL,
+             commit_id  TEXT NOT NULL,
+             standing   TEXT NOT NULL CHECK (standing IN ('stands', 'handed_off', 'set_aside')),
+             cause      TEXT,
+             changed_at TEXT NOT NULL
+         );
+         CREATE UNIQUE INDEX review_settlements_stands ON review_settlements (project, commit_id) WHERE standing = 'stands';
+         CREATE INDEX review_settlements_commit ON review_settlements (project, commit_id);
+         CREATE TABLE review_versions (
+             settlement_id     INTEGER NOT NULL REFERENCES review_settlements (id) ON DELETE CASCADE,
+             number            INTEGER NOT NULL,
+             verdict           TEXT NOT NULL CHECK (verdict IN ('approve', 'needs_work')),
+             name              TEXT NOT NULL,
+             report            TEXT NOT NULL,
+             reviewer          TEXT NOT NULL,
+             entered_by        TEXT,
+             base              TEXT NOT NULL,
+             base_on_canonical INTEGER NOT NULL,
+             request           INTEGER,
+             unattributed      TEXT NOT NULL,
+             moment            TEXT NOT NULL,
+             recorded_at       TEXT NOT NULL,
+             recorded_on       TEXT NOT NULL,
+             PRIMARY KEY (settlement_id, number)
+         );
+         CREATE INDEX review_versions_name ON review_versions (name);
+         CREATE TABLE review_exemptions (
+             project       TEXT NOT NULL,
+             commit_id     TEXT NOT NULL,
+             basis         TEXT NOT NULL,
+             declared_by   TEXT,
+             names_session INTEGER NOT NULL,
+             recorded_at   TEXT NOT NULL,
+             recorded_on   TEXT NOT NULL,
+             PRIMARY KEY (project, commit_id)
+         );
+         CREATE TABLE review_derived_approvals (
+             project      TEXT NOT NULL,
+             candidate    TEXT NOT NULL,
+             canonical    TEXT NOT NULL,
+             coverage     TEXT NOT NULL,
+             name         TEXT NOT NULL,
+             moment       TEXT NOT NULL,
+             recorded_at  TEXT NOT NULL,
+             withdrawn_at TEXT,
+             uncovered    TEXT,
+             imported     INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (project, candidate)
+         );
+         CREATE INDEX events_name_project ON events (name, project);
+         DROP TABLE review_asks;",
+    )?;
+
+    struct RetiredLeader {
+        runtime: String,
+        session: String,
+        input_id: String,
+        selected_content: Option<String>,
+        waiting: i64,
+        retry_blocked: i64,
+        accepted_at: Option<String>,
+        evidence_source: Option<String>,
+        evidence_at: Option<String>,
+        entered_run: Option<String>,
+        replayed_run: Option<String>,
+        watch_run: i64,
+    }
+
+    let leaders: Vec<RetiredLeader> = {
+        let mut stmt = tx.prepare(
+            "SELECT runtime, session, input_id, selected_content, waiting, retry_blocked,
+                    accepted_at, evidence_source, evidence_at, entered_run, replayed_run, watch_run
+             FROM runtime_inputs
+             WHERE kind IN ('review_ask', 'verdict')
+               AND group_id = input_id",
+        )?;
+        stmt.query_map([], |row| {
+            Ok(RetiredLeader {
+                runtime: row.get(0)?,
+                session: row.get(1)?,
+                input_id: row.get(2)?,
+                selected_content: row.get(3)?,
+                waiting: row.get(4)?,
+                retry_blocked: row.get(5)?,
+                accepted_at: row.get(6)?,
+                evidence_source: row.get(7)?,
+                evidence_at: row.get(8)?,
+                entered_run: row.get(9)?,
+                replayed_run: row.get(10)?,
+                watch_run: row.get(11)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    for leader in leaders {
+        let survivor: Option<String> = tx
+            .query_row(
+                "SELECT input_id
+                 FROM runtime_inputs
+                 WHERE runtime = ?1
+                   AND session = ?2
+                   AND group_id = ?3
+                   AND kind NOT IN ('review_ask', 'verdict')
+                 ORDER BY rowid
+                 LIMIT 1",
+                params![leader.runtime, leader.session, leader.input_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(survivor_id) = survivor {
+            // Release the unique waiting slot on the retiring leader before
+            // transferring it to the promoted survivor.
+            tx.execute(
+                "UPDATE runtime_inputs
+                 SET waiting = 0
+                 WHERE runtime = ?1 AND session = ?2 AND input_id = ?3",
+                params![leader.runtime, leader.session, leader.input_id],
+            )?;
+            tx.execute(
+                "UPDATE runtime_inputs
+                 SET selected_content = COALESCE(?4, selected_content),
+                     waiting = MAX(waiting, ?5),
+                     retry_blocked = MAX(retry_blocked, ?6),
+                     accepted_at = COALESCE(accepted_at, ?7),
+                     evidence_source = COALESCE(evidence_source, ?8),
+                     evidence_at = COALESCE(evidence_at, ?9),
+                     entered_run = COALESCE(entered_run, ?10),
+                     replayed_run = COALESCE(replayed_run, ?11),
+                     watch_run = MAX(watch_run, ?12)
+                 WHERE runtime = ?1 AND session = ?2 AND input_id = ?3",
+                params![
+                    leader.runtime,
+                    leader.session,
+                    survivor_id,
+                    leader.selected_content,
+                    leader.waiting,
+                    leader.retry_blocked,
+                    leader.accepted_at,
+                    leader.evidence_source,
+                    leader.evidence_at,
+                    leader.entered_run,
+                    leader.replayed_run,
+                    leader.watch_run,
+                ],
+            )?;
+            tx.execute(
+                "UPDATE runtime_inputs
+                 SET group_id = ?4
+                 WHERE runtime = ?1
+                   AND session = ?2
+                   AND group_id = ?3
+                   AND kind NOT IN ('review_ask', 'verdict')",
+                params![leader.runtime, leader.session, leader.input_id, survivor_id],
+            )?;
+        }
+    }
+
+    tx.execute(
+        "DELETE FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
+        [],
+    )?;
+
+    // Defensive hygiene sweep: any surviving active row whose group leader no
+    // longer exists resets to pending so it is never stranded.
+    tx.execute(
+        "UPDATE runtime_inputs
+         SET state = 'pending',
+             group_id = NULL,
+             waiting = 0,
+             selected_content = NULL,
+             retry_blocked = 0
+         WHERE state IN ('selected', 'accepted')
+           AND group_id IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1
+               FROM runtime_inputs AS leader
+               WHERE leader.runtime = runtime_inputs.runtime
+                 AND leader.session = runtime_inputs.session
+                 AND leader.input_id = runtime_inputs.group_id
+           )",
+        [],
+    )?;
+
+    Ok(())
 }
