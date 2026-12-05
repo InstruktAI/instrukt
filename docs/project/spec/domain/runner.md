@@ -183,15 +183,6 @@ and stamps; workflow owns authorization and derived workflow state.
   computer or remote peer) and carries only safe, non-sensitive diagnostic
   context.
 
-**External-effect intent**
-: A durable pre-effect record in `state/effect-intents.db` keyed by deterministic
-  effect identity (`system`, `target`, `kind`, `idempotency_key`) with
-  reconciliation marker and target surface, persisted before a bounded external
-  write (other than starting a session) so crash recovery settles via targeted
-  lookup without duplicating the write and settled receipts suppress external
-  re-reads on normal rounds
-  (`project/instrukt/spec/feature/runner/external-effect-intent`).
-
 ## Ownership boundary
 
 
@@ -228,10 +219,6 @@ and stamps; workflow owns authorization and derived workflow state.
   per-worker failure files (`state/runner-workers/` and
   `state/computer-fleet.json`) and its wake-loop state files
   (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
-  Runner also owns the shared external-effect intent store
-  (`state/effect-intents.db` under `state/effect-intents.lock`) with its
-  schema, migrations, crash-recovery settlement lifecycle, and active-vs-history
-  retention (`project/instrukt/spec/feature/runner/external-effect-intent`).
 
 - **Does not own:** The vendor-neutral runtime adapter boundary, concrete
   runtime adapters, runtime capability declarations, and T3 wire/compatibility
@@ -261,9 +248,6 @@ and stamps; workflow owns authorization and derived workflow state.
   locking; the hosting and the conversation assignment lookup that the company
   context implements and the CLI wires. Every operational sessions command
   accepts `--json`.
-  Runner also publishes the internal Rust external-effect intent contract
-  (`project/instrukt/spec/feature/runner/external-effect-intent`) consumed by
-  `work`, `runner`, and `company`.
   Agents use configured native operations in their own conversation and
   record native child attempts through work. The adapter starts only without
   an agent or for an explicit native-capability gap. Native delegation returns
@@ -1782,9 +1766,6 @@ reference.
 - **Self-update** — [project/instrukt/spec/feature/runner/self-update](../feature/runner/self-update.md)
   — direct channel-gated release polling, verified atomic binary replacement, service convergence and local post-install health assessment, breaking-release hold with local platform-event handoff, and local update standing query.
 
-- **External effect intent** — [project/instrukt/spec/feature/runner/external-effect-intent](../feature/runner/external-effect-intent.md)
-  — durable pre-effect intent before bounded external effects (other than starting a session), direct or reconciled settlement, write isolation from `state/instrukt.db`, and active deduplication kept separate from retired history.
-
 ## Governing designs and decisions
 
 - `project/instrukt/design/architecture/overview` — module boundaries
@@ -1926,11 +1907,6 @@ release assets and `SHA256SUMS`; and runner supplies publication's
 `instrukt status` with the local-only, lock-free `SelfUpdateStanding` query
 behind a core-declared, CLI-wired interface
 (`project/instrukt/spec/domain/context-map`).
-
-For durable pre-effect intent before bounded external effects, runner supplies
-`work`, `company`, and its own consumers with the published external-effect
-intent contract over `state/effect-intents.db` (`project/instrukt/spec/domain/context-map`,
-`project/instrukt/spec/feature/runner/external-effect-intent`).
 
 ## Known caveats
 

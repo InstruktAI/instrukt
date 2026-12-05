@@ -347,16 +347,6 @@ Living workspaces and the external git clone cache live outside
 | `state/workspace.lock` | Advisory lock file owned by `workspace`, also acquired non-blocking by live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing mutating workspace commands; never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. Scope: per-home |
 | `cache/git/<host>/<owner>/<repo>/` | Derived external git clones governed by `general/procedure/git-repo-ingestion`; source of truth is the upstream repository and fetched revision; plain git owns writes, with no instrukt registry | Re-cloning requires network transfer; irreplaceable notes belong in living workspaces | Standard persistent git working trees, outside backup; no instrukt lock or rows; per-home, retained for reuse until operator removal |
 
-Durable pre-effect intent for bounded external effects (other than starting a
-session) lives in its own runner-owned SQLite store outside `state/instrukt.db`
-and `state/writer.lock` (`sdlc/policy/state-storage`,
-`project/instrukt/spec/feature/runner/external-effect-intent`):
-
-| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
-| --- | --- | --- | --- |
-| `state/effect-intents.db` | External bookkeeping (active pending intents and active settled deduplication receipts) and separate retired history (`runner` context). Features use it through its published contract and never write its tables directly (`project/instrukt/spec/feature/runner/external-effect-intent`) | Repeated external effect (losing active pending intents or settled receipts risks repeating bounded external writes; losing retired history drops only historical audit entries) | Dedicated SQLite WAL store with owner-only permissions, leaf symlink refusal, and its own advisory lock `state/effect-intents.lock`, isolated from `state/writer.lock`. Declared to the backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`) and included in home backup (`project/instrukt/spec/feature/runner/home-backup`). Scope: per-home (`INSTRUKT_HOME`); active state bounded by active scopes and unsettled writes, retired history pruned in bounded batches without touching active state |
-| `state/effect-intents.lock` | Advisory lock file owned by `runner`, also registered in live-home `instrukt backup restore`'s fixed lock set | Taken again by the next external-effect intent write | Exclusive advisory lock serializing writes to `state/effect-intents.db`; never held across external network I/O and never nested with `state/writer.lock` or `state/runner.lock`. Scope: per-home, excluded from backup archives |
-
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
 a link at the database file itself is refused
