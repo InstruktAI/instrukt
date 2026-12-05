@@ -1006,6 +1006,7 @@ This work starts no session and emits no event:
 
 ### Mechanical thread retention
 
+<!-- planned-change:retire-thread-retention-and-history-request-stores -->
 Retention maintenance executes the selection, handoff and reconciliation
 contracts above and
 `project/instrukt/spec/feature/runner/thread-retention`. Passes run after
@@ -1022,6 +1023,26 @@ cause-change reporting pattern; status reads the maintenance outcome
 read-only. An off capability, unknown eligibility, extraction deferral,
 capture failure, uncertain command, confirmed deletion and pending native
 cleanup remain distinct.
+<!-- change:retire-thread-retention-and-history-request-stores -->
+Retention maintenance executes the selection, handoff and reconciliation
+contracts above and
+`project/instrukt/spec/feature/runner/thread-retention`. Passes run after
+dispatch without holding the runner, runtime-dispatch, work or history lock,
+with no retention database or retention lock file: `instrukt run` serializes
+passes in process on its single retention worker, and `instrukt tick` spawns
+retention maintenance only when the runner lock was uncontended.
+
+A pass observes bounded work, reads the retention-issued deletions runtime
+still reports with cleanup outstanding before admitting new deletion and
+returns at its maintenance budget. Accepted native cleanup continues under the
+runtime's lifecycle and is observed on later passes. Per-thread, project and
+pass deferrals and failures stay ephemeral — kept in memory across passes
+within a runner session for cause-change reporting and emitted via structured
+logs; status reports only whether retention is enabled and reads no persisted
+retention outcome. An off capability, unknown eligibility, extraction deferral,
+capture failure, uncertain command, confirmed deletion and pending native
+cleanup remain distinct.
+<!-- /planned-change:retire-thread-retention-and-history-request-stores -->
 
 Retention runs where the runner already runs; it adds no event, agent
 session or independent daemon. Periodic history demand is owned by
