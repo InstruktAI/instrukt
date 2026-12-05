@@ -9,8 +9,8 @@ use jiff::Timestamp;
 
 use super::{
     BeginOutcome, EffectIntent, EffectIntentError, EffectIntentStore, EffectKey, HistoryFilter,
-    NewEffectIntent, PendingFilter, RetiredOutcome, ScopeRetirement, Settlement, SettlementSource,
-    get, list_by_scope, list_history, list_pending,
+    NewEffectIntent, PendingFilter, PendingIntent, RetiredOutcome, ScopeRetirement, SettledIntent,
+    Settlement, SettlementSource, get, list_by_scope, list_history, list_pending,
 };
 
 fn ts(rfc3339: &str) -> Timestamp {
@@ -19,6 +19,54 @@ fn ts(rfc3339: &str) -> Timestamp {
 
 fn key(system: &str, target: &str, kind: &str, idempotency_key: &str) -> EffectKey {
     EffectKey::new(system, target, kind, idempotency_key).unwrap()
+}
+
+fn expected_pending(
+    intent: &NewEffectIntent,
+    attempt_count: u32,
+    created_at: Timestamp,
+    last_attempt_at: Timestamp,
+    last_error: Option<&str>,
+) -> PendingIntent {
+    PendingIntent {
+        key: intent.key().clone(),
+        reconciliation_marker: intent.reconciliation_marker().to_owned(),
+        target_surface: intent.target_surface().to_owned(),
+        scope_key: intent.scope_key().map(str::to_owned),
+        metadata: intent.metadata().map(str::to_owned),
+        attempt_count,
+        created_at,
+        last_attempt_at,
+        last_error: last_error.map(str::to_owned),
+    }
+}
+
+fn expected_settled(
+    intent: &NewEffectIntent,
+    settlement: &Settlement,
+    attempt_count: u32,
+    created_at: Timestamp,
+    last_attempt_at: Timestamp,
+    settled_at: Timestamp,
+) -> SettledIntent {
+    SettledIntent {
+        key: intent.key().clone(),
+        reconciliation_marker: intent.reconciliation_marker().to_owned(),
+        target_surface: intent.target_surface().to_owned(),
+        scope_key: intent.scope_key().map(str::to_owned),
+        metadata: intent.metadata().map(str::to_owned),
+        attempt_count,
+        created_at,
+        last_attempt_at,
+        source: settlement.source(),
+        external_id: settlement.external_id().map(str::to_owned),
+        receipt_metadata: settlement.receipt_metadata().map(str::to_owned),
+        settled_at,
+    }
+}
+
+fn parse_json(raw: Option<&str>) -> serde_json::Value {
+    serde_json::from_str(raw.expect("expected JSON payload")).unwrap()
 }
 
 // spec: project/instrukt/spec/feature/runner/external-effect-intent UC-EEI1
@@ -60,7 +108,17 @@ fn recording_pre_effect_intent_and_suppressing_duplicate_writes_after_settlement
     .unwrap()
     .with_scope_key("repo:owner/repo")
     .unwrap()
-    .with_metadata("{\"actor\":\"alice\"}")
+    .with_metadata("{\"issue\":10,\"actor_id\":1}")
+    .unwrap();
+    let replay_intent = NewEffectIntent::new(
+        effect_key.clone(),
+        "<!-- instrukt:different-marker -->",
+        "github:issue:owner/repo#10:other-surface",
+    )
+    .unwrap()
+    .with_scope_key("repo:owner/other")
+    .unwrap()
+    .with_metadata("{\"issue\":10,\"actor_id\":2}")
     .unwrap();
 
     // 1. Record durable pending intent before executing external write.
@@ -72,33 +130,51 @@ fn recording_pre_effect_intent_and_suppressing_duplicate_writes_after_settlement
         BeginOutcome::Recorded(pending) => pending,
         other => panic!("expected Recorded, got {other:?}"),
     };
-    assert_eq!(pending.key, effect_key);
+    let expected_p = expected_pending(&intent, 1, t1, t1, None);
+    assert_eq!(pending, expected_p);
     assert!(!pending.reconciliation_marker.is_empty());
     assert!(!pending.target_surface.is_empty());
-    assert!(pending.scope_key.as_deref().is_some_and(|s| !s.is_empty()));
-    assert!(pending.metadata.as_deref().is_some_and(|s| !s.is_empty()));
-    assert_eq!(pending.attempt_count, 1);
-    assert_eq!(pending.created_at, t1);
-    assert_eq!(pending.last_attempt_at, t1);
-    assert!(pending.last_error.is_none());
+    assert_ne!(pending.reconciliation_marker, pending.target_surface);
+    assert_ne!(
+        pending.reconciliation_marker,
+        replay_intent.reconciliation_marker()
+    );
+    assert_ne!(pending.target_surface, replay_intent.target_surface());
+    assert_ne!(pending.scope_key.as_deref(), replay_intent.scope_key());
+    assert_ne!(pending.metadata.as_deref(), replay_intent.metadata());
+    assert_eq!(
+        parse_json(pending.metadata.as_deref()),
+        serde_json::json!({ "issue": 10, "actor_id": 1 })
+    );
 
-    // Persisted durably across store handles before the external call runs.
+    // Persisted durably across store handles before the external call runs,
+    // and queryable under the caller-supplied scope key.
     assert_eq!(
         get(&home, &effect_key).unwrap(),
-        Some(EffectIntent::Pending(pending))
+        Some(EffectIntent::Pending(expected_p.clone()))
+    );
+    assert_eq!(
+        list_by_scope(&home, "github", "repo:owner/repo").unwrap(),
+        vec![EffectIntent::Pending(expected_p)]
     );
 
     // 2. Direct settlement after confirmed external write.
     let settlement = Settlement::direct(
         Some("gh-comment-101"),
-        Some("{\"url\":\"https://github.com/owner/repo/issues/10#issuecomment-101\"}"),
+        Some("{\"comment_id\":101,\"landed\":true}"),
+    )
+    .unwrap();
+    let duplicate_settlement = Settlement::direct(
+        Some("gh-comment-999"),
+        Some("{\"comment_id\":999,\"landed\":false}"),
     )
     .unwrap();
     let settled = {
         let mut store = EffectIntentStore::open(&home).unwrap();
         store.settle(&effect_key, &settlement, t2).unwrap()
     };
-    assert_eq!(settled.key, effect_key);
+    let expected_s = expected_settled(&intent, &settlement, 1, t1, t1, t2);
+    assert_eq!(settled, expected_s);
     assert_eq!(settled.source, SettlementSource::Direct);
     assert!(
         settled
@@ -106,35 +182,32 @@ fn recording_pre_effect_intent_and_suppressing_duplicate_writes_after_settlement
             .as_deref()
             .is_some_and(|s| !s.is_empty())
     );
-    assert!(
-        settled
-            .receipt_metadata
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
+    assert_ne!(
+        settled.external_id.as_deref(),
+        duplicate_settlement.external_id()
     );
-    assert_eq!(settled.settled_at, t2);
-    assert_eq!(settled.attempt_count, 1);
+    assert_ne!(
+        settled.receipt_metadata.as_deref(),
+        duplicate_settlement.receipt_metadata()
+    );
+    assert_eq!(
+        parse_json(settled.receipt_metadata.as_deref()),
+        serde_json::json!({ "comment_id": 101, "landed": true })
+    );
 
     // 3. Subsequent round encounters the same key: returns existing settled
     //    receipt directly without repeating or overwriting it.
-    let replay_intent = NewEffectIntent::new(
-        effect_key.clone(),
-        "<!-- instrukt:different-marker -->",
-        "github:issue:owner/repo#10:other-surface",
-    )
-    .unwrap();
     let replayed = {
         let mut store = EffectIntentStore::open(&home).unwrap();
         store.begin(&replay_intent, t3).unwrap()
     };
-    assert_eq!(replayed, BeginOutcome::AlreadySettled(settled.clone()));
+    assert_eq!(replayed, BeginOutcome::AlreadySettled(expected_s.clone()));
     assert_eq!(
         get(&home, &effect_key).unwrap(),
-        Some(EffectIntent::Settled(settled.clone()))
+        Some(EffectIntent::Settled(expected_s.clone()))
     );
 
     // Settling an already-settled intent is refused rather than overwriting.
-    let duplicate_settlement = Settlement::direct(Some("gh-comment-999"), None).unwrap();
     let err = {
         let mut store = EffectIntentStore::open(&home).unwrap();
         store
@@ -146,11 +219,11 @@ fn recording_pre_effect_intent_and_suppressing_duplicate_writes_after_settlement
         EffectIntentError::AlreadySettled {
             ref key,
             ref external_id,
-        } if key == &effect_key && external_id == &settled.external_id
+        } if key == &effect_key && external_id == &expected_s.external_id
     ));
     assert_eq!(
         get(&home, &effect_key).unwrap(),
-        Some(EffectIntent::Settled(settled))
+        Some(EffectIntent::Settled(expected_s))
     );
 }
 
@@ -179,24 +252,38 @@ fn crash_recovery_reconciles_landed_unsettled_intent_without_duplication() {
     .unwrap()
     .with_scope_key("pr:owner/repo#42")
     .unwrap();
-
-    let mut store = EffectIntentStore::open(&home).unwrap();
-    let original_pending = match store.begin(&intent, t1).unwrap() {
-        BeginOutcome::Recorded(p) => p,
-        other => panic!("expected Recorded, got {other:?}"),
-    };
-
-    // Re-encountering the same key preserves original marker and target surface.
     let retry_attempt_with_new_payload = NewEffectIntent::new(
         key_reconcile.clone(),
         "<!-- instrukt:mutated-marker -->",
         "github:pr:owner/repo#42:review-comments",
     )
     .unwrap();
+
+    let mut store = EffectIntentStore::open(&home).unwrap();
+    let original_pending = match store.begin(&intent, t1).unwrap() {
+        BeginOutcome::Recorded(p) => p,
+        other => panic!("expected Recorded, got {other:?}"),
+    };
+    let expected_p = expected_pending(&intent, 1, t1, t1, None);
+    assert_eq!(original_pending, expected_p);
+    assert_ne!(
+        original_pending.reconciliation_marker,
+        original_pending.target_surface
+    );
+    assert_ne!(
+        original_pending.reconciliation_marker,
+        retry_attempt_with_new_payload.reconciliation_marker()
+    );
+    assert_ne!(
+        original_pending.target_surface,
+        retry_attempt_with_new_payload.target_surface()
+    );
+
+    // Re-encountering the same key preserves original marker and target surface.
     let re_encountered = store.begin(&retry_attempt_with_new_payload, t2).unwrap();
     assert_eq!(
         re_encountered,
-        BeginOutcome::AlreadyPending(original_pending.clone())
+        BeginOutcome::AlreadyPending(expected_p.clone())
     );
     drop(store);
 
@@ -211,17 +298,23 @@ fn crash_recovery_reconciles_landed_unsettled_intent_without_duplication() {
         },
     )
     .unwrap();
-    assert_eq!(found_pending, vec![original_pending]);
+    assert_eq!(found_pending, vec![expected_p]);
 
     // Targeted lookup on the recorded target surface confirms it landed -> settle Reconciled.
+    let settlement = Settlement::reconciled(
+        Some("gh-comment-202"),
+        Some("{\"comment_id\":202,\"matched\":true}"),
+    )
+    .unwrap();
+    let distinct_settlement = Settlement::reconciled(
+        Some("gh-comment-299"),
+        Some("{\"comment_id\":299,\"matched\":false}"),
+    )
+    .unwrap();
     let mut store = EffectIntentStore::open(&home).unwrap();
-    let reconciled = store
-        .settle(
-            &key_reconcile,
-            &Settlement::reconciled(Some("gh-comment-202"), Some("matched-marker")).unwrap(),
-            t3,
-        )
-        .unwrap();
+    let reconciled = store.settle(&key_reconcile, &settlement, t3).unwrap();
+    let expected_r = expected_settled(&intent, &settlement, 1, t1, t1, t3);
+    assert_eq!(reconciled, expected_r);
     assert_eq!(reconciled.source, SettlementSource::Reconciled);
     assert!(
         reconciled
@@ -229,18 +322,19 @@ fn crash_recovery_reconciles_landed_unsettled_intent_without_duplication() {
             .as_deref()
             .is_some_and(|s| !s.is_empty())
     );
-    assert!(
-        reconciled
-            .receipt_metadata
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
+    assert_ne!(
+        reconciled.external_id.as_deref(),
+        distinct_settlement.external_id()
     );
-    assert_eq!(reconciled.settled_at, t3);
+    assert_eq!(
+        parse_json(reconciled.receipt_metadata.as_deref()),
+        serde_json::json!({ "comment_id": 202, "matched": true })
+    );
     drop(store);
 
     assert_eq!(
         get(&home, &key_reconcile).unwrap(),
-        Some(EffectIntent::Settled(reconciled))
+        Some(EffectIntent::Settled(expected_r))
     );
     assert!(
         list_pending(
@@ -276,17 +370,22 @@ fn crash_recovery_retries_and_settles_absent_unsettled_intent() {
     .unwrap();
 
     let mut store = EffectIntentStore::open(&home).unwrap();
-    assert!(matches!(
+    assert_eq!(
         store.begin(&intent, t1).unwrap(),
-        BeginOutcome::Recorded(ref p) if p.attempt_count == 1
-    ));
+        BeginOutcome::Recorded(expected_pending(&intent, 1, t1, t1, None))
+    );
 
     let failed = store
-        .record_failure(&key_retry, "502 bad gateway", t2)
+        .record_failure(&key_retry, "{\"http_status\":502}", t2)
         .unwrap();
     assert_eq!(failed.attempt_count, 1);
     assert_eq!(failed.last_attempt_at, t2);
-    assert!(failed.last_error.as_deref().is_some_and(|s| !s.is_empty()));
+    assert_eq!(failed.reconciliation_marker, intent.reconciliation_marker());
+    assert_eq!(failed.target_surface, intent.target_surface());
+    assert_eq!(
+        parse_json(failed.last_error.as_deref()),
+        serde_json::json!({ "http_status": 502 })
+    );
     drop(store);
 
     assert_eq!(
@@ -296,26 +395,23 @@ fn crash_recovery_retries_and_settles_absent_unsettled_intent() {
 
     let mut store = EffectIntentStore::open(&home).unwrap();
     let retried = store.record_retry(&key_retry, t3).unwrap();
-    assert_eq!(retried.attempt_count, 2);
-    assert_eq!(retried.last_attempt_at, t3);
-    assert!(retried.last_error.is_none());
+    assert_eq!(retried, expected_pending(&intent, 2, t1, t3, None));
 
-    let settled = store
-        .settle(
-            &key_retry,
-            &Settlement::direct(Some("gh-comment-203"), None).unwrap(),
-            t4,
-        )
-        .unwrap();
-    assert_eq!(settled.attempt_count, 2);
-    assert_eq!(settled.source, SettlementSource::Direct);
+    let settlement = Settlement::direct(Some("gh-comment-203"), None).unwrap();
+    let distinct_settlement = Settlement::direct(Some("gh-comment-298"), None).unwrap();
+    let settled = store.settle(&key_retry, &settlement, t4).unwrap();
+    let expected_s = expected_settled(&intent, &settlement, 2, t1, t3, t4);
+    assert_eq!(settled, expected_s);
     assert!(
         settled
             .external_id
             .as_deref()
             .is_some_and(|s| !s.is_empty())
     );
-    assert_eq!(settled.settled_at, t4);
+    assert_ne!(
+        settled.external_id.as_deref(),
+        distinct_settlement.external_id()
+    );
 
     // Post-settlement retries/failures are refused; unrecorded keys return NotFound.
     assert!(matches!(
@@ -323,7 +419,7 @@ fn crash_recovery_retries_and_settles_absent_unsettled_intent() {
         Err(EffectIntentError::AlreadySettled {
             ref key,
             ref external_id,
-        }) if key == &key_retry && external_id == &settled.external_id
+        }) if key == &key_retry && external_id == &expected_s.external_id
     ));
     assert!(matches!(
         store.record_failure(&key_retry, "late error", t5),
@@ -338,7 +434,7 @@ fn crash_recovery_retries_and_settles_absent_unsettled_intent() {
 
     assert_eq!(
         get(&home, &key_retry).unwrap(),
-        Some(EffectIntent::Settled(settled))
+        Some(EffectIntent::Settled(expected_s))
     );
 }
 
@@ -365,25 +461,39 @@ fn crash_recovery_cancels_unneeded_intent_into_history_and_allows_fresh_begin() 
     .unwrap();
 
     let mut store = EffectIntentStore::open(&home).unwrap();
-    assert!(matches!(
+    assert_eq!(
         store.begin(&intent, t1).unwrap(),
-        BeginOutcome::Recorded(_)
-    ));
+        BeginOutcome::Recorded(expected_pending(&intent, 1, t1, t1, None))
+    );
     let failed = store
-        .record_failure(&key_cancel, "404 target deleted", t2)
+        .record_failure(&key_cancel, "{\"http_status\":404}", t2)
         .unwrap();
-    assert!(failed.last_error.as_deref().is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        parse_json(failed.last_error.as_deref()),
+        serde_json::json!({ "http_status": 404 })
+    );
 
     let cancelled = store
-        .cancel_pending(&key_cancel, "issue was deleted before posting", t3)
+        .cancel_pending(&key_cancel, "{\"target_deleted\":true}", t3)
         .unwrap();
     assert_eq!(cancelled.key, key_cancel);
+    assert_eq!(
+        cancelled.reconciliation_marker,
+        intent.reconciliation_marker()
+    );
+    assert_eq!(cancelled.target_surface, intent.target_surface());
+    assert_eq!(cancelled.scope_key.as_deref(), intent.scope_key());
     assert_eq!(cancelled.last_error, failed.last_error);
     assert_eq!(cancelled.retired_at, t3);
-    assert!(matches!(
-        cancelled.outcome,
-        RetiredOutcome::Cancelled { ref reason } if !reason.is_empty()
-    ));
+    match &cancelled.outcome {
+        RetiredOutcome::Cancelled { reason } => {
+            assert_eq!(
+                parse_json(Some(reason.as_str())),
+                serde_json::json!({ "target_deleted": true })
+            );
+        }
+        other => panic!("expected Cancelled outcome, got {other:?}"),
+    }
     drop(store);
 
     assert_eq!(get(&home, &key_cancel).unwrap(), None);
@@ -408,24 +518,18 @@ fn crash_recovery_cancels_unneeded_intent_into_history_and_allows_fresh_begin() 
         BeginOutcome::Recorded(p) => p,
         other => panic!("expected fresh Recorded after cancellation, got {other:?}"),
     };
-    assert_eq!(rearmed.key, key_cancel);
-    assert_eq!(rearmed.attempt_count, 1);
-    assert_eq!(rearmed.created_at, t4);
-    assert!(rearmed.last_error.is_none());
+    assert_eq!(rearmed, expected_pending(&intent, 1, t4, t4, None));
 
-    let settled = store
-        .settle(
-            &key_cancel,
-            &Settlement::direct(Some("gh-comment-204"), None).unwrap(),
-            t5,
-        )
-        .unwrap();
+    let settlement = Settlement::direct(Some("gh-comment-204"), None).unwrap();
+    let settled = store.settle(&key_cancel, &settlement, t5).unwrap();
+    let expected_s = expected_settled(&intent, &settlement, 1, t4, t4, t5);
+    assert_eq!(settled, expected_s);
     assert!(matches!(
         store.cancel_pending(&key_cancel, "no longer needed", t6),
         Err(EffectIntentError::AlreadySettled {
             ref key,
             ref external_id,
-        }) if key == &key_cancel && external_id == &settled.external_id
+        }) if key == &key_cancel && external_id == &expected_s.external_id
     ));
 }
 
@@ -465,15 +569,21 @@ fn scope_retirement_and_bounded_history_pruning_preserve_active_state() {
         .unwrap();
         store.begin(&intent, t1).unwrap();
     }
-    for (k, ext_id) in [
-        (&k_closed_s1, "gh-501"),
-        (&k_closed_s2, "gh-502"),
-        (&k_active_settled, "gh-511"),
-        (&k_single_settled, "gh-521"),
+    let single_settlement = Settlement::direct(Some("gh-521"), None).unwrap();
+    let active_settlement = Settlement::direct(Some("gh-511"), None).unwrap();
+    for (k, settlement) in [
+        (
+            &k_closed_s1,
+            Settlement::direct(Some("gh-501"), None).unwrap(),
+        ),
+        (
+            &k_closed_s2,
+            Settlement::direct(Some("gh-502"), None).unwrap(),
+        ),
+        (&k_active_settled, active_settlement.clone()),
+        (&k_single_settled, single_settlement.clone()),
     ] {
-        store
-            .settle(k, &Settlement::direct(Some(ext_id), None).unwrap(), t2)
-            .unwrap();
+        store.settle(k, &settlement, t2).unwrap();
     }
     drop(store);
 
@@ -504,14 +614,19 @@ fn scope_retirement_and_bounded_history_pruning_preserve_active_state() {
     let single_retired = store.retire(&k_single_settled, t5).unwrap();
     assert_eq!(single_retired.key, k_single_settled);
     assert_eq!(single_retired.retired_at, t5);
-    assert!(matches!(
+    assert_eq!(
         single_retired.outcome,
         RetiredOutcome::Settled {
-            source: SettlementSource::Direct,
-            ref external_id,
-            ..
-        } if external_id.as_deref().is_some_and(|s| !s.is_empty())
-    ));
+            source: single_settlement.source(),
+            external_id: single_settlement.external_id().map(str::to_owned),
+            receipt_metadata: None,
+            settled_at: t2,
+        }
+    );
+    assert_ne!(
+        single_settlement.external_id(),
+        active_settlement.external_id()
+    );
     drop(store);
 
     assert_eq!(get(&home, &k_closed_s1).unwrap(), None);

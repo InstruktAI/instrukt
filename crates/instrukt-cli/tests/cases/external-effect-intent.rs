@@ -14,7 +14,8 @@ use instrukt_core::home::{Home, Opening};
 use instrukt_core::state_db::StoreError;
 use instrukt_core::state_db::rusqlite::Connection;
 use instrukt_runner::effect_intent::{
-    EffectIntent, EffectIntentError, EffectIntentStore, EffectKey, NewEffectIntent, Settlement, get,
+    EffectIntent, EffectIntentError, EffectIntentStore, EffectKey, NewEffectIntent, SettledIntent,
+    Settlement, get,
 };
 use jiff::Timestamp;
 
@@ -289,18 +290,38 @@ fn home_backup_snapshots_store_and_live_restore_refuses_while_lock_held() {
     )
     .unwrap()
     .with_scope_key("repo:owner/repo")
+    .unwrap()
+    .with_metadata("{\"issue\":71}")
     .unwrap();
+    let backed_up_settlement =
+        Settlement::direct(Some("gh-comment-710"), Some("{\"comment_id\":710}")).unwrap();
+    let distinct_settlement = Settlement::direct(Some("gh-comment-799"), None).unwrap();
+    let expected_settled = SettledIntent {
+        key: backed_up_intent.key().clone(),
+        reconciliation_marker: backed_up_intent.reconciliation_marker().to_owned(),
+        target_surface: backed_up_intent.target_surface().to_owned(),
+        scope_key: backed_up_intent.scope_key().map(str::to_owned),
+        metadata: backed_up_intent.metadata().map(str::to_owned),
+        attempt_count: 1,
+        created_at: t1,
+        last_attempt_at: t1,
+        source: backed_up_settlement.source(),
+        external_id: backed_up_settlement.external_id().map(str::to_owned),
+        receipt_metadata: backed_up_settlement.receipt_metadata().map(str::to_owned),
+        settled_at: t2,
+    };
     let seeded_settled = {
         let mut store = EffectIntentStore::open(&home).unwrap();
         store.begin(&backed_up_intent, t1).unwrap();
         store
-            .settle(
-                &backed_up_key,
-                &Settlement::direct(Some("gh-comment-710"), None).unwrap(),
-                t2,
-            )
+            .settle(&backed_up_key, &backed_up_settlement, t2)
             .unwrap()
     };
+    assert_eq!(seeded_settled, expected_settled);
+    assert_ne!(
+        seeded_settled.external_id.as_deref(),
+        distinct_settlement.external_id()
+    );
 
     env.run(env.home(), ["backup", "run"]).success();
 
@@ -320,9 +341,24 @@ fn home_backup_snapshots_store_and_live_restore_refuses_while_lock_held() {
     let extracted_home = Home::at_user_home(extract_dir.path().to_path_buf());
     std::fs::create_dir_all(extracted_home.state_dir()).unwrap();
     std::fs::write(extracted_home.effect_intents_db_file(), archived_db_bytes).unwrap();
+    let archived_intent = get(&extracted_home, &backed_up_key).unwrap();
     assert_eq!(
-        get(&extracted_home, &backed_up_key).unwrap(),
-        Some(EffectIntent::Settled(seeded_settled.clone()))
+        archived_intent,
+        Some(EffectIntent::Settled(expected_settled.clone()))
+    );
+    let archived_settled = archived_intent.unwrap();
+    let archived_settled = archived_settled.as_settled().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(archived_settled.metadata.as_deref().unwrap())
+            .unwrap(),
+        serde_json::json!({ "issue": 71 })
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            archived_settled.receipt_metadata.as_deref().unwrap()
+        )
+        .unwrap(),
+        serde_json::json!({ "comment_id": 710 })
     );
 
     // Mutate live home after backup so busy-lock refusal and subsequent restore are both
@@ -332,9 +368,17 @@ fn home_backup_snapshots_store_and_live_restore_refuses_while_lock_held() {
     let extra_intent = NewEffectIntent::new(
         extra_key.clone(),
         "<!-- instrukt:reply:post-backup -->",
-        "github:issue:owner/repo#71:comments",
+        "github:issue:owner/repo#71:timeline",
     )
     .unwrap();
+    assert_ne!(
+        expected_settled.reconciliation_marker,
+        extra_intent.reconciliation_marker()
+    );
+    assert_ne!(
+        expected_settled.target_surface,
+        extra_intent.target_surface()
+    );
     {
         let mut store = EffectIntentStore::open(&home).unwrap();
         store.begin(&extra_intent, t3).unwrap();
@@ -401,6 +445,6 @@ fn home_backup_snapshots_store_and_live_restore_refuses_while_lock_held() {
     assert_eq!(get(&home, &extra_key).unwrap(), None);
     assert_eq!(
         get(&home, &backed_up_key).unwrap(),
-        Some(EffectIntent::Settled(seeded_settled))
+        Some(EffectIntent::Settled(expected_settled))
     );
 }
