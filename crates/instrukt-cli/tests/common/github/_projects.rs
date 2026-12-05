@@ -760,14 +760,22 @@ fn user_content_edits_graphql(state: &State, vars: &Value) -> Reply {
         return Reply::ok(json!({"data": {"node": Value::Null}}));
     };
     let gql_actor = |login: &str| {
+        let lower = login.to_ascii_lowercase();
+        let has_bot_suffix = lower.ends_with("[bot]");
         let is_bot = state
             .accounts
             .get(login)
             .is_some_and(|k| k.eq_ignore_ascii_case("Bot"))
-            || login.ends_with("[bot]");
+            || has_bot_suffix;
+        // Real GitHub GraphQL returns `Bot` actor logins without the `[bot]` suffix.
+        let gql_login = if is_bot && has_bot_suffix {
+            &login[..login.len() - "[bot]".len()]
+        } else {
+            login
+        };
         json!({
             "__typename": if is_bot { "Bot" } else { "User" },
-            "login": login,
+            "login": gql_login,
         })
     };
     let offset = vars["cursor"]
