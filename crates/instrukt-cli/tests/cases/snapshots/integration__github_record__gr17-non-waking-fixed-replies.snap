@@ -8,32 +8,32 @@ gr17-main:
 <!-- instrukt:collaborators-only:outsider -->
 Todo `gr17-main` is currently on hold (paused for release), so its agent was not woken. Remove the `on-hold` label or release the hold to resume.
 
-<!-- instrukt:mention-reply:issue-comment:1080 -->
+<!-- instrukt:mention-reply:issue-comment:1083 -->
 ===
 gr17-icebox:
 Todo `gr17-icebox` is parked in the icebox, so its agent was not woken. Reactivate the todo first.
 
-<!-- instrukt:mention-reply:issue-comment:1081 -->
+<!-- instrukt:mention-reply:issue-comment:1084 -->
 ===
 gr17-after:
 Todo `gr17-after` is waiting on undelivered prerequisites (gr17-main), so its agent was not woken.
 
-<!-- instrukt:mention-reply:issue-comment:1082 -->
+<!-- instrukt:mention-reply:issue-comment:1085 -->
 ===
 gr17-task:
 Todo `gr17-task` is an approved scheduled task running on its configured schedule, so its agent was not woken by mention.
 
-<!-- instrukt:mention-reply:issue-comment:1083 -->
+<!-- instrukt:mention-reply:issue-comment:1086 -->
 ===
 gr17-done:
 Todo `gr17-done` is finalized and awaiting integration, so its agent was not woken.
 
-<!-- instrukt:mention-reply:issue-comment:1084 -->
+<!-- instrukt:mention-reply:issue-comment:1087 -->
 ===
 gr17-holder:
-Todo `gr17-holder` is a structural holder rather than executable work, so it has no agent to wake.
+Todo `gr17-holder` is a parent group (structural holder) with no agent of its own; continue on its child issues: #<gr17-child-issue> (`gr17-child`), #<gr17-second-child-issue> (`gr17-second-child`).
 
-<!-- instrukt:mention-reply:issue-comment:1085 -->
+<!-- instrukt:mention-reply:issue-comment:1088 -->
 ===
 gr17-withheld:
 Todo `gr17-withheld` (change) has not been picked up yet because `runner.autostart` withholds automatic pickup, so its agent was not woken.
