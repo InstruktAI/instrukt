@@ -124,10 +124,10 @@ pub struct ConversationStatus {
     pub connector: String,
     pub conversation: String,
     pub pending_messages: i64,
-    pub pending_answers: i64,
     pub pending_refusals: i64,
-    /// Every outstanding failure with its cause: of reading answers, of
-    /// delivering or reading a message, of posting an answer or a refusal.
+    /// Every outstanding failure with its cause: of observing a conversation,
+    /// of delivering or reading a message, or of posting a terminal error reply
+    /// or refusal.
     pub failures: Vec<String>,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -152,11 +152,11 @@ pub struct Status {
     pub read_back_channel_gaps: Vec<read_back::ChannelGap>,
 }
 
-/// Connection states, conversations with pending messages, answers or
-/// refusals, and their outstanding failures with their cause; no
-/// conversation text or credentials. A connector the running runner does not
-/// host is stopped, whatever an earlier run recorded for it, and a declared
-/// connector no run ever hosted is listed as stopped too.
+/// Connection states, conversations with pending messages or refusals, and
+/// their outstanding failures with their cause; no conversation text or
+/// credentials. A connector the running runner does not host is stopped,
+/// whatever an earlier run recorded for it, and a declared connector no run
+/// ever hosted is listed as stopped too.
 pub fn status(home: &Home) -> Result<Status, ConversationError> {
     status_at(home, Timestamp::now())
 }
@@ -224,7 +224,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
     let rows = state
         .read(|conn, path| {
             let mut q = conn
-                .prepare("WITH addresses AS (SELECT company,connector,conversation FROM connected_conversations UNION SELECT company,connector,conversation FROM conversation_messages UNION SELECT company,connector,conversation FROM conversation_answers UNION SELECT company,connector,conversation FROM conversation_refusals) SELECT a.company,a.connector,a.conversation,(SELECT count(*) FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND m.state NOT IN (?1,?2) AND m.superseded_at IS NULL AND m.send_unknown_at IS NULL),(SELECT count(*) FROM conversation_answers x WHERE x.company=a.company AND x.connector=a.connector AND x.conversation=a.conversation AND x.posted_at IS NULL),(SELECT count(*) FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND r.reason IN ('not_own','not_admin') AND r.replied_at IS NULL),(SELECT json_group_array(f) FROM (SELECT failure AS f FROM connected_conversations c WHERE c.company=a.company AND c.connector=a.connector AND c.conversation=a.conversation AND failure IS NOT NULL UNION ALL SELECT failure FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND failure IS NOT NULL AND m.superseded_at IS NULL AND (m.terminal_error_queued_at IS NULL OR julianday(m.terminal_error_queued_at) >= julianday(?3)) UNION ALL SELECT failure FROM conversation_answers x WHERE x.company=a.company AND x.connector=a.connector AND x.conversation=a.conversation AND failure IS NOT NULL UNION ALL SELECT failure FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND failure IS NOT NULL)) FROM addresses a ORDER BY a.company,a.connector,a.conversation")
+                .prepare("WITH addresses AS (SELECT company,connector,conversation FROM connected_conversations UNION SELECT company,connector,conversation FROM conversation_messages UNION SELECT company,connector,conversation FROM conversation_refusals) SELECT a.company,a.connector,a.conversation,(SELECT count(*) FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND m.state NOT IN (?1,?2) AND m.superseded_at IS NULL AND m.send_unknown_at IS NULL),(SELECT count(*) FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND r.reason IN ('not_own','not_admin') AND r.replied_at IS NULL),(SELECT json_group_array(f) FROM (SELECT failure AS f FROM connected_conversations c WHERE c.company=a.company AND c.connector=a.connector AND c.conversation=a.conversation AND failure IS NOT NULL UNION ALL SELECT failure FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND failure IS NOT NULL AND m.superseded_at IS NULL AND (m.terminal_error_queued_at IS NULL OR julianday(m.terminal_error_queued_at) >= julianday(?3)) UNION ALL SELECT failure FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND failure IS NOT NULL)) FROM addresses a ORDER BY a.company,a.connector,a.conversation")
                 .map_err(state::sql(path))?;
             q.query_map(
                 params![Stage::Answered.as_str(), Stage::Refused.as_str(), terminal_cutoff],
@@ -235,8 +235,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
                         r.get::<_, i64>(4)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(5)?,
                     ))
                 },
             )
@@ -246,28 +245,14 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
         })?
         .unwrap_or_default();
     let mut conversations = Vec::new();
-    for (
-        company,
-        connector,
-        conversation,
-        pending_messages,
-        pending_answers,
-        pending_refusals,
-        failures,
-    ) in rows
-    {
+    for (company, connector, conversation, pending_messages, pending_refusals, failures) in rows {
         let failures: Vec<String> = serde_json::from_str(&failures)?;
-        if pending_messages > 0
-            || pending_answers > 0
-            || pending_refusals > 0
-            || !failures.is_empty()
-        {
+        if pending_messages > 0 || pending_refusals > 0 || !failures.is_empty() {
             conversations.push(ConversationStatus {
                 company,
                 connector,
                 conversation,
                 pending_messages,
-                pending_answers,
                 pending_refusals,
                 failures,
             });

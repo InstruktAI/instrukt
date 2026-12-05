@@ -48,6 +48,10 @@ runtimes:
     dispatch_remote: Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success.
 schema_version: 7
 agents: {}
+llm:
+  screening:
+    url: http://127.0.0.1:1/v1
+    model: test-screener
 board: false
 workflow:
   domain: sdlc

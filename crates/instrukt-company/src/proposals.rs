@@ -12,17 +12,6 @@
 //! no text.
 
 mod _store;
-
-/// Each company home's knowledge-proposal store under `home`, as this
-/// context declares them to the upgrade boundary.
-pub fn stores(
-    home: &Home,
-) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
-    Ok(instrukt_core::config::company_homes(home)?
-        .into_iter()
-        .map(|(name, _)| _store::store(home, &name))
-        .collect())
-}
 #[cfg(test)]
 mod tests;
 
@@ -285,22 +274,29 @@ impl Recording {
                 }
             }
         };
-        // The retirement is computed before the store's lock is taken; a git
-        // read that fails skips it for this recording, and the next retires.
-        let retire = match retirement(home, &identity.key, root) {
-            Ok(retire) => retire,
-            Err(cause) => {
-                report(
-                    stderr,
-                    Severity::Warning,
-                    "knowledge_proposal_retirement_skipped",
-                    "no recorded proposal was retired this time",
-                    &cause,
-                );
-                Vec::new()
-            }
-        };
-        _store::record(home, &entry, &retire).map_err(|e| Unrecorded::Store(e.to_string()))?;
+        // Write the commit's atomic JSON file first (failing closed on an
+        // unmigrated legacy database or store error without running retirement),
+        // then unlink any standing commits retired by the repository's refs.
+        _store::write_entry(home, &entry).map_err(|e| Unrecorded::Store(e.to_string()))?;
+        let retired_count =
+            match retirement(home, &identity.key, root, &entry.commit).and_then(|retire| {
+                let count = retire.len();
+                _store::retire(home, &identity.key, &retire)
+                    .map(|()| count)
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(count) => count,
+                Err(cause) => {
+                    report(
+                        stderr,
+                        Severity::Warning,
+                        "knowledge_proposal_retirement_skipped",
+                        "no recorded proposal was retired this time",
+                        &cause,
+                    );
+                    0
+                }
+            };
         let outcome = match entry.asked {
             Asked::Administrator { .. } => "proposal",
             Asked::Unestablished { .. } => "unestablished",
@@ -310,7 +306,7 @@ impl Recording {
             company = %entry.company,
             commit = %entry.commit,
             outcome,
-            retired = retire.len(),
+            retired = retired_count,
             "a commit was recorded in the knowledge-proposal store"
         );
         Ok(())
@@ -457,8 +453,13 @@ fn holding(
     Ok(Holding { contained, held })
 }
 
-/// The recorded commits of `company` a recording now retires.
-fn retirement(home: &Home, company: &ProjectSlug, root: &Path) -> Result<Vec<String>, String> {
+/// The recorded commits of `company` (excluding `keep`) a recording now retires.
+fn retirement(
+    home: &Home,
+    company: &ProjectSlug,
+    root: &Path,
+    keep: &CommitSha,
+) -> Result<Vec<String>, String> {
     let recorded = _store::read(home, company).map_err(|e| e.to_string())?;
     if recorded.is_empty() {
         return Ok(Vec::new());
@@ -466,7 +467,10 @@ fn retirement(home: &Home, company: &ProjectSlug, root: &Path) -> Result<Vec<Str
     let canonical = canonical(root)?;
     let heads = worktree_heads(root)?;
     let mut facts = Vec::new();
-    for commit in recorded.keys() {
+    for commit in recorded
+        .keys()
+        .filter(|commit| commit.as_str() != keep.as_str())
+    {
         facts.push((
             commit.clone(),
             holding(root, commit, canonical.as_deref(), &heads)?,
@@ -545,17 +549,27 @@ pub(crate) fn unestablished(
     Ok(found)
 }
 
-/// The condition of the proposal store of the company repository at
-/// `root`: its stored version read without migrating it, and whether a
-/// writer could write it.
+/// The condition of the proposal store of the company repository at `root`,
+/// derived without mutating disk.
 pub(crate) fn condition(home: &Home, root: &Path) -> Result<ProposalStoreCondition, CompanyError> {
     let identity = identity(root).map_err(lookup_error)?;
-    let store = _store::store(home, &identity.key);
-    Ok(match store.stored_schema() {
-        Err(error) => ProposalStoreCondition::Unreadable(error.to_string()),
-        Ok(Some(found)) if found > store.version() => ProposalStoreCondition::UnknownShape,
-        Ok(_) if !store.writable() => ProposalStoreCondition::Unwritable,
-        Ok(Some(found)) if found < store.version() => ProposalStoreCondition::Older,
-        Ok(_) => ProposalStoreCondition::Usable,
-    })
+    Ok(_store::condition(home, &identity.key))
+}
+
+/// Legacy per-company `knowledge-proposals.db` / sidecar / lock files waiting
+/// for backup-first migration at the upgrade boundary.
+pub(crate) fn pending_legacy_stores(
+    home: &Home,
+) -> Result<Vec<instrukt_runner::interfaces::LegacyProposalStore>, CompanyError> {
+    _store::pending_legacy_stores(home).map_err(lookup_error)
+}
+
+/// Migrates every pending row of `company`'s legacy `knowledge-proposals.db`
+/// into per-commit JSON files and removes the retired database, sidecar, and
+/// lock files.
+pub(crate) fn migrate_legacy_store(
+    home: &Home,
+    company: &ProjectSlug,
+) -> Result<usize, CompanyError> {
+    _store::migrate_legacy_store(home, company).map_err(lookup_error)
 }

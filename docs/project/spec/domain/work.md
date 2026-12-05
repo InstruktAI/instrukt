@@ -72,8 +72,11 @@ runner owns dispatch, and the configured runtime owns conversations.
   the only copy of the todo. Nothing reflected is read back as work state.
 
 **People's control**
-: An approval, a change request or a hold a person exercises on a todo's
-  issue, entering the record as that person's attributed change, once.
+: A comment addressing the todo's orchestrator on a todo's reflected issue or
+  pull request (handed over once with bounded, HTML-stripped, safety-screened
+  thread context, from which the orchestrator records any owner-only approval
+  or change request) or an `on-hold` label action on its issue, each entering
+  the record as that person's attributed change, once.
 
 **Eval fingerprint**
 : The identity of the process-document set in force when evidence is stamped.
@@ -136,10 +139,13 @@ runner owns dispatch, and the configured runtime owns conversations.
   boundaries.
 - **Published contracts:** the `instrukt todo` record and artifact surfaces,
   `instrukt todo update <slug> --unclaim` for releasing the execution claim,
-  `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo stamp <slug> --build-started`,
+  `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo reply <slug> --comment <comment-key>`
+  for author-App orchestrator replies on GitHub, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
-  (`--verification`) and `--prd-approved` / `--task-approved`
-  with `--by human [--session <runtime:id>]`; evidence read capabilities for workflow, and
+  (`--verification`), `--prd-approved` / `--task-approved` with `--by human
+  [--session <runtime:id>]` (refused during GitHub-mention turns), and
+  `--prd-approved` / `--task-approved` / `--request-changes <prd|task>` with
+  `--github-comment <comment-key>`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
@@ -502,3 +508,15 @@ owning design snippet or decision record is declared.
   branches out of `instrukt repo submit` and ad-hoc reclamation
   (`project/instrukt/spec/feature/runner/worktree-submission`,
   `project/instrukt/spec/feature/runner/worktree-reclamation`).
+
+- **Runner → work (GitHub mentions)** — customer-supplier. Runner supplies
+  `runner.autostart` and live-orchestrator standing for mention routing, the
+  published `RequestValidators` contract (`request_validators`, `mentions:%`
+  namespace isolated from CI polling) for GitHub-mention surface ETags and
+  lifecycle pruning, and lock-free `runtime_inputs` provenance and
+  handover-existence queries (`read_state_within` + `active_turn.input_id`,
+  `is_mention_handed_over`) for `instrukt todo stamp --github-comment`. Work
+  owns only the single compact `github_mention_cursors` table (per-surface
+  monotonic polling watermarks and per-thread context boundaries) in
+  `state/instrukt.db` and never writes runner-owned tables directly
+  (`project/instrukt/spec/domain/context-map`).

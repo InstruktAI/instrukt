@@ -55,6 +55,8 @@ pub struct Admitted {
     backup_withheld: bool,
     /// Whether global `llm` findings withheld screening admission.
     llm_withheld: bool,
+    /// Whether `TodosNeedScreening` withheld todos admission.
+    todos_withheld: bool,
 }
 
 /// A company home admitted with its generation.
@@ -212,6 +214,7 @@ impl Admitted {
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
         let mut backup_withheld = false;
         let mut llm_withheld = false;
+        let mut todos_withheld = false;
         if let Some(value) = &global_layer {
             let found = findings_given(home, &Layer::Global, &global_path, value, given)?;
             match admit_machine_layer(found) {
@@ -221,12 +224,14 @@ impl Admitted {
                     thread_retention: withhold_retention,
                     backup: withhold_backup,
                     llm: withhold_llm,
+                    todos: withhold_todos,
                 } => {
                     if withhold_retention {
                         thread_retention = None;
                     }
                     backup_withheld = withhold_backup;
                     llm_withheld = withhold_llm;
+                    todos_withheld = withhold_todos;
                     findings.extend(found);
                 }
                 MachineLayer::Refused(found) => {
@@ -269,8 +274,11 @@ impl Admitted {
             }
         }
         let mut projects = Vec::new();
+        let project_todos_withheld = todos_withheld || llm_withheld;
         for (record, value) in layers {
-            match value.and_then(|value| admit_project(home, record, value, &agents, given)) {
+            match value.and_then(|value| {
+                admit_project(home, record, value, &agents, given, project_todos_withheld)
+            }) {
                 Ok((project, found)) => {
                     findings.extend(found);
                     projects.push(project);
@@ -292,6 +300,7 @@ impl Admitted {
                 thread_retention,
                 backup_withheld,
                 llm_withheld,
+                todos_withheld,
             },
             findings,
             complete,
@@ -308,6 +317,12 @@ impl Admitted {
     /// generation while leaving the rest of the global layer admitted.
     pub fn llm_withheld(&self) -> bool {
         self.llm_withheld
+    }
+
+    /// Whether `TodosNeedScreening` withheld todos admission in this generation
+    /// while leaving unrelated modules admitted.
+    pub fn todos_withheld(&self) -> bool {
+        self.todos_withheld
     }
 
     /// The computer's retention window as admitted: `None` while it is off,
@@ -391,9 +406,13 @@ impl Admitted {
 
     /// Whether `module` is on for the machine or any considered project.
     pub fn module_anywhere(&self, module: Module) -> Result<bool, ConfigError> {
-        Ok(self.global.module_enabled(module)?
+        let global_enabled = match module {
+            Module::Todos => self.global.module_enabled(module)? && !self.todos_withheld,
+            _ => self.global.module_enabled(module)?,
+        };
+        Ok(global_enabled
             || self.projects.iter().any(|project| match module {
-                Module::Todos => project.todos,
+                Module::Todos => project.todos && !self.todos_withheld,
                 Module::Events => project.events,
                 Module::History => project.history,
                 _ => false,
@@ -406,14 +425,15 @@ impl Admitted {
 enum MachineLayer {
     /// No finding: the layer is admitted whole.
     Admitted,
-    /// Only findings that withhold thread retention, home backup, and/or LLM
-    /// screening: the layer is admitted with those capabilities withheld, and
-    /// these are reported.
+    /// Only findings that withhold thread retention, home backup, LLM
+    /// screening, and/or todos: the layer is admitted with those capabilities
+    /// withheld, and these are reported.
     Withheld {
         findings: Vec<Finding>,
         thread_retention: bool,
         backup: bool,
         llm: bool,
+        todos: bool,
     },
     /// Any other finding: nothing can run on the layer.
     Refused(Vec<Finding>),
@@ -428,15 +448,18 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
         super::withholds_thread_retention(f)
             || super::withholds_backup(f)
             || super::withholds_llm(f)
+            || super::withholds_todos(f)
     }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
         let backup = found.iter().any(super::withholds_backup);
         let llm = found.iter().any(super::withholds_llm);
+        let todos = found.iter().any(super::withholds_todos);
         MachineLayer::Withheld {
             findings: found,
             thread_retention,
             backup,
             llm,
+            todos,
         }
     } else {
         MachineLayer::Refused(found)
@@ -536,6 +559,7 @@ fn admit_project(
     value: Option<Value>,
     agents: &Arc<Agents>,
     given: Given<'_>,
+    todos_withheld: bool,
 ) -> Result<(AdmittedProject, Vec<Finding>), Finding> {
     let layer = Layer::Project(record.checkout.clone());
     let document = record.checkout.join(super::CONFIG_FILE_NAME);
@@ -567,6 +591,7 @@ fn admit_project(
         events,
         history,
     } = switched.admitted(&findings);
+    let todos = todos && !todos_withheld;
     let review = events
         && config
             .review_automatic()
@@ -845,6 +870,7 @@ mod tests {
                 thread_retention: true,
                 backup: false,
                 llm: false,
+                todos: false,
             }
         );
     }
@@ -859,6 +885,7 @@ mod tests {
                 thread_retention: false,
                 backup: true,
                 llm: false,
+                todos: false,
             }
         );
         assert_eq!(
@@ -868,6 +895,7 @@ mod tests {
                 thread_retention: true,
                 backup: true,
                 llm: false,
+                todos: false,
             }
         );
     }
@@ -882,8 +910,62 @@ mod tests {
                 thread_retention: false,
                 backup: false,
                 llm: true,
+                todos: false,
             }
         );
+    }
+
+    #[test]
+    fn a_machine_layer_with_todos_need_screening_only_withholds_todos() {
+        let todos_finding = Finding {
+            kind: FindingKind::TodosNeedScreening,
+            ..finding("modules.todos")
+        };
+        assert_eq!(
+            admit_machine_layer(vec![todos_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![todos_finding],
+                thread_retention: false,
+                backup: false,
+                llm: false,
+                todos: true,
+            }
+        );
+    }
+
+    #[test]
+    fn admit_project_without_project_yaml_respects_todos_withheld() {
+        let dir = scratch("admit-project-none");
+        let home = Home::at_user_home(dir.join("home"));
+        let checkout = dir.join("bare");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let global: Value = serde_yaml_ng::from_str(&format!(
+            "schema_version: {}\nmodules: {{todos: true}}\n",
+            super::super::GLOBAL_SCHEMA_VERSION
+        ))
+        .unwrap();
+        let agents = Arc::new(Agents::from_documents(None).unwrap());
+        let record = PublishedRecord {
+            project: ProjectSlug::parse("bare").unwrap(),
+            checkout,
+            commit: crate::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567")
+                .unwrap(),
+            remote: None,
+        };
+        let given = Given {
+            global: Some(Some(&global)),
+            agents: Some(&agents),
+            projects: None,
+            secrets: None,
+        };
+        let (admitted, _) = admit_project(&home, &record, None, &agents, given, true).unwrap();
+        assert!(admitted.switched);
+        assert!(!admitted.todos);
+        assert!(admitted.history);
+        let (admitted_open, _) =
+            admit_project(&home, &record, None, &agents, given, false).unwrap();
+        assert!(admitted_open.todos);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -932,6 +1014,7 @@ mod tests {
             thread_retention: None,
             backup_withheld: false,
             llm_withheld: false,
+            todos_withheld: false,
         }
     }
 

@@ -308,18 +308,19 @@ gives.
   reading from stdin) and may optionally publish a short curated progress update
   to the conversation's status line via
   `instrukt company status [--conversation <id>] --text <text>`.
-- **Admission and durable outbox (`instrukt company reply`):** Admitted through
-  caller assignment lookup: the caller must be an active company conversation
-  session with a durable binding (and pass its role's `company-reply`
-  capability check). Under `session_scope: conversation`, `--conversation`
-  defaults to the session's own bound conversation and refuses any other target;
-  under `session_scope: company`, `--conversation <id>` is required and must
-  name an admitted conversation of that `(company, connector)`. The command
-  takes the reply text verbatim without searching for or replacing secret
-  values, splits it to the connector kind's declared message limit, and queues
-  ordered pieces in instrukt-owned durable state for the connector's posting
-  relay. Its own output is the queued reply summary (company, connector,
-  conversation, turn, and piece count), never the reply text.
+- **Admission and direct delivery (`instrukt company reply`):** Admitted
+  through caller assignment lookup: the caller must be an active company
+  conversation session with a durable binding (and pass its role's
+  `company-reply` capability check). Under `session_scope: conversation`,
+  `--conversation` defaults to the session's own bound conversation and refuses
+  any other target; under `session_scope: company`, `--conversation <id>` is
+  required and must name an admitted conversation of that `(company, connector)`.
+  The command takes the reply text verbatim without searching for or replacing
+  secret values, splits it to the connector kind's declared message limit, and
+  posts ordered pieces directly through the connector without persisting
+  pre-effect local outbox rows. Its own output is the posted reply summary
+  (company, connector, conversation, turn, and piece count), never the reply
+  text.
 - **Optional curated progress (`instrukt company status`):** Admitted under the
   same active-binding, scope, and capability checks as `instrukt company reply`
   while an addressed turn is active — failing closed with a refusal or lookup
@@ -332,23 +333,27 @@ gives.
   connector displays in place of the default calm working line while the turn
   runs. Raw turn output, tool calls, and internal monologue never enter the
   status line.
-- **Durable answer posting:** Answers are retained as ordered pieces until a
-  post call confirms acceptance. The provider's returned message id, when
-  present, is recorded with its posting time or the time the successful response
-  was observed; success without an id also confirms acceptance. Confirmed pieces
-  are skipped; failed or uncertain posts remain pending for retry, and retained
-  answers post even during a runtime outage. Later pieces wait for the preceding
-  piece while other conversations proceed independently. A restart without
-  durable confirmation can repeat an already delivered piece.
+- **Direct answer posting and post-effect settlement:** Outbound pieces execute
+  directly through the connector (`sdlc/policy/state-storage`), passing native
+  provider idempotency keys where the provider offers one and tolerating rare
+  crash-window duplicates otherwise. A provider failure returns directly to the
+  caller without persisting a pre-effect local outbox row. Strictly after all
+  pieces of an explicit reply succeed, a short local post-effect write to the
+  state database records the provider's returned message id (when present) and
+  posting time (or observed response time), settles the addressed message as
+  answered while keeping active-turn speaker correlation intact, closes its
+  no-work interval, and supersedes earlier failed messages from the same sender;
+  success without a provider id also confirms acceptance.
 - **Turn completion, bounded failed-turn retry, and terminal error replies:**
   Turn lifecycle is observed strictly through the runtime adapter's live
-  `read_state` and turn-activity correlation alongside instrukt-owned durable
-  reply records — never by reading a runtime database.
-  - **Answered turn:** When the active session queues an explicit reply via
-    `instrukt company reply` for the addressed message, posting all queued
-    pieces completes the message.
+  `read_state` and turn-activity correlation alongside post-effect reply
+  settlement records in the state database — never by reading a runtime
+  database.
+  - **Answered turn:** When the active session posts an explicit reply via
+    `instrukt company reply` for the addressed message, posting all pieces and
+    committing post-effect settlement completes the message.
   - **Bounded failed-turn retry:** When an addressed turn ends in failure
-    (`failed`) without having queued an explicit reply, the company conversation
+    (`failed`) without having posted an explicit reply, the company conversation
     relay retries it after a growing delay (`FAILED_RETRY_DELAY` up to
     `FAILED_RETRY_LIMIT`, declared in
     `crates/instrukt-company/src/conversations.rs`), behind new messages, until
@@ -360,17 +365,19 @@ gives.
     that sees `input-ready` before the runtime has started the delivered turn
     keeps the message in flight rather than treating it as finished idle. Only
     once live turn correlation confirms the delivered turn started and reached
-    a terminal `input-ready` state without queuing an explicit reply does
+    a terminal `input-ready` state without posting an explicit reply does
     company treat the turn as finished idle without replying.
   - **Unrecovered failure or idle-without-reply:** Once bounded failed-turn
     retries are exhausted without an explicit reply, or when a confirmed
-    addressed turn finishes `input-ready` without queuing an explicit reply,
-    the company conversation relay queues a standard user-facing error reply
-    into the conversation's answer outbox (never exposing internal causes,
-    stack traces, or runtime diagnostics) and records the unresolved failure
-    cause on company's status surface. Operator anomaly alerting for these
-    unresolved conditions is owned by
-    `project/instrukt/spec/feature/runner/anomaly-notification`.
+    addressed turn finishes `input-ready` without posting an explicit reply,
+    the company conversation relay posts a standard user-facing error reply
+    directly through the connector (never exposing internal causes, stack
+    traces, or runtime diagnostics), commits short post-effect settlement
+    recording the unresolved failure cause on company's status surface, and
+    raises operator anomaly alerting owned by
+    `project/instrukt/spec/feature/runner/anomaly-notification`. If posting the
+    error reply fails, the message remains unsettled with its failure recorded
+    and unavailable status open until a subsequent relay pass posts it.
 - **Direct operator turns:** A turn started directly in the session's thread by
   a person or another agent carries no addressed company-member speaker and
   posts nothing unless the agent explicitly invokes `instrukt company reply`
@@ -383,8 +390,8 @@ gives.
   indication while its no-work interval is open ("The minute", below). The
   indication and the unavailable notice read the same interval.
 - **Operator status surface:** `instrukt events status` shows each connector's
-  connection state, conversations with pending messages or answers, and failures
-  with their real cause, without conversation text or credentials. A connector
+  connection state, conversations with pending messages, and failures with
+  their real cause, without conversation text or credentials. A connector
   no running runner hosts is shown as stopped. While the state database cannot
   be read, the connection state of a connector a running runner hosts, the
   pending conversations and the failures are shown as unavailable, with the
@@ -399,10 +406,10 @@ gives.
 Alongside `instrukt company reply` (which remains dedicated to explicit replies
 into conversations the session's binding already admits), an active company
 conversation session may discover reachable targets and send direct outreach
-messages within its own company and connector, riding the company conversation
-and explicit reply outbox home with no separate messaging queue
+messages directly through its bound connector within its own company and
+connector with no separate messaging queue or local outbox
 (`project/instrukt/principle/one-home-per-concern`,
-`project/instrukt/design/architecture/homes`):
+`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`):
 
 - **Reachable targets (`instrukt company targets`):** Lists on demand the
   channels the caller's connector can reach and the company's full workspace
@@ -458,11 +465,8 @@ slow open nothing. It starts, if not already open:
   turn (session state unobservable) — loss of reachability for work already
   handed over;
 - when its own turn is observed ended failed and awaits retry;
-- when an explicit reply or standard error reply for it cannot be posted: a
-  post failed, or it is found unposted after a post was tried, a restart
-  included. The interval then starts when posting fails. A queued reply that is
-  being posted opens nothing: the unavailable indication shows only while a
-  failure keeps the reply from the person.
+- when posting a standard error reply for it through the connector fails; the
+  interval then starts when posting fails and stays open until posting succeeds.
 
 It ends, for that message only: when the runtime accepts its hand-over (a
 redelivery included); when its own turn is observed running again; when a turn
@@ -641,15 +645,9 @@ And a message that did not address it gets nothing
 But a message older than the answering bound is not answered and is named to the operator
 ```
 
-### UC-CV14: Avoid repeating confirmed answers
+### UC-CV14: Avoid repeating confirmed answers (retired)
 
-```gherkin
-Given a member's answer was accepted by the connector
-When recording acceptance fails or the runner restarts
-Then a recorded acceptance is not posted again
-And a success still known by the running process retries only its record
-And an acceptance lost across a restart may be posted again until delivery is recorded
-```
+Retired: outbound company replies execute directly through the connector without a local pre-effect outbox or in-memory receipt-retry map (`sdlc/policy/state-storage`); this id is not reused.
 
 ### UC-CV15: Follow the status of a question while waiting
 
@@ -662,16 +660,9 @@ Then the member sees that curated status update while the turn is working withou
 And the status clears once the explicit reply or standard error reply posts
 ```
 
-### UC-CV16: Get a saved answer after its delivery is interrupted
+### UC-CV16: Get a saved answer after its delivery is interrupted (retired)
 
-```gherkin
-Given the assistant has a retained answer for a member and its delivery is uncertain
-When the assistant recovers from the interruption
-Then it retries unconfirmed pieces until posting succeeds, even during a runtime outage
-And a possibly delivered piece may appear again
-And the member sees the unavailable status while delivery is blocked
-And the member can continue asking questions after the answer is delivered
-```
+Retired: outbound company replies execute directly through the connector without a background pre-effect outbox retry loop (`sdlc/policy/state-storage`); this id is not reused.
 
 ### UC-CV17: Keep serving conversations after an upgrade (retired)
 
@@ -729,8 +720,10 @@ Given a company home declares any named connector
 When a member addresses that connector and the agent writes raw turn output
 Then the raw turn output is never posted to the conversation
 When the active conversation session publishes an explicit reply for an admitted conversation
-Then the command confirms only the queued reply summary without echoing the reply text
-And the connector posts the explicit reply to that conversation reliably and verbatim, without searching for or replacing any secret value
+Then the connector posts the explicit reply directly and verbatim, without searching for or replacing any secret value
+And the command confirms only the posted reply summary without echoing the reply text
+But when the connector refuses or fails the post
+Then the command returns the provider error directly without persisting a local outbox row
 ```
 
 ### UC-CV25: Change the company's knowledge by asking its agent

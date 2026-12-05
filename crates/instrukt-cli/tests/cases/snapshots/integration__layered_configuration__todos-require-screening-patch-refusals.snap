@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "format!(\"missing secret:\\n{miss_err}\\nremove screening while todos on:\\n{rm_err}\\nreenable todos without screening:\\n{reenable_err}\")"
+---
+missing secret:
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: llm.screening.api_key: `${MISSING_SCREEN_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set MISSING_SCREEN_KEY`
+
+remove screening while todos on:
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: modules.todos: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+
+reenable todos without screening:
+instrukt: refused; nothing was written: [TMP]/app/instrukt.yaml: modules.todos: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)

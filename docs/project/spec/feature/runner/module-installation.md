@@ -112,11 +112,26 @@ older configuration converted in memory and report an older store with the
   and retirement: this home; the operator removes a directory once the upgrade
   it precedes is verified.
 
-Runner declares `state/history-requests.db` and `state/thread-retention.db`
-alongside `state/history.db` and `state/instrukt.db` to this upgrade boundary
-so all three cold-maintenance stores participate uniformly in lock-free
-`instrukt install --check` inspection, backup-first migration and behind-schema
-refusal (`project/instrukt/spec/domain/runner`).
+Runner declares `state/history.db` alongside `state/instrukt.db` to this
+upgrade boundary for lock-free `instrukt install --check` inspection,
+backup-first schema migration and behind-schema refusal
+(`project/instrukt/spec/domain/runner`). When upgrading a home left by an
+earlier release that holds retired `state/thread-retention.db`,
+`state/history-requests.db`, per-company `.instrukt/knowledge-proposals.db`, or
+their sidecars and lock files, `instrukt install --check` reports them as
+pending upgrades naming `instrukt install` without modifying disk, and
+`instrukt install` (and live `instrukt backup restore`) backs up each existing
+SQLite database first, migrates any pending per-company proposal rows into
+lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files, and removes
+the retired database, sidecar and lock files after refusing symlinks.
+
+- **Retired outbox files.** Legacy `state/company-replies.db` (along with any
+  `-wal`, `-shm`, or `-journal` sidecars) and `state/company-replies.lock`
+  files left by an earlier release are ignored at runtime and report no pending
+  finding under `instrukt install --check`. During `instrukt install` and
+  live-home `instrukt backup restore`, the upgrade boundary removes any regular
+  files at those retired paths (refusing symlinks without following them) once
+  any pending backup and migrations have completed.
 <!-- planned:consolidate-review-stores-into-state-db -->
 
 The upgrade boundary also detects legacy satellite review stores left by an
@@ -205,9 +220,12 @@ Reports name installed, reused, repaired, withdrawn, externally supplied or
 unmet resources, their paths/units and demanding project identities, without
 expanded credentials. A failed prerequisite never produces an overall success.
 Installation and `install --check` also report the configuration findings that
-withhold a responsibility on this computer: event responses switched on without
-a `nats` declaration, and a company connector without its published procedure,
-its secret values or its provider permissions
+withhold a responsibility on this computer: `modules.todos` effectively on
+without a valid global `llm.screening` declaration (including resolved optional
+`api_key` secret in `~/.instrukt/secrets.env`,
+`project/instrukt/spec/feature/configuration/layered-configuration`), event
+responses switched on without a `nats` declaration, and a company connector
+without its published procedure, its secret values or its provider permissions
 (`project/instrukt/spec/feature/configuration/company-homes`).
 
 They report in the same way a project whose declaration of regenerable output

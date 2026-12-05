@@ -53,7 +53,7 @@ enum Command {
     /// Reach the MCP servers declared for this caller: list them, list one's
     /// tools, call a tool.
     Mcp(mcp::McpArgs),
-    /// Queue explicit replies and active-turn progress updates for company conversations.
+    /// Send explicit replies, direct outreach, and active-turn progress updates for company conversations.
     Company(company::CompanyArgs),
     /// Store or generate protected machine-local secrets.
     Secrets(secrets::SecretsArgs),

@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "format!(\"edited trigger without digest:\\n{}---\\ncited-only digest:\\n{}\",\nString::from_utf8_lossy(&cited_trigger_edited_refusal.get_output().stderr),\nString::from_utf8_lossy(&cited_only_digest_refusal.get_output().stderr),)"
+---
+edited trigger without digest:
+instrukt: triggering comment `issue-comment:1039` was edited after delivery and cited comment `issue-comment:1036` was not delivered in this turn's context; re-read both current admitted texts and re-run with `--comment-digest c1464cf895b5` only if they still state this decision: triggering `issue-comment:1039`: @instruktai-author Confirmed for PRD v2 — please record listed_approver's approval above.; cited `issue-comment:1036`: @instruktai-author Approved the revised PRD v2.
+---
+cited-only digest:
+instrukt: stale `--comment-digest` `d7e825342f36` for triggering `issue-comment:1039` and cited `issue-comment:1036`; current admitted texts (`--comment-digest c1464cf895b5`): triggering `issue-comment:1039`: @instruktai-author Confirmed for PRD v2 — please record listed_approver's approval above.; cited `issue-comment:1036`: @instruktai-author Approved the revised PRD v2.

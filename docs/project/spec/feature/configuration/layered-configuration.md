@@ -40,6 +40,27 @@ alone) it defaults off. An explicit global value overrides that default, and an
 explicit project value overrides the global value (`modules.todos: false` opts a
 project out).
 
+Whenever `modules.todos` is effectively on, valid global `llm.screening` is
+required (including resolution of an optional `${NAME}` `llm.screening.api_key`
+reference against `<selected INSTRUKT_HOME>/secrets.env`): an absent, invalid,
+or secret-missing `llm.screening` produces a cross-setting validation finding
+at `modules.todos` (`TodosNeedScreening`) naming the configuration and secrets
+doors (`sdlc/principle/design-fundamentals`, Fail Fast).
+
+- `config validate` (project and global) and `instrukt install --check` report
+  the finding without changing anything.
+- `config patch` refuses a project or global write that enables `modules.todos`
+  without valid global `llm.screening`, and refuses a global write that removes
+  or breaks `llm.screening` while `modules.todos` is effectively on globally or
+  in any published project checkout. Patching an unrelated key on a layer where
+  the finding already stood (or patching `llm.screening` into compliance, or
+  setting `modules.todos: false`) is not blocked by the pre-existing finding.
+- Loaded runner admission withholds only `todos` admission (`AdmittedProject::todos = false`
+  on affected projects, and global `todos` withholding when global
+  `modules.todos: true`) while leaving unrelated modules (`events`, `history`,
+  `company`, `backup`, `review`) running; `instrukt todo` commands refuse
+  naming the finding and door.
+
 ### Destructive runtime retention
 
 `runner.purge_finished_after` is global-only and off until explicitly enabled.
@@ -232,11 +253,14 @@ the offending key (never disclosing embedded credentials or secret values).
 --global`, `config validate` and `config validate --company <name>` report it
 without changing anything.
 
-An invalid `llm.screening` declaration in a loaded global layer withholds only
-screening admission on that computer: capability-free calls and
-`instrukt is-safe` refuse at entry naming the cause and configuration/secrets
-door without disclosing secret or embedded credential material, while every
-other capability the global layer admits runs unchanged.
+An invalid `llm.screening` declaration in a loaded global layer (including an
+unresolved or blank optional `llm.screening.api_key` secret in
+`~/.instrukt/secrets.env`) withholds screening admission and — where
+`modules.todos` is effectively on — produces the `modules.todos` cross-setting
+finding withholding `todos` admission as well: capability-free calls,
+`instrukt is-safe`, and `modules.todos` refuse naming the cause and
+configuration/secrets door without disclosing secret or embedded credential
+material, while every other capability the global layer admits runs unchanged.
 
 ### Machine release channel configuration
 
@@ -820,6 +844,17 @@ When they configure the machine's release channel as edge or stable, or omit it
 Then configuration accepts the declaration and resolves omitted values to stable
 But when they supply an unsupported channel value (such as nightly) or declare a release channel in a project layer or company home
 Then validation reports the offending declaration and configuration writes refuse it
+```
+
+### UC-CL15: Require valid global screening configuration whenever todos are enabled
+
+```gherkin
+Given an adopted project or global configuration has todos effectively enabled
+When global llm.screening is absent, invalid, or references a missing or blank api_key secret
+Then configuration validation reports a finding at modules.todos naming llm.screening
+And admitted project and global configuration withholds todos while leaving unrelated modules admitted
+And configuration patching refuses enabling todos without valid llm.screening or breaking llm.screening while todos are on
+But patching llm.screening into validity or disabling modules.todos is accepted
 ```
 ## Known caveats
 

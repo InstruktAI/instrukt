@@ -1,6 +1,6 @@
 ---
-source_sha256: 8744c30ebbdb79cf53a8a247dfcc105492cd9decf3862de8f4c2e49156093d63
-model: gpt-6.2-astra
+source_sha256: de088790dfe2652b330a730578859673595ed9a581225101e31026b4e19c4f5a
+model: gemini-3.5-pro
 ---
 - scope = non-SDLC task route of `instrukt todo work {slug}`; `kind=task`, `input` present, `todo-orchestrator` routes drafting/refinement. No PRD, architecture, implementation-plan or reviewer verdict.
 - MUST as `task-preparer` run worktree-less child (`instrukt todo attempt` / `bind` without worktree/branch/base flags); NEVER author repo files/commits, execute task, create other todos or self-authorize. Use `instrukt <command> -h` for individual commands.
@@ -22,7 +22,7 @@ model: gpt-6.2-astra
 - MUST write `instrukt todo artifacts write {slug} task-plan "..."`; versioned intent remains separate.
 ### 6. Request human authorization
 - MUST inspect `instrukt todo show {slug}`; dispatched child -> `instrukt todo stamp {slug} --role-complete`, report drafted plan to `todo-orchestrator`; direct orchestrator -> present plan, ask in own thread, release claim while pending (`instrukt todo update {slug} --unclaim`).
-- MUST obtain human authorization for every plan; record `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`; GitHub approvals arrive by pull. Bind `task_plan.digest` via `task_approved.target_digest`, retain `task_approved.by`; writing never authorizes.
+- MUST obtain human authorization for every plan (no separate reviewer verdict): in local human conversation (outside GitHub-mention turn) record `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`; in `[GitHub Mention]` turn (`general/policy/message-identity-headers`) verify `owners_only=true` and current `task-plan` digest, record `instrukt todo stamp {slug} --task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | `--request-changes task --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` (NEVER `--by human`; on post-delivery edit or undelivered cited comment refusal re-read printed current admitted text(s) and re-run with `--comment-digest <prefix>` only if still stating decision), answer via `instrukt todo reply {slug} --comment <comment-key> --body "<reply>"`; stale/non-owner -> record nothing and reply on GitHub. Bind `task_plan.digest` via `task_approved.target_digest`, retain `task_approved.by`; writing never authorizes.
 - MUST if scheduling requested retain input timing on record via `instrukt todo update {slug} --schedule <value>`: ISO-8601 instant | `cron:<minute hour day month weekday>`. Runner owns due-time/missed-run decisions; scheduling never authorizes.
 - MUST on revised intent rewrite plan and seek human authorization again; changed plan invalidates prior binding; materially revised human-lineage input gets one fresh entry comparison.
 ### 7. Hand off to runner

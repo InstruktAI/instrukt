@@ -85,6 +85,14 @@ pub enum MigrationError {
     #[error(transparent)]
     History(#[from] crate::history::HistoryError),
     #[error(transparent)]
+    Company(#[from] crate::interfaces::CompanyError),
+    #[error("cannot remove retired file {}: {source}", path.display())]
+    Cleanup {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
     Configuration(#[from] config::ConfigError),
     #[error(
         "{source}; the pre-migration backup is at {}; completed before the failure: {}",
@@ -99,11 +107,26 @@ pub enum MigrationError {
     },
 }
 
+/// Retired runner satellite stores from earlier releases whose files are backed
+/// up (for any `.db`) and removed at the upgrade boundary.
+const RETIRED_RUNNER_STORES: &[(&str, &str)] = &[
+    ("the history extraction-request store", "history-requests"),
+    ("the thread-retention store", "thread-retention"),
+];
+
+struct RetiredRunnerStore {
+    name: &'static str,
+    db_path: Option<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
 /// What an existing home owes before this build can use it.
 struct Pending {
     configuration: MachineMigration,
     stores: Vec<(Store, u32, u32)>,
     legacy_review: LegacyReviewFiles,
+    retired_runner_stores: Vec<RetiredRunnerStore>,
+    legacy_proposal_stores: Vec<crate::interfaces::LegacyProposalStore>,
     /// Stores this build cannot migrate: newer than it knows, or below their
     /// baseline.
     refused: Vec<StoreError>,
@@ -111,7 +134,11 @@ struct Pending {
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.configuration.is_empty() && self.stores.is_empty() && self.legacy_review.is_empty()
+        self.configuration.is_empty()
+            && self.stores.is_empty()
+            && self.legacy_review.is_empty()
+            && self.retired_runner_stores.is_empty()
+            && self.legacy_proposal_stores.is_empty()
     }
 }
 
@@ -128,16 +155,56 @@ pub struct Upgraded {
 /// contexts declare, deduplicated by file.
 fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
     let mut seen = BTreeSet::new();
-    [
-        Store::state(home),
-        crate::history::store(home),
-        crate::history::requests_store(home),
-        crate::thread_retention::store(home),
-    ]
-    .into_iter()
-    .chain(module_stores.iter().cloned())
-    .filter(|store| seen.insert(store.file.clone()))
-    .collect()
+    [Store::state(home), crate::history::store(home)]
+        .into_iter()
+        .chain(module_stores.iter().cloned())
+        .filter(|store| seen.insert(store.file.clone()))
+        .collect()
+}
+
+fn inspect_retired_runner_stores(home: &Home) -> Result<Vec<RetiredRunnerStore>, MigrationError> {
+    let mut found = Vec::new();
+    let state_dir = home.state_dir();
+    for &(name, stem) in RETIRED_RUNNER_STORES {
+        let db_name = format!("{stem}.db");
+        let candidates = [
+            db_name.clone(),
+            format!("{stem}.db-wal"),
+            format!("{stem}.db-shm"),
+            format!("{stem}.db-journal"),
+            format!("{stem}.lock"),
+        ];
+        let mut files = Vec::new();
+        let mut db_path = None;
+        for file_name in candidates {
+            let path = state_dir.join(&file_name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    state_db::refuse_link(name, &path)?;
+                    if file_name == db_name {
+                        db_path = Some(path.clone());
+                    }
+                    files.push(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(MigrationError::BackupIo {
+                        step: BackupStep::Inspect,
+                        path,
+                        source,
+                    });
+                }
+            }
+        }
+        if !files.is_empty() {
+            found.push(RetiredRunnerStore {
+                name,
+                db_path,
+                files,
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// Inspects every pending migration under `home` without a lock or a copy
@@ -145,7 +212,12 @@ fn stores(home: &Home, module_stores: &[Store]) -> Vec<Store> {
 /// holding an interrupted write's rollback journal is first opened through
 /// SQLite, which rolls it back; otherwise, as `--check` inspects, it is
 /// refused and reported, and nothing is written.
-fn inspect(home: &Home, module_stores: &[Store], recover: bool) -> Result<Pending, MigrationError> {
+fn inspect(
+    home: &Home,
+    module_stores: &[Store],
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
+    recover: bool,
+) -> Result<Pending, MigrationError> {
     let configuration = config::machine_migration(home)?;
     for skipped in configuration.uninspected() {
         tracing::warn!(
@@ -179,10 +251,17 @@ fn inspect(home: &Home, module_stores: &[Store], recover: bool) -> Result<Pendin
         }
     }
     let legacy_review = LegacyReviewFiles::detect(home)?;
+    let retired_runner_stores = inspect_retired_runner_stores(home)?;
+    let legacy_proposal_stores = match company {
+        Some(company) => company.pending_legacy_proposal_stores(home)?,
+        None => Vec::new(),
+    };
     Ok(Pending {
         configuration,
         stores: pending,
         legacy_review,
+        retired_runner_stores,
+        legacy_proposal_stores,
         refused,
     })
 }
@@ -202,7 +281,7 @@ pub(super) fn findings(
     request: &Request<'_>,
     report: &mut Report,
 ) -> Result<(), InstallationError> {
-    let pending = inspect(request.home, &request.module_stores, false)?;
+    let pending = inspect(request.home, &request.module_stores, request.company, false)?;
     for skipped in pending.configuration.uninspected() {
         report.finding(
             format!("company {} configuration", skipped.company),
@@ -243,6 +322,24 @@ pub(super) fn findings(
             "retired review file awaiting cleanup; run `instrukt install` to remove it",
         );
     }
+    for retired in &pending.retired_runner_stores {
+        let display_path = retired.db_path.as_ref().unwrap_or(&retired.files[0]);
+        report.finding(
+            format!("{} ({})", retired.name, display_path.display()),
+            "retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",
+        );
+    }
+    for legacy in &pending.legacy_proposal_stores {
+        let display_path = legacy.db_path.as_ref().unwrap_or(&legacy.legacy_files[0]);
+        report.finding(
+            format!(
+                "company {} knowledge-proposal store ({})",
+                legacy.company,
+                display_path.display()
+            ),
+            "legacy SQLite store must be migrated to per-commit JSON files; run `instrukt install` to back it up and migrate it",
+        );
+    }
     for error in &pending.refused {
         report.finding("store", error);
     }
@@ -251,7 +348,12 @@ pub(super) fn findings(
 
 /// Backs up, then migrates, whatever is pending under `request.home`.
 pub(super) fn upgrade(request: &Request<'_>) -> Result<Upgraded, InstallationError> {
-    Ok(migrate(request.home, &request.module_stores, request.now)?)
+    Ok(migrate(
+        request.home,
+        &request.module_stores,
+        request.company,
+        request.now,
+    )?)
 }
 
 /// Backs up, then migrates, what `instrukt backup restore` restored into the
@@ -259,22 +361,37 @@ pub(super) fn upgrade(request: &Request<'_>) -> Result<Upgraded, InstallationErr
 pub(crate) fn migrate_restored(
     home: &Home,
     module_stores: &[Store],
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
     now: Timestamp,
 ) -> Result<Upgraded, MigrationError> {
-    migrate(home, module_stores, now)
+    migrate(home, module_stores, company, now)
 }
+
+/// Retired company explicit-reply outbox files removed at the upgrade boundary.
+const RETIRED_COMPANY_REPLIES_FILES: &[&str] = &[
+    "company-replies.db",
+    "company-replies.db-wal",
+    "company-replies.db-shm",
+    "company-replies.db-journal",
+    "company-replies.lock",
+];
 
 fn migrate(
     home: &Home,
     module_stores: &[Store],
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
     now: Timestamp,
 ) -> Result<Upgraded, MigrationError> {
-    let mut pending = inspect(home, module_stores, true)?;
+    let mut pending = inspect(home, module_stores, company, true)?;
     if let Some(error) = pending.refused.pop() {
         return Err(error.into());
     }
     if pending.is_empty() {
-        return Ok(Upgraded::default());
+        let notices = cleanup_retired_company_replies(home);
+        return Ok(Upgraded {
+            migrated: false,
+            notices,
+        });
     }
     let backup = back_up(home, now, &pending)?;
     let mut notices = vec![format!(
@@ -282,7 +399,7 @@ fn migrate(
         backup.display()
     )];
     let mut completed = Vec::new();
-    if let Err(source) = migrate_each(home, &pending, &mut completed) {
+    if let Err(source) = migrate_each(home, &pending, company, &mut completed) {
         tracing::error!(
             event = "live_home_migration_failed",
             backup = %backup.display(),
@@ -297,15 +414,78 @@ fn migrate(
         });
     }
     notices.extend(completed);
+    notices.extend(cleanup_retired_company_replies(home));
     Ok(Upgraded {
         migrated: true,
         notices,
     })
 }
 
+/// Remove retired `state/company-replies.db*` and `state/company-replies.lock`
+/// regular files left behind by earlier releases. Refuses symlinks and
+/// directories without failing installation.
+fn cleanup_retired_company_replies(home: &Home) -> Vec<String> {
+    let state_dir = home.state_dir();
+    let mut notices = Vec::new();
+    for name in RETIRED_COMPANY_REPLIES_FILES {
+        let path = state_dir.join(name);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(
+                    event = "retired_company_replies_skipped",
+                    path = %path.display(),
+                    reason = %error,
+                    "cannot inspect retired company-replies file; leaving it untouched"
+                );
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            let reason = if meta.file_type().is_symlink() {
+                "path is a symbolic link"
+            } else {
+                "path is not a regular file"
+            };
+            tracing::warn!(
+                event = "retired_company_replies_skipped",
+                path = %path.display(),
+                reason,
+                "refusing to remove non-regular retired company-replies path"
+            );
+            continue;
+        }
+        match fsx::remove_file(&path) {
+            Ok(()) => {
+                tracing::info!(
+                    event = "retired_company_replies_removed",
+                    path = %path.display(),
+                    "removed retired company-replies outbox file"
+                );
+                notices.push(format!(
+                    "removed retired company replies file {}",
+                    path.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "retired_company_replies_skipped",
+                    path = %path.display(),
+                    reason = %error,
+                    "cannot remove retired company-replies file; leaving it untouched"
+                );
+            }
+        }
+    }
+    notices
+}
+
 fn migrate_each(
     home: &Home,
     pending: &Pending,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
     completed: &mut Vec<String>,
 ) -> Result<(), MigrationError> {
     for (store, found, known) in &pending.stores {
@@ -335,6 +515,49 @@ fn migrate_each(
     }
     if !pending.legacy_review.is_empty() {
         completed.push(_legacy_review::consolidate(home, &pending.legacy_review)?);
+    }
+    if let Some(company_ports) = company {
+        for legacy in &pending.legacy_proposal_stores {
+            let migrated = company_ports.migrate_legacy_proposal_store(home, &legacy.company)?;
+            tracing::info!(
+                event = "live_home_migrated",
+                target = "knowledge-proposals",
+                company = %legacy.company,
+                migrated,
+                "migrated legacy knowledge-proposals database to per-commit JSON files"
+            );
+            completed.push(format!(
+                "migrated company {} knowledge-proposal store ({migrated} entries) to per-commit JSON files and removed retired files",
+                legacy.company
+            ));
+        }
+    }
+    for retired in &pending.retired_runner_stores {
+        for path in &retired.files {
+            state_db::refuse_link(retired.name, path)?;
+            match fsx::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(MigrationError::Cleanup {
+                        path: path.clone(),
+                        source,
+                    });
+                }
+            }
+        }
+        let display_path = retired.db_path.as_ref().unwrap_or(&retired.files[0]);
+        tracing::info!(
+            event = "live_home_retired_store_removed",
+            target = retired.name,
+            files = retired.files.len(),
+            "removed retired satellite store files"
+        );
+        completed.push(format!(
+            "removed retired {} ({})",
+            retired.name,
+            display_path.display()
+        ));
     }
     pending
         .configuration
@@ -428,6 +651,18 @@ fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, Mi
             .iter()
             .map(|(name, path)| (*name, path.clone())),
     );
+    databases.extend(
+        pending
+            .retired_runner_stores
+            .iter()
+            .filter_map(|retired| retired.db_path.clone().map(|path| (retired.name, path))),
+    );
+    databases.extend(pending.legacy_proposal_stores.iter().filter_map(|legacy| {
+        legacy
+            .db_path
+            .clone()
+            .map(|path| ("the knowledge-proposal store", path))
+    }));
     let mut seen = BTreeSet::new();
     for (name, source) in databases {
         if !seen.insert(source.clone()) || std::fs::symlink_metadata(&source).is_err() {
@@ -554,16 +789,79 @@ fn backup_destination(home: &Home, backup_dir: &Path, source: &Path) -> PathBuf 
 mod tests {
     use super::*;
     #[test]
-    fn upgrade_boundary_declares_history_requests_and_thread_retention_stores() {
+    fn upgrade_boundary_declares_active_stores_and_excludes_retired_satellite_stores() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let files: BTreeSet<_> = stores(&home, &[]).into_iter().map(|s| s.file).collect();
-        for f in [
-            home.history_db_file(),
-            home.history_requests_db_file(),
-            home.thread_retention_db_file(),
-        ] {
+        for f in [home.state_db_file(), home.history_db_file()] {
             assert!(files.contains(&f), "missing {}", f.display());
         }
+        for retired in [
+            home.state_dir().join("history-requests.db"),
+            home.state_dir().join("thread-retention.db"),
+        ] {
+            assert!(
+                !files.contains(&retired),
+                "unexpected {}",
+                retired.display()
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_removes_retired_company_replies_regular_files_and_skips_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_target = outside.path().join("do-not-delete");
+        std::fs::write(&outside_target, b"keep").unwrap();
+
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = home.state_dir();
+        std::fs::create_dir_all(&state).unwrap();
+
+        let regular_names = [
+            "company-replies.db",
+            "company-replies.db-wal",
+            "company-replies.db-shm",
+            "company-replies.lock",
+        ];
+        for name in regular_names {
+            std::fs::write(state.join(name), b"legacy").unwrap();
+        }
+        let symlink_path = state.join("company-replies.db-journal");
+        symlink(&outside_target, &symlink_path).unwrap();
+        let unrelated = state.join("keep-me.txt");
+        std::fs::write(&unrelated, b"unrelated").unwrap();
+
+        // Read-only inspection (`install --check`) reports no pending findings and writes nothing.
+        let pending = inspect(&home, &[], None, false).unwrap();
+        assert!(pending.is_empty());
+        assert!(pending.refused.is_empty());
+        for name in regular_names {
+            assert!(
+                state.join(name).exists(),
+                "{name} should remain after inspect"
+            );
+        }
+        assert!(std::fs::symlink_metadata(&symlink_path).is_ok());
+
+        // `migrate` unlinks regular retired files while leaving symlinks and unrelated files untouched.
+        let now: Timestamp = "2026-12-05T15:00:00Z".parse().unwrap();
+        let upgraded = migrate(&home, &[], None, now).unwrap();
+        assert!(!upgraded.migrated);
+        assert_eq!(upgraded.notices.len(), regular_names.len());
+        for name in regular_names {
+            assert!(!state.join(name).exists(), "{name} should be removed");
+        }
+        assert!(
+            std::fs::symlink_metadata(&symlink_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
     }
 }

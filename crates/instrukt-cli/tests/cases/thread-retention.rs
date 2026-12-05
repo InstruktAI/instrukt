@@ -9,12 +9,8 @@ use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::workflow::Crew;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
-use instrukt_runner::{
-    thread_retention::{Outcome, Report},
-    transport::EventScope,
-};
+use instrukt_runner::transport::EventScope;
 use instrukt_runtime::purge::Cleanup;
-use std::collections::BTreeMap;
 
 /// When the runner next runs its maintenance.
 const NOW: &str = "2026-12-01T00:00:00Z";
@@ -34,7 +30,7 @@ fn retaining() -> (Crew, NatsServer) {
     std::fs::write(
         crew.project.env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', purge_finished_after: 90d}}\nmodules: {{events: true}}\n{}",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', purge_finished_after: 90d}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\nmodules: {{events: true}}\n{}",
             crew.project.github.url(),
             nats.declaration(&crew.project.env, None)
         ),
@@ -124,22 +120,23 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
     );
     t3.pin_at(&pinned, LONG_AGO);
     t3.opened_at(&recent, RECENTLY);
-    let session = |thread: &str| format!("t3:{thread}");
+    let ids = [
+        (standing.as_str(), "<standing>"),
+        (open.as_str(), "<open>"),
+        (creator.as_str(), "<creator>"),
+        (plain.as_str(), "<plain>"),
+        (pinned.as_str(), "<pinned>"),
+        (recent.as_str(), "<recent>"),
+    ];
+    let mut log_cursor = tick_log_len(&crew);
 
     // Before history captured the dialogue, nothing is eligible, and each
     // thread is kept for its own reason.
     crew.project.env.set_env("INSTRUKT_NOW", NOW);
-    let status = retain(&crew, &root);
-    assert_eq!(
-        causes(&status),
-        BTreeMap::from([
-            (session(&standing), "protected"),
-            (session(&open), "protected"),
-            (session(&creator), "protected"),
-            (session(&pinned), "pinned"),
-            (session(&plain), "capture_absent"),
-        ])
-    );
+    let (status, pass1) = retain(&crew, &root, &mut log_cursor, &ids);
+    assert_eq!(status, serde_json::json!({"enabled": true}));
+    assert_no_retention_store(&crew);
+    insta::assert_snapshot!("retention-pass1-before-capture", pass1);
 
     // Captured, the unprotected thread waits only on the extraction owner
     // this composition does not have; no test hook stands in for it.
@@ -159,11 +156,9 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
             .collect::<Vec<_>>(),
         vec![plain.as_str()]
     );
-    let status = retain(&crew, &root);
-    assert_eq!(
-        causes(&status)[session(&plain).as_str()],
-        "extraction_unavailable"
-    );
+    let (status, pass2) = retain(&crew, &root, &mut log_cursor, &ids);
+    assert_eq!(status, serde_json::json!({"enabled": true}));
+    insta::assert_snapshot!("retention-pass2-after-capture", pass2);
 
     // Renewed activity keeps it until the quiet window has elapsed again, and
     // then the changed dialogue needs its own capture.
@@ -173,59 +168,26 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
         "Renewedgoldtoken reply.",
         RECENTLY,
     );
-    assert!(!causes(&retain(&crew, &root)).contains_key(session(&plain).as_str()));
+    let (_, pass3) = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-pass3-after-renewed-activity", pass3);
     crew.project.env.set_env("INSTRUKT_NOW", AGAIN);
-    assert_eq!(
-        causes(&retain(&crew, &root))[session(&plain).as_str()],
-        "capture_stale"
-    );
+    let (_, pass4) = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-pass4-stale-capture", pass4);
     extract(&crew, &root);
-    assert_eq!(
-        causes(&retain(&crew, &root))[session(&plain).as_str()],
-        "extraction_unavailable"
-    );
+    let (_, pass5) = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-pass5-after-recapture", pass5);
     // Neither held nor failed cleanup at the same bound blocks selection.
     t3.retention_cleanup(64, Cleanup::Held);
     t3.retention_cleanup(64, Cleanup::Failed);
-    let status = retain(&crew, &root);
-    let report: Report = serde_json::from_value(status["last_pass"].clone()).unwrap();
-    assert!(!report.outcomes.iter().any(|entry| matches!(
-        entry.outcome,
-        Outcome::Deferred {
-            cause: instrukt_runner::thread_retention::Deferral::OutstandingLimit
-        }
-    )));
-    assert!(report.outcomes.iter().any(|entry| matches!(
-        entry.outcome,
-        Outcome::Deleted {
-            cleanup: Cleanup::Held
-        }
-    )));
-    assert!(report.outcomes.iter().any(|entry| matches!(
-        entry.outcome,
-        Outcome::Deleted {
-            cleanup: Cleanup::Failed
-        }
-    )));
-    assert_eq!(report.cleanup.as_ref().unwrap().held.count, 64);
-    assert_eq!(report.cleanup.as_ref().unwrap().failed.count, 64);
-    assert_eq!(
-        causes(&status)[session(&plain).as_str()],
-        "extraction_unavailable"
-    );
+    let (_, pass6) = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-pass6-held-and-failed-cleanup", pass6);
     t3.clear_retention_cleanup();
     // Native work at the bound blocks new commands before eligibility.
     t3.retention_cleanup(64, Cleanup::InProgress);
-    let status = retain(&crew, &root);
-    let report: Report = serde_json::from_value(status["last_pass"].clone()).unwrap();
-    assert!(report.outcomes.iter().any(|entry| matches!(
-        entry.outcome,
-        Outcome::Deferred {
-            cause: instrukt_runner::thread_retention::Deferral::OutstandingLimit
-        }
-    )));
-    assert_eq!(report.cleanup.unwrap().in_progress.len(), 64);
+    let (_, pass7) = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-pass7-in-progress-bound", pass7);
     t3.clear_retention_cleanup();
+    assert_no_retention_store(&crew);
     let mut listed = t3.listed(&root);
     listed.sort();
     let mut kept = vec![standing, open, creator, plain, pinned, recent];
@@ -233,62 +195,72 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
     assert_eq!(listed, kept);
 }
 
-/// Runs the wake-up's retention pass and returns the retention status.
-fn retain(crew: &Crew, root: &std::path::Path) -> serde_json::Value {
+fn tick_log_len(crew: &Crew) -> usize {
+    std::fs::read_to_string(crew.project.env.log_dir().join("tick.log"))
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+fn assert_no_retention_store(crew: &Crew) {
+    let state = crew.project.env.instrukt_home().join("state");
+    assert!(
+        !state.join("thread-retention.db").exists(),
+        "state/thread-retention.db must not exist"
+    );
+    assert!(
+        !state.join("thread-retention.lock").exists(),
+        "state/thread-retention.lock must not exist"
+    );
+}
+
+/// Runs the wake-up's retention pass and returns both the retention status JSON
+/// and the normalized `thread_retention` structured log lines appended during
+/// this pass.
+fn retain(
+    crew: &Crew,
+    root: &std::path::Path,
+    log_cursor: &mut usize,
+    ids: &[(&str, &str)],
+) -> (serde_json::Value, String) {
     crew.project
         .env
         .run(root, ["tick", "--retention-maintenance"])
         .success();
+    let log = std::fs::read_to_string(crew.project.env.log_dir().join("tick.log")).unwrap();
+    let all_lines: Vec<&str> = log.lines().collect();
+    let new_lines = &all_lines[*log_cursor..];
+    *log_cursor = all_lines.len();
+    let mut events: Vec<String> = new_lines
+        .iter()
+        .filter(|line| {
+            line.split_whitespace()
+                .any(|token| token == "logger=instrukt_runner::thread_retention")
+        })
+        .map(|line| {
+            let mut normalized = line.split_once(' ').unwrap().1.to_owned();
+            for (raw, placeholder) in ids {
+                normalized = normalized.replace(raw, placeholder);
+            }
+            normalized
+        })
+        .collect();
+    events.sort();
     let result = crew
         .project
         .env
         .run(root, ["events", "status", "--json"])
         .success();
     let status: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    status["thread_retention"].clone()
+    (status["thread_retention"].clone(), events.join("\n"))
 }
 
-/// Each considered thread's public deferral cause in the last pass.
-fn causes(status: &serde_json::Value) -> BTreeMap<String, &str> {
-    status["last_pass"]["outcomes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|entry| entry["outcome"]["state"] == "deferred" && entry["session"].is_string())
-        .map(|entry| {
-            (
-                entry["session"].as_str().unwrap().to_owned(),
-                entry["outcome"]["cause"].as_str().unwrap(),
-            )
-        })
-        .collect()
-}
-
-/// Requests extraction and waits for its completed outcome.
+/// Runs synchronous cold history extraction.
 fn extract(crew: &Crew, root: &std::path::Path) {
     let result = crew
         .project
         .env
         .run(root, ["history", "extract", "--json"])
         .success();
-    let mut receipt: serde_json::Value =
+    let _: instrukt_runner::history::Extraction =
         serde_json::from_slice(&result.get_output().stdout).unwrap();
-    let id = receipt["receipt"].as_str().unwrap().to_owned();
-    crate::common::wait_until(
-        "the retained human dialogue",
-        std::time::Duration::from_secs(20),
-        || {
-            if receipt["state"] == "completed" {
-                return true;
-            }
-            assert_eq!(receipt["state"], "pending");
-            let result = crew
-                .project
-                .env
-                .run(root, ["history", "extraction", &id, "--json"])
-                .success();
-            receipt = serde_json::from_slice(&result.get_output().stdout).unwrap();
-            receipt["state"] == "completed"
-        },
-    );
 }
