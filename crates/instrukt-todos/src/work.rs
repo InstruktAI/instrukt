@@ -28,7 +28,7 @@ mod _fleet;
 mod _github;
 mod _graph;
 pub(crate) mod _grounding;
-mod _inbound;
+mod _mentions_store;
 mod _model;
 mod _ops;
 pub(crate) mod _ports;
@@ -62,6 +62,10 @@ pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
 pub use _github::{GitHubError, OperationAppError};
+pub use _mentions_store::{
+    MentionOutcome, MentionsStore, SeenMention, SeenReceipt, SurfaceKey, SurfaceValidator,
+    ThreadCursor, store as mentions_store,
+};
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,
     TodoId, TodoRecord, TodoRef, Version,

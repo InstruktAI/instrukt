@@ -173,6 +173,9 @@ pub(crate) fn resolve(
                     target,
                     carried_from: None,
                     reasoning: None,
+                    decision_words: None,
+                    source_comment_url: None,
+                    writers: None,
                 },
                 branch: None,
                 actor: session.map(Actor::Session),
@@ -237,6 +240,9 @@ pub(crate) fn resolve(
                     target,
                     carried_from: Some(earlier_target.clone()),
                     reasoning: None,
+                    decision_words: None,
+                    source_comment_url: None,
+                    writers: None,
                 },
                 branch: None,
                 // The original approver stays attributed.
@@ -806,7 +812,7 @@ mod tests {
 
     fn stamp(record: &mut TodoRecord, sequence: u64, fact: StampFact) {
         record.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: Timestamp::from_second(7).unwrap(),
             actor: Actor::Person { name: "dev".into() },
@@ -838,6 +844,9 @@ mod tests {
             target: earlier.clone(),
             carried_from: None,
             reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
         };
         stamp(&mut record, 4, approval(ApprovedBy::Human));
         stamp(&mut record, 5, approval(ApprovedBy::Peer));
@@ -876,6 +885,9 @@ mod tests {
                 target: prd,
                 carried_from: Some(earlier.clone()),
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             })
         );
         assert!(refused(carry(5)));

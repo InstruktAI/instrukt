@@ -818,7 +818,7 @@ impl SessionBindings for Work {
             {
                 let sequence = record.next_sequence();
                 record.stamps.push(StampRecord {
-            source_comment:None,
+            source_comment_key: None,
                     fact: StampFact::TaskFiringStarted { occurrence },
                     at: now,
                     actor,
@@ -884,7 +884,7 @@ impl TaskFirings for Work {
                 .map(|b| b.role.clone());
             let sequence = record.next_sequence();
             record.stamps.push(StampRecord {
-                source_comment: None,
+                source_comment_key: None,
                 fact: StampFact::TaskFiringStarted { occurrence },
                 at: now,
                 actor,

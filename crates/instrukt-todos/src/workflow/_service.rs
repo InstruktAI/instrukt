@@ -555,7 +555,7 @@ mod tests {
 
     fn stamp(fact: StampFact, seq: u64) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
             actor: Actor::Session(session("reviewer")),
@@ -723,6 +723,9 @@ mod tests {
                 by: ApprovedBy::Human,
                 carried_from: None,
                 reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
             },
             2,
         ));

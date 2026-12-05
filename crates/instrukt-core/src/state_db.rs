@@ -937,6 +937,100 @@ mod tests {
     }
 
     #[test]
+    fn version_49_migrates_stamps_drops_inbound_commands_and_adds_dispatch_command_id() {
+        let mut conn = at_version_46("");
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('t1', 'demo', 'item', 'feature', 'active', '2026-11-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment)
+             VALUES
+               ('t1', 1, 'approval', '2026-11-01T00:01:00Z', '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 4242),
+               ('t1', 2, 'changes_requested', '2026-11-01T00:02:00Z', '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Clarify scope\"}', 4243),
+               ('t1', 3, 'approval', '2026-11-01T00:03:00Z', '{\"session\":\"t3:s1\"}', 'outside_session',
+                '{\"gate\":\"task\",\"by\":\"human\",\"target\":\"sha256:bbb\",\"carried_from\":null}', NULL);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed, comments_since)
+             VALUES ('t1', 7, 700, 0, 0, '2026-11-01T00:02:00Z');
+             INSERT INTO inbound_commands (todo_id, comment_id, reply, reply_pending, commanded_at)
+             VALUES ('t1', 4242, 'Recorded', 0, '2026-11-01T00:01:00Z');
+             PRAGMA user_version = 48;",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 49);
+
+        // `source_comment_key` backfilled for GitHub rows and NULL for local rows.
+        let keys: Vec<(u64, Option<String>, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT sequence, source_comment_key, evidence FROM stamps WHERE todo_id = 't1' ORDER BY sequence")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(keys[0].1.as_deref(), Some("issue-comment:4242"));
+        assert_eq!(keys[1].1.as_deref(), Some("issue-comment:4243"));
+        assert_eq!(keys[2].1, None);
+        for (_, _, evidence) in &keys {
+            let obj: serde_json::Value = serde_json::from_str(evidence).unwrap();
+            assert!(
+                obj.get("decision_words")
+                    .is_some_and(serde_json::Value::is_null)
+            );
+            assert!(
+                obj.get("source_comment_url")
+                    .is_some_and(serde_json::Value::is_null)
+            );
+            assert!(obj.get("writers").is_some_and(serde_json::Value::is_null));
+        }
+        let cr: serde_json::Value = serde_json::from_str(&keys[1].2).unwrap();
+        assert_eq!(cr["reason"], "Clarify scope");
+
+        // `inbound_commands` table, `stamps.source_comment`, and `reflections.comments_since` are gone.
+        let inbound_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'inbound_commands'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inbound_exists, 0);
+        let has_col = |table: &str, col: &str| -> bool {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            names.iter().any(|n| n == col)
+        };
+        assert!(!has_col("stamps", "source_comment"));
+        assert!(has_col("stamps", "source_comment_key"));
+        assert!(!has_col("reflections", "comments_since"));
+        assert!(has_col("runtime_inputs", "dispatch_command_id"));
+        let idx_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('stamps_decision_source_key', 'runtime_inputs_dispatch_command')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_exists, 2);
+    }
+
+    #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", schema_version() + 1)
