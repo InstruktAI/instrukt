@@ -43,13 +43,19 @@ changes this map in the same delivery.
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Company conversations: connector intake, the relay and the explicit reply outbox. | `project/instrukt/spec/feature/company/conversations` |
+<!-- planned:external-effect-intent-home -->
+| A durable record of intent before an external effect other than starting a session | The runner's external-effect intent store (`state/effect-intents.db` under `state/effect-intents.lock`): deterministic pre-effect intent with reconciliation metadata, explicit direct or reconciled settlement, and active deduplication receipts kept separate from retired history. | `project/instrukt/spec/feature/runner/external-effect-intent` |
+<!-- /planned:external-effect-intent-home -->
 
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.
 
 - A change across several files that must happen entirely or not at all.
+<!-- planned-change:external-effect-intent-home -->
 - A durable record of intent before an external effect other than starting a session.
+<!-- change:external-effect-intent-home -->
+<!-- /planned-change:external-effect-intent-home -->
 - Moving a todo's work, or a project, to another computer.
 
 ## Invariants
