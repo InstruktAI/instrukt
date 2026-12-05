@@ -5216,6 +5216,27 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
 
     // No push reaches the remote while a runner is alive.
     c.stop_runner();
+    // Proposals are persisted as lock-free per-commit atomic JSON files with no
+    // SQLite database or lock file.
+    let company_state = c
+        .env
+        .instrukt_home()
+        .join("companies")
+        .join(COMPANY)
+        .join(".instrukt");
+    assert!(!company_state.join("knowledge-proposals.db").exists());
+    assert!(!company_state.join("knowledge-proposals.lock").exists());
+    let proposals_dir = company_state.join("proposals");
+    for sha in [&a1, &a2, &a3, &settings_head] {
+        assert!(
+            proposals_dir.join(format!("{sha}.json")).is_file(),
+            "expected atomic JSON proposal file for {sha}"
+        );
+    }
+    assert!(
+        !proposals_dir.join(format!("{b}.json")).exists(),
+        "non-admin member commit {b} must not be recorded as a proposal"
+    );
     // The test's own push of an exact commit to its branch.
     let push = |c: &Company, branch: &str, commit: &str| {
         c.env.git(

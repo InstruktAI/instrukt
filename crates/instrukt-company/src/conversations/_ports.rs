@@ -102,6 +102,24 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         crate::proposals::condition(home, root)
     }
 
+    fn pending_legacy_proposal_stores(
+        &self,
+        home: &Home,
+    ) -> Result<
+        Vec<instrukt_runner::interfaces::LegacyProposalStore>,
+        instrukt_runner::interfaces::CompanyError,
+    > {
+        crate::proposals::pending_legacy_stores(home)
+    }
+
+    fn migrate_legacy_proposal_store(
+        &self,
+        home: &Home,
+        company: &instrukt_core::ids::ProjectSlug,
+    ) -> Result<usize, instrukt_runner::interfaces::CompanyError> {
+        crate::proposals::migrate_legacy_store(home, company)
+    }
+
     fn maintain_read_back(
         &self,
         home: &Home,
