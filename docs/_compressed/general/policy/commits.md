@@ -1,0 +1,44 @@
+---
+source_sha256: 2df31994dc43e850254da5ebdbfc1c60001070886e0bf8f17b086589e2415f61
+model: gpt-6.2-sol
+---
+- adopted project with `modules.todos` = `true` (default): integrator only writer of main; all other authoring/commits in exclusive placements below.
+- MUST todo orchestrator + dispatched workers use single `<slug>/work` worktree placed when orchestrator starts by configured `runtime.start_thread`; pending docs there reviewed with implementation, folded by integrator at delivery.
+- MUST all other work be ad hoc, short-lived one-off worktree from freshly fetched canonical branch, branch prefix Commitizen type, never todo branch; written-ahead pending docs for todo = ad hoc, carriers name todo, commit with `--todo <slug>`, reviewed, hand off by `instrukt repo submit`; runner removes submitted worktree and branches once merged (`general/policy/shared-machine-resources`); no todo worktree opened/kept for this, starts from main carrying docs.
+- MUST independent review when owed bind exact worktree head before integration; while `modules.todos` = `true` integrator alone merges reviewed heads/publishes main through candidate gate, no per-SHA review note or direct-main exemption path.
+- `modules.todos` = `false` | outside adopted project: no integrator paradigm enforced, `instrukt repo commit` permits canonical-branch commits -- otherwise no writer.
+- canonical owner of commit behavior and authoring placement = this policy; other docs MAY reference, NEVER redefine.
+- MUST author Commitizen `type(scope): subject` and when useful explanatory body only; sealed interface owns attribution/provenance; describe work not who performed/authorized (`general/concept/lineage-vs-authorship`).
+- MUST declare human involvement through command's action-scoped option (`general/policy/human-involvement-recording`).
+- MUST when `modules.todos` = `true` create todo before first committing preparation; associate worktree commits via `instrukt repo commit --todo <slug>`.
+- MUST in ordinary adopted project with `modules.todos: true` submit clean committed ad hoc head to standing integrator via `instrukt repo submit`; runner reclaims declared build output while waiting, removes worktree/branches once merged (`general/policy/shared-machine-resources`); NEVER submit in company home (`modules.todos` = `false`, knowledge proposals enter via PR review + automatic proposal handoff).
+- MAY use all Commitizen types; scope = affected component/area, optional but recommended; subject = clear concise imperative.
+- MUST one logical change per commit, small focused; explain WHY not WHAT.
+- MUST directive-text change body explain problem, reader role/desired behavior, each shaping requirement with source, rejected alternatives, unchanged aspects (`general/policy/documentation-discipline`).
+- MUST add/update tests when behavior changes; include migration notes for schema/data shape change; squash noisy fixups before merge.
+- MUST integrator merge candidate in integration worktree, push to `integrate`, start configured CI trigger incl. PR where required; only green result fast-forwards main to exact candidate; main branch protection required checks refuse any other push; without CI run documented test command on candidate; if main red revert first then repair in own todo.
+- MUST commit authorized coherent stable work first then route review; dispatched worker/autonomous session never ask routine commit permission -- review not human prompt is safety boundary.
+- NEVER automation checkpoint/stop hook/tool result creates commit authority; attend under governing contract; if human hasn't released tracked change for commit report uncommitted work and offer commit, never commit/revert/suppress automation.
+- MUST commit through `instrukt repo commit`; stages nothing, stage with `git add` first.
+- MUST when human intends full commit inspect entire change set then commit full working tree as-is, no selective scope, clear meaningful intent-based message.
+- MUST commit functional code/tests in worktree first; author routes every commit by cost of wrong change: independent review | recorded exemption with basis; `instrukt repo commit` asks choice; after committing record via `instrukt review exempt`.
+- MUST request independent review for consequence author cannot establish alone: new/changed logic, state/data shape, inter-component contract, concurrency, security, governed snippet's agent directions; author dispatches reviewer and awaits verdict regardless who shaped intent; live check/branch removal changes logic and owes review.
+- MUST otherwise record exemption and ask no reviewer: dead code/files/obsolete snippet removal, merge already-reviewed work, validation/mechanical repair, rename/move incl. snippet relocation, doc curation unchanged semantics and no expanded ambient set (demote `index.yaml` `expanded` to `listed`, remove `index.yaml` entry or `activation_trigger`, reorder index entries, wire `Required reads` outside every `expanded` or `agents` closure, structural validity via `instrukt docs validate`), formatting, wording/prompt prose with presentation effect; presentation wording judged by owner while writing incl. human-shaped already reviewed there.
+- NEVER route review by touched paths or human ratification; review = technical stewardship; mechanical changes need green CI only.
+- author-decided routing = listed in general baseline, on demand | procedure required reads; no extra checkpoint gate beyond commit choice.
+- MUST with `modules.todos` = `true` retain review report + approving verdict bound to exact head before integration when owed; changed head requires current review; no individual direct-main stamp substitute.
+- MUST authoring session handle `REQUEST CHANGES` by evidence-based rejection | in-scope remediation + re-review under `sdlc/procedure/lifecycle/fix-review-findings`.
+- MUST fixing commits carry each finding disposition, independently established basis and closure evidence in bodies; evidence-only rejection on same head records dispositions + sources in disposition file beside prior report.
+- MUST request fixing-head re-review or same-head dispute by coordinates only (`head`, prior report path, any disposition file path) to continuing reviewer that recorded prior verdict; no free-text narrative/constraints; reviewer records dispute judgment as new verdict version even if unchanged (`sdlc/procedure/lifecycle/work/review-commits`).
+- author owns commits, review routing, remediation, re-review and recovery; reviewer alone owns verdict.
+- MUST hold genuine human decision, safety gate or irreconcilable author-reviewer disagreement and go idle; nothing routes to another party (`general/principle/autonomy`).
+## Generated documentation CI writer
+- MAY reviewed post-merge shared workflow directly commit generated skill outputs, catalog projection and compressed units to default branch; bounded exception to integrator-only/exact-candidate rules, never agents/arbitrary CI.
+- MUST workflow use dedicated minimal-privilege GitHub App + actor-scoped ruleset bypass, refuse changes outside declared generated paths, consume released shared workflow under `sdlc/policy/ci-pipeline-conventions`.
+- App bypass = prior required-check and `instrukt/review` coverage withdrawn from new mechanical SHA; CI environment flag alone grants no authority.
+- MUST ordinary authored changes retain reviewed integrator path; local hooks/generation/integration render entrypoints only; CI alone writes skills/catalog; external repo enabling exception = that owner's reviewed rollout.
+- scope = all repositories/contributors.
+- `instrukt repo commit` = canonical sealed interface composes attribution/provenance (agent git author, `Session:`, `Human-Involved:` from `--human-involved`, `Todo:`, `Planned-Todo:`), takes review choice; no other gate, no staging, no raw git block.
+- sealed interface refuses caller-supplied platform metadata before commit, directs subject/explanation via supported args; reviewers judge authored content/command use; generated provenance defects = platform implementation.
+- NEVER commit guidance/CLI help/agent policies/project designs require pre-commit human decision for autonomously authorized work; MAY reference policy/document mechanics but commit-first and human conversation boundary owned here (`general/principle/priming`).
+- MAY emergency production fix use minimal commits with follow-up cleanup task.
