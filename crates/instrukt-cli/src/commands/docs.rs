@@ -191,8 +191,10 @@ struct GetArgs {
     /// Snippet ids, as `instrukt docs index` lists them.
     #[arg(required_unless_present = "domain", value_name = "ID")]
     ids: Vec<String>,
-    /// Read one delivered snippet with every transitive required read and
-    /// what the domains they name show in full, in one pass.
+    /// Read one delivered snippet with its transitive required reads and named
+    /// domains in one pass, substituting current compressed units and omitting
+    /// ambient `general` baseline reads for non-`general` roots (plain
+    /// `docs get <ID>` always renders full prose).
     #[arg(long, conflicts_with = "target")]
     closure: bool,
     /// Read the documentation as this todo will deliver it.
