@@ -28,7 +28,6 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "delivered-release.lock",
     "ad-hoc-release.lock",
     "company-generation.lock",
-    "company-replies.lock",
     "runtime-dispatch.lock",
     "backup.lock",
     "self-update.lock",
@@ -112,11 +111,6 @@ pub(super) fn acquire_live_home_locks(
         let company_rel = Path::new("companies").join(name);
         // Always confine relative to resolved_home (never pass company dir as root).
         let _ = confine_path(resolved_home, &company_rel)?;
-        home_rels.insert(
-            company_rel
-                .join(".instrukt")
-                .join("knowledge-proposals.lock"),
-        );
 
         if let Ok(slug) = ProjectSlug::parse(name) {
             if let Some(lock_name) = SecretSource::Company(slug.clone())
@@ -286,28 +280,6 @@ mod tests {
         let msg = err.to_string();
         assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{msg}");
         assert!(msg.contains("--into"), "{msg}");
-    }
-
-    #[test]
-    fn refuses_held_company_replies_lock_on_live_home_restore() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        let resolved_home = home.root().canonicalize().unwrap();
-        let resolved_state = home.state_dir().canonicalize().unwrap();
-
-        let replies_lock = home.company_replies_lock_file();
-        let _held = LockGuard::try_acquire(&replies_lock).unwrap().unwrap();
-
-        let err = acquire_live_home_locks(
-            &home,
-            &resolved_home,
-            &resolved_state,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-        )
-        .unwrap_err();
-        assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{err:?}");
     }
 
     #[test]

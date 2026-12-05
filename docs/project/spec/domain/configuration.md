@@ -115,7 +115,9 @@ be absent outside that runtime and does not change runtime selection.
   declarations the binary carries, which the CLI installs once when it starts,
   before any configuration is read (a document read without them finds no
   connector kind supported); layer rules; validation of a layer
-  document; schema versions and migration; the effective configuration;
+  document (including cross-setting `modules.todos` validation requiring valid
+  global `llm.screening` and resolved optional `api_key` secret); schema
+  versions and migration; the effective configuration;
   revisions and safe patching; interpolation (keeping `backup` secret references
   as stored references and redacting non-reference credentials); validation of
   the runtime choice, agent-action instruction entries and derived caller identity.

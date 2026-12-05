@@ -219,7 +219,7 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     std::fs::write(
         &machine,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{todos: true}}\nbogus: 1\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{todos: true}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nbogus: 1\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -1396,4 +1396,311 @@ fn master_autostart_disabled_stops_both_prep_and_work_pickup() {
     );
     let listing = project.todo(["list"]);
     insta::assert_snapshot!("master-autostart-disabled-list", listing);
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD7
+#[test]
+fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and_skips_finalized() {
+    use crate::fixtures::flavor::REPOSITORY;
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let project = Tracked::new(true);
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "admin");
+
+    // 1. Repository feature waiting for human PRD approval (unclaimed).
+    project.todo([
+        "create",
+        "feat-wait",
+        "Wait on human PRD approval.",
+        "--kind",
+        "feature",
+        "--approved",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "feat-wait",
+        "prd",
+        "# PRD\n\nFeature specification.",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "feat-wait",
+        "prd-review-findings",
+        "Approved.",
+    ]);
+    project.todo([
+        "stamp",
+        "feat-wait",
+        "--verdict",
+        "approve",
+        "--phase",
+        "prd_review",
+    ]);
+
+    // 2. `kind: task` todo waiting on human task-plan approval whose bound orchestrator is gone.
+    project.todo([
+        "create",
+        "task-wait",
+        "Scheduled cleanup task.",
+        "--kind",
+        "task",
+        "--schedule",
+        "cron:0 9 * * *",
+        "--approved",
+    ]);
+    // 3. Finalized todo (`--finalize-ready`, unclaimed) must NOT wake even on mention.
+    project.todo([
+        "create",
+        "done-item",
+        "Already finalized change.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    // Tick once: reflects feat-wait (unmentioned, stays undispatched!) AND starts orchestrators
+    // for task-wait and done-item (giving done-item its shared worktree).
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        2,
+        "only task-wait and done-item should dispatch; unmentioned feat-wait waiting_for_human_approval must stay undispatched: {:?}",
+        project.rt.calls()
+    );
+    let (task_session, done_session) = if project.rt.opening("s1").contains("task-wait") {
+        ("s1", "s2")
+    } else {
+        ("s2", "s1")
+    };
+    // Task orchestrator writes task-plan and unclaims (now waiting on human task-plan approval).
+    let task_env = ("T3CODE_THREAD_ID", project.rt.native_id(task_session));
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env(task_env.0, task_env.1.as_str())
+        .args([
+            "todo",
+            "artifacts",
+            "write",
+            "task-wait",
+            "task-plan",
+            "# Task Plan\n\nSteps.",
+        ])
+        .assert()
+        .success();
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env(task_env.0, task_env.1.as_str())
+        .args(["todo", "update", "task-wait", "--unclaim"])
+        .assert()
+        .success();
+    // Archive task-wait's orchestrator so a mention on task-wait must roll over to a fresh
+    // successor without creating a worktree!
+    project.rt.archive(task_session);
+
+    // Finalize done-item in its shared worktree, push branch, unclaim, and archive its session.
+    let done_wt = project.rt.worktree(done_session).unwrap();
+    let done_env = ("T3CODE_THREAD_ID", project.rt.native_id(done_session));
+    project
+        .env
+        .git(&done_wt, ["push", "-u", "origin", "done-item/work"]);
+    project.todo([
+        "artifacts",
+        "write",
+        "done-item",
+        "implementation-plan",
+        "# Plan\n\nChange.",
+    ]);
+    project
+        .env
+        .instrukt(&done_wt)
+        .env(done_env.0, done_env.1.as_str())
+        .args(["todo", "stamp", "done-item", "--build-started"])
+        .assert()
+        .success();
+    project
+        .env
+        .instrukt(&done_wt)
+        .env(done_env.0, done_env.1.as_str())
+        .args(["todo", "stamp", "done-item", "--build-complete"])
+        .assert()
+        .success();
+    project.todo([
+        "artifacts",
+        "write",
+        "done-item",
+        "review-findings",
+        "Approved.",
+    ]);
+    project
+        .env
+        .instrukt(&done_wt)
+        .env("T3CODE_THREAD_ID", "independent-reviewer-session")
+        .args([
+            "todo",
+            "stamp",
+            "done-item",
+            "--verdict",
+            "approve",
+            "--phase",
+            "build_review",
+        ])
+        .assert()
+        .success();
+    project.todo([
+        "artifacts",
+        "write",
+        "done-item",
+        "verification-findings",
+        "Tier 0 skip.",
+    ]);
+    project
+        .env
+        .instrukt(&done_wt)
+        .env(done_env.0, done_env.1.as_str())
+        .args([
+            "todo",
+            "stamp",
+            "done-item",
+            "--verification",
+            "tier_0_skip",
+        ])
+        .assert()
+        .success();
+    project
+        .env
+        .instrukt(&done_wt)
+        .env(done_env.0, done_env.1.as_str())
+        .args(["todo", "stamp", "done-item", "--finalize-ready"])
+        .assert()
+        .success();
+    project
+        .env
+        .instrukt(&done_wt)
+        .env(done_env.0, done_env.1.as_str())
+        .args(["todo", "update", "done-item", "--unclaim"])
+        .assert()
+        .success();
+    project.rt.archive(done_session);
+
+    // (a) Unmentioned tick: feat-wait, task-wait, and done-item all stay undispatched!
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        2,
+        "unmentioned waiting_for_human_approval and finalized todos must stay undispatched: {:?}",
+        project.rt.calls()
+    );
+
+    let issues = project.github.issues(REPOSITORY);
+    let issue_of = |slug: &str| -> u64 {
+        issues
+            .iter()
+            .find(|i| i["title"].as_str().unwrap_or_default().contains(slug))
+            .unwrap()["number"]
+            .as_u64()
+            .unwrap()
+    };
+    let feat_issue = issue_of("feat-wait");
+    let task_issue = issue_of("task-wait");
+    let done_issue = issue_of("done-item");
+
+    // (b), (c), (d): collaborator mentions `@instruktai-author` on all three!
+    project.github.seed_comment(
+        REPOSITORY,
+        feat_issue,
+        "alice",
+        "OWNER",
+        "@instruktai-author looks good, please approve PRD",
+    );
+    project.github.seed_comment(
+        REPOSITORY,
+        task_issue,
+        "alice",
+        "OWNER",
+        "@instruktai-author can you clarify step 2?",
+    );
+    project.github.seed_comment(
+        REPOSITORY,
+        done_issue,
+        "alice",
+        "OWNER",
+        "@instruktai-author status check?",
+    );
+
+    project.tick();
+
+    // feat-wait and task-wait each started/rolled over an orchestrator (total 4 starts: s1, s2, s3, s4),
+    // while done-item did NOT wake any session!
+    assert_eq!(
+        project.rt.started_count(),
+        4,
+        "expected feat-wait wake + task-wait rollover (not done-item): {:?}",
+        project.rt.calls()
+    );
+
+    // Verify `runtime_inputs` carries `github_mention` for feat-wait and task-wait, and NOT done-item.
+    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+    let mention_slugs: Vec<String> = {
+        let mut st = db
+            .prepare(
+                "SELECT assignment FROM runtime_inputs WHERE kind='github_mention' ORDER BY rowid",
+            )
+            .unwrap();
+        st.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|res| {
+                let v: serde_json::Value = serde_json::from_str(&res.unwrap()).unwrap();
+                v["todo_slug"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert!(mention_slugs.contains(&"feat-wait".to_owned()));
+    assert!(mention_slugs.contains(&"task-wait".to_owned()));
+    assert!(!mention_slugs.contains(&"done-item".to_owned()));
+
+    // (c) Verify `task-wait` rollover created ZERO git worktree for `task-wait` (F-4),
+    // while `feat-wait` used its `feat-wait/work` worktree!
+    let wt_branches: Vec<String> = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(project.repo.path())
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .lines()
+    .filter_map(|line| line.strip_prefix("branch "))
+    .map(str::to_owned)
+    .collect();
+    assert!(
+        wt_branches.iter().any(|b| b == "refs/heads/feat-wait/work"),
+        "repository todo feat-wait must run in feat-wait/work: {wt_branches:?}"
+    );
+    assert!(
+        wt_branches.iter().all(|b| b != "refs/heads/task-wait/work"),
+        "kind: task rollover must stay worktree-less in the project checkout: {wt_branches:?}"
+    );
+
+    // (d) Verify `done-item` received a fixed project-App reply naming finalized status
+    // (snapshotting GitHub fake comments per project/instrukt/policy/testing Exceptions).
+    let done_replies: Vec<String> = project
+        .github
+        .comments(REPOSITORY, done_issue)
+        .into_iter()
+        .filter(|c| c["user"]["login"].as_str() == Some("instruktai[bot]"))
+        .map(|c| {
+            format!(
+                "{}: {}",
+                c["user"]["login"].as_str().unwrap_or_default(),
+                c["body"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    insta::assert_snapshot!("rd7-finalized-fixed-reply", done_replies.join("\n---\n"));
 }

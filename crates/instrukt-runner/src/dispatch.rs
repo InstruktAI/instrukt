@@ -104,6 +104,8 @@ pub fn dispatch_project(
             tracing::warn!(event = "retention_purge_failed", project = %project.slug, error = %err)
         }
     }
+    let standing =
+        crate::_mention_dispatch::build_mention_standing(config, work, workflow.as_ref(), project);
     let mut pass = match work.reflection.begin_pass(project) {
         Ok(pass) => Some(pass),
         Err(err) => {
@@ -111,15 +113,40 @@ pub fn dispatch_project(
             None
         }
     };
-    if let Some(pass) = pass.as_mut()
-        && let Err(err) = pass.pull_inbound()
-    {
-        tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
-    }
+    let pending_mentions = if let Some(pass) = pass.as_mut() {
+        match pass.pull_inbound(&standing) {
+            Ok(mentions) => mentions,
+            Err(err) => {
+                tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
     // Pickup runs after inbound control reads and before outbound reflection:
     // freshly pulled holds and approvals take effect on this tick, and a claim
     // or hold pickup commits reflects on the same tick.
     let dispatched = pickup(cx, config, work, workflow.as_ref(), project);
+    if !pending_mentions.is_empty() {
+        let confirmed = crate::_mention_dispatch::hand_over_mentions(
+            cx,
+            config,
+            work,
+            workflow.as_ref(),
+            project,
+            pending_mentions,
+        );
+        if let Some(pass) = pass.as_mut()
+            && let Err(err) = pass.confirm_mention_handovers(&confirmed)
+        {
+            tracing::warn!(
+                event = "mention_handover_confirm_failed",
+                project = %project.slug,
+                error = %err
+            );
+        }
+    }
     if let Some(pass) = pass {
         match pass.sync_reflection() {
             Ok(report) => {

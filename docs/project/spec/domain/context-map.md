@@ -73,12 +73,13 @@ neutral cold-source evidence and guarded purge/reconciliation to runner;
 company supplies dialogue membership and a hosted-home catalog through
 runner-declared, CLI-wired interfaces; work supplies protected native-session
 identities; configuration supplies destructive-retention admission. Runner
-owns history capture, maintenance requests and retention's last pass outcome
-in separate owner-local stores, all declared to runner's backup-first upgrade
-boundary (`project/instrukt/spec/feature/runner/module-installation`), through
-which configuration's machine-owned global retention conversion also runs;
-runtime's own command record is the durable evidence of each retention
-deletion. Their composition is
+owns history capture in `state/history.db`, declared to runner's backup-first
+upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`),
+through which configuration's machine-owned global retention conversion also
+runs; explicit history extraction executes synchronously without a request
+store, thread retention keeps pass outcomes ephemeral in memory and structured
+logs without a persisted store, and runtime's own command record is the
+durable evidence of each retention deletion. Their composition is
 `project/instrukt/design/architecture/overview`; each participant's decisions
 remain in its domain spec under `sdlc/policy/domain-ownership`.
 
@@ -247,7 +248,7 @@ home's candidate).
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | company → repository | Customer / Supplier | The proposal recording the `post-commit` hook run invokes, through an interface core declares and the CLI wires |
-| company → runner | Customer / Supplier | The proposal lookups runner declares and company implements: whether a head is an admitted proposal, the unestablished entries on remote-tracking branches and the store's condition |
+| company → runner | Customer / Supplier | The proposal lookups runner declares and company implements: whether a head is an admitted proposal, the unestablished entries on remote-tracking branches, the store's condition, and upgrade-boundary discovery and migration of legacy `knowledge-proposals.db` stores into per-commit JSON files |
 | work GitHub boundary → runner | Customer / Supplier | The readiness of the proposal pull-request credential, whether any pull request has a commit as its head, and opening a pull request for a branch under the proposal pull-request credential |
 | configuration → runner | Customer / Supplier | A company repository's company identity, whose finding withholds the home's event responses |
 | runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
@@ -320,6 +321,22 @@ interprets their results. Core does not require blueprint or todos: trace joins
 belong to blueprint. Core declares the todo-existence, flavor-role lookup and
 hook-generation interfaces; the CLI wires work and workflow when todos is
 enabled, and blueprint when blueprint is enabled.
+
+GitHub mention routing and safety-screened thread context add these crossings;
+their contracts are `project/instrukt/spec/feature/work/github-record`,
+`project/instrukt/spec/feature/work/approvals`,
+`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/domain/screening`,
+`project/instrukt/spec/feature/runner/work-dispatch`, and
+`project/instrukt/spec/feature/runner/procedure-event-delivery`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` (including resolved optional `api_key` secret) whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
+| screening → work | Customer / Supplier | Internal stateless per-comment safety screening (`instrukt-screening::is_safe` with `CallerWait::Within(Duration::ZERO)` via the host-supplied outside gate, invoked outside every lock) for outside GitHub thread context comments |
+| workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
+| runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
+| work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
 
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into

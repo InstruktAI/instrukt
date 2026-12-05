@@ -58,7 +58,7 @@ regenerable, ephemeral, and git-governed trees.
 <!-- /planned-change:consolidate-review-stores-into-state-db -->
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
 | Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
-| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/`, and every `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/` (such as `knowledge-proposals.db`). |
+| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/` (including per-commit `proposals/<commit_sha>.json` records), and any `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/`. |
 
 Excluded unconditionally from every snapshot:
 
@@ -83,6 +83,9 @@ Excluded unconditionally from every snapshot:
   platform execution root (`state/self-update.json`,
   `state/.self-update-staging-*`, `platform/`, and `state/self-update.lock` via
   `*.lock`; `project/instrukt/spec/feature/runner/self-update`).
+- retired legacy company reply outbox files (`state/company-replies.db` and
+  `state/company-replies.lock` via `*.lock`) if still present on an un-upgraded
+  legacy home (`project/instrukt/spec/feature/runner/module-installation`).
 
 **Path confinement:** Snapshot collection confines every collected file and
 SQLite store to real paths inside its owning root (the instrukt home for

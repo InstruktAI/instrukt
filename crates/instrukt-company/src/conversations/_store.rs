@@ -22,7 +22,7 @@ pub(super) enum Stage {
     Sent,
     /// Its turn failed without a reply; it remains unserved.
     Failed,
-    /// Its turn finished; its answer, if any, is retained for posting.
+    /// Its turn finished and its explicit reply or terminal error reply was posted.
     Answered,
 }
 impl Stage {
@@ -114,13 +114,11 @@ pub(super) struct Message {
 
 const CONVERSATION_COLUMNS: &str = "company,connector,conversation,semantic_key,opening,opening_conversation,request,session,role,session_scope,needs_explicit_rollover";
 
-const RELAY_WORK: &str = "SELECT company,connector,conversation FROM conversation_messages WHERE state IN (?1,?2,?3) OR (state='failed' AND superseded_at IS NULL AND boundary IS NOT NULL AND terminal_error_queued_at IS NULL)
-    UNION ALL SELECT company,connector,conversation FROM conversation_answers WHERE posted_at IS NULL";
+const RELAY_WORK: &str = "SELECT company,connector,conversation FROM conversation_messages WHERE state IN (?1,?2,?3) OR (state='failed' AND superseded_at IS NULL AND boundary IS NOT NULL AND terminal_error_queued_at IS NULL)";
 
 /// SQL predicate restricting a company-scoped binding to conversations that
 /// do NOT have their own `session_scope = 'conversation'` binding.
 pub(super) const COMPANY_OWNED_MESSAGES: &str = "NOT EXISTS (SELECT 1 FROM connected_conversations cc WHERE cc.company=conversation_messages.company AND cc.connector=conversation_messages.connector AND cc.conversation=conversation_messages.conversation AND cc.session_scope='conversation')";
-pub(super) const COMPANY_OWNED_ANSWERS: &str = "NOT EXISTS (SELECT 1 FROM connected_conversations cc WHERE cc.company=conversation_answers.company AND cc.connector=conversation_answers.connector AND cc.conversation=conversation_answers.conversation AND cc.session_scope='conversation')";
 
 pub(super) fn relay_work_filter() -> String {
     format!(
@@ -394,6 +392,16 @@ pub(super) fn remember_delivery(
     conversation: &str,
     message: &str,
 ) -> Result<(), StateError> {
+    remember_delivery_for(tx, c.company.as_str(), &c.connector, conversation, message)
+}
+
+pub(super) fn remember_delivery_for(
+    tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+    company: &str,
+    connector: &str,
+    conversation: &str,
+    message: &str,
+) -> Result<(), StateError> {
     tx.execute(
         "INSERT INTO conversation_context_receipts(company,connector,conversation,message,delivery)
          SELECT ?1,?2,?3,?4,?4
@@ -402,7 +410,7 @@ pub(super) fn remember_delivery(
          WHERE m.company=?1 AND m.connector=?2 AND m.conversation=?3 AND m.message=?4
          ON CONFLICT(company,connector,conversation,message) DO UPDATE SET
              delivery=excluded.delivery,retired_at=NULL",
-        params![c.company.as_str(), c.connector, conversation, message],
+        params![company, connector, conversation, message],
     )
     .map_err(state::sql(&state::db_path(tx)))?;
     Ok(())
@@ -473,12 +481,9 @@ pub(super) fn clear_idle_answer_failures(state: &RunnerState) -> Result<(), Stat
     })
 }
 
-/// Whether any conversation work is outstanding, including any explicit reply
-/// rows in `state/company-replies.db` not yet ingested into `conversation_answers`.
+/// Whether any conversation work is outstanding (open inbound messages,
+/// failed-turn retries, or unposted refusals).
 pub fn outstanding(home: &Home) -> Result<bool, ConversationError> {
-    if super::_replies_db::has_uningested_replies(home)? {
-        return Ok(true);
-    }
     Ok(RunnerState::new(home)
         .read(|conn, path| {
             conn.query_row(

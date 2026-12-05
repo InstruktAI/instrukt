@@ -508,40 +508,37 @@ transaction. Cancellation and budget expiry leave committed progress available
 to the next pass. Cadence and batch limits are code-owned maintenance
 parameters, not per-thread configuration.
 
-Explicit extraction records an idempotent request before a maintenance
-executor acts. Its caller receives completion or failure within its wait, or
-a durable receipt whose outcome can be read afterwards. A command can arrange
-an executor when no long-lived runner exists; it does not become a history
-writer or hold a history lock while waiting. Search, lookup and receipt reads
-are read-only. Two refusal doors stay distinct:
+Explicit extraction (`instrukt history extract`) runs the maintenance drain
+directly under `state/history.lock` and returns the completed extraction
+outcome synchronously with no durable request store or receipt protocol.
+Search, lookup and capture queries are read-only. Two refusal doors stay
+distinct:
 
 - **Earlier schema version (or an interrupted write's rollback journal on a
   snapshot read):** refused immediately before waiting for the store's lock by
   every non-boundary reader and writer — search, lookup, explicit extraction,
-  receipt reads, capture queries, maintenance and host-side company search —
-  directing to `instrukt install` (owner-side `instrukt install` for a hosted
-  company).
+  capture queries, maintenance and host-side company search — directing to
+  `instrukt install` (owner-side `instrukt install` for a hosted company).
 - **Current schema with unfinished dialogue-selection pruning or pending
   reclamation:** reported by search, lookup and host-side company search with
   the owner-maintenance door (`instrukt history extract`), without migrating or
-  compacting on read; explicit extraction records a request and receipt reads
-  remain readable while dialogue-selection pruning runs.
+  compacting on read; explicit `instrukt history extract` executes that
+  pruning and reclamation synchronously under `state/history.lock`.
 
 History commands and hosted-home reads classify their home opening under the
 CLI opening contract (`project/instrukt/spec/feature/configuration/owned-files`):
-`search`, `show`, `extraction` and hosted company handles open with
-`Opening::Quiet` (refusing older machine-owned configuration and behind stores,
-reading stores through sidecar-free snapshots with no locks or sidecars);
-`extract` and private `maintain` enter with `Opening::Quiet` so a disabled
-module refuses without touching files or locks, and transition to
-`Opening::Write` only once admitted with `modules.history` on. None of these
-commands suppresses the history tracing destination (outside
-`strict_inspection`), so private maintenance emits its contracted operation
-summaries and failure diagnostics without conversation content while read-only
-store and home inspection remains sidecar-free. Retention execution reads
-likewise use `Opening::Quiet`, whereas diagnostic `events status` keeps its
-caller's `Opening::Diagnostic`. This writer and opening separation follows
-`sdlc/policy/state-storage`.
+`search`, `show` and hosted company handles open with `Opening::Quiet`
+(refusing older machine-owned configuration and behind stores, reading stores
+through sidecar-free snapshots with no locks or sidecars); `extract` and
+private `maintain` enter with `Opening::Quiet` so a disabled module refuses
+without touching files or locks, and transition to `Opening::Write` only once
+admitted with `modules.history` on. None of these commands suppresses the
+history tracing destination (outside `strict_inspection`), so extraction and
+private maintenance emit contracted operation summaries and failure diagnostics
+without conversation content while read-only store and home inspection remains
+sidecar-free. Retention execution reads likewise use `Opening::Quiet`, whereas
+diagnostic `events status` keeps its caller's `Opening::Diagnostic`. This
+writer and opening separation follows `sdlc/policy/state-storage`.
 
 ### Capture confirmation
 
@@ -611,32 +608,34 @@ separate states. Before admitting new deletion, each pass reads through
 runtime the retention-issued deletions whose native cleanup has not completed
 and reports them. A deleted tombstone with native dependency-delayed cleanup
 is deleted with cleanup pending, not reclaimed storage. Cleanup failure stays
-visible without re-deleting the thread. A root the previous pass reported with
-cleanup pending is reported completed once runtime confirms it. The executor
+visible without re-deleting the thread. Within a running runner session, a root
+the previous pass reported with cleanup pending is tracked in memory and
+reported via structured logs once runtime confirms completion. The executor
 admits only bounded work and defers new commands while runtime reports its
 bound of retention-issued deletions with cleanup outstanding, or cannot say
 how many there are.
 
 ### Cold maintenance state
 
-The stores below follow `sdlc/policy/state-storage`. Each has one home scope,
-owner-only permissions, refusal of store/sidecar symlinks, a bounded lock wait
-and declaration to the backup-first upgrade boundary
+`state/history.db` is the sole cold-maintenance SQLite store
+(`sdlc/policy/state-storage`). It has one home scope, owner-only permissions,
+refusal of store/sidecar symlinks, a bounded lock wait and declaration to the
+backup-first upgrade boundary
 (`project/instrukt/spec/feature/runner/module-installation`) for lock-free
 copy-free inspection (`instrukt install --check`) and backup-first schema
 migration (`instrukt install` and live `instrukt backup restore`). A brand-new
 absent store is created at the current schema by its writer; an existing store
 at an earlier schema version is refused by every non-boundary reader and writer
-directing to `instrukt install` before waiting for its lock — including the
-derived retention store, which is never silently dropped or rebuilt on a behind
-schema. Company stores move with the company home; a host reader never upgrades
-or migrates them.
+directing to `instrukt install` before waiting for its lock. Company stores
+move with the company home; a host reader never upgrades or migrates them.
+Thread-retention pass outcomes stay ephemeral (in-memory during a runner
+session and emitted via structured logs) with no persisted database or lock
+file, and explicit history extraction runs synchronously without a persisted
+request store.
 
 | State | Nature and loss cost | Writer and write isolation | Lifecycle |
 | --- | --- | --- | --- |
-| `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Upgrade boundary for schema migration and schema-freed reclamation on an existing older store; runner history maintenance for creation when absent, ongoing capture, dialogue-selection pruning and post-pruning/resumed reclamation. Both serialize under `state/history.lock`, separate from foreground requests, retention and work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Schema migrations run backup-first at the upgrade boundary; dialogue-selection pruning removes only positively established A2A in maintenance and records pending reclamation atomically; reclamation resumes under this lock. |
-| `state/history-requests.db` and `state/history-requests.lock` | Authoritative explicit extraction requests and receipt identities; loss loses an accepted request. | Upgrade boundary for schema migration on an existing older store; foreground extraction-request commands for creation when absent, request recording and terminal-receipt retirement. Both serialize under `state/history-requests.lock`. Maintenance reads requests without writing it and commits their outcomes in `history.db`. | Declared to the upgrade boundary (carries its forward schema migration). Requests coalesce per source while outstanding; foreground commands prune requests with acknowledged terminal outcomes. Maintenance prunes orphaned outcomes after their request has retired. Neither store is an append-only request log. |
-| `state/thread-retention.db` and `state/thread-retention.lock` | Derived: the last published pass outcome, from which status and cause-change reporting resume. It holds no intent, eligibility or command record; loss hides status until the next pass, can repeat an unchanged cause once and can drop one cleanup-completion notice. The lock serializes one home's passes. | Upgrade boundary for schema migration on an existing older store; retention maintenance for creation when absent and replacing the pass outcome. Both serialize under `state/thread-retention.lock`. No history reader or synchronous work command writes it. | Declared to the upgrade boundary under the same backup-first and behind-schema refusal contract for any future schema change. One outcome, replaced by each pass. |
+| `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Upgrade boundary for schema migration and schema-freed reclamation on an existing older store; runner history maintenance and synchronous `instrukt history extract` for creation when absent, ongoing capture, dialogue-selection pruning and post-pruning/resumed reclamation. All serialize under `state/history.lock`, separate from work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Schema migrations run backup-first at the upgrade boundary; dialogue-selection pruning removes only positively established A2A in maintenance and records pending reclamation atomically; reclamation resumes under this lock. |
 
 SQLite schema migration (`user_version` forward steps and reclamation of space
 those steps freed) runs only at the upgrade boundary under `state/history.lock`
@@ -974,17 +973,19 @@ This work starts no session and emits no event:
 Retention maintenance executes the selection, handoff and reconciliation
 contracts above and
 `project/instrukt/spec/feature/runner/thread-retention`. Passes run after
-dispatch without holding the runner, runtime-dispatch, work or history lock.
-The retention lock serializes maintenance for one home, including overlapping
-tick and long-lived-runner passes; it holds no foreground writer.
+dispatch without holding the runner, runtime-dispatch, work or history lock,
+with no retention database or retention lock file: `instrukt run` serializes
+passes in process on its single retention worker, and `instrukt tick` spawns
+retention maintenance only when the runner lock was uncontended.
 
 A pass observes bounded work, reads the retention-issued deletions runtime
 still reports with cleanup outstanding before admitting new deletion and
-returns at its maintenance budget. Accepted native cleanup
-continues under the runtime's lifecycle and is observed on later passes.
-Per-thread, project and pass deferrals and failures follow the existing
-cause-change reporting pattern; status reads the maintenance outcome
-read-only. An off capability, unknown eligibility, extraction deferral,
+returns at its maintenance budget. Accepted native cleanup continues under the
+runtime's lifecycle and is observed on later passes. Per-thread, project and
+pass deferrals and failures stay ephemeral — kept in memory across passes
+within a runner session for cause-change reporting and emitted via structured
+logs; status reports only whether retention is enabled and reads no persisted
+retention outcome. An off capability, unknown eligibility, extraction deferral,
 capture failure, uncertain command, confirmed deletion and pending native
 cleanup remain distinct.
 
@@ -1941,6 +1942,38 @@ For home backup of living workspaces, workspace supplies the durable
 `~/.instrukt/workspaces/` tree and `state/workspace.lock`
 (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/domain/workspace`).
+
+<!-- planned-change:consolidate-review-stores-into-state-db -->
+For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
+local state so reflection and dispatch distinguish non-waking states from
+todos in their orchestrator's hands; runner publishes its conditional-request
+validator contract (`RequestValidators` over `request_validators`, isolating
+the `mentions:%` namespace from CI polling via `request NOT LIKE 'mentions:%'`)
+for work's per-surface mention ETags and lifecycle pruning; work hands
+<!-- change:consolidate-review-stores-into-state-db -->
+For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
+local state so reflection and dispatch distinguish non-waking states from
+todos in their orchestrator's hands; runner publishes its unified
+conditional-request validator contract (`RequestValidators` over
+`request_validators`, isolating both `mentions:` (`MENTIONS_PREFIX`) and
+`review:` (`REVIEW_PREFIX`) namespaces from CI polling via literal prefix
+exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
+observation/recognition conditional responses; work hands
+<!-- /planned-change:consolidate-review-stores-into-state-db -->
+admitted, HTML-stripped and safety-screened mentions to runner during the tick;
+runner wakes or rolls over a bound orchestrator waiting at
+`waiting_for_human_approval` when needed and delivers each mention alone in its
+own runtime turn through `runtime_inputs` (`kind = 'github_mention'`,
+`[Instrukt GitHub Context]` + `[GitHub Mention]` envelopes under a recorded
+`dispatch_command_id` reused across uncertain-send retries and freshly minted
+with a rotated envelope boundary on interrupted-turn replays or
+previously-rejected command receipts); and runner supplies `instrukt todo stamp`
+with both the active-turn provenance query (`read_state_within` +
+`active_turn.input_id`) and the lock-free handover-existence check
+(`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) for owner-only GitHub gate admission
+(including earlier-cited mentions without a separate receipt table) and
+`Human statement in a session` blocking during GitHub-mention turns
+(`project/instrukt/spec/domain/context-map`).
 
 For channel-gated self-update, configuration supplies the computer's resolved
 global-only `channel` (`edge` | `stable`, defaulting to `stable`), global

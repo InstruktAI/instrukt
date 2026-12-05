@@ -72,7 +72,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
         ["todo", "artifacts", "write"] => ArtifactWrite,
         ["todo", "stamp"] => Stamp,
-        ["todo", "work"] => TodoOrchestration,
+        ["todo", "work" | "reply"] => TodoOrchestration,
         ["todo", "attempt" | "bind"] => AssignmentWrite,
         ["todo", "deliver"] => Integration,
         [
@@ -81,8 +81,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ] => TodoWrite,
         ["company", "reply" | "status" | "message" | "targets"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
-        ["history", "search" | "show" | "extraction" | "maintain"] => HistoryRead,
-        ["history", "extract"] => HistoryRead,
+        ["history", "search" | "show" | "extract" | "maintain"] => HistoryRead,
         ["events", "bind"] => StandingBind,
         ["events", "raise"] => AttentionRaise,
         ["events", "list" | "schema" | "status" | "dead-letters"] => EventsRead,
@@ -175,10 +174,7 @@ pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
         | ["config", "patch"]
         | ["backup", "list" | "run"]
         | ["company", ..]
-        | [
-            "history",
-            "search" | "show" | "extraction" | "extract" | "maintain",
-        ]
+        | ["history", "search" | "show" | "extract" | "maintain"]
         | ["is-safe"]
         | ["workspace", ..]
         | [
@@ -284,7 +280,7 @@ pub fn read_only(matches: &ArgMatches) -> bool {
             | ["fleet", "members" | "check-removal"]
             | ["is-safe"]
             | ["sessions", "list"]
-            | ["history", "search" | "show" | "extraction"]
+            | ["history", "search" | "show"]
             | ["todo", "list" | "show"]
             | ["review", "show"]
             | ["todo", "artifacts", "list" | "read" | "diff"]

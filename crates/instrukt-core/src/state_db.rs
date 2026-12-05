@@ -364,14 +364,7 @@ impl Store {
             let parent = self.file.parent().unwrap_or(Path::new("."));
             return access(&self.file, Access::WRITE_OK).is_ok() && access(parent, folder).is_ok();
         }
-        let mut at = self.file.parent();
-        while let Some(dir) = at {
-            if dir.exists() {
-                return access(dir, folder).is_ok();
-            }
-            at = dir.parent();
-        }
-        false
+        self.file.parent().is_some_and(crate::fsx::dir_writable)
     }
 
     /// Opens the store for reading without its lock; `None` when no file
@@ -937,9 +930,157 @@ mod tests {
     }
 
     #[test]
-    fn version_49_consolidates_review_tables_and_drops_retired_inputs() {
+    fn version_49_migrates_stamps_drops_inbound_commands_and_adds_dispatch_command_id() {
         let mut conn = at_version_46("");
-        // Bring through v47 and v48 explicitly, then seed retired rows before v49.
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('t1', 'demo', 'item', 'feature', 'active', '2026-11-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment)
+             VALUES
+               ('t1', 1, 'approval', '2026-11-01T00:01:00Z', '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 4242),
+               ('t1', 2, 'changes_requested', '2026-11-01T00:02:00Z', '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Clarify scope\"}', 4243),
+               ('t1', 3, 'approval', '2026-11-01T00:03:00Z', '{\"session\":\"t3:s1\"}', 'outside_session',
+                '{\"gate\":\"task\",\"by\":\"human\",\"target\":\"sha256:bbb\",\"carried_from\":null}', NULL);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed, comments_since)
+             VALUES ('t1', 7, 700, 0, 0, '2026-11-01T00:02:00Z');
+             INSERT INTO inbound_commands (todo_id, comment_id, reply, reply_pending, commanded_at)
+             VALUES ('t1', 4242, 'Recorded', 0, '2026-11-01T00:01:00Z');
+             PRAGMA user_version = 48;",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
+
+        // `source_comment_key` backfilled for GitHub rows and NULL for local rows.
+        let keys: Vec<(u64, Option<String>, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT sequence, source_comment_key, evidence FROM stamps WHERE todo_id = 't1' ORDER BY sequence")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(keys[0].1.as_deref(), Some("issue-comment:4242"));
+        assert_eq!(keys[1].1.as_deref(), Some("issue-comment:4243"));
+        assert_eq!(keys[2].1, None);
+        for (_, _, evidence) in &keys {
+            let obj: serde_json::Value = serde_json::from_str(evidence).unwrap();
+            assert!(
+                obj.get("decision_words")
+                    .is_some_and(serde_json::Value::is_null)
+            );
+            assert!(
+                obj.get("source_comment_url")
+                    .is_some_and(serde_json::Value::is_null)
+            );
+            assert!(obj.get("writers").is_some_and(serde_json::Value::is_null));
+        }
+        let cr: serde_json::Value = serde_json::from_str(&keys[1].2).unwrap();
+        assert_eq!(cr["reason"], "Clarify scope");
+
+        // `inbound_commands` table, `stamps.source_comment`, and `reflections.comments_since` are gone.
+        let inbound_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'inbound_commands'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inbound_exists, 0);
+        let has_col = |table: &str, col: &str| -> bool {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            names.iter().any(|n| n == col)
+        };
+        assert!(!has_col("stamps", "source_comment"));
+        assert!(has_col("stamps", "source_comment_key"));
+        assert!(!has_col("reflections", "comments_since"));
+        assert!(has_col("runtime_inputs", "dispatch_command_id"));
+        let idx_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (
+                    'stamps_decision_source_key',
+                    'runtime_inputs_dispatch_command',
+                    'runtime_inputs_github_mention_id'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_exists, 3);
+
+        // Exactly one compact `work`-owned cursor table exists with ON DELETE CASCADE,
+        // and the three rejected tables do not exist.
+        let cursor_table: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_mention_cursors'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursor_table, 1);
+        let rejected_tables: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'github_mention_surfaces',
+                    'github_mentions_seen',
+                    'github_mention_dedupe'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rejected_tables, 0);
+        assert!(has_col("github_mention_cursors", "todo_id"));
+        assert!(has_col("github_mention_cursors", "scope_key"));
+        assert!(has_col("github_mention_cursors", "target_number"));
+        assert!(has_col("github_mention_cursors", "last_comment_key"));
+        assert!(has_col("github_mention_cursors", "last_comment_at"));
+        assert!(!has_col("github_mention_cursors", "updated_at"));
+
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "INSERT INTO github_mention_cursors (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
+             VALUES
+               ('t1', 'surface:issue_comments', 7, 'issue-comment:1', '2026-11-01T00:01:00Z'),
+               ('t1', 'thread:issue:7', 7, 'issue-comment:1', '2026-11-01T00:01:00Z');",
+        )
+        .unwrap();
+        conn.execute("DELETE FROM todos WHERE id = 't1'", [])
+            .unwrap();
+        let remaining: u64 = conn
+            .query_row("SELECT count(*) FROM github_mention_cursors", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            remaining, 0,
+            "deleting todos row must ON DELETE CASCADE github_mention_cursors"
+        );
+    }
+
+    #[test]
+    fn version_50_consolidates_review_tables_and_drops_retired_inputs() {
+        let mut conn = at_version_46("");
+        // Bring through v47 and v48 explicitly, then seed retired rows and a
+        // v49 github_mention row before migrating forward to v50.
         conn.execute_batch(
             "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
              DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
@@ -959,8 +1100,26 @@ mod tests {
         conn.pragma_update(None, "user_version", 48).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
 
+        // Advance to v49 and seed a github_mention row with dispatch_command_id,
+        // then run v50 migration to verify v49 rows survive untouched.
+        {
+            let tx = conn.transaction().unwrap();
+            match _schema::SCHEMA.migrations[3] {
+                Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                Migration::Step(step) => step(&tx).unwrap(),
+            }
+            tx.pragma_update(None, "user_version", 49).unwrap();
+            tx.execute(
+                "INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at, dispatch_command_id)
+                 VALUES ('t3', 's1', 'in-mention', 'asap', 'mention body', 'pending', 'github_mention', '2026-01-01T00:00:05Z', 'cmd-77')",
+                [],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 49);
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
 
         let review_asks_exists: u64 = conn
             .query_row(
@@ -971,14 +1130,20 @@ mod tests {
             .unwrap();
         assert_eq!(review_asks_exists, 0);
 
-        let remaining_kinds: Vec<String> = conn
-            .prepare("SELECT kind FROM runtime_inputs ORDER BY input_id")
+        let remaining: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT kind, dispatch_command_id FROM runtime_inputs ORDER BY input_id")
             .unwrap()
-            .query_map([], |row| row.get(0))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(remaining_kinds, vec!["event"]);
+        assert_eq!(
+            remaining,
+            vec![
+                ("event".to_owned(), None),
+                ("github_mention".to_owned(), Some("cmd-77".to_owned())),
+            ]
+        );
 
         let indexes: Vec<String> = conn
             .prepare(
@@ -1021,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn version_49_migrates_mixed_runtime_input_group_leadership_without_stranding() {
+    fn version_50_migrates_mixed_runtime_input_group_leadership_without_stranding() {
         let mut conn = at_version_46("");
         conn.execute_batch(
             "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
@@ -1081,7 +1246,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
 
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 49);
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
 
         let retired_left: u64 = conn
             .query_row(

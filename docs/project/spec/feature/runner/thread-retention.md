@@ -120,9 +120,11 @@ native cleanup; request acceptance alone does not establish reclaimed disk
 space. Unavailability leaves the thread for retry. Unsupported capability and
 failed, deferred or completed outcomes remain distinguishable to the operator.
 
-Maintenance adds no agent session, message or event. Any retained bookkeeping
-has runner ownership and write isolation under `sdlc/policy/state-storage`;
-background writes share no work-record writer lock.
+Maintenance adds no agent session, message or event. Pass outcomes stay
+ephemeral (`sdlc/policy/state-storage`): kept in memory across passes within a
+runner session and emitted via structured logs, with no persisted retention
+database or lock file and no persisted pass outcome read by `instrukt status`
+or `instrukt events status`.
 
 ## Use cases
 

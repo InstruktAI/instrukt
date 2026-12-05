@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "pr_author_replies.join(\"\\n---\\n\")"
+---
+pr-conv by instruktai-author[bot]: Author app reply on PR conversation.
+---
+pr-inline(root=true) by instruktai-author[bot]: Author app inline thread reply.

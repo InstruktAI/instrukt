@@ -640,7 +640,7 @@ mod tests {
         }
 
         let now: jiff::Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
-        let upgraded = _upgrade::migrate_restored(&home, &[], now).unwrap();
+        let upgraded = _upgrade::migrate_restored(&home, &[], None, now).unwrap();
         assert!(upgraded.migrated);
 
         // Pre-migration backup holds all 4 legacy DBs.
