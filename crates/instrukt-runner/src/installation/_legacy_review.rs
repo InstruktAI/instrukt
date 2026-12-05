@@ -4,7 +4,7 @@
 //! and their four `.lock` files) into `state/instrukt.db` during
 //! `instrukt install` / `instrukt backup restore`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use instrukt_core::fsx;
@@ -127,25 +127,29 @@ pub(super) fn consolidate(
     if review_rows.is_some() || publication_rows.is_some() {
         let mut db = StoreDb::open_migrating(&state_store)?;
         db.write::<_, StoreError>(|tx| {
+            let mut derived_keys = HashSet::new();
             if let Some(ref review) = review_rows {
-                let (s, e, d) =
-                    import_review_rows(tx, review).map_err(|source| StoreError::Sqlite {
-                        store: state_store.name,
-                        path: state_store.file.clone(),
-                        source,
+                let (s, e) =
+                    import_review_rows(tx, review, &mut derived_keys).map_err(|source| {
+                        StoreError::Sqlite {
+                            store: state_store.name,
+                            path: state_store.file.clone(),
+                            source,
+                        }
                     })?;
                 settlements_imported += s;
                 exemptions_imported += e;
-                derived_imported += d;
             }
             if let Some(ref derived) = publication_rows {
-                derived_imported +=
-                    import_derived_rows(tx, derived).map_err(|source| StoreError::Sqlite {
+                import_derived_rows(tx, derived, &mut derived_keys).map_err(|source| {
+                    StoreError::Sqlite {
                         store: state_store.name,
                         path: state_store.file.clone(),
                         source,
-                    })?;
+                    }
+                })?;
             }
+            derived_imported = derived_keys.len();
             Ok(())
         })?;
     }
@@ -430,10 +434,11 @@ fn read_legacy_publication_db(path: &Path) -> Result<Vec<LegacyDerived>, StoreEr
     .map_err(sql)
 }
 
-fn import_review_rows(
+fn import_review_rows<'a>(
     tx: &Transaction<'_>,
-    data: &LegacyReviewData,
-) -> rusqlite::Result<(usize, usize, usize)> {
+    data: &'a LegacyReviewData,
+    derived_keys: &mut HashSet<(&'a str, &'a str)>,
+) -> rusqlite::Result<(usize, usize)> {
     let mut id_map = BTreeMap::new();
     for s in &data.settlements {
         tx.execute(
@@ -486,11 +491,15 @@ fn import_review_rows(
             ],
         )?;
     }
-    let derived_count = import_derived_rows(tx, &data.imported_approvals)?;
-    Ok((data.settlements.len(), data.exemptions.len(), derived_count))
+    import_derived_rows(tx, &data.imported_approvals, derived_keys)?;
+    Ok((data.settlements.len(), data.exemptions.len()))
 }
 
-fn import_derived_rows(tx: &Transaction<'_>, rows: &[LegacyDerived]) -> rusqlite::Result<usize> {
+fn import_derived_rows<'a>(
+    tx: &Transaction<'_>,
+    rows: &'a [LegacyDerived],
+    derived_keys: &mut HashSet<(&'a str, &'a str)>,
+) -> rusqlite::Result<()> {
     for d in rows {
         tx.execute(
             "INSERT INTO review_derived_approvals (
@@ -519,8 +528,9 @@ fn import_derived_rows(tx: &Transaction<'_>, rows: &[LegacyDerived]) -> rusqlite
                 d.imported
             ],
         )?;
+        derived_keys.insert((d.project.as_str(), d.candidate.as_str()));
     }
-    Ok(rows.len())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -583,7 +593,8 @@ mod tests {
                  imported INTEGER NOT NULL DEFAULT 0,
                  PRIMARY KEY (project, candidate)
              );
-             INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:cov1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z', '[\"ffff\"]', 0);",
+             INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:cov1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z', '[\"ffff\"]', 0);
+             INSERT INTO derived VALUES ('demo', '1111111111111111111111111111111111111111', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:cov2', '2026-12-01T11:00:00.000Z', '2026-12-01T11:00:00Z', NULL, NULL, 0);",
         )
         .unwrap();
     }
@@ -651,5 +662,23 @@ mod tests {
         assert_eq!(withdrawn_at.as_deref(), Some("2026-12-02T10:00:00Z"));
         assert_eq!(uncovered.as_deref(), Some("[\"ffff\"]"));
         assert_eq!(imported, 1);
+
+        // Consolidation notice reports the distinct consolidated derived count (2),
+        // not the sum of pre-merge source rows (1 + 2 = 3).
+        let derived_count: usize = conn
+            .query_row("SELECT COUNT(*) FROM review_derived_approvals", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(derived_count, 2);
+        let expected_notice = format!(
+            "consolidated legacy review stores into {} (1 settlements, 1 exemptions, {derived_count} derived approvals) and removed retired files",
+            home.state_db_file().display()
+        );
+        assert!(
+            upgraded.notices.contains(&expected_notice),
+            "expected notice {expected_notice:?} in {:?}",
+            upgraded.notices
+        );
     }
 }
