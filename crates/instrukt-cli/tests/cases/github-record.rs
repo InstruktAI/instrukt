@@ -1835,12 +1835,43 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     // comment's current admitted text + `--comment-digest <prefix>`; a wrong `--comment-digest`
     // must likewise refuse; re-running with the matching `--comment-digest` succeeds and records
     // the current admitted words.
+    let gr8_todo_id = show_json("gr8-todo")["record"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stamps_in_db =
+        || -> Vec<(u64, String, serde_json::Value, serde_json::Value, Option<String>)> {
+            let db =
+                Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+            let mut stmt = db
+                .prepare(
+                    "SELECT sequence, fact, actor, evidence, source_comment_key
+                     FROM stamps WHERE todo_id = ?1 ORDER BY sequence",
+                )
+                .unwrap();
+            stmt.query_map([&gr8_todo_id], |r| {
+                let actor: String = r.get(2)?;
+                let evidence: String = r.get(3)?;
+                Ok((
+                    r.get::<_, u64>(0)?,
+                    r.get::<_, String>(1)?,
+                    serde_json::from_str::<serde_json::Value>(&actor).unwrap(),
+                    serde_json::from_str::<serde_json::Value>(&evidence).unwrap(),
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+
     let edited_approve_body =
         "@instruktai-author Wait, hold off — actually PRD approved after confirming section 2!";
     project
         .github
         .edit_comment(FLAVOR_REPO, listed_approve_id, edited_approve_body);
-    let stamps_before_edit_refusal = show_json("gr8-todo")["stamps"].clone();
+    let stamps_before_edit_refusal = stamps_in_db();
+    assert!(!stamps_before_edit_refusal.is_empty());
     let edited_refusal = stamp_as_s1(&[
         "--prd-approved",
         "--github-comment",
@@ -1850,7 +1881,7 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     ])
     .failure();
     assert_eq!(
-        show_json("gr8-todo")["stamps"],
+        stamps_in_db(),
         stamps_before_edit_refusal,
         "post-delivery edit refusal must commit zero stamps"
     );
@@ -1869,7 +1900,7 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     ])
     .failure();
     assert_eq!(
-        show_json("gr8-todo")["stamps"],
+        stamps_in_db(),
         stamps_before_edit_refusal,
         "wrong --comment-digest must commit zero stamps"
     );
@@ -1907,7 +1938,11 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     assert_eq!(attention_rows, 0);
 
     let show_before_tamper = project.todo(["show", "gr8-todo"]);
-    let stamps_before_tamper = show_json("gr8-todo")["stamps"].clone();
+    let stamps_before_tamper = stamps_in_db();
+    assert_eq!(
+        stamps_before_tamper.len(),
+        stamps_before_edit_refusal.len() + 1
+    );
     insta::assert_snapshot!(
         "gr8-show-after-prd-approved",
         normalize_show(&show_before_tamper)
@@ -1925,13 +1960,210 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         .delete_comment(FLAVOR_REPO, listed_approve_id);
     project.tick();
     assert_eq!(
-        show_json("gr8-todo")["stamps"],
+        stamps_in_db(),
         stamps_before_tamper,
         "post-stamp GitHub edit and deletion must leave the recorded decision unchanged"
     );
     assert_eq!(
         show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
+    );
+
+    // (6) F-7: Citing an earlier handed-over owner comment (`listed_approver`) during a later
+    // owner turn (`admin_user`) whose triggering comment was edited after delivery:
+    // - without `--comment-digest`: refuses without committing and prints both current admitted
+    //   texts with a combined `--comment-digest <prefix>`;
+    // - with only the cited comment's digest (ignoring the edited trigger): still refuses;
+    // - with the combined `--comment-digest <prefix>`: succeeds and preserves the cited comment's
+    //   source key, author (`@listed_approver`), writers, and words.
+    project.todo([
+        "artifacts",
+        "write",
+        "gr8-todo",
+        "prd",
+        "Revised PRD v2 for cited-earlier recovery.",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        "gr8-todo",
+        "prd-review-findings",
+        "PRD v2 review passed.",
+    ]);
+    project.todo([
+        "stamp",
+        "gr8-todo",
+        "--verdict",
+        "approve",
+        "--phase",
+        "prd_review",
+    ]);
+    let prd_v2_digest = show_json("gr8-todo")["ledger"]["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "prd")
+        .unwrap()["current_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prd_v2_prefix = prd_v2_digest
+        .strip_prefix("sha256:")
+        .unwrap_or(&prd_v2_digest)[..12]
+        .to_owned();
+    assert_ne!(
+        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        "approved"
+    );
+
+    let deliver_to_s1 = |comment_key: &str| {
+        for _ in 0..6 {
+            project.tick();
+            project.rt.consume("s1");
+            let db =
+                Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+            let active_cmd = {
+                let t: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json")))
+                        .unwrap(),
+                )
+                .unwrap();
+                t["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "user" && m["queued"] != true)
+                    .and_then(|m| m["id"].as_str())
+                    .map(str::to_owned)
+            };
+            if let Some(cmd) = active_cmd {
+                let input_id: Option<String> = db
+                    .query_row(
+                        "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
+                        [&native_s1, &cmd],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                if input_id
+                    .as_deref()
+                    .is_some_and(|id| id.ends_with(comment_key))
+                {
+                    return;
+                }
+            }
+        }
+        panic!("comment `{comment_key}` did not become active on s1");
+    };
+
+    let earlier_v2_body = "@instruktai-author Approved the revised PRD v2.";
+    let earlier_v2_id = project.github.seed_comment(
+        FLAVOR_REPO,
+        gr8_issue,
+        "listed_approver",
+        "COLLABORATOR",
+        earlier_v2_body,
+    );
+    let earlier_v2_key = format!("issue-comment:{earlier_v2_id}");
+    deliver_to_s1(&earlier_v2_key);
+
+    let followup_v2_id = project.github.seed_comment(
+        FLAVOR_REPO,
+        gr8_issue,
+        "admin_user",
+        "OWNER",
+        "@instruktai-author Please record listed_approver's PRD v2 approval above.",
+    );
+    let followup_v2_key = format!("issue-comment:{followup_v2_id}");
+    deliver_to_s1(&followup_v2_key);
+
+    let edited_followup_v2_body =
+        "@instruktai-author Confirmed for PRD v2 — please record listed_approver's approval above.";
+    project
+        .github
+        .edit_comment(FLAVOR_REPO, followup_v2_id, edited_followup_v2_body);
+
+    let stamps_before_cited_refusal = stamps_in_db();
+    let cited_trigger_edited_refusal = stamp_as_s1(&[
+        "--prd-approved",
+        "--github-comment",
+        &earlier_v2_key,
+        "--digest",
+        &prd_v2_prefix,
+    ])
+    .failure();
+    assert_eq!(
+        stamps_in_db(),
+        stamps_before_cited_refusal,
+        "edited trigger refusal when citing earlier comment must commit zero stamps"
+    );
+
+    let cited_only_digest = instrukt_todos::evidence::ContentDigest::of(earlier_v2_body);
+    let cited_only_prefix = &cited_only_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
+    let cited_only_digest_refusal = stamp_as_s1(&[
+        "--prd-approved",
+        "--github-comment",
+        &earlier_v2_key,
+        "--digest",
+        &prd_v2_prefix,
+        "--comment-digest",
+        cited_only_prefix,
+    ])
+    .failure();
+    assert_eq!(
+        stamps_in_db(),
+        stamps_before_cited_refusal,
+        "cited-only digest ignoring edited trigger must commit zero stamps"
+    );
+    insta::assert_snapshot!(
+        "gr8-cited-earlier-edited-trigger-refusals",
+        format!(
+            "edited trigger without digest:\n{}---\ncited-only digest:\n{}",
+            String::from_utf8_lossy(&cited_trigger_edited_refusal.get_output().stderr),
+            String::from_utf8_lossy(&cited_only_digest_refusal.get_output().stderr),
+        )
+    );
+
+    let edited_trigger_digest =
+        instrukt_todos::evidence::ContentDigest::of(edited_followup_v2_body);
+    let combined_digest = instrukt_todos::evidence::ContentDigest::of(&format!(
+        "trigger:{followup_v2_key}:{edited_trigger_digest}\ncited:{earlier_v2_key}:{cited_only_digest}"
+    ));
+    let combined_prefix = &combined_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
+    stamp_as_s1(&[
+        "--prd-approved",
+        "--github-comment",
+        &earlier_v2_key,
+        "--digest",
+        &prd_v2_prefix,
+        "--comment-digest",
+        combined_prefix,
+    ])
+    .success();
+
+    let after_cited = show_json("gr8-todo");
+    assert_eq!(
+        after_cited["ledger"]["gates"]["prd_approval"]["status"],
+        "approved"
+    );
+    let after_cited_stamps = stamps_in_db();
+    assert_eq!(
+        after_cited_stamps.len(),
+        stamps_before_cited_refusal.len() + 1
+    );
+    let (_, _, last_actor, last_evidence, last_source_key) = after_cited_stamps.last().unwrap();
+    assert_eq!(last_source_key.as_deref(), Some(earlier_v2_key.as_str()));
+    assert_eq!(
+        *last_actor,
+        serde_json::json!({"github": "listed_approver"})
+    );
+    assert_eq!(
+        last_evidence["writers"],
+        serde_json::json!(["listed_approver"])
+    );
+    insta::assert_snapshot!(
+        "gr8-show-after-cited-earlier-approval",
+        normalize_show(&project.todo(["show", "gr8-todo"]))
     );
 }
 

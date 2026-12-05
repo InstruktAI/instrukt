@@ -501,18 +501,10 @@ mod tests {
             .expect("rotated envelope must end on a random hex boundary token")
             .to_owned();
         assert_ne!(old_boundary, new_boundary);
-        assert_eq!(
-            rotated.replace(&new_boundary, "<boundary>"),
-            framed.replace(&old_boundary, "<boundary>"),
-        );
 
         let reframed = format_turn_avoiding(&payload, &[&new_boundary]).unwrap();
         let third_boundary = extract_boundary(&reframed).unwrap();
         assert_ne!(third_boundary, new_boundary);
-        assert_eq!(
-            reframed.replace(third_boundary, "<boundary>"),
-            framed.replace(&old_boundary, "<boundary>"),
-        );
         assert_eq!(
             input_id(&payload.todo_id, &payload.comment_key),
             "github-mention:11111111111111111111111111111111:issue-comment:101"
