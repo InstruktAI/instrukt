@@ -99,11 +99,12 @@ the caller intentionally waits for a bounded operation's completion, and
 asynchronous when an interactive or shared request boundary cannot block on
 unbounded background work.
 
-When work runs asynchronously, use the runtime's or broker's native in-memory or
-messaging handle rather than inventing a bespoke durable receipt store. A
-durable receipt or persistent request queue is justified only when approved
-product intent explicitly requires surviving a process restart across
-independent caller sessions (`sdlc/policy/state-storage`).
+When work runs asynchronously, return the runtime's or broker's native handle to
+the caller, run the work outside the request, and deliver or expose the eventual
+outcome back to the requesting caller. A durable receipt or persistent request
+queue is justified only when approved product intent explicitly requires
+surviving a process restart across independent caller sessions
+(`sdlc/policy/state-storage`).
 
 An operation's cost includes everything it waits on: remote round trips, locks
 it shares with unrelated work, and reads that grow with accumulated history. A
