@@ -8,9 +8,14 @@
 //! and reconciliation state structurally separate from retired history.
 
 mod _model;
+mod _store;
 
 pub use _model::{
     BeginOutcome, EffectIntent, EffectIntentError, EffectKey, HistoryFilter, NewEffectIntent,
     PendingFilter, PendingIntent, RetiredIntent, RetiredOutcome, ScopeRetirement, SettledIntent,
     Settlement, SettlementSource,
+};
+pub use _store::{
+    DEFAULT_HISTORY_RETENTION, DEFAULT_PRUNE_BATCH, EffectIntentStore, get, list_by_scope,
+    list_history, list_pending, store,
 };
