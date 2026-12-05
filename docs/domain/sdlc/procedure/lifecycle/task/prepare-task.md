@@ -114,10 +114,14 @@ Use `instrukt <command> -h` for individual commands.
    `general/policy/message-identity-headers`), verify that `owners_only=true`
    and that the decision concerns the current `task-plan` digest, record it
    through
-   `instrukt todo stamp {slug} --task-approved --github-comment <comment-key> [--digest <prefix>]`
-   or `instrukt todo stamp {slug} --request-changes task --github-comment <comment-key>`
-   (never `--by human` during a GitHub-mention turn), and answer on GitHub
-   through `instrukt todo reply {slug} --comment <comment-key> --body "<reply>"`;
+   `instrukt todo stamp {slug} --task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`
+   or `instrukt todo stamp {slug} --request-changes task --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`
+   (never `--by human` during a GitHub-mention turn; if the comment was edited
+   after delivery or a cited earlier comment was not delivered in this turn's
+   context, re-read the printed current admitted text(s) and re-run with
+   `--comment-digest <prefix>` only if the current text still states that
+   decision), and answer on GitHub through
+   `instrukt todo reply {slug} --comment <comment-key> --body "<reply>"`;
    if stale or from a non-owner, record nothing and reply on GitHub.
    Authorization binds `task_plan.digest` through `task_approved.target_digest`
    and retains `task_approved.by`; writing the plan never authorizes it.
