@@ -95,8 +95,11 @@ fn checkout_finding(path: &str, kind: BudgetFindingKind) -> BudgetFinding {
     }
 }
 
-pub fn check_budget(root: &Path) -> Result<BudgetReport, PublicationError> {
-    check_budget_in_view(RepositoryView::WorkingTree(root), None)
+pub fn check_budget(
+    root: &Path,
+    target: Option<&TodoSlug>,
+) -> Result<BudgetReport, PublicationError> {
+    check_budget_in_view(RepositoryView::WorkingTree(root), target)
 }
 
 pub fn check_budget_in_view(
