@@ -1,6 +1,6 @@
 ---
-source_sha256: 48ed9a5c7a45542375ff75768d6db2be747f619d69431b9567980e12697743a3
-model: gpt-6.2-sol
+source_sha256: 26a3828e932798b890b2fb9a33d5ae84f8b898cd43dae06748ed6da3932e7b10
+model: gemini-4-neon
 ---
 - goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
 - preconditions = `feature` todo, drafted `prd`, not entered human approval, independent dispatch from drafting context.
@@ -13,10 +13,11 @@ model: gpt-6.2-sol
 - MUST ask what outcome work authorized to change; what product outcome/constraints authority supports; against current system/credible intended state what must change for better target to survive; how world observably differs on achievement.
 ## 3. Product contract
 - MUST ensure explicit authorized horizon consistent with source intent.
-- MUST every consequential product/business detail be carried by input; if another reasonable realization satisfies input while omitting/varying detail, unspecified -> cannot enter as decided scope; stated rationale (incl follows from outcome) never substitutes for authority.
+- MUST every consequential product/business detail be carried by input; if another admissible realization (`sdlc/policy/preparation-artifact-quality`) satisfies input while omitting/varying detail, unspecified -> cannot enter as decided scope; stated rationale (incl follows from outcome) never substitutes for authority.
 - MUST each consequential inclusion carried by input and each exclusion justify belonging here on inspectable premise/named assumption.
 - MUST present slice coherent for project scale/phase; future concern only if constrains today's choice or meaningful deferral trigger.
 - MUST observable outcomes complete, mechanism-free; human-owned judgments visible, never invented/hidden.
+- MUST every open decision meet open-decision admissibility bar (`sdlc/policy/preparation-artifact-quality`): evaluate listed options against existing-path, forward-migration and fallback checks (`sdlc/policy/definition-of-done-lanes`) on same footing as settled scope, recording finding under applicable lane severity whenever option fails rather than treating open-decision framing as exemption.
 ## 4. Compare independent shaping with PRD
 - MUST treat plausible omission as finding only when existing authority entails it; desirable addition requiring new product/business judgment = open human decision, not missing requirement.
 - MUST adjacent context deficiency -> dependency | separately scoped proposal | human-owned boundary decision, never requirement to absorb adjacent behavior.
