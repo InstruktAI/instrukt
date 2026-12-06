@@ -615,6 +615,30 @@ fn automatic_quota_marks_follow_the_latest_snapshot() {
     insta::assert_json_snapshot!("quota-marks-follow-the-snapshot", marks());
 }
 
+const READ_STARTED: &str = "2030-01-01T00:00:00Z";
+const READ_COMPLETED: &str = "2030-01-01T00:30:00Z";
+
+/// Advance the fixture clock only once the real RPC is waiting for its reply.
+fn finish_held_read(env: &TestEnv, cmd: &mut std::process::Command, clock: &std::path::Path) {
+    let gate = env.path("t3-readiness/hold-read");
+    std::fs::write(&gate, "").unwrap();
+    let output = std::thread::scope(|scope| {
+        let caller = scope.spawn(|| cmd.output().unwrap());
+        common::wait_until(
+            "the pending readiness read",
+            std::time::Duration::from_secs(20),
+            || common::t3_readiness::held_read_open(env, 1),
+        );
+        let next = clock.with_extension("next");
+        std::fs::write(&next, READ_COMPLETED).unwrap();
+        std::fs::rename(next, clock).unwrap();
+        common::t3_readiness::release_read(env, 1);
+        caller.join().unwrap()
+    });
+    assert!(output.status.success(), "{output:?}");
+    std::fs::remove_file(gate).unwrap();
+}
+
 #[test]
 fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
     const PROBE: &str = "INSTRUKT_TEST_READINESS_PROBE";
@@ -625,7 +649,12 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
         let home = instrukt_core::home::Home::from_env().unwrap();
         let adapter = instrukt_runtime_t3::T3::default();
         let mut readiness = adapter.readiness().unwrap();
-        let result = readiness.refresh(&home, &|| "2030-01-01T00:00:00Z".parse().unwrap());
+        let result = readiness.refresh(&home, &|| {
+            std::fs::read_to_string("read-clock")
+                .unwrap()
+                .parse()
+                .unwrap()
+        });
         if mode == "malformed" {
             assert!(matches!(
                 result,
@@ -634,7 +663,12 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
                 })
             ));
         } else {
-            assert!(!result.unwrap().snapshot.providers.is_empty());
+            let observed = result.unwrap();
+            assert!(!observed.snapshot.providers.is_empty());
+            assert_eq!(
+                observed.at,
+                READ_COMPLETED.parse::<jiff::Timestamp>().unwrap()
+            );
         }
         return;
     }
@@ -646,38 +680,41 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
     state["serverVersion"] = "future-compatible".into();
     std::fs::write(file, state.to_string()).unwrap();
     fake.release("future-cli");
-    let refresh = |mode| {
-        let output = env
-            .command(&std::env::current_exe().unwrap(), env.home())
-            .args([
-                "--exact",
-                "work_dispatch::compatible_protocol_and_shape_admit_different_release_diagnostics",
-            ])
-            .env(PROBE, mode)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
+    let probe = |mode| {
+        let mut cmd = env.command(&std::env::current_exe().unwrap(), env.home());
+        cmd.args([
+            "--exact",
+            "work_dispatch::compatible_protocol_and_shape_admit_different_release_diagnostics",
+        ])
+        .env(PROBE, mode);
+        cmd
     };
-    refresh("compatible");
+    let clock = env.home().join("read-clock");
+    std::fs::write(&clock, READ_STARTED).unwrap();
+    finish_held_read(&env, &mut probe("compatible"), &clock);
     assert_eq!(assert_readiness_revocation(&env, true), 1);
     std::fs::write(env.path("t3-readiness/malformed"), "").unwrap();
-    refresh("malformed");
+    let output = probe("malformed").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
     assert_eq!(assert_readiness_revocation(&env, true), 2);
 }
 
 #[test]
-fn unreported_models_fall_through_the_same_ready_profiles_chain() {
+fn two_starts_share_one_readiness_credential_and_fall_back_to_the_same_available_model() {
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
         "default: {order: [claude, codex], tier: strong}\nprofiles:\n  claude:\n    strong: [{model: not-reported, effort: high}, {model: claude-opus-5-5, effort: high}]\n",
     );
     create_change(&p);
+    flavor::change(&p, "second-change");
     p.tick();
     let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
-    assert_eq!(threads.as_array().unwrap().len(), 1);
+    assert_eq!(p.rt.started_count(), 2);
+    assert_eq!(threads.as_array().unwrap().len(), 2);
+    assert_eq!(threads[0]["model"], threads[1]["model"]);
     insta::assert_json_snapshot!("reported-chain-fallback", threads[0]["model"]);
-    assert_readiness_revocation(&p.env, true);
+    assert_eq!(assert_readiness_revocation(&p.env, true), 1);
     assert_eq!(
         assert_auth_session_revocation(
             &p.env,
@@ -685,7 +722,7 @@ fn unreported_models_fall_through_the_same_ready_profiles_chain() {
             SessionScope::Operate,
             true
         ),
-        1
+        2
     );
     let request: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(p.env.path("t3-readiness/request.json")).unwrap(),
@@ -718,7 +755,10 @@ fn native_auto_selection_does_not_require_a_reported_model_slug() {
 #[test]
 fn quota_without_a_reset_records_one_hour_and_preserves_a_manual_restriction() {
     let mut p = Tracked::without_nats(false);
-    p.env.set_env("INSTRUKT_NOW", "2030-01-01T00:00:00Z");
+    let clock = p.env.path("read-clock");
+    std::fs::write(&clock, READ_STARTED).unwrap();
+    p.env
+        .set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     p.env
         .run(
@@ -744,7 +784,13 @@ fn quota_without_a_reset_records_one_hour_and_preserves_a_manual_restriction() {
             }
         }
     });
-    p.tick();
+    finish_held_read(
+        &p.env,
+        p.env.instrukt_process(p.env.home()).arg("tick"),
+        &clock,
+    );
+    // Reading the stored marks later must still show one hour from observation.
+    std::fs::write(&clock, "2030-01-01T00:50:00Z").unwrap();
     let marks = p
         .env
         .run(p.repo.path(), ["agents", "availability"])
