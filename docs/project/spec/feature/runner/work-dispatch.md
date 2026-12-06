@@ -50,6 +50,7 @@ of the runner reads those files on its own
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
 where they enter; nothing running handles a missing one).
 
+<!-- planned-change:route-company-inbound-via-nats -->
 Company connections and the conversation relay follow the admitted generation
 as it changes. Adding a connector starts it, changing its settings or tokens
 renews its connection, and withdrawing it ends that connection. The
@@ -60,6 +61,23 @@ connector checks its provider permissions before taking member questions.
 the selected runtime adapter), the connectors (on the provider), the event readers (on
 the messaging endpoints) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on the cluster
 NATS endpoint) each retry inside themselves until their service returns, and report their
+<!-- change:route-company-inbound-via-nats -->
+Company connections and the keyed conversation consumer follow the admitted
+generation as it changes. Adding a connector starts it, changing its settings or
+tokens renews its connection, and withdrawing it ends that connection. The
+connector checks its provider permissions before taking member questions;
+declaring connectors requires the local NATS endpoint (`nats`) in the global
+layer, and missing `nats` withholds company connectors with a configuration
+finding without failing unrelated work.
+
+
+**Parts that depend on a service outside instrukt.** The keyed conversation
+consumer (on the local NATS endpoint and the selected runtime adapter), the
+connectors (on the provider and the local NATS endpoint), the event readers (on
+the messaging endpoints) and history's extraction (on the selected runtime's
+non-live cold text source) and query responder (on the cluster NATS endpoint)
+each retry inside themselves until their service returns, and report their
+<!-- /planned-change:route-company-inbound-via-nats -->
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
 is skipped and the next wake tries again; `instrukt events status` shows the last

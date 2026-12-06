@@ -41,6 +41,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 
 ### Modules
 
+<!-- planned-change:route-company-inbound-via-nats -->
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
 | core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
@@ -50,6 +51,17 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | events | runner's event sources and standing-agent dispatch; runtime | Independently switchable; runtime adapter required; shares the single runner process |
 | conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
 | screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
+<!-- change:route-company-inbound-via-nats -->
+| Module | Contexts | Availability and dependencies |
+| --- | --- | --- |
+| core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
+| blueprint | blueprint | Switchable; uses core repository information and a graph engine |
+| todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, with no events dependency |
+| events | runner's event sources and standing-agent dispatch; runtime | Independently switchable; runtime adapter required; shares the single runner process |
+| conversations | company, runner, runtime | Given by a company home's declared connector; local NATS server (`nats`) and runtime adapter required; served by the long-lived `instrukt run` |
+| screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 Distribution is in no module: it is release tooling and the skill beside
 the binary, reaching it only through its command surface.
@@ -109,9 +121,15 @@ not permission for an upstream module to depend on its consumer.
 | runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, plus idempotent start and send primitives |
 | runtime → work | Customer / Supplier | Runtime session references stored on todos and review evidence without translating native runtime mechanics |
 | runtime → workflow | Customer / Supplier | Runtime capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/feature/runtime/adapter`) |
+<!-- planned-change:route-company-inbound-via-nats -->
 | runner → company | Customer / Supplier | Keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner, implemented by company and wired by the CLI; a connector's direct message to one person, which MCP sign-in sends its links through |
 | work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the conversation tables |
+<!-- change:route-company-inbound-via-nats -->
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Thin connector hosting (publishing raw addressed provider messages to `INSTRUKT_CONVERSATIONS` and running watermark-based reconnect scans), keyed conversation message handler supplied to runner's shared consumer runtime in `instrukt run`, conversation assignment lookup, upgrade-boundary watermark seeding, and a connector's direct message to one person for MCP sign-in — declared by runner, implemented by company and wired by the CLI |
+| work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the minimal restart-surviving conversation tables (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) |
+<!-- /planned-change:route-company-inbound-via-nats -->
 | work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
 | work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
 | docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
@@ -385,7 +403,11 @@ or event.
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
+<!-- planned-change:route-company-inbound-via-nats -->
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
+<!-- change:route-company-inbound-via-nats -->
+- `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, keyed conversation consumer, background pollers) share cooldowns, wait, and report outages once per episode.
+<!-- /planned-change:route-company-inbound-via-nats -->
 - `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary

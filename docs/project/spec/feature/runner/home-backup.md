@@ -79,9 +79,16 @@ Excluded unconditionally from every snapshot:
   platform execution root (`state/self-update.json`,
   `state/.self-update-staging-*`, `platform/`, and `state/self-update.lock` via
   `*.lock`; `project/instrukt/spec/feature/runner/self-update`).
+<!-- planned-change:route-company-inbound-via-nats -->
 - retired legacy company reply outbox files (`state/company-replies.db` and
   `state/company-replies.lock` via `*.lock`) if still present on an un-upgraded
   legacy home (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- change:route-company-inbound-via-nats -->
+- retired legacy company SQLite stores (`state/company-replies.db`,
+  `state/connector-read-back.sqlite`, and `state/company-replies.lock` via
+  `*.lock`) if still present on an un-upgraded legacy home
+  (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 **Path confinement:** Snapshot collection confines every collected file and
 SQLite store to real paths inside its owning root (the instrukt home for
