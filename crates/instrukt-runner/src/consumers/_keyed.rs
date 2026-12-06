@@ -11,7 +11,8 @@
 //! active slot so newer ready messages for the same key proceed ahead of the
 //! deferred retry.
 
-use std::collections::HashMap;
+mod _scheduler;
+
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -24,6 +25,8 @@ use instrukt_core::fsx::LockGuard;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+
+use _scheduler::{EnqueueDecision, KeyedScheduler};
 
 use super::_parking::{self, ParkEntry};
 use super::_reader::reader_name;
@@ -42,6 +45,7 @@ pub const CONVERSATION_MAX_ACK_PENDING: i64 = 64;
 pub const CONVERSATION_MAX_DELIVER: u32 = 4;
 
 const NO_OUTCOME: &str = "attempts ran out without an outcome";
+const PARK_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Concurrency mode of a runner JetStream pull consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,8 +524,9 @@ impl KeyedConsumerRuntime {
         let key = match self.handler.key(&message.payload) {
             Ok(key) => key,
             Err(decode_failure) => {
-                self.park_payload(
+                self.park_and_settle(
                     &dispatch.client,
+                    &message,
                     ParkPayload {
                         sequence,
                         payload: Some(message.payload.to_vec()),
@@ -532,7 +537,6 @@ impl KeyedConsumerRuntime {
                     },
                 )
                 .await;
-                let _ = message.ack_with(AckKind::Term).await;
                 return;
             }
         };
@@ -662,8 +666,9 @@ impl KeyedConsumerRuntime {
                         handler.on_exhausted(&payload, failure)
                     })
                     .await;
-                    self.park_payload(
+                    self.park_and_settle(
                         client,
+                        item.message.as_ref(),
                         ParkPayload {
                             sequence: item.sequence,
                             payload: Some(item.message.payload.to_vec()),
@@ -674,12 +679,12 @@ impl KeyedConsumerRuntime {
                         },
                     )
                     .await;
-                    let _ = item.message.ack_with(AckKind::Term).await;
                 }
             }
             KeyedOutcome::DeadLetter { failure } => {
-                self.park_payload(
+                self.park_and_settle(
                     client,
+                    item.message.as_ref(),
                     ParkPayload {
                         sequence: item.sequence,
                         payload: Some(item.message.payload.to_vec()),
@@ -690,21 +695,63 @@ impl KeyedConsumerRuntime {
                     },
                 )
                 .await;
-                let _ = item.message.ack_with(AckKind::Term).await;
             }
             KeyedOutcome::Interrupted => {}
         }
     }
 
-    async fn park_payload(&self, client: &NatsClient, params: ParkPayload) {
+    async fn park_and_settle(
+        &self,
+        client: &NatsClient,
+        message: &jetstream::Message,
+        params: ParkPayload,
+    ) {
+        let sequence = params.sequence;
+        let attempts = params.attempts;
+        let parked = match self.park_payload(client, params).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    event = "keyed_dlq_park_failed",
+                    consumer = %self.config.name,
+                    sequence,
+                    attempts,
+                    %error
+                );
+                false
+            }
+        };
+        let ack = ack_after_park_result(
+            parked,
+            attempts,
+            self.config.max_deliver,
+            self.config.ack_wait,
+        );
+        if let Err(error) = message.ack_with(ack).await {
+            tracing::warn!(
+                event = "keyed_dlq_settle_ack_failed",
+                consumer = %self.config.name,
+                sequence,
+                parked,
+                %error
+            );
+        }
+    }
+
+    async fn park_payload(
+        &self,
+        client: &NatsClient,
+        params: ParkPayload,
+    ) -> Result<(), ConsumerError> {
         let runtime = self.clone();
         let client = client.clone();
-        let sequence = params.sequence;
-        if let Ok(Err(error)) =
-            tokio::task::spawn_blocking(move || runtime.park_payload_sync(&client, params)).await
-        {
-            tracing::warn!(event = "keyed_dlq_park_failed", consumer = %self.config.name, sequence, %error);
-        }
+        tokio::task::spawn_blocking(move || runtime.park_payload_sync(&client, params))
+            .await
+            .map_err(|error| {
+                ConsumerError::Thread(std::io::Error::other(format!(
+                    "dlq park task failed: {error}"
+                )))
+            })?
     }
 
     fn park_payload_sync(
@@ -893,74 +940,20 @@ fn parse_advisory(payload: &[u8], expected_stream: &str) -> Option<(u64, u64)> {
     Some((sequence, deliveries))
 }
 
-#[derive(Debug)]
-struct KeyedScheduler<T> {
-    max_in_flight: usize,
-    active: HashMap<String, u64>,
-    /// Per-key waiting items sorted descending by `(order_key, token)` so
-    /// `Vec::pop` promotes the lowest `(order_key, token)` in O(1).
-    queues: HashMap<String, Vec<(Option<i64>, u64, T)>>,
-    in_flight_count: usize,
-    next_token: u64,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum EnqueueDecision<T> {
-    RunNow { token: u64, key: String, item: T },
-    Queued { token: u64 },
-}
-
-impl<T> KeyedScheduler<T> {
-    fn new(max_in_flight: usize) -> Self {
-        Self {
-            max_in_flight,
-            active: HashMap::new(),
-            queues: HashMap::new(),
-            in_flight_count: 0,
-            next_token: 1,
-        }
-    }
-
-    fn available_slots(&self) -> usize {
-        self.max_in_flight.saturating_sub(self.in_flight_count)
-    }
-
-    fn enqueue(&mut self, key: String, order_key: Option<i64>, item: T) -> EnqueueDecision<T> {
-        let token = self.next_token;
-        self.next_token += 1;
-        self.in_flight_count += 1;
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.active.entry(key.clone()) {
-            slot.insert(token);
-            EnqueueDecision::RunNow { token, key, item }
-        } else {
-            let queue = self.queues.entry(key).or_default();
-            let pos = queue
-                .iter()
-                .position(|(existing_order, existing_token, _)| {
-                    (order_key, token) > (*existing_order, *existing_token)
-                })
-                .unwrap_or(queue.len());
-            queue.insert(pos, (order_key, token, item));
-            EnqueueDecision::Queued { token }
-        }
-    }
-
-    fn complete(&mut self, key: &str, token: u64) -> Option<(u64, T)> {
-        self.in_flight_count = self.in_flight_count.saturating_sub(1);
-        if self.active.get(key) != Some(&token) {
-            return None;
-        }
-        self.active.remove(key);
-        let next = self.queues.get_mut(key).and_then(Vec::pop);
-        if self.queues.get(key).is_some_and(Vec::is_empty) {
-            self.queues.remove(key);
-        }
-        if let Some((_, next_token, next_item)) = next {
-            self.active.insert(key.to_owned(), next_token);
-            Some((next_token, next_item))
-        } else {
-            None
-        }
+fn ack_after_park_result(
+    parked: bool,
+    attempts: u64,
+    max_deliver: u32,
+    ack_wait: Duration,
+) -> AckKind {
+    if parked {
+        AckKind::Term
+    } else if attempts < u64::from(max_deliver) {
+        AckKind::Nak(Some(PARK_RETRY_DELAY.min(ack_wait)))
+    } else {
+        // Trigger JetStream's MAX_DELIVERIES advisory so `park_given_up`
+        // retries durable parking rather than terminating and dropping the entry.
+        AckKind::Nak(Some(Duration::ZERO))
     }
 }
 
@@ -969,91 +962,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn distinct_keys_run_concurrently_while_same_key_queues_fifo() {
-        let mut sched = KeyedScheduler::new(4);
-        assert_eq!(sched.available_slots(), 4);
-
-        let EnqueueDecision::RunNow { token: t1, .. } = sched.enqueue("k1".into(), None, "a1")
-        else {
-            panic!("first message for k1 must run immediately");
-        };
-        assert!(matches!(
-            sched.enqueue("k2".into(), None, "b1"),
-            EnqueueDecision::RunNow { item: "b1", .. }
-        ));
-        assert!(matches!(
-            sched.enqueue("k1".into(), None, "a2"),
-            EnqueueDecision::Queued { .. }
-        ));
-        assert!(matches!(
-            sched.enqueue("k1".into(), None, "a3"),
-            EnqueueDecision::Queued { .. }
-        ));
-        assert_eq!(sched.available_slots(), 0);
-
-        let (t2, next) = sched.complete("k1", t1).expect("a2 promoted");
-        assert_eq!(next, "a2");
-        assert_eq!(sched.available_slots(), 1);
-
-        let (t3, next) = sched.complete("k1", t2).expect("a3 promoted");
-        assert_eq!(next, "a3");
-        assert!(sched.complete("k1", t3).is_none());
-        assert_eq!(sched.available_slots(), 3);
-    }
-
-    #[test]
-    fn waiting_same_key_items_promote_by_order_key_with_fifo_tie_break() {
-        let mut sched = KeyedScheduler::new(5);
-        let EnqueueDecision::RunNow { token: t1, .. } =
-            sched.enqueue("k1".into(), Some(50), "active")
-        else {
-            panic!("first message must run");
-        };
-        assert!(matches!(
-            sched.enqueue("k1".into(), Some(200), "late"),
-            EnqueueDecision::Queued { .. }
-        ));
-        assert!(matches!(
-            sched.enqueue("k1".into(), Some(100), "early-first"),
-            EnqueueDecision::Queued { .. }
-        ));
-        assert!(matches!(
-            sched.enqueue("k1".into(), Some(100), "early-second"),
-            EnqueueDecision::Queued { .. }
-        ));
-
-        let (t2, first) = sched.complete("k1", t1).expect("early-first promoted");
-        assert_eq!(first, "early-first");
-        let (t3, second) = sched.complete("k1", t2).expect("early-second promoted");
-        assert_eq!(second, "early-second");
-        let (t4, third) = sched.complete("k1", t3).expect("late promoted");
-        assert_eq!(third, "late");
-        assert!(sched.complete("k1", t4).is_none());
-    }
-
-    #[test]
-    fn retry_after_completion_releases_key_slot_for_newer_ready_message() {
-        let mut sched = KeyedScheduler::new(4);
-        let EnqueueDecision::RunNow { token: t1, .. } =
-            sched.enqueue("k1".into(), Some(100), "failing")
-        else {
-            panic!("first message must run");
-        };
-        assert!(matches!(
-            sched.enqueue("k1".into(), Some(200), "newer"),
-            EnqueueDecision::Queued { .. }
-        ));
-        let (t2, promoted) = sched.complete("k1", t1).expect("newer promoted");
-        assert_eq!(promoted, "newer");
-        assert!(sched.complete("k1", t2).is_none());
-        assert_eq!(sched.available_slots(), 4);
-    }
-
-    #[test]
     fn advisory_parser_matches_expected_stream_only() {
         let payload = br#"{"stream":"INSTRUKT_CONVERSATIONS","stream_seq":42,"deliveries":4}"#;
         assert_eq!(parse_advisory(payload, CONVERSATIONS_STREAM), Some((42, 4)));
         assert_eq!(parse_advisory(payload, "INSTRUKT_LOCAL"), None);
         assert_eq!(parse_advisory(b"not json", CONVERSATIONS_STREAM), None);
+    }
+
+    #[test]
+    fn ack_after_park_result_terminates_only_after_durable_park() {
+        assert!(matches!(
+            ack_after_park_result(true, 1, 4, Duration::from_secs(30)),
+            AckKind::Term
+        ));
+        assert!(matches!(
+            ack_after_park_result(false, 1, 4, Duration::from_secs(30)),
+            AckKind::Nak(Some(delay)) if delay == PARK_RETRY_DELAY
+        ));
+        assert!(matches!(
+            ack_after_park_result(false, 1, 4, Duration::from_millis(250)),
+            AckKind::Nak(Some(delay)) if delay == Duration::from_millis(250)
+        ));
+        assert!(matches!(
+            ack_after_park_result(false, 4, 4, Duration::from_secs(30)),
+            AckKind::Nak(Some(delay)) if delay == Duration::ZERO
+        ));
     }
 }
