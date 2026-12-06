@@ -317,11 +317,18 @@ acquire intent authority merely because a pattern is common.
 A consequential product or business detail the input does not carry is not
 promoted to a PRD requirement on intake's own authority. Ask whether another
 reasonable realization could satisfy the stated intent while omitting or varying
-the
-detail; if so, record it as an open human-owned decision or exclude it from
-contract scope. Technical choices required for safe and correct delivery remain
-the concern of plan, build, and their reviews; they do not become PRD
-requirements merely because intake can foresee them.
+the detail; a realization counts as reasonable only when it meets the open
+decision admissibility bar of `sdlc/policy/preparation-artifact-quality` (PRD
+quality) — honoring standing principles and either following the system's
+existing standard path or proving a concrete gap where that path fails. When
+only one compliant realization remains (such as forward-migrating owned data
+and failing closed, or using the existing workflow without special exceptions),
+state that aligned decision with its grounded basis rather than turning it into
+an open decision for the human. When two or more compliant realizations still
+diverge on a genuinely human-owned axis, record the open human-owned decision
+or exclude the detail from contract scope. Technical choices required for safe
+and correct delivery remain the concern of plan, build, and their reviews; they
+do not become PRD requirements merely because intake can foresee them.
 
 Route attention through the few perspectives the situation earns. A
 perspective is a focused question—security, operations, usability, migration,
