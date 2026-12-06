@@ -75,6 +75,7 @@ runner, a state database it cannot open or one newer than it knows
 are retried while code defects are fixed in code).
 
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Capability | Runner responsibility |
 | --- | --- |
 | `core` | Always available; documentation, configuration and publication do not require background work. |
@@ -89,6 +90,20 @@ whose effective configuration (project over global) enables `todos` or
 `events`, without a separate registry. A project whose code is not on GitHub
 gets no todo pickup: todos need the project's code on GitHub
 (`project/instrukt/spec/feature/work/github-record`).
+<!-- change:retire-modules-events-toggle -->
+| Capability | Runner responsibility |
+| --- | --- |
+| `core` | Always available; documentation, configuration and publication do not require background work. |
+| `todos` enabled | Start eligible todo orchestrators through the compiled adapter; they delegate workers natively. |
+| `events` (`runner.runtime` configured) | Always active on runner-enabled hosts; resolve event subscriptions and start or wake standing agents independently of todo pickup mode and `modules.todos`. |
+| `blueprint` enabled | Its pushed-revision generation follows its own hook contract; enabling it does not create another runner. |
+
+One runner lock per machine, `~/.instrukt/state/runner.lock`, serializes
+invocations. A tick exits at once while `instrukt run` holds the lock. Publication state supplies each project's
+checkout path beside its published commit; on a runner-enabled host (`runner.runtime` configured), the runner considers every adopted project (including `modules.todos: false` repositories), and on a machine without `runner.runtime` it considers only projects whose effective configuration enables `todos`, without a separate registry. A project whose code is not on GitHub
+gets no todo pickup: todos need the project's code on GitHub
+(`project/instrukt/spec/feature/work/github-record`).
+<!-- /planned-change:retire-modules-events-toggle -->
 Pickup considers the todos of this computer's work record. Before starting a
 session for a todo, the runner commits a claim on it in that record; the
 claim needs no answer from GitHub, so an unreachable GitHub delays the
@@ -149,11 +164,19 @@ runner admission predicate or todo hold.
 
 ### Todo pickup
 
+<!-- planned-change:retire-modules-events-toggle -->
 `runner.autostart` controls todos only, using the explicit `{enabled, prep, work}`
 mapping owned by `project/instrukt/spec/feature/configuration/layered-configuration`,
 set globally and overridable in a project. These settings do not enable or disable
 standing-agent event activation (`modules.events`) or automatic pull-request
 review (`review.automatic`).
+<!-- change:retire-modules-events-toggle -->
+`runner.autostart` controls todos only, using the explicit `{enabled, prep, work}`
+mapping owned by `project/instrukt/spec/feature/configuration/layered-configuration`,
+set globally and overridable in a project. These settings do not enable or disable
+standing-agent event activation or automatic pull-request
+review (`review.automatic`).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `runner.autostart.enabled: false` stops all automatic todo pickup across both
 `prep` and `work`. When `runner.autostart.enabled: true`, `runner.autostart.prep`
@@ -255,6 +278,7 @@ recorded orchestrator (`project/instrukt/spec/feature/work/dependencies-and-hold
 the runner dispatches that todo no further, and a reservation it already made
 resolves to that retained conversation.
 
+<!-- planned-change:retire-modules-events-toggle -->
 A command of a switched-off module refuses and names the door: `todo` names
 `modules.todos`; `sessions` refuses only when both `modules.todos` and
 `modules.events` are off, and then names both; with either on, it serves that
@@ -272,6 +296,27 @@ and the connector declaration. `install` and `ticks status` always work;
 `eval report` needs no switch and reports only the records it can access: this
 computer's and those of the computers that answer it
 (`project/instrukt/spec/feature/work/eval-report`).
+<!-- change:retire-modules-events-toggle -->
+A command of a switched-off module refuses and names the door: `todo` names
+`modules.todos`; `sessions` refuses only when `runner.runtime` is not
+configured, `modules.todos` is off (locally, globally, and across published
+projects), and no company home declares a connector, naming `runner.runtime`,
+`modules.todos`, and a company connector. Conversation demand, a company home's
+declared connector (`project/instrukt/spec/feature/company/conversations`),
+admits `sessions` as well, to list the sessions conversations start and resolve
+their starts; it does not admit `tick`. `tick` also serves history maintenance
+and configured retention: it refuses only when `runner.runtime` is not
+configured, todos and history are off, and `runner.purge_finished_after` is not
+configured, naming `runner.runtime`, `modules.todos`, `modules.history`, and
+that setting. `run` serves runner events, those modules, configured retention
+and conversations: it refuses only when `runner.runtime` is not configured,
+todos and history are off, retention is not configured and there is no
+conversation demand, naming `runner.runtime`, `modules.todos`,
+`modules.history`, the retention setting and the connector declaration.
+`install` and `ticks status` always work; `eval report` needs no switch and
+reports only the records it can access: this computer's and those of the
+computers that answer it (`project/instrukt/spec/feature/work/eval-report`).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Use cases
 
@@ -290,6 +335,7 @@ Scenario Outline: Choose how development work is picked up
     | deliberate | awaits the developer's deliberate start  |
 ```
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-RD2: A developer is told how to enable the runner
 
 ```gherkin
@@ -308,6 +354,26 @@ When their project has a todo ready for pickup
 Then the todo is picked up
 And the developer sees in status that the project's event responses are not admitted, with the setting they need
 ```
+<!-- change:retire-modules-events-toggle -->
+### UC-RD2: A developer is told how to enable the runner
+
+```gherkin
+Given a developer has no runner.runtime configured, work tracking and history switched off, and no company has declared a connector
+When they ask the runner to run, to wake up, or to start a session
+Then the command refuses and names what would enable it
+But when a company declares a connector
+Then the runner runs with work tracking and runner.runtime unconfigured
+```
+
+### UC-RD3: A developer's todos are picked up while their project's event responses are not admitted
+
+```gherkin
+Given a developer has configured runner.runtime and switched on automatic pickup for their project on a computer where the event transport has not yet been installed
+When their project has a todo ready for pickup
+Then the todo is picked up
+And the developer sees in status that the project's event responses are not admitted, with the installation door they need
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 
 ### UC-RD4: A developer sees runner admission and skipped-wake updates while local work writes are in progress

@@ -1086,6 +1086,7 @@ record under `project/instrukt/spec/feature/runner/computer-fleet-compatibility`
 evaluating all blocking conditions in one pass without consulting version
 strings.
 
+<!-- planned-change:retire-modules-events-toggle -->
 Operators and agents inspect live fleet membership through
 `instrukt fleet members [--json]` and evaluate capability-removal readiness
 through `instrukt fleet check-removal <capability> [--json]`. Both are strict
@@ -1114,6 +1115,36 @@ its version and the `instrukt install` door, and exit status `1`. That
 refusal is not about the cluster store: `instrukt fleet members` does not
 present it as an unusable endpoint, and `instrukt fleet check-removal` writes
 no assessment and reports no blocking condition for it.
+<!-- change:retire-modules-events-toggle -->
+Operators and agents inspect live fleet membership through
+`instrukt fleet members [--json]` and evaluate capability-removal readiness
+through `instrukt fleet check-removal <capability> [--json]`. Both are strict
+read-only inspection commands: they take no local lock, create no state or
+identity file, need no configured `runner.runtime`, and read the fleet membership
+record over the configured cluster NATS endpoint with this computer's key,
+needing no permission beyond what installation checks for the fleet query
+(`project/instrukt/spec/feature/runner/module-installation`). They are
+admitted as machine-wide installation reads before any project-layer
+configuration load
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+`instrukt fleet members` writes its membership report (including per-member
+degraded or unidentified entries) and exits `0` once the record is read, and
+fails with one `instrukt:` stderr line and exit status `1` when no cluster
+NATS endpoint is configured or usable or when the store is unreachable or
+refuses the read; `instrukt fleet check-removal` writes its assessment and any
+blocking conditions (including an unconfigured, unusable, unreachable, or
+refusing cluster store) with no trailing `instrukt:` stderr line, exiting `0`
+when removal is safe and `1` when unsafe, with invalid capability syntax
+rejected as a usage error (`project/instrukt/design/architecture/overview`).
+On a home whose machine-owned configuration an earlier release left behind,
+both are ordinary reads
+(`project/instrukt/spec/feature/configuration/owned-files`): each refuses
+before reading the record, with one `instrukt:` stderr line naming the file,
+its version and the `instrukt install` door, and exit status `1`. That
+refusal is not about the cluster store: `instrukt fleet members` does not
+present it as an unusable endpoint, and `instrukt fleet check-removal` writes
+no assessment and reports no blocking condition for it.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 A responder or membership write that cannot reach the cluster store retries:
 `instrukt run`'s responder in its own thread, and `instrukt tick` at its next
@@ -1422,6 +1453,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     `backups/pre-migrate-*` and the `instrukt install` repair door without
     automatic binary or migration rollback, and raises a deduplicated
     non-session anomaly via `runner.notify`.
+<!-- planned-change:retire-modules-events-toggle -->
 - **Breaking `stable` release hold and platform-event handoff:** A breaking
   `stable` release is never auto-installed. The runner records `held_release`
   (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
@@ -1456,6 +1488,43 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   global `modules.events` is enabled and no adopted project or company home
   enables `events`, `instrukt install` records global platform `events` demand
   so local NATS and the shared minute wake-up converge on checkout-free hosts.
+<!-- change:retire-modules-events-toggle -->
+- **Breaking `stable` release hold and platform-event handoff:** A breaking
+  `stable` release is never auto-installed. The runner records `held_release`
+  (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
+  and appends `instrukt.installation.release_held` to the local event log
+  (`DbEventLog` in `state/instrukt.db`, `EventScope::Local`, once per
+  `(active_release, held_release)` pair) so a runner-enabled host publishes it
+  to `INSTRUKT_LOCAL` and activates any matching local platform standing
+  procedure. Whenever no local standing procedure activates to handle the hold
+  — because `runner.runtime` is not configured, because this computer only
+  receives (`global.receives_only(home)` holds), or because no active published
+  `SubscriptionHome::Platform` procedure in `GlobalIndex` matches
+  `instrukt.installation.release_held` (including an absent or unreadable
+  publication index) — the runner raises a deduplicated non-session anomaly via
+  `runner.notify` (once per `(active_release, held_release)` pair) naming the
+  held release tag, `instrukt status`, and the manual upgrade door. The hold
+  clears automatically once `BUILD_VERSION` reaches or exceeds
+  `held_release.version`.
+- **Checkout-free platform execution home:** Platform-home standing procedures
+  (`SubscriptionHome::Platform`, `exact_home == "platform"`) execute in the
+  machine-local directory `<INSTRUKT_HOME>/platform/` (`0700`, symlink-confined
+  under `INSTRUKT_HOME`) with no project slug and no company context, requiring
+  no registered local `instrukt` git checkout
+  (`project/instrukt/spec/feature/runner/procedure-standing-agent`). When
+  `runner.runtime` is configured and this computer activates standing
+  procedures (excluding receive-only ingress computers where
+  `global.receives_only(home)` holds, per
+  `project/instrukt/spec/feature/runner/module-installation`), `instrukt
+  install` checks `Feature::StandingAgents` and demands the platform execution
+  root's runtime project (creating `<INSTRUKT_HOME>/platform/` when absent, or
+  reporting it unmet under `install --check`); receive-only ingress computers
+  demand neither `Feature::StandingAgents` nor a platform runtime project. When
+  `runner.runtime` is configured (or this computer is a receive-only ingress)
+  and no adopted project or company home contributes project-level events
+  demand, `instrukt install` records global platform `events` demand so local
+  NATS and the shared minute wake-up converge on checkout-free hosts.
+<!-- /planned-change:retire-modules-events-toggle -->
 - **Local update standing query (`runner → publication`):** Runner implements
   the core-declared `SelfUpdateStanding` trait, reading global `channel`,
   compiled `BUILD_VERSION`, and `state/self-update.json` lock-free without

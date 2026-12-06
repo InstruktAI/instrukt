@@ -41,6 +41,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 
 ### Modules
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
 | core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
@@ -61,6 +62,29 @@ through `requires`. Eval has no module or switch: stamps carry model, version
 and eval fingerprint; reporting uses `instrukt eval report` and the flavor's
 report procedure. There is reportable work only where work passes through the
 record.
+<!-- change:retire-modules-events-toggle -->
+| Module | Contexts | Availability and dependencies |
+| --- | --- | --- |
+| core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
+| blueprint | blueprint | Switchable; uses core repository information and a graph engine |
+| todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, without requiring `runner.runtime` |
+| events | runner's event sources, NATS spine, and standing-agent dispatch; runtime | Always active whenever `runner.runtime` is configured (and intake/publication on a receive-only ingress); no module switch; shares the single runner process |
+| conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+| screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
+
+Distribution is in no module: it is release tooling and the skill beside
+the binary, reaching it only through its command surface.
+
+Events are part of the runner's semantic boundary, not a separate bounded
+context or switchable module: whenever `runner.runtime` is configured on a
+computer, event transport and standing procedure activation run automatically
+independently of `modules.todos` and todo autostart. A flavor declares its
+switchable module requirements through `requires`. Eval has no module or
+switch: stamps carry model, version and eval fingerprint; reporting uses
+`instrukt eval report` and the flavor's report procedure. There is reportable
+work only where work passes through the record.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 A report covering other computers reaches them through the runner's fleet query
 over the cluster connection each computer already has, whether or not history
@@ -411,7 +435,14 @@ This map records the relationships across all bounded contexts.
 
 ## Known caveats
 
+<!-- planned-change:retire-modules-events-toggle -->
 - One build run covers every module in order — core, blueprint, todos, events, history — each with its own acceptance.
 - Enabled events use tick-read sources and opt-in signed webhook ingress
   under the runner event contracts. Reactions activate agents, never script-run
   event actions or event-bound maintenance.
+<!-- change:retire-modules-events-toggle -->
+- One build run covers every module in order — core, blueprint, todos, history — alongside runner-spine events, each with its own acceptance.
+- Runner-enabled events use tick-read sources and opt-in signed webhook ingress
+  under the runner event contracts. Reactions activate agents, never script-run
+  event actions or event-bound maintenance.
+<!-- /planned-change:retire-modules-events-toggle -->

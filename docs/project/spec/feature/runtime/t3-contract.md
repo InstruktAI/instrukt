@@ -213,12 +213,20 @@ acquisition/harness failure remains distinct from native incompatibility.
 
 ### Existing dependency-failure route and prerequisites
 
+<!-- planned-change:retire-modules-events-toggle -->
 Instrukt's own project enables `modules.events` in `instrukt.yaml` and selects
 both `renovate/` and `upstream/` in `ci.dependency_branch_prefixes`. Its watch
 list is empty. These are prerequisites for the existing dependency-failure
 route for stable Renovate updates as well as nightly checks; a prefix does not
 implicitly enable events. The enabled route needs its existing installed event
 infrastructure, observation credentials, and integrator participant.
+<!-- change:retire-modules-events-toggle -->
+Instrukt's own project selects both `renovate/` and `upstream/` in
+`ci.dependency_branch_prefixes`, with an empty watch list. On a runner-enabled
+host (`runner.runtime` configured), event observation and delivery are active
+automatically; the route needs its installed event infrastructure, observation
+credentials, and integrator participant.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `project/instrukt/spec/feature/runner/event-activation` owns observation of the
 current selected branch heads. Each new nightly pin produces a new commit, so

@@ -63,12 +63,22 @@ that occurrence; completion/error still requires the matching outcome stamp.
 
 ### Wake-up installation and visibility
 
+<!-- planned-change:retire-modules-events-toggle -->
 `instrukt install` converges a single shared minute wake-up only when an
 adopted project's effective todos or events module needs it and `ticks: on`.
 Core-only adoption installs none. The native scheduler or tick-only cron
 fallback calls `instrukt tick` every minute; no task has its own external
 registration. Installation, checks, repair and shared-resource withdrawal follow
 `project/instrukt/spec/feature/runner/module-installation`.
+<!-- change:retire-modules-events-toggle -->
+`instrukt install` converges a single shared minute wake-up only when a
+configured `runner.runtime`, an adopted project's effective todos or history
+module, or a receive-only ingress needs it and `ticks: on`. Core-only adoption
+without `runner.runtime` installs none. The native scheduler or tick-only cron
+fallback calls `instrukt tick` every minute; no task has its own external
+registration. Installation, checks, repair and shared-resource withdrawal follow
+`project/instrukt/spec/feature/runner/module-installation`.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `ticks: off` leaves scheduling to the operator calling `instrukt tick` each
 minute and withdraws an unneeded owned registration on explicit convergence.

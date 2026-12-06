@@ -18,6 +18,7 @@ remote routing and user interview are outside this contract.
 
 ### Demand across adopted projects and company homes
 
+<!-- planned-change:retire-modules-events-toggle -->
 Publication's adopted-project identities and registered checkout paths supply
 the project set. Evaluate project-over-global module settings for each. A global
 default without an adopted enabled project creates no infrastructure demand,
@@ -31,6 +32,26 @@ owned daily home backup timer independently of adopted projects and module
 switches (`project/instrukt/spec/feature/runner/home-backup`). The ingress
 computer serves the sign-in return whenever events is on there and
 `ingress.url` is set, whichever homes it holds.
+<!-- change:retire-modules-events-toggle -->
+Publication's adopted-project identities and registered checkout paths supply
+the project set. Evaluate project-over-global module settings for each. Whenever
+`runner.runtime` is configured in the global layer (or the computer is a
+dedicated receive-only ingress), event transport and standing procedure
+activation are active across every adopted project (including `modules.todos:
+false` repositories), every company home, and the checkout-free platform root
+(`~/.instrukt/platform/`) without a separate `modules.events` toggle. On plain
+non-runner CLI machines without `runner.runtime` configured (and not acting as a
+receive-only ingress), a global default without an adopted enabled project
+creates no infrastructure demand, except through a company home (where a
+declared connector demands the runner service and an MCP server declared with
+sign-in demands the cluster NATS endpoint and a set `ingress.url` on the
+computer that holds that home) and through a global `backup` declaration, which
+demands one owned daily home backup timer independently of adopted projects and
+module switches (`project/instrukt/spec/feature/runner/home-backup`). The
+ingress computer serves the sign-in return whenever `runner.runtime` is
+configured or the computer is a receive-only ingress and `ingress.url` is set,
+whichever homes it holds.
+<!-- /planned-change:retire-modules-events-toggle -->
 Writing installation reads the registered checkouts and retains their validated
 project settings and resolved repository identities in this computer's own
 installation state. Inspection reads the current repository and those retained
@@ -39,6 +60,7 @@ retained facts are findings with the `instrukt install` door. An unreadable or
 invalid project's desired state is never proof that its shared resources are
 unused; withdrawal waits for a complete demand read.
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Effective demand | Infrastructure and prerequisites |
 | --- | --- |
 | Core, with history explicitly off and no project with todos/events/history enabled | No periodic wake-up, NATS server or receiver installation. Documentation/configuration remain usable without a runtime. |
@@ -53,11 +75,27 @@ unused; withdrawal waits for a complete demand read.
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with events enabled and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 | Global `modules.events` enabled with zero adopted projects or company homes enabling events | Global platform `events` demand: the local NATS server and shared minute wake-up unless `ticks: off`, plus `Feature::StandingAgents` and the platform execution root runtime project when this computer activates standing procedures (excluding computers that only receive). Self-update adds no wake-up demand when core-only (`modules.history: false` with no enabled modules or connectors). |
+<!-- change:retire-modules-events-toggle -->
+| Effective demand | Infrastructure and prerequisites |
+| --- | --- |
+| Core, without `runner.runtime` configured (and not a receive-only ingress), with history explicitly off and no project with todos or history enabled | No periodic wake-up, NATS server or receiver installation. Documentation/configuration remain usable without a runtime. |
+| Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, NATS server, receiver, or runtime solely for backup. |
+| History on an operator computer, a configured `runner.runtime` (or receive-only ingress), or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for history or sign-in. |
+| Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, NATS server or receiver solely for blueprint. |
+| History enabled (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. Without `runner.runtime` configured, no event streams, event consumers or receiver solely for history. |
+| A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
+| Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured), the local NATS server and event streams/readers converge alongside it. |
+| `runner.runtime` configured (or receive-only ingress), no sources | Shared wake-up unless `ticks: off`; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; `Feature::StandingAgents` and runtime projects for adopted projects (including `modules.todos: false` repositories), company homes, and `~/.instrukt/platform/` when this computer activates standing procedures (excluding receive-only ingress computers). No receiver. |
+| `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
+| A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
+| The ingress computer with `runner.runtime` configured (or receive-only ingress) and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 A brand-new local database is created on commands that need it under its own
 contract; an existing older one is upgraded only at the upgrade boundary
 (below). History readers do not perform owner maintenance
 (`project/instrukt/spec/feature/runner/history`).
+<!-- planned-change:retire-modules-events-toggle -->
 Todos may record finalize-ready events locally while events are off;
 this creates no NATS dependency or event activation. Blueprint's hook behavior
 adds no wake-up/NATS/receiver demand.
@@ -67,6 +105,18 @@ finding, never an implicit enablement. Empty `webhooks: {}` creates no endpoint
 or receiver demand. `runner.autostart.enabled: false` leaves the enabled module's
 demand intact: deliberate todo pickup still has reflection and timing
 responsibilities.
+<!-- change:retire-modules-events-toggle -->
+Commands on a non-runner CLI machine without `runner.runtime` configured may
+still record local event rows in `state/instrukt.db` without creating a NATS
+dependency or event activation. Blueprint's hook behavior adds no
+wake-up/NATS/receiver demand.
+
+Empty `webhooks: {}` creates no endpoint or receiver demand, and `webhooks:` on
+a non-runner CLI machine without `runner.runtime` (and not acting as a
+receive-only ingress) creates no NATS or receiver demand.
+`runner.autostart.enabled: false` leaves the enabled module's demand intact:
+deliberate todo pickup still has reflection and timing responsibilities.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Upgrading a home an earlier release left behind
 
@@ -153,6 +203,7 @@ project rooted exactly at that root
 Every execution root whose sessions start on this computer demands one, under
 one rule whatever the root is:
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Sessions start in | Module whose dependency set holds the runtime project |
 | --- | --- |
 | A company home with a declared connector | `conversations` |
@@ -160,6 +211,15 @@ one rule whatever the root is:
 | An adopted project's registered checkout with todos effective | `todos` |
 | An adopted project's registered checkout with events effective, where this computer activates its procedures | `events` |
 | The machine-local platform execution root (`~/.instrukt/platform/`) where global `modules.events` is on and this computer activates standing procedures (not a computer that only receives) | `events` |
+<!-- change:retire-modules-events-toggle -->
+| Sessions start in | Dependency set holding the runtime project |
+| --- | --- |
+| A company home with a declared connector | `conversations` |
+| A company home where this computer activates standing procedures: `runner.runtime` configured, and not a computer that only receives | `events` |
+| An adopted project's registered checkout with todos effective | `todos` |
+| An adopted project's registered checkout on a runner-enabled host (`runner.runtime` configured), where this computer activates standing procedures | `events` |
+| The machine-local platform execution root (`~/.instrukt/platform/`) where `runner.runtime` is configured and this computer activates standing procedures (not a computer that only receives) | `events` |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 - `instrukt install` reuses each demanded root's runtime project and creates a
   missing one, once per canonical root however many rows demand it.
@@ -176,6 +236,7 @@ one rule whatever the root is:
 
 ### Installation and inspection commands
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Command | Result |
 | --- | --- |
 | `instrukt config init [--global]` | Initialize the addressed configuration without installing infrastructure. |
@@ -188,6 +249,20 @@ one rule whatever the root is:
 | `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither an enabled valid source nor `ingress.url` set with events enabled. |
+<!-- change:retire-modules-events-toggle -->
+| Command | Result |
+| --- | --- |
+| `instrukt config init [--global]` | Initialize the addressed configuration without installing infrastructure. |
+| `instrukt config get [<path>] [--global] [--json]` and `instrukt config get --revision [--global]` | Read settings and revision with credentials redacted or references preserved. |
+| `instrukt config patch --revision <rev> [--global] --from-file <file>` | Validate and atomically record desired configuration; standard input and `--yaml` retain their existing alternatives. Installs nothing. |
+| `instrukt config validate [--global]` | Validate layer, effective module/runtime prerequisites and source references; names findings without exposing secret values. |
+| `instrukt install [--module todos\|events\|history\|blueprint\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. `--module events` narrows convergence to the event infrastructure dependency set (NATS streams/readers, receiver, event runtime projects, wake-up). |
+| `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
+| `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
+| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
+| `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
+| `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither a valid declared source nor `ingress.url` set on a runner-enabled or receive-only ingress computer. |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 The optional module filter limits which dependency set is converged or checked;
 it never overrides disabled configuration, ingress placement or other projects'
@@ -352,6 +427,7 @@ service and is never stopped by withdrawal.
 
 ### Local NATS server
 
+<!-- planned-change:retire-modules-events-toggle -->
 While a module needs messaging — history on an operator computer, events, or a
 company home's MCP server declared with sign-in — installation demands one
 local NATS server on this computer and writes the global layer's `nats` entry
@@ -377,6 +453,35 @@ unmet. The fleet query (history's merged search and the evaluation report's
 answers), the fleet membership record and the MCP sign-in return use its
 cluster endpoint. Without that demand installation writes no entry and places
 no server.
+<!-- change:retire-modules-events-toggle -->
+While a runner-enabled host (`runner.runtime` configured), a receive-only
+ingress host, history on an operator computer, or a company home's MCP server
+declared with sign-in needs messaging, installation demands one local NATS
+server on this computer and writes the global layer's `nats` entry for it
+itself (`project/instrukt/spec/feature/configuration/layered-configuration`);
+no one declares it by hand. Plain non-runner CLI machines without
+`runner.runtime` configured (and without operator history or sign-in demand)
+write no entry and place no NATS server. History in a company environment needs
+no messaging: it starts no history responder, opens no shared history-search
+connection and contributes no NATS demand
+(`project/instrukt/spec/feature/runner/history`), so a wake-up that serves only
+its maintenance writes no entry and keeps no server; the host's other demand
+keeps its own. Once the entry is written, the minute wake-up or the runner
+service keeps the server as well: their runner keeps this computer in the
+computer fleet, whose cluster endpoint is this server unless `nats.cluster.url`
+names another. An unfiltered `install` or `install --check`, or one filtered to
+a scope with that demand, converges or checks it. Until installation has
+written the entry, a command that needs the messaging endpoints names
+`instrukt install` as the fix. Event transport uses it, on both messaging
+endpoints (`project/instrukt/spec/feature/runner/event-transport`): whenever
+`runner.runtime` is configured (or on a receive-only ingress), each install
+provisions the event streams, the dead-letter streams, the advisory stream and
+this computer's readers on each endpoint before producers, and `install --check`
+reports a missing one as unmet. The fleet query (history's merged search and
+the evaluation report's answers), the fleet membership record and the MCP
+sign-in return use its cluster endpoint. Without that demand installation
+writes no entry and places no server.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 - **Ownership.** The server is installation's own when installation chose its
   address: an entry without `nats.local.url`, or none at all, has installation write that
@@ -453,6 +558,7 @@ of those demands.
 
 ### Ingress receiver and coverage
 
+<!-- planned-change:retire-modules-events-toggle -->
 Receiver demand exists only on the configured `ingress.computer`, identified
 by instrukt's stable machine ID, and only while an adopted enabled project's
 or an enabled company home's nonempty valid source map exists there, or events
@@ -472,6 +578,28 @@ configuration layer. The reacting computer, when it is not the ingress,
 installs no receiver and needs no signing values; procedures for external facts
 need the homes they run in and the chosen runtime there, and the ingress needs
 neither (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+<!-- change:retire-modules-events-toggle -->
+Receiver demand exists only on the configured `ingress.computer`, identified
+by instrukt's stable machine ID, when `runner.runtime` is configured or the
+computer acts as a receive-only ingress, and only while an adopted project's or
+company home's nonempty valid `webhooks:` source map exists there or
+`ingress.url` is set. The sign-in return needs no company
+home on the ingress computer: the receiver knows no company, checks only the
+return's form and path, and writes its short-lived entry
+(`project/instrukt/spec/feature/runner/mcp-access`). Missing
+declaring homes or signing values fail with the home/reference named. Signing
+material resolves only on the ingress computer, from its owner-only
+`~/.instrukt/secrets.env` for a project source and from the company home's own
+secrets file for a company source; other computers need no signing values. Ticks and interactive paths use that same
+file for their required signing, NATS key and other instrukt secrets.
+All participants agree on ingress ID, reacting computer ID and the cluster NATS
+server; the local server, runtime and tick policy remain local.
+Configuration management distributes those facts; instrukt has no shared
+configuration layer. The reacting computer, when it is not the ingress,
+installs no receiver and needs no signing values; procedures for external facts
+need the homes they run in and the chosen runtime there, and the ingress needs
+neither (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 On Linux use a systemd socket/service pair; on macOS use a launchd job with its
 named listening socket. Both retain the loopback socket across receiver process
@@ -530,8 +658,14 @@ evaluation; config edits themselves remove no units. A subsequent explicit
 `instrukt install` withdraws only instrukt-owned resources with no remaining
 enabled project demand. Shared dependency users are counted across modules and
 projects.
+<!-- planned-change:retire-modules-events-toggle -->
 Removing the last source withdraws the receiver while retaining event transport
 for still-enabled events. Disabling events retains the wake-up if todos need it.
+<!-- change:retire-modules-events-toggle -->
+Removing the last source withdraws the receiver while retaining event transport
+for a runner-enabled host. Removing `runner.runtime` retains the wake-up if
+todos or history still need it.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 A unit, definition file, crontab line or owned NATS server file under instrukt's own
 name for this home is instrukt's: it is written, reloaded or withdrawn by that
@@ -573,6 +707,7 @@ unset.
 
 ## Use cases
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-MI1: Adopt core without background infrastructure
 
 ```gherkin
@@ -616,6 +751,49 @@ Then only ingress receives a loopback socket and receiver service with its decla
 And other computers, the reacting computer included, receive no listener
 And sources with events off are reported without enabling events or installing their receiver
 ```
+<!-- change:retire-modules-events-toggle -->
+### UC-MI1: Adopt core without background infrastructure
+
+```gherkin
+Given a developer adopts instrukt without runner.runtime configured and with todos and history off
+When the configuration agent converges installation
+Then no wake-up, local NATS server or webhook receiver is installed for that project
+And documentation and configuration remain usable without a runtime
+```
+
+### UC-MI2: Install only the dependencies of enabled todos
+
+```gherkin
+Given a developer enables todos in a GitHub-backed project with a capable configured runner.runtime and no webhook sources
+When its configuration agent runs installation
+Then one shared minute wake-up is registered unless ticks are off and event transport is converged for the runner
+And no webhook receiver is installed solely for todos
+```
+
+### UC-MI3: Enable background maintenance without an inbound listener
+
+```gherkin
+Given a developer configures runner.runtime with no webhook sources or an empty source map
+When installation converges
+Then both messaging endpoints are checked, the cluster one or its visible fallback to the local server, with retained readers prepared
+And the shared wake-up follows tick policy
+And no receiver is installed
+But when only history is enabled without runner.runtime configured
+Then installation supplies its shared periodic wake-up unless ticks are off
+And on an operator computer it converges the local NATS server for optional merged search without preparing event streams or consumers
+And in a company environment history demands no NATS server, shared search connection or history responder
+And no event consumer or receiver is installed solely for history
+```
+
+### UC-MI4: Receive project webhooks only on the designated ingress
+
+```gherkin
+Given a developer configures a runner-enabled or receive-only ingress computer and declares a valid project webhook source
+When the configuration agent installs its dependencies on participating computers
+Then only ingress receives a loopback socket and receiver service with its declaring-project signing material
+And other computers, the reacting computer included, receive no listener
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### UC-MI5: Reuse a working setup and repair only drift
 
@@ -704,6 +882,7 @@ But with blueprint disabled
 Then Graphify is neither installed nor required and an existing tool is retained
 ```
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-MI14: Serve sign-in returns without a webhook source
 
 ```gherkin
@@ -714,6 +893,18 @@ Then the ingress computer runs the receiver that takes sign-in returns
 But when the company's computer has no ingress address or cannot reach the cluster NATS endpoint
 Then installation reports the company and the server with the setting to supply, and claims no success
 ```
+<!-- change:retire-modules-events-toggle -->
+### UC-MI14: Serve sign-in returns without a webhook source
+
+```gherkin
+Given a developer declares a company's MCP server with sign-in and no webhook source anywhere
+And the ingress computer has runner.runtime configured or acts as a receive-only ingress with the ingress address set, and holds no company home
+When the configuration agent installs the demanded infrastructure on the ingress computer and the company's computer
+Then the ingress computer runs the receiver that takes sign-in returns
+But when the company's computer has no ingress address or cannot reach the cluster NATS endpoint
+Then installation reports the company and the server with the setting to supply, and claims no success
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### UC-MI13: Keep the runner running for a company's conversations
 
