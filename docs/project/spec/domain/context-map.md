@@ -34,7 +34,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
 | runner | Runtime dispatch, standing agents (including checkout-free platform execution), event sources, scheduled ticks, agents' MCP access, per-computer searchable history, encrypted home backup with guarded restore, and channel-gated self-update with breaking-release hold | `project/instrukt/spec/domain/runner` |
-| company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, knowledge proposals, and isolated company hosting on a host | `project/instrukt/spec/domain/company` |
+| company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, and knowledge proposals | `project/instrukt/spec/domain/company` |
 | screening | Internal capability-free calls to the configured OpenAI-compatible model endpoint (`llm.screening`) and stateless untrusted-text safety screening (`instrukt is-safe`) | `project/instrukt/spec/domain/screening` |
 | distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
 

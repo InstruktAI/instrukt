@@ -49,12 +49,15 @@ unavailable evidence. A retired generation does not lose its membership merely
 because the current binding moved. The answer carries no surrounding channel
 history or authority to interpret runtime message provenance.
 
-The host catalog publishes hosted company identities and their confined
-Instrukt home locations opened read-only (`Opening::Quiet`) through the same
-composition boundary. It uses the hosting and company-home contracts, not
-filesystem searches for arbitrary database files. Each isolated company guest
-holds its own Instrukt home under
-`project/instrukt/design/architecture/company-hosting`. Runner
+The host catalog publishes locally accessible hosted company identities and
+their confined Instrukt home locations on the current host, opened read-only
+(`Opening::Quiet`) through the same composition boundary. It uses the
+company-home contract, not filesystem searches for arbitrary database files.
+Independently hosted Linux guests
+(`project/instrukt/design/architecture/company-hosting`) hold their own
+`state/history.db` inside each guest and are searched locally inside that guest;
+the host catalog does not traverse remote runtime peer links to read unmounted
+guests. Runner
 owns the history files within that location and the read-only attributed host
 search under `project/instrukt/spec/feature/runner/history`; the catalog grants
 no host-side upgrade, migration or mutation, and both the membership snapshot
